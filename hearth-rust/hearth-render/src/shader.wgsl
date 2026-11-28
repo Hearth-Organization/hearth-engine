@@ -18,6 +18,7 @@ struct Frame {
     shadow: vec4<f32>,      // on, bias, texel size
     rays: vec4<f32>,        // god rays: density, steps (0 = off), toward the sun, strength
     rays_more: vec4<f32>,   // farthest reach
+    spot_view_proj: array<mat4x4<f32>, 4>,
     lights: array<Light, 16>,
 };
 struct Object {
@@ -31,6 +32,28 @@ struct Object {
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(3) var spot_shadows: texture_depth_2d_array;
+
+// Is this point lit by spot light shadow `layer`? (2 x 2 samples for a soft edge.)
+fn spot_lit(layer: i32, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let p = frame.spot_view_proj[layer] * vec4<f32>(world + n * 0.03, 1.0);
+    if (p.w <= 0.0) {
+        return 1.0;
+    }
+    let ndc = p.xyz / p.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0) {
+        return 1.0;
+    }
+    let t = 1.0 / 1024.0;
+    var lit = 0.0;
+    for (var y = 0; y < 2; y++) {
+        for (var x = 0; x < 2; x++) {
+            lit += textureSampleCompareLevel(spot_shadows, shadow_sampler, uv + (vec2<f32>(f32(x), f32(y)) - 0.5) * t, layer, ndc.z - 0.0005);
+        }
+    }
+    return lit * 0.25;
+}
 @group(1) @binding(0) var<uniform> object: Object;
 @group(1) @binding(1) var base_tex: texture_2d<f32>;
 @group(1) @binding(2) var base_sampler: sampler;
@@ -219,6 +242,9 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
             // A spot: full inside the inner angle, fading to nothing at the outer one.
             let along = dot(-d / max(dist, 0.0001), lt.spot.xyz);
             fall *= smoothstep(lt.spot.w, lt.spot_more.x, along);
+            if (lt.spot_more.z > 0.5) {
+                fall *= spot_lit(i32(lt.spot_more.z) - 1, i.world, n);
+            }
         }
         c += shade(n, v, d / max(dist, 0.0001), lt.color.rgb * fall, albedo, metallic, rough);
     }

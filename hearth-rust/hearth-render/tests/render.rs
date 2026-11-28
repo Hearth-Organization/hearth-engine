@@ -298,6 +298,22 @@ fn spot_lights_bumps_and_material_maps() {
     let (ox, oy) = on_screen(&scene, w, h, Vec3::new(2.5, 0.0, 0.0));
     assert!(bright(pixel(&spot, w, cx, cy)) > 150, "under the spot is lit: {:?}", pixel(&spot, w, cx, cy));
     assert!(bright(pixel(&spot, w, ox, oy)) < 10, "outside its cone is dark: {:?}", pixel(&spot, w, ox, oy));
+    // A block under the spot casts a shadow on the floor (spot lights cast shadows like the sun).
+    let block = r.add_mesh(&shapes::cube()).unwrap();
+    scene.lights[0].position = Vec3::new(-1.2, 0.0, 3.0);
+    scene.lights[0].spot = Some(Spot { direction: Vec3::new(0.35, 0.0, -1.0), inner: 30.0, outer: 40.0 });
+    scene.objects.push(Object { mesh: block, transform: Mat4::from_translation(Vec3::new(-0.3, 0.0, 1.0)) * Mat4::from_scale(Vec3::new(0.4, 0.4, 0.1)), material: grey });
+    let shadowed = r.render(&scene).unwrap();
+    scene.shadows = false;
+    let unshadowed = r.render(&scene).unwrap();
+    scene.shadows = true;
+    save_png(&dir.join("spot-shadow.png"), &shadowed, w, h).unwrap();
+    // The shadow falls where the light's ray past the block hits the floor: from (-1.2, 0, 3) through (-0.3, 0, 1).
+    let hit = Vec3::new(-1.2, 0.0, 3.0) + (Vec3::new(-0.3, 0.0, 1.0) - Vec3::new(-1.2, 0.0, 3.0)) * 1.5;
+    let (sx, sy) = on_screen(&scene, w, h, hit);
+    let (a, b) = (bright(pixel(&shadowed, w, sx, sy)), bright(pixel(&unshadowed, w, sx, sy)));
+    assert!(a * 2 < b, "the block's shadow should darken the floor at {sx},{sy}: {a} with shadows, {b} without");
+    scene.objects.pop();
 
     // Bumps: stripes in a normal map, lit from the side, show as light and dark lines on a flat floor.
     let n = 64;
