@@ -128,6 +128,7 @@ impl PostChain {
         (self.hdr, self.bloom) = chain(device, w, h);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pass(&self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, src: &wgpu::Texture, extra: &wgpu::Texture, target: &wgpu::TextureView, clear: bool) {
         let (a, b) = (src.create_view(&Default::default()), extra.create_view(&Default::default()));
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
