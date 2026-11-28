@@ -19,6 +19,7 @@ struct Frame {
     rays: vec4<f32>,        // god rays: density, steps (0 = off), toward the sun, strength
     rays_more: vec4<f32>,   // farthest reach
     spot_view_proj: array<mat4x4<f32>, 4>,
+    point_view_proj: array<mat4x4<f32>, 12>,
     lights: array<Light, 16>,
 };
 struct Object {
@@ -34,6 +35,39 @@ struct Object {
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(0) @binding(3) var spot_shadows: texture_depth_2d_array;
 @group(0) @binding(4) var ao_tex: texture_2d<f32>;
+@group(0) @binding(5) var lamp_shadows: texture_depth_2d_array;
+
+// Is this point lit by shadowed lamp `slot` at `from`? The lamp looked six ways; use the view this point is in.
+fn lamp_lit(slot: i32, from: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let d = world - from;
+    let a = abs(d);
+    var face = 0;
+    if (a.x >= a.y && a.x >= a.z) {
+        face = select(1, 0, d.x > 0.0);
+    } else if (a.y >= a.z) {
+        face = select(3, 2, d.y > 0.0);
+    } else {
+        face = select(5, 4, d.z > 0.0);
+    }
+    let layer = slot * 6 + face;
+    let p = frame.point_view_proj[layer] * vec4<f32>(world + n * 0.04, 1.0);
+    if (p.w <= 0.0) {
+        return 1.0;
+    }
+    let ndc = p.xyz / p.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    if (ndc.z > 1.0) {
+        return 1.0;
+    }
+    let t = 1.0 / 512.0;
+    var lit = 0.0;
+    for (var y = 0; y < 2; y++) {
+        for (var x = 0; x < 2; x++) {
+            lit += textureSampleCompareLevel(lamp_shadows, shadow_sampler, clamp(uv + (vec2<f32>(f32(x), f32(y)) - 0.5) * t, vec2<f32>(0.0), vec2<f32>(1.0)), layer, ndc.z - 0.0004);
+        }
+    }
+    return lit * 0.25;
+}
 
 // Is this point lit by spot light shadow `layer`? (2 x 2 samples for a soft edge.)
 fn spot_lit(layer: i32, world: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -251,6 +285,8 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
             if (lt.spot_more.z > 0.5) {
                 fall *= spot_lit(i32(lt.spot_more.z) - 1, i.world, n);
             }
+        } else if (lt.spot_more.w > 0.5) {
+            fall *= lamp_lit(i32(lt.spot_more.w) - 1, lt.pos_range.xyz, i.world, n);
         }
         c += shade(n, v, d / max(dist, 0.0001), lt.color.rgb * fall, albedo, metallic, rough);
     }

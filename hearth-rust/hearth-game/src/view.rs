@@ -66,6 +66,9 @@ pub struct Lamp {
     /// A spot light: its inner and outer angles (degrees from the middle); it points along the entity's -Z.
     #[serde(default)]
     pub cone: Option<[f32; 2]>,
+    /// An all-round lamp casts shadows (spots always do). Only the first two shadowed lamps in view get them.
+    #[serde(default)]
+    pub shadows: bool,
 }
 
 /// How the whole place looks (a world resource).
@@ -130,6 +133,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
             intensity: l.intensity,
             range: l.range,
             spot: l.cone.map(|[inner, outer]| Spot { direction: m.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z), inner, outer }),
+            shadows: l.shadows,
         }
     }));
     scene.objects.clear();

@@ -73,7 +73,7 @@ fn the_world_becomes_the_scene_and_flying_moves_the_camera() {
     let sun = g.world.spawn_named("Sun", Transform::default());
     g.world.insert(sun, SunLight::default());
     let lamp = g.world.spawn_named("Lamp", Transform::at(Vec3::new(1.0, 2.0, 3.0)));
-    g.world.insert(lamp, Lamp { color: [1.0, 0.6, 0.3], intensity: 5.0, range: 8.0, cone: None });
+    g.world.insert(lamp, Lamp { color: [1.0, 0.6, 0.3], intensity: 5.0, range: 8.0, cone: None, shadows: false });
     g.update.add("fly", Fly::system);
     let mut scene = Scene::default();
     g.tick(1.0 / 60.0);
@@ -178,7 +178,7 @@ fn a_level_saves_and_loads_with_its_models_lights_and_look() {
     let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(0.0, -9.0, 2.0)));
     g.world.insert(cam, View::default());
     let lamp = g.world.spawn_named("Torch", Transform::at(Vec3::new(0.0, 0.0, 3.0)));
-    g.world.insert(lamp, Lamp { color: [1.0, 0.7, 0.4], intensity: 6.0, range: 9.0, cone: None });
+    g.world.insert(lamp, Lamp { color: [1.0, 0.7, 0.4], intensity: 6.0, range: 9.0, cone: None, shadows: false });
     g.world.resource_mut::<Environment>().unwrap().god_rays = Some(GodRays { density: 0.12, ..GodRays::default() });
     let models_before = g.world.query::<Model>().count();
     assert_eq!(models_before, 2);

@@ -264,7 +264,7 @@ impl Editor {
 
     pub fn add_lamp(&mut self, renderer: &mut Renderer) -> Entity {
         let e = self.game.world.spawn_named("Lamp", Transform::at(self.spot() + Vec3::Z * 2.0));
-        self.game.world.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None });
+        self.game.world.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None, shadows: false });
         self.after_add(e, renderer)
     }
 
@@ -799,6 +799,7 @@ impl Editor {
                 });
                 done |= finished(&ui.add(egui::Slider::new(&mut l.intensity, 0.0..=100.0).logarithmic(true).text("Brightness")));
                 done |= finished(&ui.add(egui::Slider::new(&mut l.range, 0.5..=100.0).logarithmic(true).text("Reach (m)")));
+                done |= ui.checkbox(&mut l.shadows, "Casts shadows (spots always do)").changed();
                 let mut spot = l.cone.is_some();
                 if ui.checkbox(&mut spot, "Spot (shines one way: turn it to aim)").changed() {
                     l.cone = if spot { Some([25.0, 35.0]) } else { None };
@@ -871,7 +872,7 @@ impl Editor {
         ui.menu_button("Give it…", |ui| {
             let w = &mut self.game.world;
             if !w.has::<Lamp>(e) && ui.button("A lamp").clicked() {
-                w.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None });
+                w.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None, shadows: false });
                 done = true;
             }
             if !w.has::<Body>(e) && ui.button("Physics").clicked() {

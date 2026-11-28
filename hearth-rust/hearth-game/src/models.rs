@@ -146,7 +146,7 @@ pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result
         }
         match node.light {
             Some(LightAsset::Sun { color, intensity }) => world.insert(e, SunLight { color, intensity }),
-            Some(LightAsset::Lamp { color, intensity, range, cone }) => world.insert(e, Lamp { color, intensity, range, cone }),
+            Some(LightAsset::Lamp { color, intensity, range, cone }) => world.insert(e, Lamp { color, intensity, range, cone, shadows: false }),
             None => {}
         }
         todo.extend(node.children.iter().map(|&c| (c, e, depth + 1)));

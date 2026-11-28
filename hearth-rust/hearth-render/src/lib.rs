@@ -140,6 +140,9 @@ pub struct PointLight {
     pub range: f32,
     /// A spot light (a torch, a ceiling spot): only shines in a cone. None shines all round.
     pub spot: Option<Spot>,
+    /// An all-round lamp casts shadows (spots always do). Costs six views of the scene, so only the first
+    /// POINT_SHADOWS of these get them.
+    pub shadows: bool,
 }
 
 /// A light's cone.
@@ -241,6 +244,7 @@ struct GpuFrame {
     rays: [f32; 4],
     rays_more: [f32; 4],
     spot_view_proj: [[[f32; 4]; 4]; SPOT_SHADOWS],
+    point_view_proj: [[[f32; 4]; 4]; POINT_SHADOWS * 6],
     lights: [GpuLight; MAX_LIGHTS],
 }
 
@@ -248,6 +252,10 @@ pub const SHADOW_SIZE: u32 = 2048;
 /// Spot lights that cast shadows at once (the first ones in the scene's list).
 pub const SPOT_SHADOWS: usize = 4;
 pub const SPOT_SHADOW_SIZE: u32 = 1024;
+/// All-round lamps that cast shadows at once (each looks six ways, like a cube).
+pub const POINT_SHADOWS: usize = 2;
+pub const POINT_SHADOW_SIZE: u32 = 512;
+const SHADOW_VIEWS: usize = SPOT_SHADOWS + POINT_SHADOWS * 6;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -299,6 +307,8 @@ pub struct Renderer {
     frame_layout: wgpu::BindGroupLayout,
     shadow_view: wgpu::TextureView,
     spot_array: wgpu::TextureView,
+    point_map: wgpu::Texture,
+    point_array: wgpu::TextureView,
     shadow_sampler: wgpu::Sampler,
     ao: ao::AoPass,
     depth_pipeline: wgpu::RenderPipeline,
@@ -431,6 +441,12 @@ impl Renderer {
                     count: None,
                 },
                 texture_entry(4, wgpu::TextureSampleType::Float { filterable: true }),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
+                    count: None,
+                },
             ],
         });
         let shadow_frame_layout = uniform_layout(&device, "shadow frame", wgpu::ShaderStages::VERTEX_FRAGMENT);
@@ -535,7 +551,17 @@ impl Renderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let spot_views: Vec<wgpu::Buffer> = (0..SPOT_SHADOWS)
+        let point_map = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hearth lamp shadows"),
+            size: wgpu::Extent3d { width: POINT_SHADOW_SIZE, height: POINT_SHADOW_SIZE, depth_or_array_layers: (POINT_SHADOWS * 6) as u32 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let spot_views: Vec<wgpu::Buffer> = (0..SHADOW_VIEWS)
             .map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("spot view"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }))
             .collect();
         let spot_groups: Vec<wgpu::BindGroup> = spot_views
@@ -589,6 +615,7 @@ impl Renderer {
             ..Default::default()
         });
         let spot_array = spot_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let point_array = point_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let shadow_frame_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow frame"),
             layout: &shadow_frame_layout,
@@ -630,6 +657,8 @@ impl Renderer {
             frame_layout,
             shadow_view,
             spot_array,
+            point_map,
+            point_array,
             shadow_sampler,
             ao,
             depth_pipeline,
@@ -852,6 +881,13 @@ impl Renderer {
     fn frame_data(&self, scene: &Scene) -> GpuFrame {
         let mut lights = [GpuLight { pos_range: [0.0; 4], color: [0.0; 4], spot: [0.0; 4], spot_more: [0.0; 4] }; MAX_LIGHTS];
         let spot_shadow_layers = spot_shadow_list(scene);
+        let point_shadow_slots = point_shadow_list(scene);
+        let mut point_view_proj = [[[0.0f32; 4]; 4]; POINT_SHADOWS * 6];
+        for (slot, &k) in point_shadow_slots.iter().enumerate() {
+            for (face, m) in point_matrices(&scene.lights[k]).iter().enumerate() {
+                point_view_proj[slot * 6 + face] = m.to_cols_array_2d();
+            }
+        }
         let mut spot_view_proj = [[[0.0f32; 4]; 4]; SPOT_SHADOWS];
         for (layer, &k) in spot_shadow_layers.iter().enumerate() {
             spot_view_proj[layer] = spot_matrix(&scene.lights[k]).to_cols_array_2d();
@@ -870,6 +906,11 @@ impl Renderer {
             if let (Some(_), true) = (l.spot, scene.shadows) {
                 if let Some(layer) = spot_shadow_layers.iter().position(|&x| x == k) {
                     g.spot_more[2] = layer as f32 + 1.0;
+                }
+            }
+            if let (None, true) = (l.spot, scene.shadows) {
+                if let Some(slot) = point_shadow_slots.iter().position(|&x| x == k) {
+                    g.spot_more[3] = slot as f32 + 1.0;
                 }
             }
         }
@@ -904,6 +945,7 @@ impl Renderer {
             },
             rays_more: [scene.god_rays.map(|g| g.distance.max(0.1)).unwrap_or(0.0), 0.0, 0.0, 0.0],
             spot_view_proj,
+            point_view_proj,
             lights,
         }
     }
@@ -968,6 +1010,28 @@ impl Renderer {
         Ok(items)
     }
 
+    /// Draws the scene's depth from one light's view into one layer of a shadow map.
+    fn shadow_view(&self, encoder: &mut wgpu::CommandEncoder, map: &wgpu::Texture, layer: usize, slot: usize, m: Mat4, items: &[Item]) {
+        self.queue.write_buffer(&self.spot_views[slot], 0, bytemuck::cast_slice(&m.to_cols_array()));
+        let view = map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: layer as u32, array_layer_count: Some(1), ..Default::default() });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hearth light shadow"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.spot_pipeline);
+        pass.set_bind_group(0, &self.spot_groups[slot], &[]);
+        for Item { vb, ib, count, group, .. } in items {
+            pass.set_bind_group(1, group, &[]);
+            pass.set_vertex_buffer(0, vb.slice(..));
+            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..*count, 0, 0..1);
+        }
+    }
+
     fn frame_group(&self) -> wgpu::BindGroup {
         let ao_view = self.ao.result.create_view(&wgpu::TextureViewDescriptor::default());
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -979,6 +1043,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.shadow_sampler) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.spot_array) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&ao_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.point_array) },
             ],
         })
     }
@@ -1014,26 +1079,14 @@ impl Renderer {
                 }
             }
         }
-        // Each shadowed spot light's view of the scene.
+        // Each shadowed spot light's view of the scene, then each shadowed lamp's six.
         if scene.shadows {
             for (layer, &k) in spot_shadow_list(scene).iter().enumerate() {
-                self.queue.write_buffer(&self.spot_views[layer], 0, bytemuck::cast_slice(&spot_matrix(&scene.lights[k]).to_cols_array()));
-                let view = self.spot_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: layer as u32, array_layer_count: Some(1), ..Default::default() });
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("hearth spot shadow"),
-                    color_attachments: &[],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
-                    occlusion_query_set: None,
-                    timestamp_writes: None,
-                    multiview_mask: None,
-                });
-                pass.set_pipeline(&self.spot_pipeline);
-                pass.set_bind_group(0, &self.spot_groups[layer], &[]);
-                for Item { vb, ib, count, group, .. } in &items {
-                    pass.set_bind_group(1, group, &[]);
-                    pass.set_vertex_buffer(0, vb.slice(..));
-                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..*count, 0, 0..1);
+                self.shadow_view(encoder, &self.spot_map, layer, layer, spot_matrix(&scene.lights[k]), &items);
+            }
+            for (slot, &k) in point_shadow_list(scene).iter().enumerate() {
+                for (face, m) in point_matrices(&scene.lights[k]).into_iter().enumerate() {
+                    self.shadow_view(encoder, &self.point_map, slot * 6 + face, SPOT_SHADOWS + slot * 6 + face, m, &items);
                 }
             }
         }
@@ -1181,6 +1234,18 @@ impl Renderer {
 /// Which lights get a spot shadow (their places in the scene's list): the first spots, up to SPOT_SHADOWS.
 fn spot_shadow_list(scene: &Scene) -> Vec<usize> {
     scene.lights.iter().take(MAX_LIGHTS).enumerate().filter(|(_, l)| l.spot.is_some()).map(|(k, _)| k).take(SPOT_SHADOWS).collect()
+}
+
+/// Which all-round lamps get shadows: the first with `shadows` on, up to POINT_SHADOWS.
+fn point_shadow_list(scene: &Scene) -> Vec<usize> {
+    scene.lights.iter().take(MAX_LIGHTS).enumerate().filter(|(_, l)| l.spot.is_none() && l.shadows).map(|(k, _)| k).take(POINT_SHADOWS).collect()
+}
+
+/// A lamp's six views: +x, -x, +y, -y, +z, -z (a little wider than a quarter turn, so the edges overlap).
+fn point_matrices(l: &PointLight) -> [Mat4; 6] {
+    let proj = glam::camera::rh::proj::directx::perspective(92.0f32.to_radians(), 1.0, 0.05, l.range.max(0.1));
+    let faces = [(Vec3::X, Vec3::Z), (Vec3::NEG_X, Vec3::Z), (Vec3::Y, Vec3::Z), (Vec3::NEG_Y, Vec3::Z), (Vec3::Z, Vec3::Y), (Vec3::NEG_Z, Vec3::Y)];
+    faces.map(|(d, up)| proj * glam::camera::rh::view::look_at_mat4(l.position, l.position + d, up))
 }
 
 /// A spot light's view: from the light, along its direction, as wide as its cone.
