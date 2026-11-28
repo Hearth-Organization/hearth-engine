@@ -38,8 +38,8 @@ struct Object {
 @group(0) @binding(5) var lamp_shadows: texture_depth_2d_array;
 
 // Is this point lit by shadowed lamp `slot` at `from`? The lamp looked six ways; use the view this point is in.
-fn lamp_lit(slot: i32, from: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
-    let d = world - from;
+fn lamp_lit(slot: i32, bulb: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let d = world - bulb;
     let a = abs(d);
     var face = 0;
     if (a.x >= a.y && a.x >= a.z) {
