@@ -383,13 +383,9 @@ fn corners_darken_softly_and_edges_are_smooth() {
 
     // Edge smoothing: the block's outline has in-between shades with it, only two shades without.
     scene.post.ao = 1.0;
-    let count_mid = |img: &[u8]| -> usize {
-        (0..w).flat_map(|x| (0..h).map(move |y| (x, y))).filter(|&(x, y)| x > 0 && y > 0 && x < w - 1 && y < h - 1).filter(|&(x, y)| {
-            let here = bright(pixel(img, w, x, y)) as i32;
-            let l = bright(pixel(img, w, x - 1, y)) as i32;
-            let rr = bright(pixel(img, w, x + 1, y)) as i32;
-            (here - l).abs() > 40 && (here - rr).abs() > 40
-        }).count()
+    // Total step size between neighbouring pixels: smoothing jagged edges makes it smaller.
+    let steps = |img: &[u8]| -> u64 {
+        (0..h).flat_map(|y| (1..w).map(move |x| (x, y))).map(|(x, y)| (bright(pixel(img, w, x, y)) as i64 - bright(pixel(img, w, x - 1, y)) as i64).unsigned_abs()).sum()
     };
     scene.post.smooth_edges = false;
     let jagged = r.render(&scene).unwrap();
@@ -397,6 +393,6 @@ fn corners_darken_softly_and_edges_are_smooth() {
     let smooth = r.render(&scene).unwrap();
     save_png(&dir.join("edges-jagged.png"), &jagged, w, h).unwrap();
     save_png(&dir.join("edges-smooth.png"), &smooth, w, h).unwrap();
-    assert!(count_mid(&smooth) <= count_mid(&jagged), "smoothing shouldn't add hard single-pixel steps");
+    assert!(steps(&smooth) < steps(&jagged), "smoothing should soften the steps: {} smooth, {} jagged", steps(&smooth), steps(&jagged));
     assert_ne!(jagged, smooth, "edge smoothing changes the edges");
 }
