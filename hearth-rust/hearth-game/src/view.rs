@@ -4,6 +4,7 @@
 use glam::{Mat4, Quat, Vec3};
 use hearth_render::{Camera, DetailId, DetailObject, GodRays, Material, MeshId, Object, PointLight, Scene, Sky, Sun};
 use hearth_world::{GlobalTransform, Time, Transform, World};
+use serde::{Deserialize, Serialize};
 
 use crate::Input;
 
@@ -24,11 +25,11 @@ pub struct Detailed {
 }
 
 /// Not drawn (its lights still shine).
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 pub struct Hidden;
 
 /// The camera: looks along the entity's +Y, with +Z up (turn the entity to aim it).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct View {
     /// Up and down field of view, in degrees.
     pub fov: f32,
@@ -43,7 +44,7 @@ impl Default for View {
 }
 
 /// The sun: shines along the entity's -Z (unturned, straight down).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SunLight {
     pub color: [f32; 3],
     pub intensity: f32,
@@ -56,7 +57,7 @@ impl Default for SunLight {
 }
 
 /// A lamp shining all round from where the entity is.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Lamp {
     pub color: [f32; 3],
     pub intensity: f32,
@@ -65,7 +66,7 @@ pub struct Lamp {
 }
 
 /// How the whole place looks (a world resource).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Environment {
     pub sky: Option<Sky>,
     /// Light from everywhere when there's no sky.
@@ -123,7 +124,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
 }
 
 /// Flies the entity around with the move and look controls (for the editor, testing and spectating).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Fly {
     /// Metres a second (twice as fast while sprinting).
     pub speed: f32,

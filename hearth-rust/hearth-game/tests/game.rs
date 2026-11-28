@@ -153,3 +153,64 @@ fn a_model_file_becomes_entities_and_is_drawn() {
     }).collect();
     assert!(mid.iter().any(|p| p[0] > p[2] + 40) && mid.iter().any(|p| p[2] > p[0] + 40), "the checker should show: {:?}", &mid[..8]);
 }
+
+#[test]
+fn a_level_saves_and_loads_with_its_models_lights_and_look() {
+    use hearth_game::{levels, load_model, Environment, FromModel, Model, ModelCache};
+    use hearth_render::{GodRays, Renderer};
+    let mut r = match Renderer::headless(64, 64) {
+        Ok(r) => r,
+        Err(e) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{e}");
+            return;
+        }
+    };
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-levels");
+    std::fs::create_dir_all(&dir).unwrap();
+    let model = dir.join("sample.gltf");
+    std::fs::write(&model, hearth_assets::sample_gltf()).unwrap();
+
+    let mut g = Game::new("test");
+    let (a, _) = load_model(&mut g.world, &mut r, &model, Transform::at(Vec3::new(5.0, 0.0, 0.0))).unwrap();
+    let (b, _) = load_model(&mut g.world, &mut r, &model, Transform::at(Vec3::new(-5.0, 0.0, 0.0))).unwrap();
+    assert_eq!(g.world.resource::<ModelCache>().unwrap().len(), 1, "one file, uploaded once, placed twice");
+    assert_ne!(a, b);
+    let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(0.0, -9.0, 2.0)));
+    g.world.insert(cam, View::default());
+    let lamp = g.world.spawn_named("Torch", Transform::at(Vec3::new(0.0, 0.0, 3.0)));
+    g.world.insert(lamp, Lamp { color: [1.0, 0.7, 0.4], intensity: 6.0, range: 9.0 });
+    g.world.resource_mut::<Environment>().unwrap().god_rays = Some(GodRays { density: 0.12, ..GodRays::default() });
+    let models_before = g.world.query::<Model>().count();
+    assert_eq!(models_before, 2);
+
+    // Saved with the model's file name; the model's insides aren't in the file.
+    let reg = levels::registry();
+    let path = dir.join("test.level.json");
+    levels::save_file(&g.world, &reg, &path).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("sample.gltf") && text.contains("Torch") && !text.contains("\"Sign\""), "{text}");
+
+    // Loaded into a fresh game: the same place, models rebuilt from the file.
+    let mut fresh = Game::new("fresh");
+    let (made, notes) = levels::load_file(&mut fresh.world, &mut r, &reg, &path).unwrap();
+    assert!(notes.iter().all(|n| !n.contains("isn't a component")), "{notes:?}");
+    assert_eq!(made.len(), 4, "two models, the camera and the torch");
+    assert_eq!(fresh.world.query::<Model>().count(), 2);
+    assert!(fresh.world.query::<FromModel>().count() >= 4);
+    assert!((fresh.world.resource::<Environment>().unwrap().god_rays.unwrap().density - 0.12).abs() < 1e-6);
+    let torch = fresh.world.find("Torch").unwrap();
+    assert_eq!(fresh.world.get::<Lamp>(torch).unwrap().range, 9.0);
+    let mut scene = Scene::default();
+    assert!(extract(&fresh.world, &mut scene).is_empty());
+    assert_eq!(scene.objects.len(), 2);
+    let xs: Vec<f32> = scene.objects.iter().map(|o| o.transform.transform_point3(Vec3::ZERO).x).collect();
+    assert!(xs.iter().any(|x| (x - 6.0).abs() < 1e-3) && xs.iter().any(|x| (x + 4.0).abs() < 1e-3), "each sign sits 1 to the right of its model: {xs:?}");
+
+    // A missing model file is a note, and the rest still loads.
+    let broken = text.replace("sample.gltf", "gone.gltf");
+    let level: serde_json::Value = serde_json::from_str(&broken).unwrap();
+    let mut third = Game::new("third");
+    let (made, notes) = levels::load(&mut third.world, &mut r, &reg, &level, &dir).unwrap();
+    assert_eq!(made.len(), 4);
+    assert!(notes.iter().any(|n| n.contains("gone.gltf")), "{notes:?}");
+}

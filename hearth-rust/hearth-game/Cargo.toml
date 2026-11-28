@@ -16,4 +16,10 @@ hearth-world = { path = "../hearth-world" }
 hearth-physics = { path = "../hearth-physics" }
 hearth-audio = { path = "../hearth-audio" }
 hearth-assets = { path = "../hearth-assets" }
+hearth-save = { path = "../hearth-save" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 kira = { version = "0.12", default-features = false, features = ["cpal"] }
+
+[dev-dependencies]
+serde_json = "1"

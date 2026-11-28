@@ -4,14 +4,16 @@
 //! - [`input`]: keyboard, mouse and controllers, with named actions ("jump", "move_x") a game can rebind.
 //! - [`view`]: the world's models, lights and camera turned into what hearth-render draws.
 //! - [`models`]: glTF and GLB models (Blender, Tripo3D) put into the world.
+//! - [`levels`]: a whole place saved in one file and loaded back.
 //! - [`run`]: opens the window and plays (sound included).
 
 pub mod input;
+pub mod levels;
 pub mod models;
 pub mod view;
 mod window;
 
-pub use models::{load_model, spawn_model};
+pub use models::{load_model, spawn_model, FromModel, ModelCache, ModelRef};
 pub use input::{AxisSource, Control, Input, PadAxis, PadButton};
 pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, SunLight, View};
 pub use window::{run, Settings};
@@ -40,6 +42,7 @@ impl Game {
         let mut world = World::new();
         world.insert_resource(Input::game_defaults());
         world.insert_resource(Environment::default());
+        world.insert_resource(ModelCache::default());
         Game { title: title.to_string(), world, update: Schedule::default(), fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new() }
     }
 

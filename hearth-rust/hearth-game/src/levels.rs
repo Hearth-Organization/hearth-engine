@@ -1,0 +1,85 @@
+//! Levels: a whole place in one file (every entity's name, place, parent, models, lights, camera, physics and
+//! sounds, and how the place looks). Saved safely (hearth-save: written whole or not at all, with a backup).
+
+use std::path::Path;
+
+use hearth_render::Renderer;
+use hearth_world::scene::Registry;
+use hearth_world::{Entity, World};
+use serde_json::Value;
+
+use crate::models::{instantiate, FromModel, ModelCache, ModelRef};
+use crate::{Environment, Fly, Hidden, Lamp, SunLight, View};
+
+/// Every component a Hearth level saves. A game adds its own with `registry.add::<T>("Name")`.
+pub fn registry() -> Registry {
+    let mut r = Registry::new();
+    r.add::<ModelRef>("Model");
+    r.add::<View>("View");
+    r.add::<Fly>("Fly");
+    r.add::<SunLight>("Sun");
+    r.add::<Lamp>("Lamp");
+    r.add::<Hidden>("Hidden");
+    r.add::<hearth_physics::Body>("Body");
+    r.add::<hearth_physics::Shape>("Shape");
+    r.add::<hearth_audio::Emitter>("Sound");
+    r.add::<hearth_audio::Listener>("Listener");
+    r
+}
+
+/// The world as a level (models' insides left out: they come from their files).
+pub fn save(world: &World, registry: &Registry) -> Value {
+    let mut level = registry.save_where(world, |e| !world.has::<FromModel>(e));
+    if let Some(env) = world.resource::<Environment>() {
+        level["environment"] = serde_json::to_value(env).unwrap_or(Value::Null);
+    }
+    level
+}
+
+pub fn save_file(world: &World, registry: &Registry, path: &Path) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(&save(world, registry)).map_err(|e| e.to_string())?;
+    hearth_save::write_atomic(path, text.as_bytes())
+}
+
+/// Adds a level to the world: its entities, then each model from its file (from `folder` when the path is
+/// relative), each file read and uploaded once. Gives back the new entities and what went wrong along the way
+/// (a missing model file is a note, not a failure: the rest of the level still loads).
+pub fn load(world: &mut World, renderer: &mut Renderer, registry: &Registry, level: &Value, folder: &Path) -> Result<(Vec<Entity>, Vec<String>), String> {
+    let (ids, mut notes) = registry.load(world, level)?;
+    if let Some(env) = level.get("environment").filter(|v| !v.is_null()) {
+        match serde_json::from_value::<Environment>(env.clone()) {
+            Ok(env) => world.insert_resource(env),
+            Err(e) => notes.push(format!("the level's look (sky, light) is broken ({e}); the usual one is used")),
+        }
+    }
+    let mut made: Vec<Entity> = ids.values().copied().collect();
+    made.sort_by_key(|e| e.index);
+    let mut cache = world.remove_resource::<ModelCache>().unwrap_or_default();
+    for &e in &made {
+        let Some(r) = world.get::<ModelRef>(e).cloned() else { continue };
+        let path = if Path::new(&r.file).is_absolute() { Path::new(&r.file).to_path_buf() } else { folder.join(&r.file) };
+        match cache.get(renderer, &path) {
+            Ok((model, mut n)) => {
+                notes.append(&mut n);
+                let model = model.clone();
+                if let Err(err) = instantiate(world, &model, e) {
+                    notes.push(format!("{}: {err}", r.file));
+                }
+            }
+            Err(err) => notes.push(err),
+        }
+    }
+    world.insert_resource(cache);
+    world.update_transforms();
+    Ok((made, notes))
+}
+
+pub fn load_file(world: &mut World, renderer: &mut Renderer, registry: &Registry, path: &Path) -> Result<(Vec<Entity>, Vec<String>), String> {
+    let level = match hearth_save::load(path) {
+        hearth_save::Loaded::Good(v) => v,
+        hearth_save::Loaded::FromBackup(v) => v,
+        hearth_save::Loaded::Missing => return Err(format!("there's no level at {}", path.display())),
+        hearth_save::Loaded::Broken(why) => return Err(why),
+    };
+    load(world, renderer, registry, &level, path.parent().unwrap_or(Path::new(".")))
+}

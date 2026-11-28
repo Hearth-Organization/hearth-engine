@@ -41,8 +41,14 @@ impl Registry {
 
     /// The level as JSON: `{"format": 1, "entities": [{"id": 3, "parent": 1, "components": {...}}]}`.
     pub fn save(&self, world: &World) -> Value {
+        self.save_where(world, |_| true)
+    }
+
+    /// Like `save`, with only the entities `keep` says yes to (made-at-load entities, like a model's insides,
+    /// stay out). An entity whose parent is left out is saved without one.
+    pub fn save_where(&self, world: &World, keep: impl Fn(Entity) -> bool) -> Value {
         let mut list = Vec::new();
-        for e in world.entities() {
+        for e in world.entities().into_iter().filter(|&e| keep(e)) {
             let mut comps = Map::new();
             for (name, save, _) in &self.kinds {
                 if let Some(v) = save(world, e) {
@@ -50,7 +56,7 @@ impl Registry {
                 }
             }
             let mut item = json!({ "id": e.index, "components": comps });
-            if let Some(Parent(p)) = world.get::<Parent>(e) {
+            if let Some(Parent(p)) = world.get::<Parent>(e).filter(|Parent(p)| keep(*p)) {
                 item["parent"] = json!(p.index);
             }
             list.push(item);

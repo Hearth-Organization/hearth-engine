@@ -53,7 +53,7 @@ impl Default for Material {
 pub struct TextureId(u32);
 
 /// A simple sky: colours straight up, at the horizon and below. It lights the scene and shows in reflections.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Sky {
     pub zenith: [f32; 3],
     pub horizon: [f32; 3],
@@ -101,7 +101,7 @@ pub struct Sun {
 /// God rays: beams of sunlight in the air, through windows, gaps and trees. Real light shafts: every pixel steps
 /// through the air toward the camera and checks the sun's shadow at each step, so they work with the sun
 /// off-screen too. Needs `shadows` on (without them the air is evenly hazy).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct GodRays {
     /// How thick the air is (dust, mist): 0.02 is clear, 0.1 hazy, 0.3 foggy.
     pub density: f32,

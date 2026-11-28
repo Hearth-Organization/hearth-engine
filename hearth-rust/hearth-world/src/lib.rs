@@ -299,6 +299,11 @@ impl World {
         self.resources.insert(TypeId::of::<T>(), Box::new(v));
     }
 
+    /// Takes a resource out of the world (put it back with `insert_resource`).
+    pub fn remove_resource<T: 'static>(&mut self) -> Option<T> {
+        self.resources.remove(&TypeId::of::<T>()).and_then(|r| r.downcast::<T>().ok()).map(|b| *b)
+    }
+
     pub fn resource<T: 'static>(&self) -> Option<&T> {
         self.resources.get(&TypeId::of::<T>()).and_then(|r| r.downcast_ref())
     }
