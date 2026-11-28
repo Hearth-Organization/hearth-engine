@@ -20,7 +20,7 @@ fn building_a_level_with_undo_redo_copy_delete_and_saving() {
     let mut ed = Editor::new(&mut r);
     let start = names(ed.world()).len();
     assert!(names(ed.world()).contains_key("Floor"));
-    let cube = ed.add_primitive(BasicShape::Cube, &mut r);
+    ed.add_primitive(BasicShape::Cube, &mut r);
     ed.add_lamp(&mut r);
     assert_eq!(names(ed.world()).len(), start + 2);
     assert_eq!(ed.selected, names(ed.world()).get("Lamp").copied());
@@ -33,8 +33,6 @@ fn building_a_level_with_undo_redo_copy_delete_and_saving() {
     assert_eq!(ed.world().query::<Lamp>().count(), 1);
 
     // Copy the cube: a second one, a metre over.
-    let cube = names(ed.world())["Cube"];
-    let _ = cube;
     ed.selected = Some(names(ed.world())["Cube"]);
     ed.duplicate_selected(&mut r);
     let copy = names(ed.world())["Cube copy"];
