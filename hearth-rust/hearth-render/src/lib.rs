@@ -671,6 +671,7 @@ impl Renderer {
         let (color, depth) = targets(&device, width, height);
         let post = post::PostChain::new(&device, COLOR, width, height);
         let ao = ao::AoPass::new(&device, width, height);
+        let no_bones = device.create_buffer(&wgpu::BufferDescriptor { label: Some("no bones"), size: (MAX_BONES * 64) as u64, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false });
         let window = match surface {
             Some(surface) => Some(WindowTarget::new(&device, &adapter, surface, width, height)?),
             None => None,
@@ -704,7 +705,7 @@ impl Renderer {
             last_triangles: 0,
             white,
             flat,
-            no_bones: device.create_buffer(&wgpu::BufferDescriptor { label: Some("no bones"), size: (MAX_BONES * 64) as u64, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false }),
+            no_bones,
             sampler,
             next_mesh: 1,
             width,
