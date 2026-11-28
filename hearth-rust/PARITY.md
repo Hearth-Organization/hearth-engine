@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 5 done, 44 started, 53 not started, of 102.
+Count (Nov 28): 6 done, 43 started, 53 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -84,8 +84,8 @@ Count (Nov 28): 5 done, 44 started, 53 not started, of 102.
 ## Physics (PhysX)
 
 - [~] Physics (PhysX Common, Core): `hearth-physics` (Rapier: bodies, balls, boxes, capsules, meshes, rays, pushes,
-  touches). Missing: joints, a character controller, ragdolls, force regions, collision layers and groups, heightfield
-  terrain, shape casts.
+  touches, a character controller: `Physics::walk`). Missing: joints, ragdolls, force regions, collision layers and
+  groups, heightfield terrain, shape casts.
 - [ ] Physics debug view (PhysX Debug).
 
 ## Sound
@@ -116,10 +116,13 @@ Count (Nov 28): 5 done, 44 started, 53 not started, of 102.
 
 - [~] Cameras (Camera, CameraFramework, StartingPointCamera): `hearth-game::View`, `Fly`. Missing: follow and orbit
   cameras, camera shake, blending between cameras.
-- [~] Movement (StartingPointMovement): `hearth-game::Fly`, `hearth-kits` platformer. Missing: a first-person walker
-  with the character controller.
-- [~] Navigation (RecastNavigation): `hearth-rts` flow fields on grids. Missing: navigation meshes built from levels,
-  path following for monsters.
+- [x] Movement (StartingPointMovement): `hearth-game::Fly`, `FirstPerson` and `Walker` (walk, sprint, crouch, jump,
+  steps, slopes, walls; test `the_player_falls_walks_climbs_a_step_stops_at_a_wall_and_jumps`), `hearth-kits`
+  platformer.
+- [~] Navigation (RecastNavigation): `hearth-nav` (maps built from levels with physics rays, stacked floors, kept
+  from walls, no ledges; A* straightened; `Navigator` walks monsters there: test `a_monster_walks_itself_through_
+  the_doorway`), `hearth-rts` flow fields. Missing: rebuilding parts of the map as things move, jump and ladder
+  links, walkers steering round each other.
 - [ ] Game UI (LyShine, LyShineExamples, UiBasics, TextureAtlas): menus and HUDs, the UI editor.
 - [ ] Game states (GameState, GameStateSamples): main menu, loading, paused.
 - [ ] Message popups (MessagePopup).

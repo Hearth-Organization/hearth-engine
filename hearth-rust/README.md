@@ -62,6 +62,7 @@ The engine itself, in Rust (no C++; the owner, Nov 28: "Full rust rewrite no C++
 - `hearth-assets`: glTF and GLB models (Blender, Tripo3D): meshes, materials, textures, node trees, lights.
 - `hearth-game`: the game runtime: a window, keyboard, mouse and controllers as named actions, the game loop,
   the world drawn, models and basic shapes, whole levels in one file.
+- `hearth-nav`: navigation (Recast's job): maps of where walkers can stand, shortest ways, monsters walking them.
 - `hearth-editor`: the editor: the level drawn by the game's own renderer, what's in it, its settings, undo and
   redo, copy, delete, Play and Stop, click to pick, save and open. `cargo run -p hearth-editor --release`.
 
