@@ -1,0 +1,14 @@
+[package]
+name = "hearth-nav"
+version = "0.0.0"  # the owner picks version numbers; this one isn't shipped on its own
+description = "Hearth Engine's navigation in Rust (in Recast's place): where walkers can stand, the shortest way between two places, and monsters following it"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+glam = { version = "0.34", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+hearth-world = { path = "../hearth-world" }
+hearth-physics = { path = "../hearth-physics" }
+hearth-game = { path = "../hearth-game" }
