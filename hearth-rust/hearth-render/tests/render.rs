@@ -351,3 +351,52 @@ fn spot_lights_bumps_and_material_maps() {
     save_png(&dir.join("metal-rough-map.png"), &mixed, w, h).unwrap();
     assert_ne!(pixel(&mixed, w, lx, ly), pixel(&mixed, w, rx, ry));
 }
+
+#[test]
+fn corners_darken_softly_and_edges_are_smooth() {
+    let (w, h) = (256, 192);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(12.0)).unwrap();
+    let block = r.add_mesh(&shapes::cube()).unwrap();
+    // Only soft light from all round (a sky, no sun): where the block meets the floor should be darker with AO.
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(2.5, -4.0, 2.5), target: Vec3::new(0.0, 0.0, 0.3), ..Camera::default() }, sky: Some(Sky::default()), ..Scene::default() };
+    scene.post.bloom = 0.0;
+    let grey = Material { color: [0.7, 0.7, 0.7, 1.0], roughness: 1.0, ..Material::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: grey });
+    scene.objects.push(Object { mesh: block, transform: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5)), material: grey });
+    let with_ao = r.render(&scene).unwrap();
+    scene.post.ao = 0.0;
+    let without = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("ambient-occlusion.png"), &with_ao, w, h).unwrap();
+    save_png(&dir.join("no-ambient-occlusion.png"), &without, w, h).unwrap();
+    // On the floor just in front of the block's front face, and far out on open floor.
+    let (cx, cy) = on_screen(&scene, w, h, Vec3::new(0.0, -0.56, 0.0));
+    let (fx, fy) = on_screen(&scene, w, h, Vec3::new(-3.0, -2.5, 0.0));
+    let (a, b) = (bright(pixel(&with_ao, w, cx, cy)), bright(pixel(&without, w, cx, cy)));
+    assert!(a + 25 < b, "the floor right by the block should darken with AO: {a} with, {b} without");
+    let (oa, ob) = (bright(pixel(&with_ao, w, fx, fy)) as i32, bright(pixel(&without, w, fx, fy)) as i32);
+    assert!((oa - ob).abs() < 15, "open floor stays the same: {oa} with, {ob} without");
+
+    // Edge smoothing: the block's outline has in-between shades with it, only two shades without.
+    scene.post.ao = 1.0;
+    let count_mid = |img: &[u8]| -> usize {
+        (0..w).flat_map(|x| (0..h).map(move |y| (x, y))).filter(|&(x, y)| x > 0 && y > 0 && x < w - 1 && y < h - 1).filter(|&(x, y)| {
+            let here = bright(pixel(img, w, x, y)) as i32;
+            let l = bright(pixel(img, w, x - 1, y)) as i32;
+            let rr = bright(pixel(img, w, x + 1, y)) as i32;
+            (here - l).abs() > 40 && (here - rr).abs() > 40
+        }).count()
+    };
+    scene.post.smooth_edges = false;
+    let jagged = r.render(&scene).unwrap();
+    scene.post.smooth_edges = true;
+    let smooth = r.render(&scene).unwrap();
+    save_png(&dir.join("edges-jagged.png"), &jagged, w, h).unwrap();
+    save_png(&dir.join("edges-smooth.png"), &smooth, w, h).unwrap();
+    assert!(count_mid(&smooth) <= count_mid(&jagged), "smoothing shouldn't add hard single-pixel steps");
+    assert_ne!(jagged, smooth, "edge smoothing changes the edges");
+}

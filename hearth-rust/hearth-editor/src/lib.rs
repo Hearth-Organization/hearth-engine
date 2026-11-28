@@ -950,6 +950,9 @@ impl Editor {
             done |= finished(&ui.add(egui::Slider::new(&mut p.warmth, -1.0..=1.0).text("Cool ↔ warm")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.vignette, 0.0..=1.0).text("Dark corners")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.grain, 0.0..=1.0).text("Film grain")));
+            done |= finished(&ui.add(egui::Slider::new(&mut p.ao, 0.0..=2.0).text("Shade in corners (AO)")));
+            done |= finished(&ui.add(egui::Slider::new(&mut p.ao_radius, 0.1..=3.0).text("AO reach (m)")));
+            done |= ui.checkbox(&mut p.smooth_edges, "Smooth jagged edges").changed();
         });
         egui::CollapsingHeader::new("God rays").default_open(true).show(ui, |ui| {
             let mut on = env.god_rays.is_some();

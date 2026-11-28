@@ -23,11 +23,17 @@ pub struct Post {
     pub vignette: f32,
     /// Film grain (0 = off; Noclip Protocol turns it up as sanity drops).
     pub grain: f32,
+    /// Soft darkening where things meet (ambient occlusion): 0 = off, 1 = normal.
+    pub ao: f32,
+    /// How far ambient occlusion looks (metres).
+    pub ao_radius: f32,
+    /// Smooth the jagged edges (FXAA).
+    pub smooth_edges: bool,
 }
 
 impl Default for Post {
     fn default() -> Post {
-        Post { bloom: 0.06, bloom_threshold: 1.0, saturation: 1.0, contrast: 1.0, warmth: 0.0, vignette: 0.0, grain: 0.0 }
+        Post { bloom: 0.06, bloom_threshold: 1.0, saturation: 1.0, contrast: 1.0, warmth: 0.0, vignette: 0.0, grain: 0.0, ao: 1.0, ao_radius: 0.5, smooth_edges: true }
     }
 }
 
@@ -45,6 +51,9 @@ pub(crate) struct PostChain {
     down: wgpu::RenderPipeline,
     up: wgpu::RenderPipeline,
     compose: wgpu::RenderPipeline,
+    fxaa: wgpu::RenderPipeline,
+    /// The finished picture before edge smoothing.
+    ldr: wgpu::Texture,
     sampler: wgpu::Sampler,
     uniform: wgpu::Buffer,
     pub hdr: wgpu::Texture,
@@ -60,6 +69,19 @@ fn texture(device: &wgpu::Device, label: &str, w: u32, h: u32) -> wgpu::Texture 
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: HDR,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+fn ldr_texture(device: &wgpu::Device, format: wgpu::TextureFormat, w: u32, h: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("hearth before smoothing"),
+        size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     })
@@ -115,6 +137,8 @@ impl PostChain {
             down: make("fs_down", HDR, None),
             up: make("fs_up", HDR, Some(add)),
             compose: make("fs_compose", out, None),
+            fxaa: make("fs_fxaa", out, None),
+            ldr: ldr_texture(device, out, w, h),
             layout,
             sampler,
             uniform,
@@ -126,6 +150,7 @@ impl PostChain {
 
     pub fn resize(&mut self, device: &wgpu::Device, w: u32, h: u32) {
         (self.hdr, self.bloom) = chain(device, w, h);
+        self.ldr = ldr_texture(device, self.ldr.format(), w, h);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -180,6 +205,12 @@ impl PostChain {
             }
         }
         let extra = if bloom_on { &self.bloom[0] } else { &self.hdr };
-        self.pass(device, encoder, &self.compose, &self.hdr, extra, out, true);
+        if p.smooth_edges {
+            let ldr = self.ldr.create_view(&Default::default());
+            self.pass(device, encoder, &self.compose, &self.hdr, extra, &ldr, true);
+            self.pass(device, encoder, &self.fxaa, &self.ldr, &self.ldr, out, true);
+        } else {
+            self.pass(device, encoder, &self.compose, &self.hdr, extra, out, true);
+        }
     }
 }

@@ -33,6 +33,7 @@ struct Object {
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(0) @binding(3) var spot_shadows: texture_depth_2d_array;
+@group(0) @binding(4) var ao_tex: texture_2d<f32>;
 
 // Is this point lit by spot light shadow `layer`? (2 x 2 samples for a soft edge.)
 fn spot_lit(layer: i32, world: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -75,7 +76,7 @@ fn bumped(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, dp1: vec3<f32>, dp2: vec3<f
 
 struct VIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32> };
 struct VOut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
@@ -217,6 +218,11 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let metallic = clamp(object.params.x * mr.b, 0.0, 1.0);
     let rough = clamp(object.params.y * mr.g, 0.04, 1.0);
     var c = object.emissive.rgb * glow;
+    // How open this point is to light from all round (ambient occlusion).
+    var open = 1.0;
+    if (frame.shadow.w > 0.5) {
+        open = textureLoad(ao_tex, vec2<i32>(i.clip.xy), 0).r;
+    }
     if (frame.sky_zenith.w > 0.5) {
         // Light from the sky, and its reflection (blurrier the rougher the surface).
         let f0 = mix(vec3<f32>(0.04), albedo, metallic);
@@ -224,9 +230,9 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         let fres = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
         let irradiance = sky(n) * 0.5 + sky(vec3<f32>(0.0, 0.0, 1.0)) * 0.25 + sky(vec3<f32>(0.0, 0.0, -1.0)) * 0.25;
         let reflected = mix(sky(reflect(-v, n)), irradiance, rough * rough);
-        c += (vec3<f32>(1.0) - fres) * (1.0 - metallic) * albedo * irradiance + fres * reflected;
+        c += ((vec3<f32>(1.0) - fres) * (1.0 - metallic) * albedo * irradiance + fres * reflected) * open;
     } else {
-        c += frame.ambient.rgb * albedo;
+        c += frame.ambient.rgb * albedo * open;
     }
     if (frame.sun_color.a > 0.0) {
         c += shade(n, v, normalize(-frame.sun_dir.xyz), frame.sun_color.rgb, albedo, metallic, rough) * sun_visible(i.world, n);

@@ -89,3 +89,35 @@ fn fs_compose(i: Out) -> @location(0) vec4<f32> {
     }
     return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
+
+// FXAA: finds jagged edges by their brightness steps and blurs along them only.
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(sqrt(max(c, vec3<f32>(0.0))), vec3<f32>(0.299, 0.587, 0.114));
+}
+
+@fragment
+fn fs_fxaa(i: Out) -> @location(0) vec4<f32> {
+    let t = 1.0 / vec2<f32>(textureDimensions(src));
+    let m = textureSampleLevel(src, samp, i.uv, 0.0).rgb;
+    let nw = luma(textureSampleLevel(src, samp, i.uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
+    let ne = luma(textureSampleLevel(src, samp, i.uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
+    let sw = luma(textureSampleLevel(src, samp, i.uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
+    let se = luma(textureSampleLevel(src, samp, i.uv + vec2<f32>(t.x, t.y), 0.0).rgb);
+    let lm = luma(m);
+    let lo = min(lm, min(min(nw, ne), min(sw, se)));
+    let hi = max(lm, max(max(nw, ne), max(sw, se)));
+    if (hi - lo < max(0.0312, hi * 0.125)) {
+        return vec4<f32>(m, 1.0);
+    }
+    var dir = vec2<f32>(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
+    let reduce = max((nw + ne + sw + se) * 0.03125, 1.0 / 128.0);
+    let scale = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
+    dir = clamp(dir * scale, vec2<f32>(-8.0), vec2<f32>(8.0)) * t;
+    let a = 0.5 * (textureSampleLevel(src, samp, i.uv + dir * (1.0 / 3.0 - 0.5), 0.0).rgb + textureSampleLevel(src, samp, i.uv + dir * (2.0 / 3.0 - 0.5), 0.0).rgb);
+    let b = a * 0.5 + 0.25 * (textureSampleLevel(src, samp, i.uv - dir * 0.5, 0.0).rgb + textureSampleLevel(src, samp, i.uv + dir * 0.5, 0.0).rgb);
+    let lb = luma(b);
+    if (lb < lo || lb > hi) {
+        return vec4<f32>(a, 1.0);
+    }
+    return vec4<f32>(b, 1.0);
+}

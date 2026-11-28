@@ -7,6 +7,7 @@
 //! hearth-detail, a window, then the rest of what Atom does.
 
 pub mod shapes;
+mod ao;
 mod post;
 pub use post::Post;
 
@@ -264,6 +265,16 @@ struct GpuDetail {
     bounds: (Vec3, Vec3),
 }
 
+/// One thing to draw this frame.
+struct Item {
+    vb: wgpu::Buffer,
+    ib: wgpu::Buffer,
+    count: u32,
+    group: wgpu::BindGroup,
+    /// Not see-through (drawn in the depth pass too).
+    opaque: bool,
+}
+
 struct GpuMesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -285,7 +296,12 @@ pub struct Renderer {
     sky_pipeline: wgpu::RenderPipeline,
     object_layout: wgpu::BindGroupLayout,
     frame_buffer: wgpu::Buffer,
-    frame_group: wgpu::BindGroup,
+    frame_layout: wgpu::BindGroupLayout,
+    shadow_view: wgpu::TextureView,
+    spot_array: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
+    ao: ao::AoPass,
+    depth_pipeline: wgpu::RenderPipeline,
     shadow_frame_group: wgpu::BindGroup,
     shadow_map: wgpu::Texture,
     meshes: HashMap<MeshId, GpuMesh>,
@@ -360,7 +376,7 @@ fn targets(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wg
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     (color, depth)
@@ -414,6 +430,7 @@ impl Renderer {
                     ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
                     count: None,
                 },
+                texture_entry(4, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         let shadow_frame_layout = uniform_layout(&device, "shadow frame", wgpu::ShaderStages::VERTEX_FRAGMENT);
@@ -451,10 +468,22 @@ impl Renderer {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH,
                 depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        // Depth first (for ambient occlusion, and so hidden surfaces aren't lit for nothing).
+        let depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hearth depth"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &buffers },
+            fragment: None,
+            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() }),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -559,19 +588,7 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        let frame_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("frame"),
-            layout: &frame_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: frame_buffer.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&shadow_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&shadow_sampler) },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&spot_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() })),
-                },
-            ],
-        });
+        let spot_array = spot_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let shadow_frame_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow frame"),
             layout: &shadow_frame_layout,
@@ -609,7 +626,12 @@ impl Renderer {
             sky_pipeline,
             object_layout,
             frame_buffer,
-            frame_group,
+            frame_layout,
+            shadow_view,
+            spot_array,
+            shadow_sampler,
+            ao: ao::AoPass::new(&device, width, height),
+            depth_pipeline,
             shadow_frame_group,
             shadow_map,
             meshes: HashMap::new(),
@@ -702,6 +724,7 @@ impl Renderer {
         if width > 0 && height > 0 && (width, height) != (self.width, self.height) {
             (self.color, self.depth) = targets(&self.device, width, height);
             self.post.resize(&self.device, width, height);
+            self.ao.resize(&self.device, width, height);
             (self.width, self.height) = (width, height);
         }
     }
@@ -873,7 +896,7 @@ impl Renderer {
             sky_zenith: c3(sky.map(|s| s.zenith).unwrap_or_default(), sky.is_some()),
             sky_horizon: c3(sky.map(|s| s.horizon).unwrap_or_default(), sky.is_some()),
             sky_ground: c3(sky.map(|s| s.ground).unwrap_or_default(), sky.is_some()),
-            shadow: [if light.is_some() { 1.0 } else { 0.0 }, 0.0015, 1.0 / SHADOW_SIZE as f32, 0.0],
+            shadow: [if light.is_some() { 1.0 } else { 0.0 }, 0.0015, 1.0 / SHADOW_SIZE as f32, if scene.post.ao > 0.0 { 1.0 } else { 0.0 }],
             rays: match (scene.god_rays, scene.sun) {
                 (Some(g), Some(_)) => [g.density.max(0.0), g.steps.clamp(1, 128) as f32, g.toward_sun.clamp(-0.95, 0.95), g.strength.max(0.0)],
                 _ => [0.0; 4],
@@ -918,11 +941,11 @@ impl Renderer {
     }
 
     /// Everything to draw this frame: (vertices, indices, index count, object bind group).
-    fn items(&self, scene: &Scene) -> Result<Vec<(wgpu::Buffer, wgpu::Buffer, u32, wgpu::BindGroup)>, String> {
+    fn items(&self, scene: &Scene) -> Result<Vec<Item>, String> {
         let mut items = Vec::with_capacity(scene.objects.len() + scene.details.len());
         for o in &scene.objects {
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
-            items.push((mesh.vertices.clone(), mesh.indices.clone(), mesh.count, self.object_group(&o.transform, &o.material)?));
+            items.push(Item { vb: mesh.vertices.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material)?, opaque: o.material.color[3] >= 0.999 });
         }
         // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
         let pixels_per_unit = self.height as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
@@ -939,16 +962,31 @@ impl Renderer {
                 continue;
             }
             let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
-            items.push((d.vertices.clone(), ib, indices.len() as u32, self.object_group(&o.transform, &o.material)?));
+            items.push(Item { vb: d.vertices.clone(), ib, count: indices.len() as u32, group: self.object_group(&o.transform, &o.material)?, opaque: o.material.color[3] >= 0.999 });
         }
         Ok(items)
+    }
+
+    fn frame_group(&self) -> wgpu::BindGroup {
+        let ao_view = self.ao.result.create_view(&wgpu::TextureViewDescriptor::default());
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("frame"),
+            layout: &self.frame_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.frame_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.shadow_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.shadow_sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.spot_array) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&ao_view) },
+            ],
+        })
     }
 
     /// Draws the scene into the renderer's picture.
     fn draw(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame_data(scene)));
         let items = self.items(scene)?;
-        self.last_triangles = items.iter().map(|i| i.2 as u64 / 3).sum();
+        self.last_triangles = items.iter().map(|i| i.count as u64 / 3).sum();
         // The sun's shadow map first.
         {
             let shadow_view = self.shadow_map.create_view(&wgpu::TextureViewDescriptor::default());
@@ -967,7 +1005,7 @@ impl Renderer {
             if scene.shadows && scene.sun.is_some() {
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.shadow_frame_group, &[]);
-                for (vb, ib, count, group) in &items {
+                for Item { vb, ib, count, group, .. } in &items {
                     pass.set_bind_group(1, group, &[]);
                     pass.set_vertex_buffer(0, vb.slice(..));
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -990,7 +1028,7 @@ impl Renderer {
                 });
                 pass.set_pipeline(&self.spot_pipeline);
                 pass.set_bind_group(0, &self.spot_groups[layer], &[]);
-                for (vb, ib, count, group) in &items {
+                for Item { vb, ib, count, group, .. } in &items {
                     pass.set_bind_group(1, group, &[]);
                     pass.set_vertex_buffer(0, vb.slice(..));
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
@@ -998,8 +1036,34 @@ impl Renderer {
                 }
             }
         }
-        let color_view = self.post.hdr.create_view(&wgpu::TextureViewDescriptor::default());
+        let frame_group = self.frame_group();
         let depth_view = self.depth.create_view(&wgpu::TextureViewDescriptor::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hearth depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.depth_pipeline);
+            pass.set_bind_group(0, &frame_group, &[]);
+            for Item { vb, ib, count, group, .. } in items.iter().filter(|i| i.opaque) {
+                pass.set_bind_group(1, group, &[]);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, 0..1);
+            }
+        }
+        if scene.post.ao > 0.0 {
+            let c = scene.camera;
+            let proj = glam::camera::rh::proj::directx::perspective(c.fov.to_radians(), self.width as f32 / self.height.max(1) as f32, c.near, c.far);
+            self.ao.run(&self.device, &self.queue, encoder, &self.depth, proj, scene.post.ao_radius, scene.post.ao);
+        } else {
+            self.ao.clear(encoder);
+        }
+        let color_view = self.post.hdr.create_view(&wgpu::TextureViewDescriptor::default());
         let c = scene.clear;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hearth main"),
@@ -1011,20 +1075,20 @@ impl Renderer {
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &depth_view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
                 stencil_ops: None,
             }),
             occlusion_query_set: None,
             timestamp_writes: None,
             multiview_mask: None,
         });
-        pass.set_bind_group(0, &self.frame_group, &[]);
+        pass.set_bind_group(0, &frame_group, &[]);
         if scene.sky.is_some() {
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
         }
         pass.set_pipeline(&self.pipeline);
-        for (vb, ib, count, group) in &items {
+        for Item { vb, ib, count, group, .. } in &items {
             pass.set_bind_group(1, group, &[]);
             pass.set_vertex_buffer(0, vb.slice(..));
             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
