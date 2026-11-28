@@ -1031,7 +1031,7 @@ impl Editor {
         let mut finished_drag = false;
         let mut new_t = t;
         for k in 0..3 {
-            let id = ui.id().with(("handle", k));
+            let id = egui::Id::new(("hearth editor handle", k));
             let hit = egui::Rect::from_center_size(ends[k], egui::vec2(22.0, 22.0)).union(egui::Rect::from_two_pos(p0, ends[k]).expand(4.0));
             let r = ui.interact(hit.intersect(rect), id, egui::Sense::drag());
             let hot = r.hovered() || r.dragged();
