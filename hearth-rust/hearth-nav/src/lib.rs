@@ -183,7 +183,7 @@ impl NavMap {
 
     fn neighbours(&self, n: Node) -> impl Iterator<Item = (Node, f32)> + '_ {
         let z = self.place(n).z;
-        const D: [(i32, i32, f32); 8] = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, 1.4142), (1, -1, 1.4142), (-1, 1, 1.4142), (-1, -1, 1.4142)];
+        const D: [(i32, i32, f32); 8] = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, std::f32::consts::SQRT_2), (1, -1, std::f32::consts::SQRT_2), (-1, 1, std::f32::consts::SQRT_2), (-1, -1, std::f32::consts::SQRT_2)];
         D.iter().filter_map(move |&(dx, dy, cost)| {
             let f = self.step_to(n.x + dx, n.y + dy, z)?;
             // Diagonals only when both sides are open too (no cutting corners).
