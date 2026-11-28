@@ -57,8 +57,9 @@ Count (Nov 28): 4 done, 44 started, 54 not started, of 102.
 - [~] Post effects: `hearth-render` finishing pass (bloom, ACES tone mapping, saturation, contrast, warmth, vignette,
   film grain; render test `bloom.png`), ambient occlusion (`ambient-occlusion.png`), FXAA edge smoothing
   (`edges-smooth.png`). Missing: depth of field, motion blur, eye adaptation, TAA.
-- [~] Lights: `hearth-render` spot lights with shadows (up to 4 at once; render test `spot-shadow.png`). Missing:
-  shadows from all-round lamps, area lights, cascaded sun shadows for big outdoor levels.
+- [~] Lights: `hearth-render` spot lights with shadows (up to 4 at once; render test `spot-shadow.png`), shadows from
+  all-round lamps (up to 2 at once; `lamp-shadows.png`). Missing: area lights, cascaded sun shadows for big outdoor
+  levels.
 - [~] Materials: `hearth-render` normal, rough-and-metal and glow maps (from glTF too; render test `normal-map.png`).
   Missing: material files and Atom's material types (enhanced, skin, eye, glass), height and occlusion maps,
   transparency with sorting.
