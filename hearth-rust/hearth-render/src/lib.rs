@@ -609,6 +609,7 @@ impl Renderer {
         let flat = upload_texture(&device, &queue, &[[128, 128, 255, 255]], 1, 1, Some(DataKind::Normal));
         let (color, depth) = targets(&device, width, height);
         let post = post::PostChain::new(&device, COLOR, width, height);
+        let ao = ao::AoPass::new(&device, width, height);
         let window = match surface {
             Some(surface) => Some(WindowTarget::new(&device, &adapter, surface, width, height)?),
             None => None,
@@ -630,7 +631,7 @@ impl Renderer {
             shadow_view,
             spot_array,
             shadow_sampler,
-            ao: ao::AoPass::new(&device, width, height),
+            ao,
             depth_pipeline,
             shadow_frame_group,
             shadow_map,
