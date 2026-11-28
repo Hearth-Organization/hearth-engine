@@ -146,9 +146,9 @@ fn a_model_file_becomes_entities_and_is_drawn() {
     let img = r.render(&scene).unwrap();
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/gltf-model.png");
     hearth_render::save_png(&out, &img, w, h).unwrap();
-    // Both checker colours show in the middle of the picture.
+    // Both checker colours show across the middle of a row of squares.
     let mid: Vec<[u8; 4]> = (0..60).map(|d| {
-        let i = (((h / 2) * w + w / 2 - 30 + d) * 4) as usize;
+        let i = (((h / 2 - 11) * w + w / 2 - 30 + d) * 4) as usize;
         [img[i], img[i + 1], img[i + 2], img[i + 3]]
     }).collect();
     assert!(mid.iter().any(|p| p[0] > p[2] + 40) && mid.iter().any(|p| p[2] > p[0] + 40), "the checker should show: {:?}", &mid[..8]);
