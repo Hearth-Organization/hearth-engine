@@ -1,0 +1,189 @@
+# Hearth Engine in Rust: one for one with the current Hearth Engine
+
+The owner, Nov 28, 2026: the Rust Hearth Engine "needs to be on par, a 1 to 1 with the current Hearth Engine". The
+rewrite is done only when every line here is `[x]`. Nothing is dropped or cut down without the owner saying so.
+
+How to read it: `[x]` done in Rust (the crate, and what proves it), `[~]` started (what's still missing), `[ ]` not
+started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26.10 with Hearth's changes), the Hearth
+tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
+in hearth-workspace).
+
+Count (Nov 28): 4 done, 41 started, 57 not started, of 102.
+
+## The engine's core (O3DE's framework)
+
+- [~] Entities, components, parents, systems (AzCore, AzFramework entity contexts): `hearth-world`. Missing: events
+  between components (EBus), component dependencies and activation order, jobs on many cores.
+- [~] Saving and loading the world (serialize context): `hearth-world::scene`, `hearth-game::levels`. Missing: older
+  file versions brought up to date (version converters).
+- [ ] Prefabs (nested, with overrides, instanced from a file; Prefab, PrefabBuilder gems). `hearth-anim` has prefab
+  linking for its own data only.
+- [~] Input (keyboard, mouse, controllers; StartingPointInput): `hearth-game::input`. Missing: touch, gestures
+  (Gestures), on-screen gamepad (VirtualGamepad), Barrier remote input (BarrierInput), input contexts.
+- [~] Windows and the game launcher (AzFramework windowing, LauncherUnified): `hearth-game::run`. Missing: the
+  launcher as its own program, full-screen modes and resolution list, the game's settings file.
+- [ ] File reading in the background and streaming (AZ::IO Streamer, Streamer gem).
+- [~] Archives and compression (Archive, Compression): `hearth-pack` makes packages. Missing: reading game files out
+  of an archive at run time.
+- [ ] Jobs and task graph (many cores).
+- [~] Logs and crash reports (CrashReporting, CrashHandler): `hearth-logs` reads them. Missing: catching a crash in
+  the game and writing the report.
+- [ ] Console commands and variables (CVars, the in-game console).
+- [ ] Remote tools and remote console (RemoteTools, RemoteConsole).
+- [x] Save data (SaveData): `hearth-save` (atomic writes, backup, slots; tests in `hearth-save/tests`).
+
+## Assets
+
+- [ ] The Asset Processor (watches files, builds them for the game, keeps a cache, shows progress).
+- [~] Model import (SceneAPI, SceneProcessing): `hearth-assets` (glTF, GLB), `hearth-import` (checks). Missing: FBX,
+  skinned meshes and animations from files, LODs, import settings saved per file.
+- [~] Textures (ImageProcessingAtom): `hearth-texture` (BC1–BC5, mips, normal maps). Missing: BC6H and BC7, presets
+  per texture kind, cube maps.
+- [ ] Shaders and their compiler (ShaderCompiler, AZSL): hearth-render's shaders are fixed WGSL; missing material
+  shaders made from material files.
+- [~] Asset bundles and packaging (AssetBundler, BundleLauncher, DeltaCataloger): `hearth-pack`. Missing: bundles
+  read at run time, patches.
+- [ ] Python asset builders (PythonAssetBuilder), asset validation (AssetValidation), test and example builders.
+
+## Rendering (Atom)
+
+- [~] The renderer (Atom): `hearth-render` (PBR, sun with soft shadows, 16 lamps, sky lighting and reflections,
+  textures with mips, windows). Missing below.
+- [x] Nanite-style detail (Meshlets): `hearth-detail` + `hearth-render::add_detail` (render test: 14716 → 4980 → 2246
+  triangles by distance).
+- [ ] Ray tracing (the owner wants it on in every level).
+- [ ] Global illumination (DiffuseProbeGrid).
+- [ ] Reflection probes and screen-space reflections.
+- [ ] Post effects: bloom, depth of field, motion blur, ambient occlusion, colour grading, vignette, film grain (with
+  sanity), eye adaptation, anti-aliasing (TAA/SMAA).
+- [ ] Spot lights, area lights, light shadows for lamps, cascaded sun shadows for big outdoor levels.
+- [ ] Materials from files (Atom's material types: standard, enhanced, skin, eye, glass), normal, roughness, metal,
+  height and emissive maps, transparency with sorting.
+- [ ] Decals.
+- [~] Fog and god rays: `hearth-render` god rays (render test `god-rays.png`). Missing: height fog, smoothing the
+  beams' grain.
+- [~] Sky (SkyAtmosphere, Stars): `hearth-render` gradient sky. Missing: the physical atmosphere, sun disc, stars,
+  clouds.
+- [ ] Skinned meshes (animated characters drawn).
+- [ ] Hair (AtomTressFX).
+- [ ] Cloth (NvCloth).
+- [ ] Particles (OpenParticleSystem).
+- [ ] Terrain (Terrain, GradientSignal, SurfaceData, FastNoise) and vegetation (Vegetation, LandscapeCanvas).
+  `hearth-levelgen` has the noise.
+- [ ] Video playback (VideoPlaybackFramework).
+- [ ] Debug drawing in the world: lines, boxes, text (DebugDraw).
+- [ ] Rendering on two graphics cards (AFR).
+- [~] Built-in shapes and textures (PrimitiveAssets, DevTextures, AtomContent): `hearth-render::shapes`, the
+  editor's Cube, Ball, Plane. Missing: the rest of the primitive set, the dev textures, the default materials.
+
+## Physics (PhysX)
+
+- [~] Physics (PhysX Common, Core): `hearth-physics` (Rapier: bodies, balls, boxes, capsules, meshes, rays, pushes,
+  touches). Missing: joints, a character controller, ragdolls, force regions, collision layers and groups, heightfield
+  terrain, shape casts.
+- [ ] Physics debug view (PhysX Debug).
+
+## Sound
+
+- [~] Sound (AudioSystem, MiniAudio): `hearth-audio` (3D sound on entities, muffled behind walls, room echo).
+  Missing: the audio controls editor's events and banks, music and mixing buses, ducking.
+- [ ] Microphone (Microphone).
+
+## Animation and cinematics
+
+- [~] Animation (EMotionFX): `hearth-anim` (state machines, blends). Missing: skeletons, skinning, blend trees on
+  real bones, IK, ragdoll link, root motion, the animation editor.
+- [ ] Motion matching (MotionMatching).
+- [~] Cinematics (Maestro): `hearth-anim` timeline. Missing: camera cuts, tracks for every component, the
+  Cinematics tool, rendering a movie.
+- [ ] Tweens (ScriptedEntityTweener).
+
+## Scripting
+
+- [~] Scripts: `hearth-script` (Hearth Script, reloads when saved). Missing: Lua (the game's existing Lua), script
+  events (ScriptEvents), expression evaluation (ExpressionEvaluation).
+- [ ] Script Canvas (visual scripting: ScriptCanvas, ScriptCanvasPhysics, ScriptCanvasDeveloper, ScriptCanvasTesting)
+  and its node graph (GraphCanvas, GraphModel).
+- [ ] Python in the editor (EditorPythonBindings, QtForPython) and automation (ScriptAutomation).
+
+## Game systems
+
+- [~] Cameras (Camera, CameraFramework, StartingPointCamera): `hearth-game::View`, `Fly`. Missing: follow and orbit
+  cameras, camera shake, blending between cameras.
+- [~] Movement (StartingPointMovement): `hearth-game::Fly`, `hearth-kits` platformer. Missing: a first-person walker
+  with the character controller.
+- [~] Navigation (RecastNavigation): `hearth-rts` flow fields on grids. Missing: navigation meshes built from levels,
+  path following for monsters.
+- [ ] Game UI (LyShine, LyShineExamples, UiBasics, TextureAtlas): menus and HUDs, the UI editor.
+- [ ] Game states (GameState, GameStateSamples): main menu, loading, paused.
+- [ ] Message popups (MessagePopup).
+- [ ] Achievements, local users, presence, in-app purchases (Achievements, LocalUser, Presence, InAppPurchases).
+- [~] Multiplayer (Multiplayer, MultiplayerCompression, AzNetworking, CertificateManager): `hearth-net` (GGRS rollback
+  for order-based games). Missing: server and clients with replicated entities (for co-op Noclip Protocol),
+  encryption, compression.
+- [x] Genre kits (Hearth's): `hearth-rts`, `hearth-kits`, `hearth-levelgen` (tests in each crate).
+
+## The editor (O3DE's editor and tools)
+
+- [~] The editor: `hearth-editor` (the level view, list, settings, undo and redo, copy, delete, Play and Stop, click to
+  pick, Move/Turn/Size handles, save and open). Missing below.
+- [ ] Project Manager (ProjectManager): `hearth-project` has the project file work; missing the screen.
+- [ ] Lua editor (LuaIDE).
+- [ ] Grey-box modelling (WhiteBox): editing shapes' faces and edges.
+- [ ] Profiler (Profiler, ImGui's views).
+- [ ] In-game debug views (ImGui).
+- [ ] The system order viewer (TickBusOrderViewer).
+- [ ] Tests runner (AzTestRunner, TestImpactFramework) as an editor tool.
+- [ ] The serialize tools (SerializeContextTools).
+
+## Hearth's own editor tools (`Code/Editor/Hearth*`)
+
+- [~] One window with tabs, tools pulled out into windows (HearthEditorShell, HearthWorkspace): `hearth-editor` is
+  one window. Missing: the tool tabs, pulling a tab out, game tabs (many games in one window, paused when hidden).
+- [~] Hearth's look (Geist font, Hearth colours, cards, pill buttons, the flame): egui panels. Missing: the look.
+- [ ] Command palette (HearthCommandPalette).
+- [ ] Asset browser and summary (HearthAssetBrowser, HearthAssetsSummary).
+- [~] Import (HearthImportPane): `hearth-import` checks. Missing: the screen.
+- [~] Asset processing (HearthProcessingPane): missing with the Asset Processor.
+- [~] Level dialogs (HearthLevelDialogs): editor Open and Save as boxes. Missing: the approved new/open/save screens.
+- [~] Level Generator (HearthLevelGenerator): `hearth-levelgen`. Missing: the screen.
+- [~] Lighting and look (HearthLookPane): editor's "Sky and light" and "God rays". Missing: the approved screen and
+  everything it sets that the renderer doesn't have yet.
+- [ ] Material editor and material canvas (HearthMaterialPane, HearthMaterialCanvasPane).
+- [~] Physics settings (HearthPhysicsPane): editor's Physics and Collision shape. Missing: the approved screen.
+- [~] Audio and mixing (HearthAudioPane): missing the screen and mixing.
+- [ ] Prefab editing (HearthPrefabPane).
+- [ ] Animation editor (HearthAnimationPane).
+- [ ] Cinematics (HearthCinematicsPane).
+- [ ] Script blocks (HearthScriptBlocksPane).
+- [~] Script console (HearthScriptConsole): `hearth-script` CLI. Missing: the screen.
+- [~] Console and logs (HearthConsolePane): editor notes. Missing: the approved screen.
+- [ ] Settings (HearthSettingsPane).
+- [~] Project settings and engine parts (HearthProjectPane): `hearth-project`. Missing: the screen.
+- [~] Package the game (HearthPackagePane): `hearth-pack`. Missing: the screen.
+- [~] Monster pathing (HearthPathingPane): `hearth-rts` flow fields. Missing: nav meshes and the screen.
+- [ ] Profiler (HearthProfilerPane).
+- [~] Tests (HearthTestsPane): missing the screen.
+- [~] Full-screen playtest and its overlay (HearthPlaytestOverlay): `hearth-playtest` reports, `hearth-game::run`.
+  Missing: Play full screen from the editor, the overlay.
+- [ ] Co-op test lobby (HearthCoopPane).
+- [ ] Game UI editor (HearthUiEditor).
+- [~] Voice Studio (HearthVoiceStudio): `hearth-helper` has the Voice Studio link. Missing: the screen.
+- [ ] Claude in the editor (HearthClaudePane).
+- [~] The Hearth Engine agent (HearthAgentClient, `scripts/hearth/agent`): `hearth-helper`. Missing: the agent
+  driving the Rust editor.
+- [ ] Startup splash with real progress, About box, first-run setup, crash and error screen.
+- [ ] The Hub (games, news, start page): `hearth-helper` has the Hub start page data; missing the screen.
+- [x] Hearth Script and Detail in the editor (the HearthRust gem): in Rust from the start (`hearth-script`,
+  `hearth-detail`).
+
+## The approved screens
+
+Every part of every one of the 35 approved engine screens (the 1.1 checklist) is built in the Rust editor too,
+exactly as shown, before this list can be finished.
+
+## Shipping
+
+- [ ] The .deb (`hearth-engine`, `hearth-engine-editor`, `hearth-engine-assets` commands), built on GitHub, with the
+  run logs in `~/O3DE/HearthEngine/logs` (or the Rust engine's own folder, the owner to say).
+- [ ] Noclip Protocol runs on the Rust engine, with everything it uses today.

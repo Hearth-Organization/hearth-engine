@@ -65,5 +65,6 @@ The engine itself, in Rust (no C++; the owner, Nov 28: "Full rust rewrite no C++
 - `hearth-editor`: the editor: the level drawn by the game's own renderer, what's in it, its settings, undo and
   redo, copy, delete, Play and Stop, click to pick, save and open. `cargo run -p hearth-editor --release`.
 
-Still to come: the editor's move/turn/size handles and drag-and-drop, materials on model files, animation in the
+The rewrite is finished when every line of PARITY.md (one for one with the current Hearth Engine) is done.
+Still to come, among the rest: drag-and-drop in the editor, materials on model files, animation in the
 runtime, the profiler and live editing (BORROWED.md), and Noclip Protocol moved over from O3DE.
