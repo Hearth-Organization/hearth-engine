@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 4 done, 44 started, 54 not started, of 102.
+Count (Nov 28): 5 done, 44 started, 53 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -68,7 +68,8 @@ Count (Nov 28): 4 done, 44 started, 54 not started, of 102.
   beams' grain.
 - [~] Sky (SkyAtmosphere, Stars): `hearth-render` gradient sky. Missing: the physical atmosphere, sun disc, stars,
   clouds.
-- [ ] Skinned meshes (animated characters drawn).
+- [x] Skinned meshes (animated characters drawn): `hearth-render` bends meshes by up to 128 bones on the graphics
+  card, shadows included (`hearth-game` test `skinned-bent.png`).
 - [ ] Hair (AtomTressFX).
 - [ ] Cloth (NvCloth).
 - [ ] Particles (OpenParticleSystem).
@@ -95,8 +96,9 @@ Count (Nov 28): 4 done, 44 started, 54 not started, of 102.
 
 ## Animation and cinematics
 
-- [~] Animation (EMotionFX): `hearth-anim` (state machines, blends). Missing: skeletons, skinning, blend trees on
-  real bones, IK, ragdoll link, root motion, the animation editor.
+- [~] Animation (EMotionFX): `hearth-anim` (state machines, blends), `hearth-game::Animator` (glTF skeletons and
+  clips played on the bones, saved in levels). Missing: blending clips on real bones (blend trees), IK, ragdoll link,
+  root motion, the animation editor.
 - [ ] Motion matching (MotionMatching).
 - [~] Cinematics (Maestro): `hearth-anim` timeline. Missing: camera cuts, tracks for every component, the
   Cinematics tool, rendering a movie.
