@@ -1,0 +1,1131 @@
+//! Hearth Engine's editor: build a level with the game's own renderer, physics and sound.
+//!
+//! The level in the middle (drawn by hearth-render, exactly as the game draws it), what's in it on the left,
+//! the chosen thing's settings on the right, notes at the bottom. Undo and redo for everything, Play to try
+//! it (physics runs; Stop puts everything back), levels saved safely through hearth-save.
+//!
+//! The editor is plain data plus `ui()`, so it runs without a window too (the tests draw it into a picture).
+
+pub mod paint;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
+use hearth_game::{extract, levels, load_model, resolve, BasicShape, Environment, FromModel, Game, Hidden, Lamp, Model, ModelCache, ModelRef, Primitive, SunLight, View};
+use hearth_physics::{Body, Shape, ShapeKind};
+use hearth_render::{Camera, GodRays, Renderer, Scene, Sky};
+use hearth_world::scene::Registry;
+use hearth_world::{Children, Entity, GlobalTransform, Name, Parent, Transform, World};
+use serde_json::Value;
+
+/// The editor's own camera (not part of the level).
+#[derive(Clone, Copy, Debug)]
+pub struct EditorCamera {
+    pub eye: Vec3,
+    /// Degrees: turning left and right, looking up and down.
+    pub yaw: f32,
+    pub pitch: f32,
+    pub fov: f32,
+}
+
+impl Default for EditorCamera {
+    fn default() -> EditorCamera {
+        EditorCamera { eye: Vec3::new(0.0, -10.0, 5.0), yaw: 0.0, pitch: -22.0, fov: 60.0 }
+    }
+}
+
+impl EditorCamera {
+    pub fn rotation(&self) -> Quat {
+        Quat::from_rotation_z(self.yaw.to_radians()) * Quat::from_rotation_x(self.pitch.to_radians())
+    }
+
+    pub fn camera(&self) -> Camera {
+        let r = self.rotation();
+        Camera { eye: self.eye, target: self.eye + r * Vec3::Y, up: r * Vec3::Z, fov: self.fov, near: 0.05, far: 2000.0 }
+    }
+}
+
+/// What the "Open", "Save as" and "Add a model" boxes are asking for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Asking {
+    Open,
+    SaveAs,
+    AddModel,
+}
+
+pub struct Editor {
+    pub game: Game,
+    pub registry: Registry,
+    /// The level file (None until it's saved).
+    pub path: Option<PathBuf>,
+    /// Where relative model files are found (the level's folder).
+    pub folder: PathBuf,
+    pub selected: Option<Entity>,
+    pub camera: EditorCamera,
+    /// What went wrong or was done, newest last.
+    pub notes: Vec<String>,
+    /// Changed since the last save.
+    pub unsaved: bool,
+    undo: Vec<Value>,
+    redo: Vec<Value>,
+    /// The level as it is now (before the edit in progress): what Undo goes back to.
+    stable: Value,
+    /// The level before Play (Stop puts it back).
+    playing: Option<Value>,
+    scene: Scene,
+    view_texture: Option<(egui::TextureId, [u32; 2])>,
+    wanted_view: [u32; 2],
+    view_rect: egui::Rect,
+    asking: Option<(Asking, String)>,
+    frame_time: f32,
+}
+
+const MAX_UNDO: usize = 200;
+
+fn fresh_world(cache: ModelCache) -> World {
+    let mut w = Game::new("").world;
+    w.insert_resource(cache);
+    w
+}
+
+impl Editor {
+    /// An editor with a new level: a floor, a sun and a camera.
+    pub fn new(renderer: &mut Renderer) -> Editor {
+        let mut game = Game::new("Hearth Editor");
+        let registry = levels::registry();
+        let floor = game.world.spawn_named("Floor", Transform { scale: Vec3::new(40.0, 40.0, 1.0), ..Transform::default() });
+        game.world.insert(floor, Primitive { color: [0.35, 0.36, 0.34, 1.0], roughness: 0.9, ..Primitive::new(BasicShape::Plane) });
+        game.world.insert(floor, Body::Fixed);
+        game.world.insert(floor, Shape::new(ShapeKind::Box { half: Vec3::new(20.0, 20.0, 0.05) }));
+        let sun = game.world.spawn_named("Sun", Transform { rotation: Quat::from_euler(EulerRot::XYZ, 0.5, 0.3, 0.0), ..Transform::default() });
+        game.world.insert(sun, SunLight::default());
+        let cam = game.world.spawn_named("Player camera", Transform::at(Vec3::new(0.0, -6.0, 1.7)));
+        game.world.insert(cam, View::default());
+        let mut e = Editor {
+            game,
+            registry,
+            path: None,
+            folder: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            selected: None,
+            camera: EditorCamera::default(),
+            notes: vec!["A new level. Right-drag in the view to look around, WASD to fly while right-dragging.".into()],
+            unsaved: false,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            stable: Value::Null,
+            playing: None,
+            scene: Scene::default(),
+            view_texture: None,
+            wanted_view: [renderer.width, renderer.height],
+            view_rect: egui::Rect::NOTHING,
+            asking: None,
+            frame_time: 0.0,
+        };
+        let notes = resolve(&mut e.game.world, renderer, &e.folder.clone());
+        e.note_all(notes);
+        e.game.world.update_transforms();
+        e.stable = e.snapshot();
+        e
+    }
+
+    pub fn world(&self) -> &World {
+        &self.game.world
+    }
+
+    pub fn note(&mut self, text: impl Into<String>) {
+        self.notes.push(text.into());
+        let n = self.notes.len();
+        if n > 300 {
+            self.notes.drain(..n - 300);
+        }
+    }
+
+    fn note_all(&mut self, notes: Vec<String>) {
+        for n in notes {
+            self.note(n);
+        }
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.playing.is_some()
+    }
+
+    // ---- Undo and redo ----
+
+    pub fn snapshot(&self) -> Value {
+        levels::save(&self.game.world, &self.registry)
+    }
+
+    /// Call after a change is made: the state before it goes on the undo list.
+    pub fn changed(&mut self) {
+        if self.playing.is_some() {
+            return;
+        }
+        let now = self.snapshot();
+        if now == self.stable {
+            return;
+        }
+        let before = std::mem::replace(&mut self.stable, now);
+        self.undo.push(before);
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+        self.unsaved = true;
+    }
+
+    fn restore(&mut self, level: &Value, renderer: &mut Renderer) -> Result<(), String> {
+        let cache = self.game.world.remove_resource::<ModelCache>().unwrap_or_default();
+        let old_selected = self.selected.map(|e| e.index as u64);
+        self.game.world = fresh_world(cache);
+        self.game.physics = hearth_physics::Physics::new();
+        let (ids, notes) = levels::load_ids(&mut self.game.world, renderer, &self.registry, level, &self.folder)?;
+        self.note_all(notes);
+        self.selected = old_selected.and_then(|i| ids.get(&i).copied());
+        Ok(())
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty() && self.playing.is_none()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty() && self.playing.is_none()
+    }
+
+    pub fn undo(&mut self, renderer: &mut Renderer) {
+        if !self.can_undo() {
+            return;
+        }
+        let Some(before) = self.undo.pop() else { return };
+        let now = std::mem::replace(&mut self.stable, before.clone());
+        self.redo.push(now);
+        if let Err(e) = self.restore(&before, renderer) {
+            self.note(format!("couldn't undo: {e}"));
+        }
+        self.unsaved = true;
+    }
+
+    pub fn redo(&mut self, renderer: &mut Renderer) {
+        if !self.can_redo() {
+            return;
+        }
+        let Some(next) = self.redo.pop() else { return };
+        let now = std::mem::replace(&mut self.stable, next.clone());
+        self.undo.push(now);
+        if let Err(e) = self.restore(&next, renderer) {
+            self.note(format!("couldn't redo: {e}"));
+        }
+        self.unsaved = true;
+    }
+
+    // ---- Adding and removing ----
+
+    /// Where new things go: a few metres in front of the editor camera, on the floor.
+    fn spot(&self) -> Vec3 {
+        let r = self.camera.rotation();
+        let p = self.camera.eye + r * Vec3::Y * 6.0;
+        Vec3::new(p.x, p.y, 0.5)
+    }
+
+    pub fn add_primitive(&mut self, shape: BasicShape, renderer: &mut Renderer) -> Entity {
+        let name = match shape {
+            BasicShape::Cube => "Cube",
+            BasicShape::Sphere => "Ball",
+            BasicShape::Plane => "Plane",
+        };
+        let at = self.spot();
+        let e = self.game.world.spawn_named(name, Transform::at(at));
+        self.game.world.insert(e, Primitive::new(shape));
+        let kind = match shape {
+            BasicShape::Cube => ShapeKind::Box { half: Vec3::splat(0.5) },
+            BasicShape::Sphere => ShapeKind::Ball { radius: 0.5 },
+            BasicShape::Plane => ShapeKind::Box { half: Vec3::new(0.5, 0.5, 0.01) },
+        };
+        self.game.world.insert(e, Shape::new(kind));
+        self.game.world.insert(e, if shape == BasicShape::Plane { Body::Fixed } else { Body::Dynamic });
+        self.after_add(e, renderer)
+    }
+
+    pub fn add_lamp(&mut self, renderer: &mut Renderer) -> Entity {
+        let e = self.game.world.spawn_named("Lamp", Transform::at(self.spot() + Vec3::Z * 2.0));
+        self.game.world.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0 });
+        self.after_add(e, renderer)
+    }
+
+    pub fn add_sun(&mut self, renderer: &mut Renderer) -> Entity {
+        let e = self.game.world.spawn_named("Sun", Transform { rotation: Quat::from_rotation_x(0.4), ..Transform::default() });
+        self.game.world.insert(e, SunLight::default());
+        self.after_add(e, renderer)
+    }
+
+    pub fn add_camera(&mut self, renderer: &mut Renderer) -> Entity {
+        let t = Transform { translation: self.camera.eye, rotation: self.camera.rotation(), ..Transform::default() };
+        let e = self.game.world.spawn_named("Camera", t);
+        self.game.world.insert(e, View::default());
+        self.after_add(e, renderer)
+    }
+
+    pub fn add_empty(&mut self, renderer: &mut Renderer) -> Entity {
+        let e = self.game.world.spawn_named("Empty", Transform::at(self.spot()));
+        self.after_add(e, renderer)
+    }
+
+    pub fn add_model(&mut self, file: &str, renderer: &mut Renderer) -> Result<Entity, String> {
+        let path = if Path::new(file).is_absolute() { PathBuf::from(file) } else { self.folder.join(file) };
+        let (e, notes) = load_model(&mut self.game.world, renderer, &path, Transform::at(self.spot()))?;
+        // Saved the way it was typed (relative files move with the level's folder).
+        self.game.world.insert(e, ModelRef { file: file.to_string() });
+        self.game.world.insert(e, hearth_game::Built(file.to_string()));
+        self.note_all(notes);
+        Ok(self.after_add(e, renderer))
+    }
+
+    fn after_add(&mut self, e: Entity, renderer: &mut Renderer) -> Entity {
+        // Under the selected empty or thing, if any? No: new things go at the top, where they're easy to find.
+        let notes = resolve(&mut self.game.world, renderer, &self.folder.clone());
+        self.note_all(notes);
+        self.game.world.update_transforms();
+        self.selected = Some(e);
+        self.changed();
+        e
+    }
+
+    pub fn delete_selected(&mut self) {
+        if let Some(e) = self.selected.take() {
+            if self.game.world.has::<FromModel>(e) {
+                self.note("that's part of a model file; delete the whole model instead");
+                self.selected = Some(e);
+                return;
+            }
+            self.game.world.despawn(e);
+            self.changed();
+        }
+    }
+
+    /// Copies the selected thing (and what's under it) beside itself.
+    pub fn duplicate_selected(&mut self, renderer: &mut Renderer) {
+        let Some(e) = self.selected else { return };
+        if self.game.world.has::<FromModel>(e) {
+            self.note("that's part of a model file; duplicate the whole model instead");
+            return;
+        }
+        // Save just this branch and load it back as new entities.
+        let mut keep = std::collections::HashSet::new();
+        let mut todo = vec![e];
+        while let Some(x) = todo.pop() {
+            if self.game.world.has::<FromModel>(x) {
+                continue;
+            }
+            keep.insert(x);
+            if let Some(c) = self.game.world.get::<Children>(x) {
+                todo.extend(c.0.iter().copied());
+            }
+        }
+        let branch = self.registry.save_where(&self.game.world, |x| keep.contains(&x));
+        match levels::load_ids(&mut self.game.world, renderer, &self.registry, &branch, &self.folder.clone()) {
+            Ok((ids, notes)) => {
+                self.note_all(notes);
+                if let Some(&copy) = ids.get(&(e.index as u64)) {
+                    let parent = self.game.world.get::<Parent>(e).map(|p| p.0);
+                    let _ = self.game.world.set_parent(copy, parent);
+                    if let Some(t) = self.game.world.get_mut::<Transform>(copy) {
+                        t.translation += Vec3::new(1.0, 0.0, 0.0);
+                    }
+                    if let Some(n) = self.game.world.get_mut::<Name>(copy) {
+                        n.0 = format!("{} copy", n.0);
+                    }
+                    self.selected = Some(copy);
+                }
+                self.game.world.update_transforms();
+                self.changed();
+            }
+            Err(err) => self.note(format!("couldn't copy it: {err}")),
+        }
+    }
+
+    // ---- Files ----
+
+    pub fn save(&mut self, path: &Path) -> Result<(), String> {
+        if self.playing.is_some() {
+            return Err("stop playing first (what's saved is the level, not the game in progress)".into());
+        }
+        levels::save_file(&self.game.world, &self.registry, path)?;
+        self.path = Some(path.to_path_buf());
+        self.unsaved = false;
+        self.note(format!("saved {}", path.display()));
+        Ok(())
+    }
+
+    pub fn open(&mut self, path: &Path, renderer: &mut Renderer) -> Result<(), String> {
+        let level = match hearth_save::load(path) {
+            hearth_save::Loaded::Good(v) => v,
+            hearth_save::Loaded::FromBackup(v) => {
+                self.note(format!("{} was broken; its backup was opened", path.display()));
+                v
+            }
+            hearth_save::Loaded::Missing => return Err(format!("there's no level at {}", path.display())),
+            hearth_save::Loaded::Broken(why) => return Err(why),
+        };
+        self.playing = None;
+        self.folder = path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.folder.clone());
+        self.selected = None;
+        self.restore(&level, renderer)?;
+        self.undo.clear();
+        self.redo.clear();
+        self.stable = self.snapshot();
+        self.path = Some(path.to_path_buf());
+        self.unsaved = false;
+        self.note(format!("opened {}", path.display()));
+        Ok(())
+    }
+
+    // ---- Playing ----
+
+    pub fn play(&mut self) {
+        if self.playing.is_none() {
+            self.playing = Some(self.snapshot());
+            self.note("playing: physics runs. Stop puts everything back.");
+        }
+    }
+
+    pub fn stop(&mut self, renderer: &mut Renderer) {
+        if let Some(before) = self.playing.take() {
+            if let Err(e) = self.restore(&before, renderer) {
+                self.note(format!("couldn't put the level back: {e}"));
+            }
+            self.note("stopped");
+        }
+    }
+
+    // ---- Each frame ----
+
+    /// Steps the editor (or the game, while playing) and draws the level into the renderer's picture.
+    pub fn frame(&mut self, renderer: &mut Renderer, dt: f32) {
+        self.frame_time = self.frame_time * 0.9 + dt * 0.1;
+        let [w, h] = self.wanted_view;
+        if w > 0 && h > 0 && (w, h) != (renderer.width, renderer.height) {
+            renderer.resize_picture(w, h);
+        }
+        let notes = resolve(&mut self.game.world, renderer, &self.folder.clone());
+        self.note_all(notes);
+        if self.playing.is_some() {
+            self.game.tick(dt);
+            let n = std::mem::take(&mut self.game.notes);
+            self.note_all(n);
+        } else {
+            self.game.world.update_transforms();
+        }
+        let _ = extract(&self.game.world, &mut self.scene);
+        if self.playing.is_none() || !self.game.world.query::<View>().any(|_| true) {
+            self.scene.camera = self.camera.camera();
+        }
+        if let Err(e) = renderer.draw_offscreen(&self.scene) {
+            self.note(e);
+        }
+    }
+
+    /// Keeps egui's copy of the renderer's picture up to date (call before `ui` each frame).
+    pub fn sync_view_texture(&mut self, egui_renderer: &mut egui_wgpu::Renderer, renderer: &Renderer) {
+        let size = [renderer.width, renderer.height];
+        let view = renderer.picture().create_view(&wgpu::TextureViewDescriptor::default());
+        match self.view_texture {
+            None => {
+                let id = egui_renderer.register_native_texture(renderer.device(), &view, wgpu::FilterMode::Linear);
+                self.view_texture = Some((id, size));
+            }
+            Some((id, old)) if old != size => {
+                egui_renderer.update_egui_texture_from_wgpu_texture(renderer.device(), &view, wgpu::FilterMode::Linear, id);
+                self.view_texture = Some((id, size));
+            }
+            Some(_) => {}
+        }
+    }
+
+    fn top_of_model(&self, mut e: Entity) -> Entity {
+        while self.game.world.has::<FromModel>(e) {
+            match self.game.world.get::<Parent>(e) {
+                Some(Parent(p)) => e = *p,
+                None => break,
+            }
+        }
+        e
+    }
+
+    /// The thing under a point in the view (0..1 across and down), nearest first.
+    pub fn pick(&self, renderer: &Renderer, at: Vec2) -> Option<Entity> {
+        let aspect = renderer.width as f32 / renderer.height.max(1) as f32;
+        let inv = self.scene.camera.view_proj(aspect).inverse();
+        let ndc = Vec2::new(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
+        let near = inv.project_point3(ndc.extend(0.0));
+        let far = inv.project_point3(ndc.extend(1.0));
+        let dir = (far - near).normalize_or_zero();
+        let mut best: Option<(f32, Entity)> = None;
+        for (e, m) in self.game.world.query::<Model>() {
+            if self.game.world.has::<Hidden>(e) {
+                continue;
+            }
+            let Some((lo, hi)) = renderer.mesh_bounds(m.mesh) else { continue };
+            let mat = self.game.world.get::<GlobalTransform>(e).map(|g| g.0).unwrap_or(Mat4::IDENTITY);
+            let inv_m = mat.inverse();
+            let (o, d) = (inv_m.transform_point3(near), inv_m.transform_vector3(dir));
+            if let Some(t) = ray_box(o, d, lo - Vec3::splat(1e-3), hi + Vec3::splat(1e-3)) {
+                if best.is_none_or(|(bt, _)| t < bt) {
+                    best = Some((t, e));
+                }
+            }
+        }
+        best.map(|(_, e)| self.top_of_model(e))
+    }
+
+    // ---- The interface ----
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
+        self.shortcuts(ui, renderer);
+        egui::Panel::top("menu").show(ui, |ui| self.menu(ui, renderer));
+        egui::Panel::bottom("notes").resizable(true).default_size(96.0).show(ui, |ui| self.notes_panel(ui, renderer));
+        egui::Panel::left("level").resizable(true).default_size(230.0).show(ui, |ui| self.tree(ui));
+        egui::Panel::right("settings").resizable(true).default_size(300.0).show(ui, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
+        });
+        egui::CentralPanel::default().show(ui, |ui| self.viewport(ui, renderer));
+        self.asking_box(ui, renderer);
+    }
+
+    fn shortcuts(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
+        if ui.ctx().egui_wants_keyboard_input() {
+            return;
+        }
+        use egui::{Key, Modifiers};
+        let (undo, redo, redo2, dup, del, save) = ui.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND, Key::Z),
+                i.consume_key(Modifiers::COMMAND, Key::Y),
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z),
+                i.consume_key(Modifiers::COMMAND, Key::D),
+                i.consume_key(Modifiers::NONE, Key::Delete),
+                i.consume_key(Modifiers::COMMAND, Key::S),
+            )
+        });
+        if undo {
+            self.undo(renderer);
+        }
+        if redo || redo2 {
+            self.redo(renderer);
+        }
+        if dup {
+            self.duplicate_selected(renderer);
+        }
+        if del {
+            self.delete_selected();
+        }
+        if save {
+            self.save_or_ask();
+        }
+    }
+
+    fn save_or_ask(&mut self) {
+        match self.path.clone() {
+            Some(p) => {
+                if let Err(e) = self.save(&p) {
+                    self.note(e);
+                }
+            }
+            None => self.asking = Some((Asking::SaveAs, self.folder.join("level.json").to_string_lossy().into_owned())),
+        }
+    }
+
+    fn menu(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("New level").clicked() {
+                    *self = Editor::new(renderer);
+                }
+                if ui.button("Open…").clicked() {
+                    self.asking = Some((Asking::Open, self.folder.join("level.json").to_string_lossy().into_owned()));
+                }
+                if ui.button("Save  (Ctrl+S)").clicked() {
+                    self.save_or_ask();
+                }
+                if ui.button("Save as…").clicked() {
+                    let p = self.path.clone().unwrap_or_else(|| self.folder.join("level.json"));
+                    self.asking = Some((Asking::SaveAs, p.to_string_lossy().into_owned()));
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                if ui.add_enabled(self.can_undo(), egui::Button::new("Undo  (Ctrl+Z)")).clicked() {
+                    self.undo(renderer);
+                }
+                if ui.add_enabled(self.can_redo(), egui::Button::new("Redo  (Ctrl+Y)")).clicked() {
+                    self.redo(renderer);
+                }
+                ui.separator();
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate  (Ctrl+D)")).clicked() {
+                    self.duplicate_selected(renderer);
+                }
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Delete  (Del)")).clicked() {
+                    self.delete_selected();
+                }
+            });
+            ui.menu_button("Add", |ui| {
+                if ui.button("Cube").clicked() {
+                    self.add_primitive(BasicShape::Cube, renderer);
+                }
+                if ui.button("Ball").clicked() {
+                    self.add_primitive(BasicShape::Sphere, renderer);
+                }
+                if ui.button("Plane").clicked() {
+                    self.add_primitive(BasicShape::Plane, renderer);
+                }
+                ui.separator();
+                if ui.button("Lamp").clicked() {
+                    self.add_lamp(renderer);
+                }
+                if ui.button("Sun").clicked() {
+                    self.add_sun(renderer);
+                }
+                if ui.button("Camera (from this view)").clicked() {
+                    self.add_camera(renderer);
+                }
+                if ui.button("Empty").clicked() {
+                    self.add_empty(renderer);
+                }
+                ui.separator();
+                if ui.button("Model file (.glb, .gltf)…").clicked() {
+                    self.asking = Some((Asking::AddModel, String::new()));
+                }
+            });
+            ui.separator();
+            if self.playing.is_none() {
+                if ui.button("▶ Play").clicked() {
+                    self.play();
+                }
+            } else if ui.button("■ Stop").clicked() {
+                self.stop(renderer);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let name = self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "new level".into());
+                ui.label(format!("{name}{}", if self.unsaved { " (not saved)" } else { "" }));
+            });
+        });
+    }
+
+    fn notes_panel(&mut self, ui: &mut egui::Ui, renderer: &Renderer) {
+        ui.horizontal(|ui| {
+            let fps = if self.frame_time > 0.0 { 1.0 / self.frame_time } else { 0.0 };
+            ui.label(format!("{} things · {} triangles drawn · {:.0} frames a second · {}", self.game.world.query::<Name>().count(), renderer.last_triangles, fps, renderer.adapter_name));
+        });
+        ui.separator();
+        egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
+            for n in self.notes.iter().rev().take(40).rev() {
+                ui.label(n);
+            }
+        });
+    }
+
+    fn tree(&mut self, ui: &mut egui::Ui) {
+        ui.heading("In the level");
+        ui.separator();
+        let roots: Vec<Entity> = self.game.world.query::<Name>().map(|(e, _)| e).filter(|&e| !self.game.world.has::<Parent>(e)).collect();
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for e in roots {
+                self.tree_row(ui, e, 0);
+            }
+        });
+    }
+
+    fn tree_row(&mut self, ui: &mut egui::Ui, e: Entity, depth: usize) {
+        if depth > 32 {
+            return;
+        }
+        let w = &self.game.world;
+        let name = w.get::<Name>(e).map(|n| n.0.clone()).unwrap_or_else(|| format!("#{}", e.index));
+        let kind = if w.has::<Lamp>(e) {
+            "💡"
+        } else if w.has::<SunLight>(e) {
+            "☀"
+        } else if w.has::<View>(e) {
+            "🎥"
+        } else if w.has::<ModelRef>(e) {
+            "📦"
+        } else if w.has::<Primitive>(e) || w.has::<Model>(e) {
+            "◼"
+        } else {
+            "○"
+        };
+        let from_model = w.has::<FromModel>(e);
+        let children: Vec<Entity> = w.get::<Children>(e).map(|c| c.0.clone()).unwrap_or_default();
+        ui.horizontal(|ui| {
+            ui.add_space(depth as f32 * 14.0);
+            let text = egui::RichText::new(format!("{kind} {name}"));
+            let text = if from_model { text.weak() } else { text };
+            if ui.selectable_label(self.selected == Some(e), text).clicked() {
+                self.selected = Some(e);
+            }
+        });
+        // A model file's insides are shown folded away unless one of them is chosen.
+        let show_children = !w.has::<ModelRef>(e) || self.selected.is_some_and(|s| s == e || self.is_under(s, e));
+        if show_children {
+            for c in children {
+                self.tree_row(ui, c, depth + 1);
+            }
+        }
+    }
+
+    fn is_under(&self, mut e: Entity, top: Entity) -> bool {
+        for _ in 0..64 {
+            match self.game.world.get::<Parent>(e) {
+                Some(Parent(p)) if *p == top => return true,
+                Some(Parent(p)) => e = *p,
+                None => return false,
+            }
+        }
+        false
+    }
+
+    fn inspector(&mut self, ui: &mut egui::Ui) {
+        let Some(e) = self.selected.filter(|&e| self.game.world.is_alive(e)) else {
+            self.selected = None;
+            ui.heading("The whole level");
+            ui.label("Pick something in the view or the list to change it.");
+            ui.separator();
+            self.environment(ui);
+            return;
+        };
+        let mut done = false;
+        let from_model = self.game.world.has::<FromModel>(e);
+        let w = &mut self.game.world;
+        if let Some(n) = w.get_mut::<Name>(e) {
+            let r = ui.add(egui::TextEdit::singleline(&mut n.0).font(egui::TextStyle::Heading));
+            done |= r.lost_focus();
+        }
+        if from_model {
+            ui.label(egui::RichText::new("Part of a model file: changes here aren't saved (change the file).").weak());
+        }
+        ui.separator();
+        if let Some(t) = w.get_mut::<Transform>(e) {
+            egui::CollapsingHeader::new("Place").default_open(true).show(ui, |ui| {
+                done |= vec3_row(ui, "Position", &mut t.translation, 0.05);
+                let (x, y, z) = t.rotation.to_euler(EulerRot::XYZ);
+                let mut deg = Vec3::new(x, y, z) * (180.0 / std::f32::consts::PI);
+                let before = deg;
+                done |= vec3_row(ui, "Turn (°)", &mut deg, 1.0);
+                if deg != before {
+                    let r = deg * (std::f32::consts::PI / 180.0);
+                    t.rotation = Quat::from_euler(EulerRot::XYZ, r.x, r.y, r.z);
+                }
+                done |= vec3_row(ui, "Size", &mut t.scale, 0.02);
+            });
+        }
+        if let Some(p) = w.get_mut::<Primitive>(e) {
+            egui::CollapsingHeader::new("Shape and colour").default_open(true).show(ui, |ui| {
+                egui::ComboBox::from_id_salt("basic shape").selected_text(format!("{:?}", p.shape)).show_ui(ui, |ui| {
+                    for s in [BasicShape::Cube, BasicShape::Sphere, BasicShape::Plane] {
+                        done |= ui.selectable_value(&mut p.shape, s, format!("{s:?}")).clicked();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Colour");
+                    done |= ui.color_edit_button_rgba_unmultiplied(&mut p.color).changed();
+                });
+                done |= finished(&ui.add(egui::Slider::new(&mut p.metallic, 0.0..=1.0).text("Metal")));
+                done |= finished(&ui.add(egui::Slider::new(&mut p.roughness, 0.0..=1.0).text("Rough")));
+                ui.horizontal(|ui| {
+                    ui.label("Glow");
+                    done |= ui.color_edit_button_rgb(&mut p.emissive).changed();
+                });
+            });
+        }
+        if let Some(m) = w.get_mut::<ModelRef>(e) {
+            egui::CollapsingHeader::new("Model file").default_open(true).show(ui, |ui| {
+                done |= ui.text_edit_singleline(&mut m.file).lost_focus();
+            });
+        }
+        if let Some(l) = w.get_mut::<Lamp>(e) {
+            egui::CollapsingHeader::new("Lamp").default_open(true).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Colour");
+                    done |= ui.color_edit_button_rgb(&mut l.color).changed();
+                });
+                done |= finished(&ui.add(egui::Slider::new(&mut l.intensity, 0.0..=100.0).logarithmic(true).text("Brightness")));
+                done |= finished(&ui.add(egui::Slider::new(&mut l.range, 0.5..=100.0).logarithmic(true).text("Reach (m)")));
+            });
+        }
+        if let Some(s) = w.get_mut::<SunLight>(e) {
+            egui::CollapsingHeader::new("Sun").default_open(true).show(ui, |ui| {
+                ui.label(egui::RichText::new("Turn it (Place › Turn) to aim the light.").weak());
+                ui.horizontal(|ui| {
+                    ui.label("Colour");
+                    done |= ui.color_edit_button_rgb(&mut s.color).changed();
+                });
+                done |= finished(&ui.add(egui::Slider::new(&mut s.intensity, 0.0..=20.0).text("Brightness")));
+            });
+        }
+        if let Some(v) = w.get_mut::<View>(e) {
+            egui::CollapsingHeader::new("Camera").default_open(true).show(ui, |ui| {
+                ui.label(egui::RichText::new("While playing, the game looks through this camera.").weak());
+                done |= finished(&ui.add(egui::Slider::new(&mut v.fov, 20.0..=120.0).text("Field of view (°)")));
+            });
+        }
+        if let Some(b) = w.get_mut::<Body>(e) {
+            egui::CollapsingHeader::new("Physics").default_open(true).show(ui, |ui| {
+                egui::ComboBox::from_id_salt("body").selected_text(body_name(*b)).show_ui(ui, |ui| {
+                    for k in [Body::Dynamic, Body::Fixed, Body::Moved] {
+                        done |= ui.selectable_value(b, k, body_name(k)).clicked();
+                    }
+                });
+            });
+        }
+        if let Some(s) = w.get_mut::<Shape>(e) {
+            egui::CollapsingHeader::new("Collision shape").default_open(false).show(ui, |ui| {
+                match &mut s.kind {
+                    ShapeKind::Ball { radius } => done |= finished(&ui.add(egui::DragValue::new(radius).speed(0.02).prefix("Ball, radius "))),
+                    ShapeKind::Box { half } => {
+                        let mut size = *half * 2.0;
+                        done |= vec3_row(ui, "Box size", &mut size, 0.02);
+                        *half = size * 0.5;
+                    }
+                    ShapeKind::Capsule { half_height, radius } => {
+                        done |= finished(&ui.add(egui::DragValue::new(half_height).speed(0.02).prefix("Capsule, half height ")));
+                        done |= finished(&ui.add(egui::DragValue::new(radius).speed(0.02).prefix("radius ")));
+                    }
+                    ShapeKind::Mesh { triangles, .. } => {
+                        ui.label(format!("A mesh of {} triangles", triangles.len()));
+                    }
+                }
+                done |= finished(&ui.add(egui::Slider::new(&mut s.friction, 0.0..=2.0).text("Grip")));
+                done |= finished(&ui.add(egui::Slider::new(&mut s.bounciness, 0.0..=1.0).text("Bounce")));
+                done |= ui.checkbox(&mut s.sensor, "Only senses (nothing bumps into it)").changed();
+            });
+        }
+        if let Some(s) = w.get_mut::<hearth_audio::Emitter>(e) {
+            egui::CollapsingHeader::new("Sound").default_open(true).show(ui, |ui| {
+                done |= ui.text_edit_singleline(&mut s.sound).lost_focus();
+                done |= finished(&ui.add(egui::Slider::new(&mut s.volume, -40.0..=12.0).text("Volume (dB)")));
+                done |= ui.checkbox(&mut s.looping, "Loops").changed();
+                done |= finished(&ui.add(egui::Slider::new(&mut s.range, 1.0..=200.0).logarithmic(true).text("Heard to (m)")));
+            });
+        }
+        ui.separator();
+        ui.menu_button("Give it…", |ui| {
+            let w = &mut self.game.world;
+            if !w.has::<Lamp>(e) && ui.button("A lamp").clicked() {
+                w.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0 });
+                done = true;
+            }
+            if !w.has::<Body>(e) && ui.button("Physics").clicked() {
+                w.insert(e, Body::Dynamic);
+                if !w.has::<Shape>(e) {
+                    w.insert(e, Shape::new(ShapeKind::Box { half: Vec3::splat(0.5) }));
+                }
+                done = true;
+            }
+            if !w.has::<hearth_audio::Emitter>(e) && ui.button("A sound").clicked() {
+                w.insert(e, hearth_audio::Emitter { sound: "sound name".into(), volume: 0.0, looping: true, range: 30.0 });
+                done = true;
+            }
+            if !w.has::<Hidden>(e) && ui.button("Hide it").clicked() {
+                w.insert(e, Hidden);
+                done = true;
+            }
+            if w.has::<Hidden>(e) && ui.button("Show it").clicked() {
+                w.remove::<Hidden>(e);
+                done = true;
+            }
+        });
+        ui.menu_button("Take away…", |ui| {
+            let w = &mut self.game.world;
+            if w.has::<Lamp>(e) && ui.button("Its lamp").clicked() {
+                w.remove::<Lamp>(e);
+                done = true;
+            }
+            if w.has::<Body>(e) && ui.button("Its physics").clicked() {
+                w.remove::<Body>(e);
+                w.remove::<Shape>(e);
+                done = true;
+            }
+            if w.has::<hearth_audio::Emitter>(e) && ui.button("Its sound").clicked() {
+                w.remove::<hearth_audio::Emitter>(e);
+                done = true;
+            }
+        });
+        if done {
+            self.game.world.update_transforms();
+            self.changed();
+        }
+    }
+
+    fn environment(&mut self, ui: &mut egui::Ui) {
+        let mut done = false;
+        let Some(env) = self.game.world.resource_mut::<Environment>() else { return };
+        egui::CollapsingHeader::new("Sky and light").default_open(true).show(ui, |ui| {
+            let mut sky = env.sky.is_some();
+            if ui.checkbox(&mut sky, "Sky").changed() {
+                env.sky = if sky { Some(Sky::default()) } else { None };
+                done = true;
+            }
+            if let Some(s) = &mut env.sky {
+                for (label, c) in [("Overhead", &mut s.zenith), ("Horizon", &mut s.horizon), ("Ground", &mut s.ground)] {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        done |= ui.color_edit_button_rgb(c).changed();
+                    });
+                }
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label("Light from everywhere");
+                    done |= ui.color_edit_button_rgb(&mut env.ambient).changed();
+                });
+            }
+            done |= finished(&ui.add(egui::Slider::new(&mut env.exposure, 0.1..=4.0).logarithmic(true).text("Exposure")));
+            done |= ui.checkbox(&mut env.shadows, "Sun shadows").changed();
+        });
+        egui::CollapsingHeader::new("God rays").default_open(true).show(ui, |ui| {
+            let mut on = env.god_rays.is_some();
+            if ui.checkbox(&mut on, "Beams of sunlight in the air").changed() {
+                env.god_rays = if on { Some(GodRays::default()) } else { None };
+                done = true;
+            }
+            if let Some(g) = &mut env.god_rays {
+                done |= finished(&ui.add(egui::Slider::new(&mut g.density, 0.0..=0.4).text("Haze")));
+                done |= finished(&ui.add(egui::Slider::new(&mut g.strength, 0.0..=4.0).text("Brightness")));
+                done |= finished(&ui.add(egui::Slider::new(&mut g.toward_sun, 0.0..=0.9).text("Brighter toward the sun")));
+                egui::ComboBox::from_id_salt("ray steps").selected_text(format!("{} steps", g.steps)).show_ui(ui, |ui| {
+                    for (n, label) in [(16, "16 (handhelds)"), (32, "32 (normal)"), (64, "64 (best)")] {
+                        done |= ui.selectable_value(&mut g.steps, n, label).clicked();
+                    }
+                });
+            }
+        });
+        if done {
+            self.changed();
+        }
+    }
+
+    fn viewport(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
+        let ppp = ui.ctx().pixels_per_point();
+        let avail = ui.available_size();
+        self.wanted_view = [(avail.x * ppp).round().max(16.0) as u32, (avail.y * ppp).round().max(16.0) as u32];
+        let Some((id, _)) = self.view_texture else {
+            ui.label("Starting the view…");
+            return;
+        };
+        let response = ui.add(egui::Image::new(egui::load::SizedTexture::new(id, avail)).sense(egui::Sense::click_and_drag()));
+        self.view_rect = response.rect;
+        // Look around with the right mouse button, fly with WASD (Q and E down and up) while holding it.
+        if response.dragged_by(egui::PointerButton::Secondary) {
+            let d = response.drag_delta();
+            self.camera.yaw -= d.x * 0.2;
+            self.camera.pitch = (self.camera.pitch - d.y * 0.2).clamp(-89.0, 89.0);
+            let dt = ui.input(|i| i.stable_dt).min(0.1);
+            let (fwd, side, up, fast) = ui.input(|i| {
+                use egui::Key;
+                let k = |a: Key, b: Key| i.key_down(a) as i32 as f32 - i.key_down(b) as i32 as f32;
+                (k(Key::W, Key::S), k(Key::D, Key::A), k(Key::E, Key::Q), i.modifiers.shift)
+            });
+            let r = self.camera.rotation();
+            let speed = if fast { 20.0 } else { 6.0 };
+            self.camera.eye += (r * Vec3::Y * fwd + r * Vec3::X * side + Vec3::Z * up) * speed * dt;
+            ui.ctx().request_repaint();
+        }
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                let r = self.camera.rotation();
+                self.camera.eye += r * Vec3::Y * scroll * 0.02;
+            }
+        }
+        if response.clicked_by(egui::PointerButton::Primary) {
+            if let Some(p) = response.interact_pointer_pos() {
+                let at = (p - response.rect.min) / response.rect.size();
+                self.selected = self.pick(renderer, Vec2::new(at.x, at.y));
+            }
+        }
+        // A box around the chosen thing.
+        if let Some(e) = self.selected {
+            if let Some(m) = self.game.world.get::<Model>(e).copied().or_else(|| self.first_model_under(e).and_then(|c| self.game.world.get::<Model>(c).copied())) {
+                let owner = if self.game.world.has::<Model>(e) { e } else { self.first_model_under(e).unwrap_or(e) };
+                if let (Some((lo, hi)), Some(g)) = (renderer.mesh_bounds(m.mesh), self.game.world.get::<GlobalTransform>(owner)) {
+                    self.draw_box(ui, response.rect, renderer, g.0, lo, hi);
+                }
+            }
+        }
+        if self.playing.is_some() {
+            ui.painter().text(response.rect.left_top() + egui::vec2(10.0, 10.0), egui::Align2::LEFT_TOP, "PLAYING", egui::FontId::proportional(18.0), egui::Color32::from_rgb(255, 120, 80));
+        }
+    }
+
+    fn first_model_under(&self, e: Entity) -> Option<Entity> {
+        let mut todo = vec![e];
+        let mut n = 0;
+        while let Some(x) = todo.pop() {
+            n += 1;
+            if n > 10_000 {
+                break;
+            }
+            if self.game.world.has::<Model>(x) {
+                return Some(x);
+            }
+            if let Some(c) = self.game.world.get::<Children>(x) {
+                todo.extend(c.0.iter().copied());
+            }
+        }
+        None
+    }
+
+    fn draw_box(&self, ui: &egui::Ui, rect: egui::Rect, renderer: &Renderer, m: Mat4, lo: Vec3, hi: Vec3) {
+        let vp = self.scene.camera.view_proj(renderer.width as f32 / renderer.height.max(1) as f32) * m;
+        let corner = |i: usize| Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
+        let screen = |p: Vec3| -> Option<egui::Pos2> {
+            let c = vp * p.extend(1.0);
+            if c.w <= 0.01 {
+                return None;
+            }
+            let (x, y) = (c.x / c.w, c.y / c.w);
+            Some(egui::pos2(rect.min.x + (x * 0.5 + 0.5) * rect.width(), rect.min.y + (0.5 - y * 0.5) * rect.height()))
+        };
+        let stroke = egui::Stroke::new(1.5, egui::Color32::from_rgb(255, 170, 60));
+        let painter = ui.painter().with_clip_rect(rect);
+        for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+            if let (Some(pa), Some(pb)) = (screen(corner(a)), screen(corner(b))) {
+                painter.line_segment([pa, pb], stroke);
+            }
+        }
+    }
+
+    fn asking_box(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
+        let Some((what, mut text)) = self.asking.clone() else { return };
+        let title = match what {
+            Asking::Open => "Open a level",
+            Asking::SaveAs => "Save the level as",
+            Asking::AddModel => "Add a model file",
+        };
+        let mut close = false;
+        let mut go = false;
+        egui::Window::new(title).collapsible(false).resizable(false).show(ui.ctx(), |ui| {
+            ui.label(match what {
+                Asking::AddModel => "The file (.glb or .gltf), from the level's folder or a full path:",
+                _ => "The file:",
+            });
+            let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(420.0));
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                go = true;
+            }
+            ui.horizontal(|ui| {
+                go |= ui.button(match what {
+                    Asking::Open => "Open",
+                    Asking::SaveAs => "Save",
+                    Asking::AddModel => "Add",
+                })
+                .clicked();
+                close |= ui.button("Cancel").clicked();
+            });
+        });
+        self.asking = Some((what, text.clone()));
+        if go {
+            let result = match what {
+                Asking::Open => self.open(Path::new(&text), renderer),
+                Asking::SaveAs => self.save(Path::new(&text)),
+                Asking::AddModel => self.add_model(&text, renderer).map(|_| ()),
+            };
+            match result {
+                Ok(()) => close = true,
+                Err(e) => self.note(e),
+            }
+        }
+        if close {
+            self.asking = None;
+        }
+    }
+}
+
+fn body_name(b: Body) -> &'static str {
+    match b {
+        Body::Dynamic => "Moved by physics (falls, gets pushed)",
+        Body::Fixed => "Never moves (floors, walls)",
+        Body::Moved => "Moved by the game (doors, lifts)",
+    }
+}
+
+/// An edit is finished: a drag let go, a typed number entered, or a click.
+fn finished(r: &egui::Response) -> bool {
+    r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus())
+}
+
+fn vec3_row(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f64) -> bool {
+    let mut done = false;
+    ui.horizontal(|ui| {
+        ui.label(label);
+        done |= finished(&ui.add(egui::DragValue::new(&mut v.x).speed(speed).prefix("x ")));
+        done |= finished(&ui.add(egui::DragValue::new(&mut v.y).speed(speed).prefix("y ")));
+        done |= finished(&ui.add(egui::DragValue::new(&mut v.z).speed(speed).prefix("z ")));
+    });
+    done
+}
+
+/// Where a ray (from `o` along `d`) first enters a box, if it does.
+fn ray_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
+    let mut t0 = 0.0f32;
+    let mut t1 = f32::INFINITY;
+    for k in 0..3 {
+        if d[k].abs() < 1e-8 {
+            if o[k] < lo[k] || o[k] > hi[k] {
+                return None;
+            }
+        } else {
+            let (a, b) = ((lo[k] - o[k]) / d[k], (hi[k] - o[k]) / d[k]);
+            t0 = t0.max(a.min(b));
+            t1 = t1.min(a.max(b));
+        }
+    }
+    (t0 <= t1).then_some(t0)
+}
+
+/// Draws the editor into a picture without a window (for tests and screenshots): `frames` frames at `size`.
+pub fn screenshot(editor: &mut Editor, renderer: &mut Renderer, size: [u32; 2], frames: u32) -> Result<Vec<u8>, String> {
+    let ctx = egui::Context::default();
+    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+    let mut egui_r = egui_wgpu::Renderer::new(renderer.device(), format, egui_wgpu::RendererOptions::default());
+    let target = renderer.device().create_texture(&wgpu::TextureDescriptor {
+        label: Some("editor screenshot"),
+        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    for _ in 0..frames.max(1) {
+        editor.sync_view_texture(&mut egui_r, renderer);
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32))), ..Default::default() };
+        let full = ctx.run_ui(input, |ui| editor.ui(ui, renderer));
+        editor.frame(renderer, 1.0 / 60.0);
+        let mut encoder = renderer.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("editor screenshot") });
+        {
+            let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+        }
+        paint::paint(&mut egui_r, &ctx, full, size, renderer.device(), renderer.queue(), &mut encoder, &view);
+        renderer.queue().submit(Some(encoder.finish()));
+    }
+    renderer.read_rgba(&target)
+}
+
+/// Things the tests check.
+pub fn names(world: &World) -> HashMap<String, Entity> {
+    world.query::<Name>().map(|(e, n)| (n.0.clone(), e)).collect()
+}

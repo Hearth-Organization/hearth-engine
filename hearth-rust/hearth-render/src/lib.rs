@@ -567,11 +567,24 @@ impl Renderer {
     }
 
     /// Changes the picture size.
+    /// The picture and the window both (a game drawn over the whole window).
     pub fn resize(&mut self, width: u32, height: u32) {
+        self.resize_picture(width, height);
+        self.resize_window(width, height);
+    }
+
+    /// Only the picture the scene is drawn into (an editor's view inside a panel).
+    pub fn resize_picture(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 && (width, height) != (self.width, self.height) {
             (self.color, self.depth) = targets(&self.device, width, height);
             (self.width, self.height) = (width, height);
-            if let Some(w) = &mut self.window {
+        }
+    }
+
+    /// Only the window.
+    pub fn resize_window(&mut self, width: u32, height: u32) {
+        if let Some(w) = &mut self.window {
+            if width > 0 && height > 0 && (width, height) != (w.config.width, w.config.height) {
                 w.config.width = width;
                 w.config.height = height;
                 w.surface.configure(&self.device, &w.config);
@@ -582,6 +595,16 @@ impl Renderer {
     /// Draws the scene into the window and shows it. A frame the window can't take right now (minimised,
     /// covered, just resized) is skipped quietly; `Ok(false)` says it was skipped.
     pub fn present(&mut self, scene: &Scene) -> Result<bool, String> {
+        if self.window.is_none() {
+            return Err("this renderer has no window (it was made headless)".into());
+        }
+        self.draw_offscreen(scene)?;
+        self.present_with(true, |_, _, _, _| {})
+    }
+
+    /// Shows a frame in the window: the renderer's picture over the whole window (when `show_picture`), then
+    /// whatever `overlay` draws on top (an interface: the editor's panels, a game's menus).
+    pub fn present_with(&self, show_picture: bool, overlay: impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView)) -> Result<bool, String> {
         let Some(w) = &self.window else { return Err("this renderer has no window (it was made headless)".into()) };
         let frame = match w.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
@@ -597,9 +620,7 @@ impl Renderer {
             }
             wgpu::CurrentSurfaceTexture::Validation => return Err("the window's picture couldn't be got (a graphics error)".into()),
         };
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hearth frame") });
-        self.draw(scene, &mut encoder)?;
-        let Some(w) = &self.window else { unreachable!("checked above") };
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hearth present") });
         let target = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(w.view_format), ..Default::default() });
         let picture = self.color.create_view(&wgpu::TextureViewDescriptor::default());
         let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -617,17 +638,20 @@ impl Renderer {
                     view: &target,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.02, g: 0.02, b: 0.025, a: 1.0 }), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
                 occlusion_query_set: None,
                 timestamp_writes: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(&w.pipeline);
-            pass.set_bind_group(0, &group, &[]);
-            pass.draw(0..3, 0..1);
+            if show_picture {
+                pass.set_pipeline(&w.pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.draw(0..3, 0..1);
+            }
         }
+        overlay(&self.device, &self.queue, &mut encoder, &target);
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(frame);
         Ok(true)
@@ -834,21 +858,58 @@ impl Renderer {
 
     /// Draws the scene and gives back the picture: RGBA, 8 bits a channel, sRGB, top row first.
     pub fn render(&mut self, scene: &Scene) -> Result<Vec<u8>, String> {
+        self.draw_offscreen(scene)?;
+        self.read_rgba(&self.color)
+    }
+
+    /// Draws the scene into the renderer's own picture (for the editor's view, or before `present_with`).
+    pub fn draw_offscreen(&mut self, scene: &Scene) -> Result<(), String> {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hearth frame") });
         self.draw(scene, &mut encoder)?;
+        self.queue.submit(Some(encoder.finish()));
+        Ok(())
+    }
+
+    /// The renderer's picture (what `draw_offscreen` drew), to show inside an interface.
+    pub fn picture(&self) -> &wgpu::Texture {
+        &self.color
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// The format the window is drawn in (None when headless).
+    pub fn window_format(&self) -> Option<wgpu::TextureFormat> {
+        self.window.as_ref().map(|w| w.view_format)
+    }
+
+    /// The mesh's box in its own space (min, max), for picking things with the mouse.
+    pub fn mesh_bounds(&self, id: MeshId) -> Option<(Vec3, Vec3)> {
+        self.meshes.get(&id).map(|m| m.bounds)
+    }
+
+    /// Reads an RGBA8 texture back (it needs COPY_SRC): 8 bits a channel, top row first.
+    pub fn read_rgba(&self, texture: &wgpu::Texture) -> Result<Vec<u8>, String> {
+        let (width, height) = (texture.width(), texture.height());
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hearth read back") });
         // Rows are copied 256 bytes aligned; the padding is taken off after.
-        let row = self.width * 4;
+        let row = width * 4;
         let padded = row.div_ceil(256) * 256;
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
-            size: (padded * self.height) as u64,
+            size: (padded * height) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
         encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo { texture: &self.color, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
-            wgpu::TexelCopyBufferInfo { buffer: &readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(self.height) } },
-            wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyBufferInfo { buffer: &readback, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(height) } },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
         self.queue.submit(Some(encoder.finish()));
         let slice = readback.slice(..);
@@ -858,10 +919,10 @@ impl Renderer {
         });
         self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("the graphics card stopped: {e}"))?;
         rx.recv().map_err(|_| "the picture never came back".to_string())?.map_err(|e| format!("the picture couldn't be read: {e}"))?;
-        let mut out = Vec::with_capacity((row * self.height) as usize);
+        let mut out = Vec::with_capacity((row * height) as usize);
         {
             let view = slice.get_mapped_range().map_err(|e| format!("the picture couldn't be read: {e}"))?;
-            for y in 0..self.height as usize {
+            for y in 0..height as usize {
                 let start = y * padded as usize;
                 out.extend_from_slice(&view[start..start + row as usize]);
             }

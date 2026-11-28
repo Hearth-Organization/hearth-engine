@@ -13,7 +13,7 @@ pub mod models;
 pub mod view;
 mod window;
 
-pub use models::{load_model, spawn_model, FromModel, ModelCache, ModelRef};
+pub use models::{load_model, resolve, spawn_model, BasicShape, Built, FromModel, ModelCache, ModelRef, Primitive};
 pub use input::{AxisSource, Control, Input, PadAxis, PadButton};
 pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, SunLight, View};
 pub use window::{run, Settings};

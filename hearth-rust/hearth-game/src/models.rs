@@ -19,6 +19,40 @@ pub struct ModelRef {
     pub file: String,
 }
 
+/// A basic shape (for blocking out levels and placeholders), saved in levels with its colour.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Primitive {
+    pub shape: BasicShape,
+    /// Linear colour and alpha.
+    pub color: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
+    #[serde(default)]
+    pub emissive: [f32; 3],
+}
+
+impl Primitive {
+    pub fn new(shape: BasicShape) -> Primitive {
+        Primitive { shape, color: [0.7, 0.7, 0.7, 1.0], metallic: 0.0, roughness: 0.6, emissive: [0.0; 3] }
+    }
+
+    pub fn material(&self) -> Material {
+        Material { color: self.color, metallic: self.metallic, roughness: self.roughness, emissive: self.emissive, texture: None }
+    }
+}
+
+/// 1 metre across, centred (the plane is flat, facing up).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum BasicShape {
+    Cube,
+    Sphere,
+    Plane,
+}
+
+/// Which model file an entity's insides were last made from (so they're made once, and again if it changes).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Built(pub String);
+
 /// On the entities made from a model file (they come from the file, so levels don't save them).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FromModel;
@@ -105,9 +139,31 @@ pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result
 #[derive(Default)]
 pub struct ModelCache {
     loaded: HashMap<PathBuf, Uploaded>,
+    basic: HashMap<BasicShape, hearth_render::MeshId>,
 }
 
 impl ModelCache {
+    /// A basic shape's mesh, uploaded the first time.
+    pub fn basic(&mut self, renderer: &mut Renderer, shape: BasicShape) -> Result<hearth_render::MeshId, String> {
+        if let Some(&m) = self.basic.get(&shape) {
+            return Ok(m);
+        }
+        let data = match shape {
+            BasicShape::Cube => hearth_render::shapes::cube(),
+            BasicShape::Sphere => {
+                let mut s = hearth_render::shapes::sphere(24, 32);
+                for v in &mut s.vertices {
+                    v.pos = v.pos.map(|c| c * 0.5);
+                }
+                s
+            }
+            BasicShape::Plane => hearth_render::shapes::plane(1.0),
+        };
+        let m = renderer.add_mesh(&data)?;
+        self.basic.insert(shape, m);
+        Ok(m)
+    }
+
     /// The model file, read and uploaded the first time it's asked for.
     pub fn get(&mut self, renderer: &mut Renderer, path: &Path) -> Result<(&Uploaded, Vec<String>), String> {
         let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
@@ -139,7 +195,9 @@ pub fn load_model(world: &mut World, renderer: &mut Renderer, path: &Path, at: T
     world.insert_resource(cache);
     let (model, mut notes) = result?;
     let root = world.spawn_named(&name, at);
-    world.insert(root, ModelRef { file: path.to_string_lossy().into_owned() });
+    let file = path.to_string_lossy().into_owned();
+    world.insert(root, ModelRef { file: file.clone() });
+    world.insert(root, Built(file));
     notes.append(&mut instantiate(world, &model, root)?);
     Ok((root, notes))
 }
@@ -150,4 +208,51 @@ pub fn spawn_model(world: &mut World, renderer: &mut Renderer, file: &ModelFile,
     let root = world.spawn_named(name, at);
     notes.append(&mut instantiate(world, &model, root)?);
     Ok((root, notes))
+}
+
+/// Makes what entities only name: a Primitive's mesh, a ModelRef's insides (from its file, relative paths from
+/// `folder`). Run after loading a level, and whenever these may have changed (the editor does it every frame:
+/// it's quick when nothing changed). A model file that won't load is a note, once.
+pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    let mut cache = world.remove_resource::<ModelCache>().unwrap_or_default();
+    let prims: Vec<(Entity, Primitive)> = world.query::<Primitive>().map(|(e, p)| (e, *p)).collect();
+    for (e, p) in prims {
+        match cache.basic(renderer, p.shape) {
+            Ok(mesh) => {
+                let want = Model { mesh, material: p.material() };
+                if world.get::<Model>(e).is_none_or(|m| m.mesh != want.mesh || m.material != want.material) {
+                    world.insert(e, want);
+                }
+            }
+            Err(err) => notes.push(err),
+        }
+    }
+    let refs: Vec<(Entity, String)> = world.query::<ModelRef>().map(|(e, r)| (e, r.file.clone())).collect();
+    for (e, file) in refs {
+        if world.get::<Built>(e).is_some_and(|b| b.0 == file) {
+            continue;
+        }
+        // Made from another file before: take those insides away.
+        let old: Vec<Entity> = world.get::<hearth_world::Children>(e).map(|c| c.0.clone()).unwrap_or_default();
+        for c in old {
+            if world.has::<FromModel>(c) {
+                world.despawn(c);
+            }
+        }
+        world.insert(e, Built(file.clone()));
+        let path = if Path::new(&file).is_absolute() { PathBuf::from(&file) } else { folder.join(&file) };
+        match cache.get(renderer, &path) {
+            Ok((model, mut n)) => {
+                notes.append(&mut n);
+                let model = model.clone();
+                if let Err(err) = instantiate(world, &model, e) {
+                    notes.push(format!("{file}: {err}"));
+                }
+            }
+            Err(err) => notes.push(err),
+        }
+    }
+    world.insert_resource(cache);
+    notes
 }

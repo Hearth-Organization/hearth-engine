@@ -1,0 +1,27 @@
+[package]
+name = "hearth-editor"
+version = "0.0.0"  # the owner picks version numbers; this one isn't shipped on its own
+description = "Hearth Engine's editor in Rust: build levels with the game's own renderer, physics and sound"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "hearth-editor"
+path = "src/main.rs"
+
+[dependencies]
+# egui (MIT OR Apache-2.0): the editor's panels and controls.
+egui = "0.37"
+egui-wgpu = { version = "0.37", default-features = false }
+egui-winit = "0.37"
+wgpu = "30"
+winit = "0.30"
+glam = { version = "0.34", features = ["serde"] }
+serde_json = "1"
+hearth-game = { path = "../hearth-game" }
+hearth-render = { path = "../hearth-render" }
+hearth-world = { path = "../hearth-world" }
+hearth-physics = { path = "../hearth-physics" }
+hearth-audio = { path = "../hearth-audio" }
+hearth-save = { path = "../hearth-save" }

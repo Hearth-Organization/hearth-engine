@@ -8,13 +8,14 @@ use hearth_world::scene::Registry;
 use hearth_world::{Entity, World};
 use serde_json::Value;
 
-use crate::models::{instantiate, FromModel, ModelCache, ModelRef};
+use crate::models::{resolve, FromModel, ModelRef, Primitive};
 use crate::{Environment, Fly, Hidden, Lamp, SunLight, View};
 
 /// Every component a Hearth level saves. A game adds its own with `registry.add::<T>("Name")`.
 pub fn registry() -> Registry {
     let mut r = Registry::new();
     r.add::<ModelRef>("Model");
+    r.add::<Primitive>("Primitive");
     r.add::<View>("View");
     r.add::<Fly>("Fly");
     r.add::<SunLight>("Sun");
@@ -45,6 +46,15 @@ pub fn save_file(world: &World, registry: &Registry, path: &Path) -> Result<(), 
 /// relative), each file read and uploaded once. Gives back the new entities and what went wrong along the way
 /// (a missing model file is a note, not a failure: the rest of the level still loads).
 pub fn load(world: &mut World, renderer: &mut Renderer, registry: &Registry, level: &Value, folder: &Path) -> Result<(Vec<Entity>, Vec<String>), String> {
+    let (ids, notes) = load_ids(world, renderer, registry, level, folder)?;
+    let mut made: Vec<Entity> = ids.into_values().collect();
+    made.sort_by_key(|e| e.index);
+    Ok((made, notes))
+}
+
+/// Like `load`, giving the new entities by the ids they were saved with (an entity's saved id is its index
+/// when it was saved, so an editor can find its selection again after undo).
+pub fn load_ids(world: &mut World, renderer: &mut Renderer, registry: &Registry, level: &Value, folder: &Path) -> Result<(std::collections::HashMap<u64, Entity>, Vec<String>), String> {
     let (ids, mut notes) = registry.load(world, level)?;
     if let Some(env) = level.get("environment").filter(|v| !v.is_null()) {
         match serde_json::from_value::<Environment>(env.clone()) {
@@ -52,26 +62,9 @@ pub fn load(world: &mut World, renderer: &mut Renderer, registry: &Registry, lev
             Err(e) => notes.push(format!("the level's look (sky, light) is broken ({e}); the usual one is used")),
         }
     }
-    let mut made: Vec<Entity> = ids.values().copied().collect();
-    made.sort_by_key(|e| e.index);
-    let mut cache = world.remove_resource::<ModelCache>().unwrap_or_default();
-    for &e in &made {
-        let Some(r) = world.get::<ModelRef>(e).cloned() else { continue };
-        let path = if Path::new(&r.file).is_absolute() { Path::new(&r.file).to_path_buf() } else { folder.join(&r.file) };
-        match cache.get(renderer, &path) {
-            Ok((model, mut n)) => {
-                notes.append(&mut n);
-                let model = model.clone();
-                if let Err(err) = instantiate(world, &model, e) {
-                    notes.push(format!("{}: {err}", r.file));
-                }
-            }
-            Err(err) => notes.push(err),
-        }
-    }
-    world.insert_resource(cache);
+    notes.append(&mut resolve(world, renderer, folder));
     world.update_transforms();
-    Ok((made, notes))
+    Ok((ids, notes))
 }
 
 pub fn load_file(world: &mut World, renderer: &mut Renderer, registry: &Registry, path: &Path) -> Result<(Vec<Entity>, Vec<String>), String> {
