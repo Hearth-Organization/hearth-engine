@@ -1,0 +1,18 @@
+[package]
+name = "hearth-game"
+version = "0.0.0"  # the owner picks version numbers; this one isn't shipped on its own
+description = "Hearth Engine's game runtime in Rust: a window, keyboard, mouse and controllers, the game loop, and the world drawn by hearth-render"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# winit (Apache-2.0): windows and keyboard/mouse. gilrs (MIT OR Apache-2.0): game controllers.
+winit = "0.30"
+gilrs = "0.11"
+glam = { version = "0.34", features = ["serde"] }
+hearth-render = { path = "../hearth-render" }
+hearth-world = { path = "../hearth-world" }
+hearth-physics = { path = "../hearth-physics" }
+hearth-audio = { path = "../hearth-audio" }
+kira = { version = "0.12", default-features = false, features = ["cpal"] }

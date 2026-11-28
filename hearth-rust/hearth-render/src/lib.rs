@@ -231,6 +231,7 @@ struct GpuMesh {
 }
 
 pub struct Renderer {
+    window: Option<WindowTarget>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
@@ -300,7 +301,7 @@ fn targets(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wg
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: COLOR,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     });
     let depth = device.create_texture(&wgpu::TextureDescriptor {
@@ -319,11 +320,26 @@ fn targets(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wg
 impl Renderer {
     /// A renderer that draws into an image (no window): for tools, tests and thumbnails.
     pub fn headless(width: u32, height: u32) -> Result<Renderer, String> {
+        Renderer::build(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), None, width, height)
+    }
+
+    /// A renderer that draws into a window. `display` is the windowing system's display (winit's
+    /// `OwnedDisplayHandle`), `window` the window itself (an `Arc<winit::window::Window>`).
+    pub fn for_window<D>(display: D, window: impl Into<wgpu::SurfaceTarget<'static>>, width: u32, height: u32) -> Result<Renderer, String>
+    where
+        D: wgpu::rwh::HasDisplayHandle + std::fmt::Debug + Send + Sync + 'static,
+    {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(Box::new(display)));
+        let surface = instance.create_surface(window).map_err(|e| format!("can't draw into the window: {e}"))?;
+        Renderer::build(instance, Some(surface), width, height)
+    }
+
+    fn build(instance: wgpu::Instance, surface: Option<wgpu::Surface<'static>>, width: u32, height: u32) -> Result<Renderer, String> {
         if width == 0 || height == 0 {
             return Err("the picture needs a size".into());
         }
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+        let options = wgpu::RequestAdapterOptions { compatible_surface: surface.as_ref(), power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
+        let adapter = pollster::block_on(instance.request_adapter(&options))
             .map_err(|e| format!("no graphics card was found ({e}); on a computer without one, install Mesa's Vulkan driver (lavapipe)"))?;
         let adapter_name = adapter.get_info().name;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -467,7 +483,12 @@ impl Renderer {
         });
         let white = upload_texture(&device, &queue, &[[255, 255, 255, 255]], 1, 1);
         let (color, depth) = targets(&device, width, height);
+        let window = match surface {
+            Some(surface) => Some(WindowTarget::new(&device, &adapter, surface, width, height)?),
+            None => None,
+        };
         Ok(Renderer {
+            window,
             device,
             queue,
             pipeline,
@@ -550,6 +571,76 @@ impl Renderer {
         if width > 0 && height > 0 && (width, height) != (self.width, self.height) {
             (self.color, self.depth) = targets(&self.device, width, height);
             (self.width, self.height) = (width, height);
+            if let Some(w) = &mut self.window {
+                w.config.width = width;
+                w.config.height = height;
+                w.surface.configure(&self.device, &w.config);
+            }
+        }
+    }
+
+    /// Draws the scene into the window and shows it. A frame the window can't take right now (minimised,
+    /// covered, just resized) is skipped quietly; `Ok(false)` says it was skipped.
+    pub fn present(&mut self, scene: &Scene) -> Result<bool, String> {
+        let Some(w) = &self.window else { return Err("this renderer has no window (it was made headless)".into()) };
+        let frame = match w.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(t) => t,
+            wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
+                // Still drawable; set the window up again for the next frame.
+                w.surface.configure(&self.device, &w.config);
+                t
+            }
+            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(false),
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                w.surface.configure(&self.device, &w.config);
+                return Ok(false);
+            }
+            wgpu::CurrentSurfaceTexture::Validation => return Err("the window's picture couldn't be got (a graphics error)".into()),
+        };
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hearth frame") });
+        self.draw(scene, &mut encoder)?;
+        let Some(w) = &self.window else { unreachable!("checked above") };
+        let target = frame.texture.create_view(&wgpu::TextureViewDescriptor { format: Some(w.view_format), ..Default::default() });
+        let picture = self.color.create_view(&wgpu::TextureViewDescriptor::default());
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("present"),
+            layout: &w.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&picture) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&w.sampler) },
+            ],
+        });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hearth present"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&w.pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        self.queue.submit(Some(encoder.finish()));
+        self.queue.present(frame);
+        Ok(true)
+    }
+
+    /// Whether frames wait for the screen (no tearing, the default) or go out as fast as they're drawn.
+    pub fn set_vsync(&mut self, on: bool) {
+        if let Some(w) = &mut self.window {
+            let want = if on { wgpu::PresentMode::AutoVsync } else { wgpu::PresentMode::AutoNoVsync };
+            if w.config.present_mode != want {
+                w.config.present_mode = want;
+                w.surface.configure(&self.device, &w.config);
+            }
         }
     }
 
@@ -777,6 +868,55 @@ impl Renderer {
         }
         readback.unmap();
         Ok(out)
+    }
+}
+
+/// The window: its surface, and the small pass that copies the finished picture onto it.
+struct WindowTarget {
+    surface: wgpu::Surface<'static>,
+    config: wgpu::SurfaceConfiguration,
+    view_format: wgpu::TextureFormat,
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+}
+
+impl WindowTarget {
+    fn new(device: &wgpu::Device, adapter: &wgpu::Adapter, surface: wgpu::Surface<'static>, width: u32, height: u32) -> Result<WindowTarget, String> {
+        let caps = surface.get_capabilities(adapter);
+        let mut config = surface.get_default_config(adapter, width, height).ok_or("this graphics card can't draw into the window")?;
+        // An sRGB view, so the picture's colours come out right whatever the window's own format.
+        config.format = caps.formats.iter().copied().find(|f| f.is_srgb()).unwrap_or(config.format);
+        let view_format = config.format.add_srgb_suffix();
+        if view_format != config.format {
+            config.view_formats = vec![view_format];
+        }
+        config.present_mode = wgpu::PresentMode::AutoVsync;
+        surface.configure(device, &config);
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("present"),
+            entries: &[texture_entry(0, wgpu::TextureSampleType::Float { filterable: true }), sampler_entry(1, wgpu::SamplerBindingType::Filtering)],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth present"), source: wgpu::ShaderSource::Wgsl(include_str!("present.wgsl").into()) });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("present"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hearth present"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_present"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_present"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState { format: view_format, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("present"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
+        Ok(WindowTarget { surface, config, view_format, pipeline, layout, sampler })
     }
 }
 

@@ -1,0 +1,81 @@
+//! Hearth Engine's game runtime: everything that turns the engine's parts into a game you can play.
+//!
+//! - [`Game`]: the world, the game's systems (every frame, and 60 times a second for gameplay), physics.
+//! - [`input`]: keyboard, mouse and controllers, with named actions ("jump", "move_x") a game can rebind.
+//! - [`view`]: the world's models, lights and camera turned into what hearth-render draws.
+//! - [`run`]: opens the window and plays (sound included).
+
+pub mod input;
+pub mod view;
+mod window;
+
+pub use input::{AxisSource, Control, Input, PadAxis, PadButton};
+pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, SunLight, View};
+pub use window::{run, Settings};
+
+use hearth_physics::Physics;
+use hearth_world::{Schedule, World};
+
+/// Gameplay steps this many times a second, whatever the frame rate.
+pub const FIXED_RATE: f32 = 60.0;
+
+pub struct Game {
+    pub title: String,
+    pub world: World,
+    /// Runs once a frame (cameras, animation, the interface).
+    pub update: Schedule,
+    /// Runs 60 times a second (movement, rules, anything that must play the same on every computer).
+    pub fixed: Schedule,
+    pub physics: Physics,
+    behind: f32,
+    /// What went wrong while playing (missing sounds, bad meshes), newest last; the game can show or log these.
+    pub notes: Vec<String>,
+}
+
+impl Game {
+    pub fn new(title: &str) -> Game {
+        let mut world = World::new();
+        world.insert_resource(Input::game_defaults());
+        world.insert_resource(Environment::default());
+        Game { title: title.to_string(), world, update: Schedule::default(), fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new() }
+    }
+
+    pub fn input(&self) -> &Input {
+        self.world.resource::<Input>().expect("Game::new adds the input")
+    }
+
+    pub fn input_mut(&mut self) -> &mut Input {
+        self.world.resource_mut::<Input>().expect("Game::new adds the input")
+    }
+
+    /// One frame of `dt` seconds: the fixed steps it's owed (at most 8, so a slow frame can't snowball),
+    /// physics, the frame's systems, then the world's positions are brought up to date.
+    pub fn tick(&mut self, dt: f32) {
+        let dt = dt.clamp(0.0, 0.25);
+        let step = 1.0 / FIXED_RATE;
+        self.behind += dt;
+        let mut steps = 0;
+        while self.behind >= step && steps < 8 {
+            self.fixed.run(&mut self.world, step);
+            self.behind -= step;
+            steps += 1;
+        }
+        if steps == 8 {
+            self.behind = 0.0;
+        }
+        let problems = self.physics.step(&mut self.world, dt);
+        self.note(problems);
+        self.world.update_transforms();
+        self.update.run(&mut self.world, dt);
+        self.world.update_transforms();
+        self.input_mut().end_frame();
+    }
+
+    pub fn note(&mut self, mut problems: Vec<String>) {
+        self.notes.append(&mut problems);
+        let len = self.notes.len();
+        if len > 200 {
+            self.notes.drain(..len - 200);
+        }
+    }
+}
