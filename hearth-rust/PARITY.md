@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 4 done, 41 started, 57 not started, of 102.
+Count (Nov 28): 4 done, 44 started, 54 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -54,11 +54,14 @@ Count (Nov 28): 4 done, 41 started, 57 not started, of 102.
 - [ ] Ray tracing (the owner wants it on in every level).
 - [ ] Global illumination (DiffuseProbeGrid).
 - [ ] Reflection probes and screen-space reflections.
-- [ ] Post effects: bloom, depth of field, motion blur, ambient occlusion, colour grading, vignette, film grain (with
-  sanity), eye adaptation, anti-aliasing (TAA/SMAA).
-- [ ] Spot lights, area lights, light shadows for lamps, cascaded sun shadows for big outdoor levels.
-- [ ] Materials from files (Atom's material types: standard, enhanced, skin, eye, glass), normal, roughness, metal,
-  height and emissive maps, transparency with sorting.
+- [~] Post effects: `hearth-render` finishing pass (bloom, ACES tone mapping, saturation, contrast, warmth, vignette,
+  film grain; render test `bloom.png`). Missing: depth of field, motion blur, ambient occlusion, eye adaptation,
+  anti-aliasing (TAA/SMAA).
+- [~] Lights: `hearth-render` spot lights with shadows (up to 4 at once; render test `spot-shadow.png`). Missing:
+  shadows from all-round lamps, area lights, cascaded sun shadows for big outdoor levels.
+- [~] Materials: `hearth-render` normal, rough-and-metal and glow maps (from glTF too; render test `normal-map.png`).
+  Missing: material files and Atom's material types (enhanced, skin, eye, glass), height and occlusion maps,
+  transparency with sorting.
 - [ ] Decals.
 - [~] Fog and god rays: `hearth-render` god rays (render test `god-rays.png`). Missing: height fog, smoothing the
   beams' grain.
@@ -126,7 +129,7 @@ Count (Nov 28): 4 done, 41 started, 57 not started, of 102.
 ## The editor (O3DE's editor and tools)
 
 - [~] The editor: `hearth-editor` (the level view, list, settings, undo and redo, copy, delete, Play and Stop, click to
-  pick, Move/Turn/Size handles, save and open). Missing below.
+  pick, Move/Turn/Size handles, spot lights, the finish and god ray settings, save and open). Missing below.
 - [ ] Project Manager (ProjectManager): `hearth-project` has the project file work; missing the screen.
 - [ ] Lua editor (LuaIDE).
 - [ ] Grey-box modelling (WhiteBox): editing shapes' faces and edges.
