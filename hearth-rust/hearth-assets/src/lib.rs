@@ -81,14 +81,41 @@ impl ModelFile {
 
 /// Reads a .gltf (with its files next to it) or a .glb.
 pub fn load(path: &Path) -> Result<ModelFile, String> {
-    let (doc, buffers, images) = gltf::import(path).map_err(|e| format!("can't read the model {}: {e}", path.display()))?;
-    Ok(read(&doc, &buffers, &images))
+    let bytes = std::fs::read(path).map_err(|e| format!("can't read the model {}: {e}", path.display()))?;
+    let base = path.parent().unwrap_or(Path::new("."));
+    import(&bytes, Some(base)).map_err(|e| format!("can't read the model {}: {e}", path.display()))
 }
 
 /// Reads a .glb, or a .gltf whose files are all inside it.
 pub fn from_bytes(bytes: &[u8]) -> Result<ModelFile, String> {
-    let (doc, buffers, images) = gltf::import_slice(bytes).map_err(|e| format!("can't read the model: {e}"))?;
-    Ok(read(&doc, &buffers, &images))
+    import(bytes, None).map_err(|e| format!("can't read the model: {e}"))
+}
+
+fn import(bytes: &[u8], base: Option<&Path>) -> Result<ModelFile, gltf::Error> {
+    let gltf::Gltf { document, blob } = gltf::Gltf::from_slice(bytes)?;
+    let buffers = gltf::import_buffers(&document, base, blob)?;
+    let mut notes = Vec::new();
+    let mut images = Vec::new();
+    for (i, img) in document.images().enumerate() {
+        // Pictures inside the file always load; pictures in other files only when we know the folder.
+        let outside = matches!(img.source(), gltf::image::Source::Uri { uri, .. } if !uri.starts_with("data:"));
+        if outside && base.is_none() {
+            notes.push(format!("image {i} is in another file, which wasn't given; it's left blank"));
+            images.push(None);
+            continue;
+        }
+        match gltf::image::Data::from_source(img.source(), Some(base.unwrap_or(Path::new("."))), &buffers) {
+            Ok(d) => images.push(Some(d)),
+            Err(e) => {
+                notes.push(format!("image {i} wouldn't load ({e}); it's left blank"));
+                images.push(None);
+            }
+        }
+    }
+    let mut out = read(&document, &buffers, &images);
+    notes.append(&mut out.notes);
+    out.notes = notes;
+    Ok(out)
 }
 
 fn to_rgba(img: &gltf::image::Data) -> Result<Image, String> {
@@ -147,9 +174,13 @@ fn make_normals(vertices: &mut [Vertex], indices: &[u32]) {
     }
 }
 
-fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[gltf::image::Data]) -> ModelFile {
+fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<gltf::image::Data>]) -> ModelFile {
     let mut out = ModelFile::default();
     for (i, img) in images.iter().enumerate() {
+        let Some(img) = img else {
+            out.images.push(Image { rgba: vec![255; 4], width: 1, height: 1 });
+            continue;
+        };
         match to_rgba(img) {
             Ok(m) => out.images.push(m),
             Err(e) => {
