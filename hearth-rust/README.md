@@ -51,7 +51,19 @@ of its own). Built and tested on GitHub only (`.github/workflows/hearth-rust.yml
 - `hearth-playtest`: playtest reports from JSON-lines recordings: deaths and killers, stuck spots, slow places,
   time per level, quits, and the deadliest places across many players.
 
-The Hearth list is done (the Voice Studio link, co-op lobby, Hub start page and build commands came over with
-`hearth-helper`). Next: the rest of the engine, piece by piece (the owner, Nov 28: "start rewriting everything else
-in hearth engine as well in rust"): the project and gem tools first, then the asset pipeline, gameplay systems,
-physics and audio, and the renderer last.
+The engine itself, in Rust (no C++; the owner, Nov 28: "Full rust rewrite no C++"):
+
+- `hearth-render`: Atom in Rust, on wgpu. Physically based lighting, a sun with soft shadows, 16 lamps, a sky
+  that lights and is reflected, textures with mipmaps, Nanite-style detail models, god rays (real light shafts,
+  16/32/64 steps). Draws into a picture (tools, tests) or a window, with room for an interface on top.
+- `hearth-world`: entities and components, parents and children, systems, resources, levels saved and loaded.
+- `hearth-physics`: Rapier physics on entities (falling, pushing, rays, touches), fixed 60 steps a second.
+- `hearth-audio`: Kira sound on entities, muffled behind walls and echoing to fit the room.
+- `hearth-assets`: glTF and GLB models (Blender, Tripo3D): meshes, materials, textures, node trees, lights.
+- `hearth-game`: the game runtime: a window, keyboard, mouse and controllers as named actions, the game loop,
+  the world drawn, models and basic shapes, whole levels in one file.
+- `hearth-editor`: the editor: the level drawn by the game's own renderer, what's in it, its settings, undo and
+  redo, copy, delete, Play and Stop, click to pick, save and open. `cargo run -p hearth-editor --release`.
+
+Still to come: the editor's move/turn/size handles and drag-and-drop, materials on model files, animation in the
+runtime, the profiler and live editing (BORROWED.md), and Noclip Protocol moved over from O3DE.
