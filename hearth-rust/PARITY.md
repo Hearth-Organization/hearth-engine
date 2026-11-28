@@ -55,8 +55,8 @@ Count (Nov 28): 4 done, 44 started, 54 not started, of 102.
 - [ ] Global illumination (DiffuseProbeGrid).
 - [ ] Reflection probes and screen-space reflections.
 - [~] Post effects: `hearth-render` finishing pass (bloom, ACES tone mapping, saturation, contrast, warmth, vignette,
-  film grain; render test `bloom.png`). Missing: depth of field, motion blur, ambient occlusion, eye adaptation,
-  anti-aliasing (TAA/SMAA).
+  film grain; render test `bloom.png`), ambient occlusion (`ambient-occlusion.png`), FXAA edge smoothing
+  (`edges-smooth.png`). Missing: depth of field, motion blur, eye adaptation, TAA.
 - [~] Lights: `hearth-render` spot lights with shadows (up to 4 at once; render test `spot-shadow.png`). Missing:
   shadows from all-round lamps, area lights, cascaded sun shadows for big outdoor levels.
 - [~] Materials: `hearth-render` normal, rough-and-metal and glow maps (from glTF too; render test `normal-map.png`).
