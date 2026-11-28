@@ -51,6 +51,11 @@ struct App {
     scene: Scene,
     last: Instant,
     failed: Option<String>,
+    egui: egui::Context,
+    egui_state: Option<egui_winit::State>,
+    egui_renderer: Option<egui_wgpu::Renderer>,
+    /// The pointer as last set on the window (free for menus or held for looking).
+    pointer_free: Option<bool>,
 }
 
 /// Opens the window and plays the game until it's closed. `setup` runs once the window is open, to load
@@ -76,6 +81,10 @@ pub fn run(game: Game, settings: Settings, setup: impl FnOnce(&mut Game, &mut Re
         scene: Scene::default(),
         last: Instant::now(),
         failed: None,
+        egui: egui::Context::default(),
+        egui_state: None,
+        egui_renderer: None,
+        pointer_free: None,
     };
     event_loop.run_app(&mut app).map_err(|e| format!("the window stopped: {e}"))?;
     match app.failed {
@@ -171,10 +180,45 @@ impl App {
         if self.game.world.resource::<hearth_world::Time>().is_some_and(|t| t.frame == 1) {
             self.game.note(problems);
         }
-        if let Some(r) = &mut self.renderer {
+        self.apply_pointer();
+        let (Some(r), Some(window)) = (&mut self.renderer, &self.window) else { return };
+        if self.game.ui.is_empty() {
             if let Err(e) = r.present(&self.scene) {
                 self.game.note(vec![e]);
             }
+            return;
+        }
+        // The 3D view, then the interface over it.
+        if let Err(e) = r.draw_offscreen(&self.scene) {
+            self.game.note(vec![e]);
+        }
+        let (Some(state), Some(egui_r)) = (&mut self.egui_state, &mut self.egui_renderer) else { return };
+        let raw = state.take_egui_input(window);
+        let mut full = crate::ui::run_layers(&self.egui, raw, &mut self.game.ui, &mut self.game.world);
+        state.handle_platform_output(window, std::mem::take(&mut full.platform_output));
+        let size = window.inner_size();
+        let ctx = self.egui.clone();
+        if let Err(e) = r.present_with(true, |device, queue, encoder, target| crate::ui::paint(egui_r, &ctx, full, [size.width.max(1), size.height.max(1)], device, queue, encoder, target)) {
+            self.game.note(vec![e]);
+        }
+    }
+
+    /// Shows or hides and holds the pointer when the game's Pointer resource changes.
+    fn apply_pointer(&mut self) {
+        let free = self.game.world.resource::<crate::ui::Pointer>().is_some_and(|p| p.free) || !self.settings.capture_mouse;
+        let Some(window) = &self.window else { return };
+        if self.pointer_free == Some(free) {
+            return;
+        }
+        self.pointer_free = Some(free);
+        if free {
+            let _ = window.set_cursor_grab(CursorGrabMode::None);
+            window.set_cursor_visible(true);
+        } else {
+            if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
+                let _ = window.set_cursor_grab(CursorGrabMode::Confined);
+            }
+            window.set_cursor_visible(false);
         }
     }
 }
@@ -198,12 +242,9 @@ impl ApplicationHandler for App {
             Err(e) => return self.fail(event_loop, e),
         };
         renderer.set_vsync(self.settings.vsync);
-        if self.settings.capture_mouse {
-            // Locked is best (the pointer stays put); some systems only confine it.
-            if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
-                let _ = window.set_cursor_grab(CursorGrabMode::Confined);
-            }
-            window.set_cursor_visible(false);
+        if let Some(format) = renderer.window_format() {
+            self.egui_renderer = Some(egui_wgpu::Renderer::new(renderer.device(), format, egui_wgpu::RendererOptions::default()));
+            self.egui_state = Some(egui_winit::State::new(self.egui.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(renderer.device().limits().max_texture_dimension_2d as usize)));
         }
         if self.settings.sound {
             match Audio::<CpalBackend>::new(Default::default()) {
@@ -222,7 +263,20 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // The interface sees everything first; what it uses (a click on a menu button, typing) the game doesn't get.
+        let mut taken = false;
+        if let (Some(state), Some(window), false) = (&mut self.egui_state, &self.window, self.game.ui.is_empty()) {
+            taken = state.on_window_event(window, &event).consumed;
+        }
+        let pointer_free = self.game.world.resource::<crate::ui::Pointer>().is_some_and(|p| p.free);
         let input = self.game.world.resource_mut::<crate::Input>().expect("Game::new adds the input");
+        if taken && matches!(event, WindowEvent::KeyboardInput { .. } | WindowEvent::MouseInput { .. } | WindowEvent::MouseWheel { .. }) {
+            return;
+        }
+        // With a menu open, the mouse buttons are the menu's.
+        if pointer_free && matches!(event, WindowEvent::MouseInput { .. }) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
@@ -256,6 +310,9 @@ impl ApplicationHandler for App {
 
     fn device_event(&mut self, _event_loop: &ActiveEventLoop, _id: DeviceId, event: DeviceEvent) {
         if let DeviceEvent::MouseMotion { delta } = event {
+            if self.game.world.resource::<crate::ui::Pointer>().is_some_and(|p| p.free) {
+                return;
+            }
             if let Some(input) = self.game.world.resource_mut::<crate::Input>() {
                 input.mouse_motion(delta.0 as f32, delta.1 as f32);
             }

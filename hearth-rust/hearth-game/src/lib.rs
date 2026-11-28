@@ -9,6 +9,7 @@
 
 pub mod animation;
 pub mod input;
+pub mod ui;
 pub mod walker;
 pub mod levels;
 pub mod models;
@@ -39,6 +40,8 @@ pub struct Game {
     behind: f32,
     /// What went wrong while playing (missing sounds, bad meshes), newest last; the game can show or log these.
     pub notes: Vec<String>,
+    /// The interface drawn over the game (HUDs, menus), in order.
+    pub ui: Vec<(String, ui::Layer)>,
 }
 
 impl Game {
@@ -47,10 +50,16 @@ impl Game {
         world.insert_resource(Input::game_defaults());
         world.insert_resource(Environment::default());
         world.insert_resource(ModelCache::default());
+        world.insert_resource(ui::Pointer::default());
         let mut update = Schedule::default();
         update.add("animation", Animator::system);
         update.add("first person", FirstPerson::system);
-        Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new() }
+        Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: Vec::new() }
+    }
+
+    /// Adds an interface layer (drawn every frame, over the 3D view and the layers added before it).
+    pub fn add_ui(&mut self, name: &str, layer: impl FnMut(&mut egui::Ui, &mut World) + 'static) {
+        self.ui.push((name.to_string(), Box::new(layer)));
     }
 
     pub fn input(&self) -> &Input {

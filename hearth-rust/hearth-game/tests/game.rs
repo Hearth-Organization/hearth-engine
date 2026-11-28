@@ -335,3 +335,52 @@ fn the_player_falls_walks_climbs_a_step_stops_at_a_wall_and_jumps() {
     let forward = scene.camera.target - scene.camera.eye;
     assert!((forward - Vec3::NEG_X).length() < 1e-2, "{forward:?}");
 }
+
+#[test]
+fn the_interface_draws_over_the_game() {
+    use hearth_game::ui::hud;
+    use hearth_game::{BasicShape, Environment, Primitive};
+    use hearth_render::Renderer;
+    let mut r = match Renderer::headless(640, 360) {
+        Ok(r) => r,
+        Err(e) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{e}");
+            return;
+        }
+    };
+    let mut g = Game::new("hud");
+    let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(0.0, -5.0, 1.0)));
+    g.world.insert(cam, View::default());
+    let cube = g.world.spawn_named("Cube", Transform::at(Vec3::new(0.0, 0.0, 1.0)));
+    g.world.insert(cube, Primitive { color: [0.8, 0.3, 0.2, 1.0], ..Primitive::new(BasicShape::Cube) });
+    let sun = g.world.spawn_named("Sun", Transform::default());
+    g.world.insert(sun, SunLight::default());
+    let _ = g.world.resource::<Environment>();
+    hearth_game::resolve(&mut g.world, &mut r, std::path::Path::new("."));
+    g.world.insert_resource(0.6f32);
+    g.add_ui("hud", |ui, world| {
+        let sanity = world.resource::<f32>().copied().unwrap_or(1.0);
+        egui::Area::new(egui::Id::unique("bars")).fixed_pos(egui::pos2(16.0, 300.0)).show(ui.ctx(), |ui| {
+            hud::bar(ui, "HEALTH", 1.0, egui::Color32::from_rgb(200, 60, 50));
+            hud::bar(ui, "SANITY", sanity, egui::Color32::from_rgb(90, 150, 220));
+        });
+        hud::crosshair(ui);
+        hud::prompt(ui, "E", "Open");
+    });
+    let img = hearth_game::ui::screenshot(&mut g, &mut r, 2).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/hud.png");
+    hearth_render::save_png(&out, &img, 640, 360).unwrap();
+    let px = |x: u32, y: u32| {
+        let i = ((y * 640 + x) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2]]
+    };
+    // The health bar is red, the sanity bar blue up to 60% and dark after; the cube shows behind.
+    let health = px(18 + 150, 308);
+    assert!(health[0] > 150 && health[1] < 100, "health bar: {health:?}");
+    let sanity = px(18 + 60, 324);
+    assert!(sanity[2] > 150, "sanity bar: {sanity:?}");
+    let empty = px(18 + 200, 324);
+    assert!(empty[2] < 120, "sanity past 60% is empty: {empty:?}");
+    let cube_px = px(320, 150);
+    assert!(cube_px[0] > cube_px[2], "the 3D view shows behind the interface: {cube_px:?}");
+}
