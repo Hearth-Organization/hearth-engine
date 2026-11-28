@@ -360,7 +360,7 @@ fn the_interface_draws_over_the_game() {
     g.world.insert_resource(0.6f32);
     g.add_ui("hud", |ui, world| {
         let sanity = world.resource::<f32>().copied().unwrap_or(1.0);
-        egui::Area::new(egui::Id::unique("bars")).fixed_pos(egui::pos2(16.0, 300.0)).show(ui.ctx(), |ui| {
+        egui::Area::new(egui::Id::unique("bars")).fixed_pos(egui::pos2(16.0, 300.0)).fade_in(false).show(ui.ctx(), |ui| {
             hud::bar(ui, "HEALTH", 1.0, egui::Color32::from_rgb(200, 60, 50));
             hud::bar(ui, "SANITY", sanity, egui::Color32::from_rgb(90, 150, 220));
         });
