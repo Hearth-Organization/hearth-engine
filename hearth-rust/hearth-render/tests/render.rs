@@ -266,8 +266,9 @@ fn bloom_glows_and_grading_changes_the_look() {
     let grey = r.render(&scene).unwrap();
     let p = pixel(&grey, w, w / 2, h / 2 + 10);
     assert!((p[0] as i32 - p[2] as i32).abs() <= 3, "saturation 0 is grey: {p:?}");
-    scene.camera.target = Vec3::ZERO;
-    scene.objects[0].transform = Mat4::from_scale(Vec3::splat(4.0));
+    // Close to a big glowing ball, so it fills the picture to the corners.
+    scene.camera.eye = Vec3::new(0.0, -5.0, 0.0);
+    scene.objects[0].transform = Mat4::from_scale(Vec3::splat(4.6));
     scene.post = hearth_render::Post { bloom: 0.0, vignette: 1.0, ..Default::default() };
     let dark_corners = r.render(&scene).unwrap();
     scene.post.vignette = 0.0;
