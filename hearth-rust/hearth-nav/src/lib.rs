@@ -146,7 +146,7 @@ impl NavMap {
         let x = ((p.x - self.origin.x) / self.cell).floor() as i32;
         let y = ((p.y - self.origin.y) / self.cell).floor() as i32;
         // This cell, else the nearest open one close by.
-        for r in 0..6 {
+        for r in 0i32..6 {
             let mut best: Option<(f32, Node)> = None;
             for dy in -r..=r {
                 for dx in -r..=r {
