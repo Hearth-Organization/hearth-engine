@@ -197,7 +197,7 @@ fn god_rays_shine_through_holes_in_the_roof() {
         ..Scene::default()
     };
     let grey = Material { color: [0.45, 0.43, 0.4, 1.0], roughness: 0.9, ..Material::default() };
-    let mut put = |mesh, at: Vec3, size: Vec3, m: &Material| scene.objects.push(Object { mesh, transform: Mat4::from_translation(at) * Mat4::from_scale(size), material: m.clone() });
+    let mut put = |mesh, at: Vec3, size: Vec3, m: &Material| scene.objects.push(Object { mesh, transform: Mat4::from_translation(at) * Mat4::from_scale(size), material: *m });
     put(floor, Vec3::ZERO, Vec3::ONE, &grey);
     put(block, Vec3::new(0.0, 6.2, 2.5), Vec3::new(30.0, 0.4, 5.0), &grey);
     put(block, Vec3::new(0.0, 6.25, 4.1), Vec3::new(30.0, 11.5, 0.2), &grey);
