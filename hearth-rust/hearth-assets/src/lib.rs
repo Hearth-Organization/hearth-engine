@@ -26,11 +26,15 @@ pub struct MaterialAsset {
     pub emissive: [f32; 3],
     /// An index into `images`.
     pub texture: Option<usize>,
+    pub normal_map: Option<usize>,
+    /// Green: how rough; blue: how metal.
+    pub metal_rough_map: Option<usize>,
+    pub emissive_map: Option<usize>,
 }
 
 impl Default for MaterialAsset {
     fn default() -> MaterialAsset {
-        MaterialAsset { name: String::new(), color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None }
+        MaterialAsset { name: String::new(), color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None }
     }
 }
 
@@ -44,7 +48,8 @@ pub struct MeshAsset {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LightAsset {
     Sun { color: [f32; 3], intensity: f32 },
-    Lamp { color: [f32; 3], intensity: f32, range: f32 },
+    /// `cone`: a spot's inner and outer angles (degrees from the middle).
+    Lamp { color: [f32; 3], intensity: f32, range: f32, cone: Option<[f32; 2]> },
 }
 
 #[derive(Clone, Debug)]
@@ -198,6 +203,9 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
             roughness: pbr.roughness_factor(),
             emissive: m.emissive_factor(),
             texture: pbr.base_color_texture().map(|t| t.texture().source().index()).filter(|&i| i < out.images.len()),
+            normal_map: m.normal_texture().map(|t| t.texture().source().index()).filter(|&i| i < out.images.len()),
+            metal_rough_map: pbr.metallic_roughness_texture().map(|t| t.texture().source().index()).filter(|&i| i < out.images.len()),
+            emissive_map: m.emissive_texture().map(|t| t.texture().source().index()).filter(|&i| i < out.images.len()),
         });
     }
     for mesh in doc.meshes() {
@@ -253,7 +261,10 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
             // glTF lights are in real units (lux, candela); these are rough matches for Hearth's renderer.
             match l.kind() {
                 Kind::Directional => LightAsset::Sun { color: l.color(), intensity: (l.intensity() / 300.0).clamp(0.1, 10.0) },
-                Kind::Point | Kind::Spot { .. } => LightAsset::Lamp { color: l.color(), intensity: (l.intensity() / 50.0).max(0.01), range: l.range().unwrap_or(10.0) },
+                Kind::Point => LightAsset::Lamp { color: l.color(), intensity: (l.intensity() / 50.0).max(0.01), range: l.range().unwrap_or(10.0), cone: None },
+                Kind::Spot { inner_cone_angle, outer_cone_angle } => {
+                    LightAsset::Lamp { color: l.color(), intensity: (l.intensity() / 50.0).max(0.01), range: l.range().unwrap_or(10.0), cone: Some([inner_cone_angle.to_degrees(), outer_cone_angle.to_degrees()]) }
+                }
             }
         });
         out.nodes.push(NodeAsset {

@@ -2,7 +2,7 @@
 //! scene hearth-render draws.
 
 use glam::{Mat4, Quat, Vec3};
-use hearth_render::{Camera, DetailId, DetailObject, GodRays, Material, MeshId, Object, PointLight, Post, Scene, Sky, Sun};
+use hearth_render::{Camera, DetailId, DetailObject, GodRays, Material, MeshId, Object, PointLight, Post, Scene, Sky, Spot, Sun};
 use hearth_world::{GlobalTransform, Time, Transform, World};
 use serde::{Deserialize, Serialize};
 
@@ -63,6 +63,9 @@ pub struct Lamp {
     pub intensity: f32,
     /// It reaches this far (metres).
     pub range: f32,
+    /// A spot light: its inner and outer angles (degrees from the middle); it points along the entity's -Z.
+    #[serde(default)]
+    pub cone: Option<[f32; 2]>,
 }
 
 /// How the whole place looks (a world resource).
@@ -119,7 +122,16 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
         intensity: s.intensity,
     });
     scene.lights.clear();
-    scene.lights.extend(w.query::<Lamp>().map(|(e, l)| PointLight { position: world_matrix(w, e).transform_point3(Vec3::ZERO), color: l.color, intensity: l.intensity, range: l.range }));
+    scene.lights.extend(w.query::<Lamp>().map(|(e, l)| {
+        let m = world_matrix(w, e);
+        PointLight {
+            position: m.transform_point3(Vec3::ZERO),
+            color: l.color,
+            intensity: l.intensity,
+            range: l.range,
+            spot: l.cone.map(|[inner, outer]| Spot { direction: m.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z), inner, outer }),
+        }
+    }));
     scene.objects.clear();
     scene.objects.extend(w.query::<Model>().filter(|(e, _)| !w.has::<Hidden>(*e)).map(|(e, m)| Object { mesh: m.mesh, transform: world_matrix(w, e), material: m.material }));
     scene.details.clear();

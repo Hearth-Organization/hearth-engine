@@ -1,5 +1,5 @@
 use glam::{Mat4, Vec3};
-use hearth_render::{save_png, shapes, Camera, GodRays, Material, Object, PointLight, Renderer, Scene, Sky, Sun};
+use hearth_render::{save_png, shapes, Camera, DataKind, GodRays, Material, Object, PointLight, Renderer, Scene, Sky, Spot, Sun};
 
 fn pixel(img: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
     let i = ((y * w + x) * 4) as usize;
@@ -29,7 +29,7 @@ fn a_lit_scene_renders_and_is_saved() {
         camera: Camera { eye: Vec3::new(0.0, -5.0, 2.0), target: Vec3::new(0.0, 0.0, 0.6), ..Camera::default() },
         sun: Some(Sun { direction: Vec3::new(-0.4, 0.6, -1.0), color: [1.0, 0.95, 0.85], intensity: 3.0 }),
         ambient: [0.05, 0.05, 0.07],
-        lights: vec![PointLight { position: Vec3::new(1.8, -1.0, 1.2), color: [1.0, 0.5, 0.2], intensity: 8.0, range: 6.0 }],
+        lights: vec![PointLight { position: Vec3::new(1.8, -1.0, 1.2), color: [1.0, 0.5, 0.2], intensity: 8.0, range: 6.0, spot: None }],
         clear: [0.02, 0.02, 0.03, 1.0],
         ..Scene::default()
     };
@@ -275,4 +275,63 @@ fn bloom_glows_and_grading_changes_the_look() {
     let even = r.render(&scene).unwrap();
     save_png(&dir.join("vignette.png"), &dark_corners, w, h).unwrap();
     assert!(bright(pixel(&dark_corners, w, 4, 4)) + 30 < bright(pixel(&even, w, 4, 4)), "vignette darkens the corners");
+}
+
+#[test]
+fn spot_lights_bumps_and_material_maps() {
+    let (w, h) = (256, 192);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(10.0)).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -0.01, 8.0), target: Vec3::ZERO, fov: 70.0, ..Camera::default() }, ambient: [0.0; 3], ..Scene::default() };
+    scene.post.bloom = 0.0;
+    let grey = Material { color: [0.6, 0.6, 0.6, 1.0], roughness: 0.9, ..Material::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: grey });
+    // A spot pointing straight down from 3 metres, 20 degrees wide: a round patch, dark outside it.
+    scene.lights.push(PointLight { position: Vec3::new(0.0, 0.0, 3.0), color: [1.0; 3], intensity: 30.0, range: 12.0, spot: Some(Spot { direction: Vec3::NEG_Z, inner: 15.0, outer: 20.0 }) });
+    let spot = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("spot-light.png"), &spot, w, h).unwrap();
+    let (cx, cy) = on_screen(&scene, w, h, Vec3::ZERO);
+    let (ox, oy) = on_screen(&scene, w, h, Vec3::new(2.5, 0.0, 0.0));
+    assert!(bright(pixel(&spot, w, cx, cy)) > 150, "under the spot is lit: {:?}", pixel(&spot, w, cx, cy));
+    assert!(bright(pixel(&spot, w, ox, oy)) < 10, "outside its cone is dark: {:?}", pixel(&spot, w, ox, oy));
+
+    // Bumps: stripes in a normal map, lit from the side, show as light and dark lines on a flat floor.
+    let n = 64;
+    let stripes: Vec<u8> = (0..n * n).flat_map(|i| if (i % n) / 4 % 2 == 0 { [200u8, 128, 200, 255] } else { [56, 128, 200, 255] }).collect();
+    let bumps = r.add_data_texture(&stripes, n, n, DataKind::Normal).unwrap();
+    scene.lights.clear();
+    scene.sun = Some(Sun { direction: Vec3::new(-1.0, 0.0, -0.6), color: [1.0; 3], intensity: 3.0 });
+    scene.shadows = false;
+    scene.objects[0].material = Material { normal_map: Some(bumps), ..grey };
+    let bumpy = r.render(&scene).unwrap();
+    save_png(&dir.join("normal-map.png"), &bumpy, w, h).unwrap();
+    let row: Vec<u32> = (0..60).map(|d| bright(pixel(&bumpy, w, w / 2 - 30 + d, h / 2))).collect();
+    let (lo, hi) = (*row.iter().min().unwrap(), *row.iter().max().unwrap());
+    assert!(hi > lo + 60, "the normal map's stripes should show as light and dark ({lo} to {hi})");
+    scene.objects[0].material = grey;
+    let flat = r.render(&scene).unwrap();
+    let row: Vec<u32> = (0..60).map(|d| bright(pixel(&flat, w, w / 2 - 30 + d, h / 2))).collect();
+    assert!(row.iter().max().unwrap() - row.iter().min().unwrap() < 20, "without the map it's even");
+
+    // A glow map: only the white half glows.
+    let half: Vec<u8> = (0..n * n).flat_map(|i| if (i % n) < n / 2 { [0u8, 0, 0, 255] } else { [255, 255, 255, 255] }).collect();
+    let glow = r.add_texture(&half, n, n).unwrap();
+    scene.sun = None;
+    scene.objects[0].material = Material { color: [0.0, 0.0, 0.0, 1.0], emissive: [1.0, 0.5, 0.2], emissive_map: Some(glow), ..Material::default() };
+    let glowing = r.render(&scene).unwrap();
+    let (lx, ly) = on_screen(&scene, w, h, Vec3::new(-1.5, 0.0, 0.0));
+    let (rx, ry) = on_screen(&scene, w, h, Vec3::new(1.5, 0.0, 0.0));
+    assert!(bright(pixel(&glowing, w, rx, ry)) > bright(pixel(&glowing, w, lx, ly)) + 100, "the glow map's white half glows");
+    // A rough-and-metal map: the blue (metal) side reflects the sky, so it looks different.
+    let mr: Vec<u8> = (0..n * n).flat_map(|i| if (i % n) < n / 2 { [0u8, 255, 0, 255] } else { [0, 40, 255, 255] }).collect();
+    let mr = r.add_data_texture(&mr, n, n, DataKind::Linear).unwrap();
+    scene.sky = Some(Sky::default());
+    scene.objects[0].material = Material { color: [0.9, 0.7, 0.3, 1.0], metallic: 1.0, roughness: 1.0, metal_rough_map: Some(mr), ..Material::default() };
+    let mixed = r.render(&scene).unwrap();
+    save_png(&dir.join("metal-rough-map.png"), &mixed, w, h).unwrap();
+    assert_ne!(pixel(&mixed, w, lx, ly), pixel(&mixed, w, rx, ry));
 }

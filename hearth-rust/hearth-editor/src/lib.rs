@@ -264,7 +264,7 @@ impl Editor {
 
     pub fn add_lamp(&mut self, renderer: &mut Renderer) -> Entity {
         let e = self.game.world.spawn_named("Lamp", Transform::at(self.spot() + Vec3::Z * 2.0));
-        self.game.world.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0 });
+        self.game.world.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None });
         self.after_add(e, renderer)
     }
 
@@ -611,6 +611,16 @@ impl Editor {
                 if ui.button("Lamp").clicked() {
                     self.add_lamp(renderer);
                 }
+                if ui.button("Spot light").clicked() {
+                    let e = self.add_lamp(renderer);
+                    if let Some(l) = self.game.world.get_mut::<Lamp>(e) {
+                        l.cone = Some([25.0, 35.0]);
+                    }
+                    if let Some(n) = self.game.world.get_mut::<Name>(e) {
+                        n.0 = "Spot light".into();
+                    }
+                    self.changed();
+                }
                 if ui.button("Sun").clicked() {
                     self.add_sun(renderer);
                 }
@@ -789,6 +799,17 @@ impl Editor {
                 });
                 done |= finished(&ui.add(egui::Slider::new(&mut l.intensity, 0.0..=100.0).logarithmic(true).text("Brightness")));
                 done |= finished(&ui.add(egui::Slider::new(&mut l.range, 0.5..=100.0).logarithmic(true).text("Reach (m)")));
+                let mut spot = l.cone.is_some();
+                if ui.checkbox(&mut spot, "Spot (shines one way: turn it to aim)").changed() {
+                    l.cone = if spot { Some([25.0, 35.0]) } else { None };
+                    done = true;
+                }
+                if let Some(c) = &mut l.cone {
+                    done |= finished(&ui.add(egui::Slider::new(&mut c[1], 1.0..=89.0).text("Width (°)")));
+                    let width = c[1];
+                    c[0] = c[0].min(width - 0.5).max(0.0);
+                    done |= finished(&ui.add(egui::Slider::new(&mut c[0], 0.0..=width).text("Sharp edge ↔ soft")));
+                }
             });
         }
         if let Some(s) = w.get_mut::<SunLight>(e) {
@@ -850,7 +871,7 @@ impl Editor {
         ui.menu_button("Give it…", |ui| {
             let w = &mut self.game.world;
             if !w.has::<Lamp>(e) && ui.button("A lamp").clicked() {
-                w.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0 });
+                w.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None });
                 done = true;
             }
             if !w.has::<Body>(e) && ui.button("Physics").clicked() {

@@ -2,7 +2,7 @@
 // diffuse) like Atom's standard PBR, a shadow-mapped sun with soft edges, a sky that lights and is reflected, base
 // colour textures, drawn in high range (post.wgsl tone maps it).
 
-struct Light { pos_range: vec4<f32>, color: vec4<f32> };
+struct Light { pos_range: vec4<f32>, color: vec4<f32>, spot: vec4<f32>, spot_more: vec4<f32> };
 struct Frame {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
@@ -34,6 +34,21 @@ struct Object {
 @group(1) @binding(0) var<uniform> object: Object;
 @group(1) @binding(1) var base_tex: texture_2d<f32>;
 @group(1) @binding(2) var base_sampler: sampler;
+@group(1) @binding(3) var normal_tex: texture_2d<f32>;
+@group(1) @binding(4) var metal_rough_tex: texture_2d<f32>;
+@group(1) @binding(5) var glow_tex: texture_2d<f32>;
+
+// Bumps from a normal map, without stored tangents: the surface's directions worked out from how the position and
+// the texture coordinates change across the screen.
+fn bumped(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>, tn: vec3<f32>) -> vec3<f32> {
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * duv1.x + dp1perp * duv2.x;
+    // glTF's texture coordinates run downwards, so the second direction is flipped.
+    let b = -(dp2perp * duv1.y + dp1perp * duv2.y);
+    let scale = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-12));
+    return normalize(t * scale * tn.x + b * scale * tn.y + n * tn.z);
+}
 
 struct VIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32> };
 struct VOut {
@@ -163,12 +178,22 @@ fn air(to: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let tex = textureSample(base_tex, base_sampler, i.uv);
-    let n = normalize(i.normal);
+    let mr = textureSample(metal_rough_tex, base_sampler, i.uv);
+    let glow = textureSample(glow_tex, base_sampler, i.uv).rgb;
+    let nm = textureSample(normal_tex, base_sampler, i.uv).xyz * 2.0 - vec3<f32>(1.0);
+    let dp1 = dpdx(i.world);
+    let dp2 = dpdy(i.world);
+    let duv1 = dpdx(i.uv);
+    let duv2 = dpdy(i.uv);
+    var n = normalize(i.normal);
+    if (object.params.z > 0.5) {
+        n = bumped(n, i.world, i.uv, dp1, dp2, duv1, duv2, nm);
+    }
     let v = normalize(frame.camera.xyz - i.world);
     let albedo = object.color.rgb * tex.rgb;
-    let metallic = clamp(object.params.x, 0.0, 1.0);
-    let rough = clamp(object.params.y, 0.04, 1.0);
-    var c = object.emissive.rgb;
+    let metallic = clamp(object.params.x * mr.b, 0.0, 1.0);
+    let rough = clamp(object.params.y * mr.g, 0.04, 1.0);
+    var c = object.emissive.rgb * glow;
     if (frame.sky_zenith.w > 0.5) {
         // Light from the sky, and its reflection (blurrier the rougher the surface).
         let f0 = mix(vec3<f32>(0.04), albedo, metallic);
@@ -189,7 +214,12 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         let d = lt.pos_range.xyz - i.world;
         let dist = length(d);
         let range = lt.pos_range.w;
-        let fall = pow(clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0), 2.0) / max(dist * dist, 0.01);
+        var fall = pow(clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0), 2.0) / max(dist * dist, 0.01);
+        if (lt.spot_more.y > 0.5) {
+            // A spot: full inside the inner angle, fading to nothing at the outer one.
+            let along = dot(-d / max(dist, 0.0001), lt.spot.xyz);
+            fall *= smoothstep(lt.spot.w, lt.spot_more.x, along);
+        }
         c += shade(n, v, d / max(dist, 0.0001), lt.color.rgb * fall, albedo, metallic, rough);
     }
     let haze = air(i.world, i.clip.xy);

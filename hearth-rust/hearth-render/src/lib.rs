@@ -44,11 +44,18 @@ pub struct Material {
     pub emissive: [f32; 3],
     /// A colour texture (multiplied by `color`).
     pub texture: Option<TextureId>,
+    /// Bumps and dents (a normal map, added with `add_data_texture(.., DataKind::Normal)`).
+    pub normal_map: Option<TextureId>,
+    /// How rough (green) and how metal (blue), multiplied by `roughness` and `metallic` (glTF's layout; add it
+    /// with `DataKind::Linear`).
+    pub metal_rough_map: Option<TextureId>,
+    /// Where it glows (multiplied by `emissive`; a colour texture).
+    pub emissive_map: Option<TextureId>,
 }
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None }
     }
 }
 
@@ -130,6 +137,28 @@ pub struct PointLight {
     pub color: [f32; 3],
     pub intensity: f32,
     pub range: f32,
+    /// A spot light (a torch, a ceiling spot): only shines in a cone. None shines all round.
+    pub spot: Option<Spot>,
+}
+
+/// A light's cone.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spot {
+    /// The way it points.
+    pub direction: Vec3,
+    /// Full brightness inside this angle from the middle (degrees)...
+    pub inner: f32,
+    /// ...fading out to nothing at this one.
+    pub outer: f32,
+}
+
+/// What a data texture holds (not colours: kept exactly, not as sRGB).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataKind {
+    /// A normal map (bumps): kept the right length at every size.
+    Normal,
+    /// Anything else (rough and metal maps, masks).
+    Linear,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -187,6 +216,10 @@ impl Default for Scene {
 struct GpuLight {
     pos_range: [f32; 4],
     color: [f32; 4],
+    /// The way a spot points, and the cosine of its outer angle.
+    spot: [f32; 4],
+    /// The cosine of its inner angle, and 1 when it's a spot.
+    spot_more: [f32; 4],
 }
 
 #[repr(C)]
@@ -253,6 +286,8 @@ pub struct Renderer {
     /// Triangles drawn in the last frame (all objects and the detail models' chosen pieces).
     pub last_triangles: u64,
     white: wgpu::TextureView,
+    /// A flat normal map (no bumps).
+    flat: wgpu::TextureView,
     sampler: wgpu::Sampler,
     next_mesh: u32,
     pub width: u32,
@@ -366,7 +401,14 @@ impl Renderer {
         let shadow_frame_layout = uniform_layout(&device, "shadow frame", wgpu::ShaderStages::VERTEX_FRAGMENT);
         let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("object"),
-            entries: &[uniform_entry(), texture_entry(1, wgpu::TextureSampleType::Float { filterable: true }), sampler_entry(2, wgpu::SamplerBindingType::Filtering)],
+            entries: &[
+                uniform_entry(),
+                texture_entry(1, wgpu::TextureSampleType::Float { filterable: true }),
+                sampler_entry(2, wgpu::SamplerBindingType::Filtering),
+                texture_entry(3, wgpu::TextureSampleType::Float { filterable: true }),
+                texture_entry(4, wgpu::TextureSampleType::Float { filterable: true }),
+                texture_entry(5, wgpu::TextureSampleType::Float { filterable: true }),
+            ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hearth pbr"), bind_group_layouts: &[Some(&frame_layout), Some(&object_layout)], immediate_size: 0 });
         let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hearth shadow"), bind_group_layouts: &[Some(&shadow_frame_layout), Some(&object_layout)], immediate_size: 0 });
@@ -487,7 +529,8 @@ impl Renderer {
             anisotropy_clamp: 8,
             ..Default::default()
         });
-        let white = upload_texture(&device, &queue, &[[255, 255, 255, 255]], 1, 1);
+        let white = upload_texture(&device, &queue, &[[255, 255, 255, 255]], 1, 1, None);
+        let flat = upload_texture(&device, &queue, &[[128, 128, 255, 255]], 1, 1, Some(DataKind::Normal));
         let (color, depth) = targets(&device, width, height);
         let post = post::PostChain::new(&device, COLOR, width, height);
         let window = match surface {
@@ -511,6 +554,7 @@ impl Renderer {
             details: HashMap::new(),
             last_triangles: 0,
             white,
+            flat,
             sampler,
             next_mesh: 1,
             width,
@@ -559,11 +603,20 @@ impl Renderer {
     /// Puts a colour texture on the graphics card (RGBA, 8 bits a channel, sRGB, top row first), with its mipmaps
     /// made the light-correct way (hearth-texture).
     pub fn add_texture(&mut self, rgba: &[u8], width: u32, height: u32) -> Result<TextureId, String> {
+        self.add_texture_as(rgba, width, height, None)
+    }
+
+    /// A texture of data, not colours: a normal map, or a rough-and-metal map.
+    pub fn add_data_texture(&mut self, rgba: &[u8], width: u32, height: u32, kind: DataKind) -> Result<TextureId, String> {
+        self.add_texture_as(rgba, width, height, Some(kind))
+    }
+
+    fn add_texture_as(&mut self, rgba: &[u8], width: u32, height: u32, data: Option<DataKind>) -> Result<TextureId, String> {
         if width == 0 || height == 0 || rgba.len() != (width * height * 4) as usize {
             return Err(format!("the texture's pixels don't match its size ({width} x {height})"));
         }
         let pixels: Vec<[u8; 4]> = rgba.as_chunks::<4>().0.to_vec();
-        let view = upload_texture(&self.device, &self.queue, &pixels, width, height);
+        let view = upload_texture(&self.device, &self.queue, &pixels, width, height, data);
         let id = TextureId(self.next_mesh);
         self.next_mesh += 1;
         self.textures.insert(id, view);
@@ -710,9 +763,18 @@ impl Renderer {
     }
 
     fn frame_data(&self, scene: &Scene) -> GpuFrame {
-        let mut lights = [GpuLight { pos_range: [0.0; 4], color: [0.0; 4] }; MAX_LIGHTS];
+        let mut lights = [GpuLight { pos_range: [0.0; 4], color: [0.0; 4], spot: [0.0; 4], spot_more: [0.0; 4] }; MAX_LIGHTS];
         for (g, l) in lights.iter_mut().zip(scene.lights.iter().take(MAX_LIGHTS)) {
-            *g = GpuLight { pos_range: [l.position.x, l.position.y, l.position.z, l.range.max(0.01)], color: [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity, 1.0] };
+            let (spot, spot_more) = match l.spot {
+                Some(s) => {
+                    let d = s.direction.normalize_or(Vec3::NEG_Z);
+                    let outer = s.outer.clamp(0.5, 89.0);
+                    let inner = s.inner.clamp(0.0, outer - 0.25);
+                    ([d.x, d.y, d.z, outer.to_radians().cos()], [inner.to_radians().cos(), 1.0, 0.0, 0.0])
+                }
+                None => ([0.0; 4], [0.0; 4]),
+            };
+            *g = GpuLight { pos_range: [l.position.x, l.position.y, l.position.z, l.range.max(0.01)], color: [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity, 1.0], spot, spot_more };
         }
         let (sun_dir, sun_color) = match scene.sun {
             Some(s) => {
@@ -753,14 +815,20 @@ impl Renderer {
             model: transform.to_cols_array_2d(),
             normal: transform.inverse().transpose().to_cols_array_2d(),
             color: m.color,
-            params: [m.metallic, m.roughness, 0.0, 0.0],
+            params: [m.metallic, m.roughness, if m.normal_map.is_some() { 1.0 } else { 0.0 }, 0.0],
             emissive: [m.emissive[0], m.emissive[1], m.emissive[2], 0.0],
         };
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("object"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
-        let view = match m.texture {
-            Some(t) => self.textures.get(&t).ok_or_else(|| format!("a material uses texture {t:?}, which isn't on the graphics card"))?,
-            None => &self.white,
+        let get = |t: Option<TextureId>, missing: &'static str| -> Result<&wgpu::TextureView, String> {
+            match t {
+                Some(t) => self.textures.get(&t).ok_or_else(|| format!("a material uses texture {t:?}, which isn't on the graphics card")),
+                None => Ok(if missing == "flat" { &self.flat } else { &self.white }),
+            }
         };
+        let view = get(m.texture, "white")?;
+        let normal = get(m.normal_map, "flat")?;
+        let metal_rough = get(m.metal_rough_map, "white")?;
+        let glow = get(m.emissive_map, "white")?;
         Ok(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("object"),
             layout: &self.object_layout,
@@ -768,6 +836,9 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(normal) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(metal_rough) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(glow) },
             ],
         }))
     }
@@ -995,17 +1066,22 @@ impl WindowTarget {
 }
 
 /// A texture with its whole mip chain (made by hearth-texture: averaged as light, sharp without ringing).
-fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, pixels: &[[u8; 4]], width: u32, height: u32) -> wgpu::TextureView {
+fn upload_texture(device: &wgpu::Device, queue: &wgpu::Queue, pixels: &[[u8; 4]], width: u32, height: u32, data: Option<DataKind>) -> wgpu::TextureView {
     use hearth_texture::mips::{chain, Image, Options};
     let top = Image { width: width as usize, height: height as usize, pixels: pixels.iter().map(|p| [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, p[3] as f32 / 255.0]).collect() };
-    let levels = chain(&top, &Options::default());
+    let options = match data {
+        None => Options::default(),
+        Some(DataKind::Normal) => Options { srgb: false, normal_map: true, ..Options::default() },
+        Some(DataKind::Linear) => Options { srgb: false, ..Options::default() },
+    };
+    let levels = chain(&top, &options);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("hearth texture"),
         size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         mip_level_count: levels.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8UnormSrgb,
+        format: if data.is_some() { wgpu::TextureFormat::Rgba8Unorm } else { wgpu::TextureFormat::Rgba8UnormSrgb },
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });

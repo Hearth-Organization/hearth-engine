@@ -37,7 +37,7 @@ impl Primitive {
     }
 
     pub fn material(&self) -> Material {
-        Material { color: self.color, metallic: self.metallic, roughness: self.roughness, emissive: self.emissive, texture: None }
+        Material { color: self.color, metallic: self.metallic, roughness: self.roughness, emissive: self.emissive, ..Material::default() }
     }
 }
 
@@ -67,21 +67,40 @@ pub struct Uploaded {
 /// Puts a model's meshes and textures on the graphics card.
 pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String>) {
     let mut notes = file.notes.clone();
-    let mut textures = Vec::new();
-    for (i, img) in file.images.iter().enumerate() {
-        match renderer.add_texture(&img.rgba, img.width, img.height) {
-            Ok(t) => textures.push(Some(t)),
-            Err(e) => {
-                notes.push(format!("image {i} wouldn't load: {e}"));
-                textures.push(None);
+    // Each picture goes up as what it's used for: colours as sRGB, normal maps and rough-and-metal maps as data.
+    let mut uploaded: HashMap<(usize, u8), Option<hearth_render::TextureId>> = HashMap::new();
+    let mut texture = |i: Option<usize>, kind: u8, notes: &mut Vec<String>| -> Option<hearth_render::TextureId> {
+        let i = i?;
+        *uploaded.entry((i, kind)).or_insert_with(|| {
+            let img = file.images.get(i)?;
+            let r = match kind {
+                1 => renderer.add_data_texture(&img.rgba, img.width, img.height, hearth_render::DataKind::Normal),
+                2 => renderer.add_data_texture(&img.rgba, img.width, img.height, hearth_render::DataKind::Linear),
+                _ => renderer.add_texture(&img.rgba, img.width, img.height),
+            };
+            match r {
+                Ok(t) => Some(t),
+                Err(e) => {
+                    notes.push(format!("image {i} wouldn't load: {e}"));
+                    None
+                }
             }
-        }
+        })
+    };
+    let mut materials: Vec<Material> = Vec::new();
+    for m in &file.materials {
+        materials.push(Material {
+            color: m.color,
+            metallic: m.metallic,
+            roughness: m.roughness,
+            emissive: m.emissive,
+            texture: texture(m.texture, 0, &mut notes),
+            normal_map: texture(m.normal_map, 1, &mut notes),
+            metal_rough_map: texture(m.metal_rough_map, 2, &mut notes),
+            emissive_map: texture(m.emissive_map, 0, &mut notes),
+        });
     }
-    let materials: Vec<Material> = file
-        .materials
-        .iter()
-        .map(|m| Material { color: m.color, metallic: m.metallic, roughness: m.roughness, emissive: m.emissive, texture: m.texture.and_then(|t| textures.get(t).copied().flatten()) })
-        .collect();
+    drop(texture);
     let mut parts = Vec::new();
     for m in &file.meshes {
         let mut list = Vec::new();
@@ -127,7 +146,7 @@ pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result
         }
         match node.light {
             Some(LightAsset::Sun { color, intensity }) => world.insert(e, SunLight { color, intensity }),
-            Some(LightAsset::Lamp { color, intensity, range }) => world.insert(e, Lamp { color, intensity, range }),
+            Some(LightAsset::Lamp { color, intensity, range, cone }) => world.insert(e, Lamp { color, intensity, range, cone }),
             None => {}
         }
         todo.extend(node.children.iter().map(|&c| (c, e, depth + 1)));
