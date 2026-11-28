@@ -46,6 +46,14 @@ impl EditorCamera {
     }
 }
 
+/// What dragging the handles on the chosen thing does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tool {
+    Move,
+    Turn,
+    Size,
+}
+
 /// What the "Open", "Save as" and "Add a model" boxes are asking for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asking {
@@ -79,6 +87,10 @@ pub struct Editor {
     view_rect: egui::Rect,
     asking: Option<(Asking, String)>,
     frame_time: f32,
+    /// What the handles do (keys 1, 2, 3).
+    pub tool: Tool,
+    /// Where the handles were last drawn (the thing's middle, then the ends of x, y and z), in window points.
+    pub handle_points: Option<[egui::Pos2; 4]>,
 }
 
 const MAX_UNDO: usize = 200;
@@ -121,6 +133,8 @@ impl Editor {
             view_rect: egui::Rect::NOTHING,
             asking: None,
             frame_time: 0.0,
+            tool: Tool::Move,
+            handle_points: None,
         };
         let notes = resolve(&mut e.game.world, renderer, &e.folder.clone());
         e.note_all(notes);
@@ -499,6 +513,20 @@ impl Editor {
             return;
         }
         use egui::{Key, Modifiers};
+        let tool = ui.input(|i| {
+            if i.key_pressed(Key::Num1) {
+                Some(Tool::Move)
+            } else if i.key_pressed(Key::Num2) {
+                Some(Tool::Turn)
+            } else if i.key_pressed(Key::Num3) {
+                Some(Tool::Size)
+            } else {
+                None
+            }
+        });
+        if let Some(t) = tool {
+            self.tool = t;
+        }
         let (undo, redo, redo2, dup, del, save) = ui.input_mut(|i| {
             (
                 i.consume_key(Modifiers::COMMAND, Key::Z),
@@ -597,6 +625,12 @@ impl Editor {
                     self.asking = Some((Asking::AddModel, String::new()));
                 }
             });
+            ui.separator();
+            for (t, label) in [(Tool::Move, "Move (1)"), (Tool::Turn, "Turn (2)"), (Tool::Size, "Size (3)")] {
+                if ui.selectable_label(self.tool == t, label).clicked() {
+                    self.tool = t;
+                }
+            }
             ui.separator();
             if self.playing.is_none() {
                 if ui.button("Play").clicked() {
@@ -918,6 +952,7 @@ impl Editor {
         };
         let response = ui.add(egui::Image::new(egui::load::SizedTexture::new(id, avail)).sense(egui::Sense::click_and_drag()));
         self.view_rect = response.rect;
+        self.handles(ui, response.rect, renderer);
         // Look around with the right mouse button, fly with WASD (Q and E down and up) while holding it.
         if response.dragged_by(egui::PointerButton::Secondary) {
             let d = response.drag_delta();
@@ -958,6 +993,86 @@ impl Editor {
         }
         if self.playing.is_some() {
             ui.painter().text(response.rect.left_top() + egui::vec2(10.0, 10.0), egui::Align2::LEFT_TOP, "PLAYING", egui::FontId::proportional(18.0), egui::Color32::from_rgb(255, 120, 80));
+        }
+    }
+
+    /// Arrows on the chosen thing: drag one to move it along that way (or turn it round that way, or size it).
+    fn handles(&mut self, ui: &mut egui::Ui, rect: egui::Rect, renderer: &Renderer) {
+        self.handle_points = None;
+        let Some(e) = self.selected.filter(|&e| self.game.world.is_alive(e) && !self.game.world.has::<FromModel>(e)) else { return };
+        let (Some(g), Some(t)) = (self.game.world.get::<GlobalTransform>(e).map(|g| g.0), self.game.world.get::<Transform>(e).copied()) else { return };
+        let vp = self.scene.camera.view_proj(renderer.width as f32 / renderer.height.max(1) as f32);
+        let screen = |p: Vec3| -> Option<egui::Pos2> {
+            let c = vp * p.extend(1.0);
+            (c.w > 0.05).then(|| egui::pos2(rect.min.x + (c.x / c.w * 0.5 + 0.5) * rect.width(), rect.min.y + (0.5 - c.y / c.w * 0.5) * rect.height()))
+        };
+        let origin = g.transform_point3(Vec3::ZERO);
+        let Some(p0) = screen(origin) else { return };
+        let length = (self.scene.camera.eye - origin).length().max(0.5) * 0.15;
+        // Sizing goes along the thing's own sides; moving and turning along the world's.
+        let (_, own_turn, _) = g.to_scale_rotation_translation();
+        let axes: [Vec3; 3] = match self.tool {
+            Tool::Size => [own_turn * Vec3::X, own_turn * Vec3::Y, own_turn * Vec3::Z],
+            _ => [Vec3::X, Vec3::Y, Vec3::Z],
+        };
+        let colours = [egui::Color32::from_rgb(235, 80, 70), egui::Color32::from_rgb(110, 210, 90), egui::Color32::from_rgb(80, 140, 245)];
+        let mut ends = [p0; 3];
+        for k in 0..3 {
+            match screen(origin + axes[k] * length) {
+                Some(p) => ends[k] = p,
+                None => return,
+            }
+        }
+        self.handle_points = Some([p0, ends[0], ends[1], ends[2]]);
+        let painter = ui.painter().with_clip_rect(rect);
+        // The parent's space (positions and turns are stored relative to the parent).
+        let parent = self.game.world.get::<Parent>(e).and_then(|p| self.game.world.get::<GlobalTransform>(p.0)).map(|g| g.0).unwrap_or(Mat4::IDENTITY);
+        let into_parent = parent.inverse();
+        let mut finished_drag = false;
+        let mut new_t = t;
+        for k in 0..3 {
+            let id = ui.id().with(("handle", k));
+            let hit = egui::Rect::from_center_size(ends[k], egui::vec2(22.0, 22.0)).union(egui::Rect::from_two_pos(p0, ends[k]).expand(4.0));
+            let r = ui.interact(hit.intersect(rect), id, egui::Sense::drag());
+            let hot = r.hovered() || r.dragged();
+            let stroke = egui::Stroke::new(if hot { 4.0 } else { 2.5 }, colours[k]);
+            painter.line_segment([p0, ends[k]], stroke);
+            match self.tool {
+                Tool::Move => painter.circle_filled(ends[k], if hot { 7.0 } else { 5.5 }, colours[k]),
+                Tool::Turn => painter.circle_stroke(ends[k], if hot { 8.0 } else { 6.5 }, stroke),
+                Tool::Size => painter.rect_filled(egui::Rect::from_center_size(ends[k], egui::vec2(10.0, 10.0)), 1.0, colours[k]),
+            };
+            if r.dragged_by(egui::PointerButton::Primary) {
+                let along_screen = ends[k] - p0;
+                let px = along_screen.length();
+                if px > 2.0 {
+                    let d = r.drag_delta();
+                    let pixels = (d.x * along_screen.x + d.y * along_screen.y) / px;
+                    let world = pixels / px * length;
+                    match self.tool {
+                        Tool::Move => new_t.translation += into_parent.transform_vector3(axes[k] * world),
+                        Tool::Turn => {
+                            let axis = into_parent.transform_vector3(axes[k]).normalize_or(axes[k]);
+                            new_t.rotation = (Quat::from_axis_angle(axis, pixels * 0.01) * new_t.rotation).normalize();
+                        }
+                        Tool::Size => {
+                            let f = (1.0 + world / length).max(0.05);
+                            new_t.scale[k] = (new_t.scale[k] * f).max(0.001);
+                        }
+                    }
+                }
+            }
+            finished_drag |= r.drag_stopped();
+        }
+        painter.circle_filled(p0, 3.5, egui::Color32::WHITE);
+        if new_t != t {
+            if let Some(tt) = self.game.world.get_mut::<Transform>(e) {
+                *tt = new_t;
+            }
+            self.game.world.update_transforms();
+        }
+        if finished_drag {
+            self.changed();
         }
     }
 
@@ -1089,24 +1204,46 @@ fn ray_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
 
 /// Draws the editor into a picture without a window (for tests and screenshots): `frames` frames at `size`.
 pub fn screenshot(editor: &mut Editor, renderer: &mut Renderer, size: [u32; 2], frames: u32) -> Result<Vec<u8>, String> {
-    let ctx = egui::Context::default();
-    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let mut egui_r = egui_wgpu::Renderer::new(renderer.device(), format, egui_wgpu::RendererOptions::default());
-    let target = renderer.device().create_texture(&wgpu::TextureDescriptor {
-        label: Some("editor screenshot"),
-        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut d = Driver::new(renderer, size);
+    let mut last = Vec::new();
     for _ in 0..frames.max(1) {
-        editor.sync_view_texture(&mut egui_r, renderer);
-        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32))), ..Default::default() };
-        let full = ctx.run_ui(input, |ui| editor.ui(ui, renderer));
+        last = d.frame(editor, renderer, Vec::new())?;
+    }
+    Ok(last)
+}
+
+/// Runs the editor without a window, frame by frame, with made-up mouse and keyboard events (tests, screenshots).
+pub struct Driver {
+    ctx: egui::Context,
+    egui_r: egui_wgpu::Renderer,
+    target: wgpu::Texture,
+    size: [u32; 2],
+}
+
+impl Driver {
+    pub fn new(renderer: &Renderer, size: [u32; 2]) -> Driver {
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let egui_r = egui_wgpu::Renderer::new(renderer.device(), format, egui_wgpu::RendererOptions::default());
+        let target = renderer.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("editor screenshot"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        Driver { ctx: egui::Context::default(), egui_r, target, size }
+    }
+
+    /// One frame with these events; gives back the picture.
+    pub fn frame(&mut self, editor: &mut Editor, renderer: &mut Renderer, events: Vec<egui::Event>) -> Result<Vec<u8>, String> {
+        let size = self.size;
+        let view = self.target.create_view(&wgpu::TextureViewDescriptor::default());
+        editor.sync_view_texture(&mut self.egui_r, renderer);
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32))), events, ..Default::default() };
+        let full = self.ctx.run_ui(input, |ui| editor.ui(ui, renderer));
         editor.frame(renderer, 1.0 / 60.0);
         let mut encoder = renderer.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("editor screenshot") });
         {
@@ -1124,10 +1261,10 @@ pub fn screenshot(editor: &mut Editor, renderer: &mut Renderer, size: [u32; 2], 
                 multiview_mask: None,
             });
         }
-        paint::paint(&mut egui_r, &ctx, full, size, renderer.device(), renderer.queue(), &mut encoder, &view);
+        paint::paint(&mut self.egui_r, &self.ctx, full, size, renderer.device(), renderer.queue(), &mut encoder, &view);
         renderer.queue().submit(Some(encoder.finish()));
+        renderer.read_rgba(&self.target)
     }
-    renderer.read_rgba(&target)
 }
 
 /// Things the tests check.

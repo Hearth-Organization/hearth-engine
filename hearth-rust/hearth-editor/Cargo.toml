@@ -25,3 +25,6 @@ hearth-world = { path = "../hearth-world" }
 hearth-physics = { path = "../hearth-physics" }
 hearth-audio = { path = "../hearth-audio" }
 hearth-save = { path = "../hearth-save" }
+
+[dev-dependencies]
+egui = { version = "0.37", features = ["default_fonts"] }

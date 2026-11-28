@@ -132,3 +132,62 @@ fn the_editor_draws() {
     assert!(mid.iter().map(|&c| c as u32).sum::<u32>() > 60, "the level should show in the middle: {mid:?}");
     assert!(r.width > 400 && r.width < 1280, "the 3D view fits its panel: {}x{}", r.width, r.height);
 }
+
+fn press(at: egui::Pos2, down: bool) -> egui::Event {
+    egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: down, modifiers: egui::Modifiers::NONE }
+}
+
+#[test]
+fn dragging_the_handles_moves_turns_and_sizes() {
+    use hearth_editor::{Driver, Tool};
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    let cube = ed.add_primitive(BasicShape::Cube, &mut r);
+    let mut d = Driver::new(&r, [1280, 800]);
+    for _ in 0..3 {
+        d.frame(&mut ed, &mut r, Vec::new()).unwrap();
+    }
+    let before = *ed.world().get::<Transform>(cube).unwrap();
+    let undo_before = ed.can_undo();
+    let _ = undo_before;
+    // Drag the red (x) arrow's end 60 points along itself.
+    let drag = |ed: &mut Editor, r: &mut Renderer, d: &mut Driver, k: usize| {
+        let pts = ed.handle_points.expect("the chosen cube shows handles");
+        let (from, end) = (pts[0], pts[k]);
+        let dir = (end - from).normalized();
+        let start = end;
+        d.frame(ed, r, vec![egui::Event::PointerMoved(start)]).unwrap();
+        d.frame(ed, r, vec![press(start, true)]).unwrap();
+        for step in 1..=6 {
+            d.frame(ed, r, vec![egui::Event::PointerMoved(start + dir * (10.0 * step as f32))]).unwrap();
+        }
+        d.frame(ed, r, vec![press(start + dir * 60.0, false)]).unwrap();
+        d.frame(ed, r, Vec::new()).unwrap();
+    };
+    drag(&mut ed, &mut r, &mut d, 1);
+    let moved = *ed.world().get::<Transform>(cube).unwrap();
+    assert!(moved.translation.x > before.translation.x + 0.3, "dragging the x arrow moves it along x: {:?} to {:?}", before.translation, moved.translation);
+    assert!((moved.translation.y - before.translation.y).abs() < 1e-3 && (moved.translation.z - before.translation.z).abs() < 1e-3);
+    assert_eq!(ed.selected, Some(cube), "dragging a handle doesn't pick something else");
+    // One drag is one undo step.
+    ed.undo(&mut r);
+    let back = names(ed.world())["Cube"];
+    assert!((ed.world().get::<Transform>(back).unwrap().translation - before.translation).length() < 1e-4);
+    ed.redo(&mut r);
+    let cube = names(ed.world())["Cube"];
+    ed.selected = Some(cube);
+
+    ed.tool = Tool::Size;
+    d.frame(&mut ed, &mut r, Vec::new()).unwrap();
+    drag(&mut ed, &mut r, &mut d, 3);
+    let sized = *ed.world().get::<Transform>(cube).unwrap();
+    assert!(sized.scale.z > 1.2 && (sized.scale.x - 1.0).abs() < 1e-4, "dragging the z handle makes it taller: {:?}", sized.scale);
+
+    ed.tool = Tool::Turn;
+    d.frame(&mut ed, &mut r, Vec::new()).unwrap();
+    drag(&mut ed, &mut r, &mut d, 3);
+    let turned = *ed.world().get::<Transform>(cube).unwrap();
+    assert!(turned.rotation.angle_between(sized.rotation) > 0.1, "dragging the z handle turns it");
+    let shot = d.frame(&mut ed, &mut r, Vec::new()).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/editor-handles.png"), &shot, 1280, 800).unwrap();
+}
