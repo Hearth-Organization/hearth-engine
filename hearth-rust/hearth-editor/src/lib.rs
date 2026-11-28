@@ -274,7 +274,8 @@ impl Editor {
 
     pub fn add_model(&mut self, file: &str, renderer: &mut Renderer) -> Result<Entity, String> {
         let path = if Path::new(file).is_absolute() { PathBuf::from(file) } else { self.folder.join(file) };
-        let (e, notes) = load_model(&mut self.game.world, renderer, &path, Transform::at(self.spot()))?;
+        let at = Transform::at(self.spot());
+        let (e, notes) = load_model(&mut self.game.world, renderer, &path, at)?;
         // Saved the way it was typed (relative files move with the level's folder).
         self.game.world.insert(e, ModelRef { file: file.to_string() });
         self.game.world.insert(e, hearth_game::Built(file.to_string()));

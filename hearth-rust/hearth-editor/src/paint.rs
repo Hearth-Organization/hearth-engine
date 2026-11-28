@@ -13,8 +13,10 @@ pub fn paint(
 ) {
     let egui::FullOutput { shapes, textures_delta, pixels_per_point, .. } = full;
     let jobs = ctx.tessellate(shapes, pixels_per_point);
-    for (id, delta) in &textures_delta.set {
-        r.update_texture(device, queue, *id, delta);
+    for (id, deltas) in &textures_delta.set {
+        for delta in deltas {
+            r.update_texture(device, queue, *id, delta);
+        }
     }
     let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point };
     let extra = r.update_buffers(device, queue, encoder, &jobs, &screen);
