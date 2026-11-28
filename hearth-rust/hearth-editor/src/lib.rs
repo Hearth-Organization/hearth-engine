@@ -599,10 +599,10 @@ impl Editor {
             });
             ui.separator();
             if self.playing.is_none() {
-                if ui.button("▶ Play").clicked() {
+                if ui.button("Play").clicked() {
                     self.play();
                 }
-            } else if ui.button("■ Stop").clicked() {
+            } else if ui.button("Stop").clicked() {
                 self.stop(renderer);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -643,26 +643,29 @@ impl Editor {
         let w = &self.game.world;
         let name = w.get::<Name>(e).map(|n| n.0.clone()).unwrap_or_else(|| format!("#{}", e.index));
         let kind = if w.has::<Lamp>(e) {
-            "💡"
+            "lamp"
         } else if w.has::<SunLight>(e) {
-            "☀"
+            "sun"
         } else if w.has::<View>(e) {
-            "🎥"
+            "camera"
         } else if w.has::<ModelRef>(e) {
-            "📦"
+            "model"
         } else if w.has::<Primitive>(e) || w.has::<Model>(e) {
-            "◼"
+            "shape"
         } else {
-            "○"
+            ""
         };
         let from_model = w.has::<FromModel>(e);
         let children: Vec<Entity> = w.get::<Children>(e).map(|c| c.0.clone()).unwrap_or_default();
         ui.horizontal(|ui| {
             ui.add_space(depth as f32 * 14.0);
-            let text = egui::RichText::new(format!("{kind} {name}"));
+            let text = egui::RichText::new(name);
             let text = if from_model { text.weak() } else { text };
             if ui.selectable_label(self.selected == Some(e), text).clicked() {
                 self.selected = Some(e);
+            }
+            if !kind.is_empty() {
+                ui.label(egui::RichText::new(kind).weak().small());
             }
         });
         // A model file's insides are shown folded away unless one of them is chosen.
@@ -709,7 +712,8 @@ impl Editor {
             egui::CollapsingHeader::new("Place").default_open(true).show(ui, |ui| {
                 done |= vec3_row(ui, "Position", &mut t.translation, 0.05);
                 let (x, y, z) = t.rotation.to_euler(EulerRot::XYZ);
-                let mut deg = Vec3::new(x, y, z) * (180.0 / std::f32::consts::PI);
+                // (+ 0 turns -0 into 0)
+                let mut deg = Vec3::new(x, y, z) * (180.0 / std::f32::consts::PI) + Vec3::ZERO;
                 let before = deg;
                 done |= vec3_row(ui, "Turn (°)", &mut deg, 1.0);
                 if deg != before {
