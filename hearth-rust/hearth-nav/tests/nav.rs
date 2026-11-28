@@ -56,7 +56,8 @@ fn a_monster_walks_itself_through_the_doorway() {
     g.world.insert(m, Body::Moved);
     g.world.insert(m, Shape::new(ShapeKind::Capsule { half_height: 0.6, radius: 0.3 }));
     g.world.insert(m, Walker::default());
-    let mut nav = Navigator { speed: 4.0, ..Navigator::default() };
+    let mut nav = Navigator::default();
+    nav.speed = 4.0;
     nav.go_to(Vec3::new(0.0, 5.0, 0.0));
     g.world.insert(m, nav);
     for _ in 0..60 * 15 {
