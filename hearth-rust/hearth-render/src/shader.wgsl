@@ -136,27 +136,27 @@ fn air(to: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
     if (steps == 0u || frame.sun_color.a <= 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    let from = frame.camera.xyz;
-    let full = to - from;
-    let dist = min(length(full), frame.rays_more.x);
-    let dir = full / max(length(full), 0.0001);
+    let start = frame.camera.xyz;
+    let span = to - start;
+    let dist = min(length(span), frame.rays_more.x);
+    let dir = span / max(length(span), 0.0001);
     let ds = dist / f32(steps);
     // A different start in each pixel, so steps show as fine grain instead of bands.
     let jitter = fract(52.9829189 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715))));
     // Henyey-Greenstein: brighter looking toward the sun (scaled so that even all round is 1).
     let g = frame.rays.z;
-    let cosine = dot(dir, -frame.sun_dir.xyz);
-    let phase = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosine, 0.0001), 1.5);
+    let facing = dot(dir, -frame.sun_dir.xyz);
+    let scatter = (1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * facing, 0.0001), 1.5);
     let sigma = frame.rays.x;
-    let step_through = exp(-sigma * ds);
-    var through = 1.0;
+    let step_seen = exp(-sigma * ds);
+    var seen = 1.0;
     var gathered = 0.0;
     for (var k = 0u; k < steps; k++) {
-        let p = from + dir * ((f32(k) + jitter) * ds);
-        gathered += through * air_lit(p) * (1.0 - step_through);
-        through *= step_through;
+        let p = start + dir * ((f32(k) + jitter) * ds);
+        gathered += seen * air_lit(p) * (1.0 - step_seen);
+        seen *= step_seen;
     }
-    return vec4<f32>(frame.sun_color.rgb * phase * frame.rays.w * gathered, through);
+    return vec4<f32>(frame.sun_color.rgb * scatter * frame.rays.w * gathered, seen);
 }
 
 fn aces(x: vec3<f32>) -> vec3<f32> {
