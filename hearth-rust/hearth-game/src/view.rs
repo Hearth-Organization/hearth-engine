@@ -2,7 +2,7 @@
 //! scene hearth-render draws.
 
 use glam::{Mat4, Quat, Vec3};
-use hearth_render::{Camera, DetailId, DetailObject, GodRays, Material, MeshId, Object, PointLight, Scene, Sky, Sun};
+use hearth_render::{Camera, DetailId, DetailObject, GodRays, Material, MeshId, Object, PointLight, Post, Scene, Sky, Sun};
 use hearth_world::{GlobalTransform, Time, Transform, World};
 use serde::{Deserialize, Serialize};
 
@@ -76,11 +76,14 @@ pub struct Environment {
     pub exposure: f32,
     pub shadows: bool,
     pub god_rays: Option<GodRays>,
+    /// Bloom, colour grading, vignette, grain.
+    #[serde(default)]
+    pub post: Post,
 }
 
 impl Default for Environment {
     fn default() -> Environment {
-        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None }
+        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default() }
     }
 }
 
@@ -99,6 +102,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.exposure = env.exposure;
     scene.shadows = env.shadows;
     scene.god_rays = env.god_rays;
+    scene.post = env.post;
     match w.query::<View>().next() {
         Some((e, v)) => {
             let m = world_matrix(w, e);

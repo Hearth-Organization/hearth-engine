@@ -1,6 +1,6 @@
 // Atom in Rust, the main pass: physically based lighting (GGX specular, Smith shadowing, Schlick Fresnel, Lambert
 // diffuse) like Atom's standard PBR, a shadow-mapped sun with soft edges, a sky that lights and is reflected, base
-// colour textures, then ACES tone mapping.
+// colour textures, drawn in high range (post.wgsl tone maps it).
 
 struct Light { pos_range: vec4<f32>, color: vec4<f32> };
 struct Frame {
@@ -159,9 +159,6 @@ fn air(to: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
     return vec4<f32>(frame.sun_color.rgb * scatter * frame.rays.w * gathered, seen);
 }
 
-fn aces(x: vec3<f32>) -> vec3<f32> {
-    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), vec3<f32>(0.0), vec3<f32>(1.0));
-}
 
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
@@ -197,7 +194,8 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     }
     let haze = air(i.world, i.clip.xy);
     c = c * haze.a + haze.rgb;
-    return vec4<f32>(aces(c * frame.counts.y), object.color.a * tex.a);
+    // High range, before exposure: the finishing pass tone maps it.
+    return vec4<f32>(c, object.color.a * tex.a);
 }
 
 // The sky behind everything: one triangle over the whole screen.
@@ -218,5 +216,5 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     let near = frame.inv_view_proj * vec4<f32>(i.ndc, 0.0, 1.0);
     let d = normalize(far.xyz / far.w - near.xyz / near.w);
     let haze = air(frame.camera.xyz + d * max(frame.rays_more.x, 0.1), i.clip.xy);
-    return vec4<f32>(aces((sky(d) * haze.a + haze.rgb) * frame.counts.y), 1.0);
+    return vec4<f32>(sky(d) * haze.a + haze.rgb, 1.0);
 }

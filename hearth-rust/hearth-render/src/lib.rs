@@ -7,6 +7,8 @@
 //! hearth-detail, a window, then the rest of what Atom does.
 
 pub mod shapes;
+mod post;
+pub use post::Post;
 
 use std::collections::HashMap;
 
@@ -16,6 +18,7 @@ use wgpu::util::DeviceExt;
 
 pub const MAX_LIGHTS: usize = 16;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+const HDR: wgpu::TextureFormat = post::HDR;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]
@@ -169,11 +172,13 @@ pub struct Scene {
     pub shadows: bool,
     /// Beams of sunlight in the air (off when `None`).
     pub god_rays: Option<GodRays>,
+    /// Bloom, colour grading, vignette, grain.
+    pub post: Post,
 }
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default() }
     }
 }
 
@@ -254,6 +259,7 @@ pub struct Renderer {
     pub height: u32,
     color: wgpu::Texture,
     depth: wgpu::Texture,
+    post: post::PostChain,
     /// What graphics card (or software driver) it's drawing with.
     pub adapter_name: String,
 }
@@ -379,7 +385,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("fs_main"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: COLOR, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
             }),
             primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -418,7 +424,7 @@ impl Renderer {
                 module: &shader,
                 entry_point: Some("fs_sky"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: COLOR, blend: None, write_mask: wgpu::ColorWrites::ALL })],
+                targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::ALL })],
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -483,6 +489,7 @@ impl Renderer {
         });
         let white = upload_texture(&device, &queue, &[[255, 255, 255, 255]], 1, 1);
         let (color, depth) = targets(&device, width, height);
+        let post = post::PostChain::new(&device, COLOR, width, height);
         let window = match surface {
             Some(surface) => Some(WindowTarget::new(&device, &adapter, surface, width, height)?),
             None => None,
@@ -510,6 +517,7 @@ impl Renderer {
             height,
             color,
             depth,
+            post,
             adapter_name,
         })
     }
@@ -577,6 +585,7 @@ impl Renderer {
     pub fn resize_picture(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 && (width, height) != (self.width, self.height) {
             (self.color, self.depth) = targets(&self.device, width, height);
+            self.post.resize(&self.device, width, height);
             (self.width, self.height) = (width, height);
         }
     }
@@ -821,7 +830,7 @@ impl Renderer {
                 }
             }
         }
-        let color_view = self.color.create_view(&wgpu::TextureViewDescriptor::default());
+        let color_view = self.post.hdr.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = self.depth.create_view(&wgpu::TextureViewDescriptor::default());
         let c = scene.clear;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -853,6 +862,10 @@ impl Renderer {
             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..*count, 0, 0..1);
         }
+        drop(pass);
+        // The finishing pass: from high range to the picture.
+        let out = self.color.create_view(&wgpu::TextureViewDescriptor::default());
+        self.post.run(&self.device, &self.queue, encoder, &scene.post, scene.exposure, &out);
         Ok(())
     }
 

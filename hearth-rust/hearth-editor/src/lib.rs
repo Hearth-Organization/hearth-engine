@@ -920,6 +920,16 @@ impl Editor {
             done |= finished(&ui.add(egui::Slider::new(&mut env.exposure, 0.1..=4.0).logarithmic(true).text("Exposure")));
             done |= ui.checkbox(&mut env.shadows, "Sun shadows").changed();
         });
+        egui::CollapsingHeader::new("Finish").default_open(true).show(ui, |ui| {
+            let p = &mut env.post;
+            done |= finished(&ui.add(egui::Slider::new(&mut p.bloom, 0.0..=1.0).text("Glow (bloom)")));
+            done |= finished(&ui.add(egui::Slider::new(&mut p.bloom_threshold, 0.2..=4.0).text("Glows above")));
+            done |= finished(&ui.add(egui::Slider::new(&mut p.saturation, 0.0..=2.0).text("Colour")));
+            done |= finished(&ui.add(egui::Slider::new(&mut p.contrast, 0.5..=1.5).text("Contrast")));
+            done |= finished(&ui.add(egui::Slider::new(&mut p.warmth, -1.0..=1.0).text("Cool ↔ warm")));
+            done |= finished(&ui.add(egui::Slider::new(&mut p.vignette, 0.0..=1.0).text("Dark corners")));
+            done |= finished(&ui.add(egui::Slider::new(&mut p.grain, 0.0..=1.0).text("Film grain")));
+        });
         egui::CollapsingHeader::new("God rays").default_open(true).show(ui, |ui| {
             let mut on = env.god_rays.is_some();
             if ui.checkbox(&mut on, "Beams of sunlight in the air").changed() {

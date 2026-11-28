@@ -53,8 +53,13 @@ fn a_lit_scene_renders_and_is_saved() {
         .collect();
     assert!(ball_px[0] > ball_px[1] + 30 && ball_px[0] > 60, "the middle should be the red ball: {}", samples.join(" "));
     let sky = pixel(&img, w, 2, 2);
-    // The background colour, linear (0.02, 0.02, 0.03), shown in sRGB: about (39, 39, 48).
-    assert!((sky[0] as i32 - 39).abs() <= 3 && (sky[2] as i32 - 48).abs() <= 3, "the corner should be the background: {sky:?}");
+    // The background colour, linear (0.02, 0.02, 0.03), tone mapped and shown in sRGB: about (26, 26, 38).
+    let shown = |x: f32| {
+        let t = ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0);
+        let s = if t <= 0.0031308 { t * 12.92 } else { 1.055 * t.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0).round() as i32
+    };
+    assert!((sky[0] as i32 - shown(0.02)).abs() <= 3 && (sky[2] as i32 - shown(0.03)).abs() <= 3, "the corner should be the background: {sky:?}");
     // Without the lights the ball goes dark.
     scene.sun = None;
     scene.lights.clear();
@@ -227,4 +232,46 @@ fn god_rays_shine_through_holes_in_the_roof() {
     assert!(in_beam > between * 2 + 20, "the beam should stand out from the dark between: {in_beam} in it, {between} between");
     let quick_beam = gain(&quick, Vec3::new(0.0, 0.0, 2.5));
     assert!(quick_beam > 30, "16 steps still show the beam: {quick_beam}");
+}
+
+#[test]
+fn bloom_glows_and_grading_changes_the_look() {
+    let (w, h) = (256, 160);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let ball = r.add_mesh(&shapes::sphere(24, 32)).unwrap();
+    let mut scene = Scene {
+        camera: Camera { eye: Vec3::new(0.0, -6.0, 0.0), target: Vec3::ZERO, ..Camera::default() },
+        ambient: [0.0; 3],
+        ..Scene::default()
+    };
+    // A small, very bright glowing ball in the dark.
+    scene.objects.push(Object { mesh: ball, transform: Mat4::from_scale(Vec3::splat(0.35)), material: Material { color: [0.0, 0.0, 0.0, 1.0], emissive: [12.0, 8.0, 3.0], ..Material::default() } });
+    scene.post.bloom = 0.0;
+    let plain = r.render(&scene).unwrap();
+    scene.post.bloom = 0.6;
+    let glow = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("bloom.png"), &glow, w, h).unwrap();
+    save_png(&dir.join("no-bloom.png"), &plain, w, h).unwrap();
+    // Beside the ball: dark without bloom, glowing with it. The ball itself stays bright.
+    let beside = (w / 2 + 34, h / 2);
+    let (a, b) = (bright(pixel(&plain, w, beside.0, beside.1)), bright(pixel(&glow, w, beside.0, beside.1)));
+    assert!(a < 15 && b > a + 30, "bloom should glow around the ball: {a} without, {b} with");
+    assert!(bright(pixel(&glow, w, w / 2, h / 2)) > 500);
+    // Grey: no colour left. Vignette: darker corners.
+    scene.post = hearth_render::Post { bloom: 0.0, saturation: 0.0, ..Default::default() };
+    let grey = r.render(&scene).unwrap();
+    let p = pixel(&grey, w, w / 2, h / 2 + 10);
+    assert!((p[0] as i32 - p[2] as i32).abs() <= 3, "saturation 0 is grey: {p:?}");
+    scene.camera.target = Vec3::ZERO;
+    scene.objects[0].transform = Mat4::from_scale(Vec3::splat(4.0));
+    scene.post = hearth_render::Post { bloom: 0.0, vignette: 1.0, ..Default::default() };
+    let dark_corners = r.render(&scene).unwrap();
+    scene.post.vignette = 0.0;
+    let even = r.render(&scene).unwrap();
+    save_png(&dir.join("vignette.png"), &dark_corners, w, h).unwrap();
+    assert!(bright(pixel(&dark_corners, w, 4, 4)) + 30 < bright(pixel(&even, w, 4, 4)), "vignette darkens the corners");
 }
