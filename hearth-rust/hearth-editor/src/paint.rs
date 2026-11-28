@@ -11,11 +11,11 @@ pub fn paint(
     encoder: &mut wgpu::CommandEncoder,
     target: &wgpu::TextureView,
 ) {
-    let egui::FullOutput { shapes, textures_delta, pixels_per_point, .. } = full;
+    let egui::FullOutput { shapes, mut textures_delta, pixels_per_point, .. } = full;
     let jobs = ctx.tessellate(shapes, pixels_per_point);
-    for (id, deltas) in &textures_delta.set {
-        for delta in deltas {
-            r.update_texture(device, queue, *id, delta);
+    for (id, deltas) in textures_delta.set.drain() {
+        for delta in &deltas {
+            r.update_texture(device, queue, id, delta);
         }
     }
     let screen = egui_wgpu::ScreenDescriptor { size_in_pixels: size, pixels_per_point };
@@ -39,7 +39,7 @@ pub fn paint(
             .forget_lifetime();
         r.render(&mut pass, &jobs, &screen);
     }
-    for id in &textures_delta.free {
-        r.free_texture(id);
+    for id in textures_delta.free.drain() {
+        r.free_texture(&id);
     }
 }
