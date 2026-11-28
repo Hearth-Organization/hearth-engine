@@ -9,12 +9,14 @@
 
 pub mod animation;
 pub mod input;
+pub mod walker;
 pub mod levels;
 pub mod models;
 pub mod view;
 mod window;
 
 pub use animation::Animator;
+pub use walker::{FirstPerson, Walker};
 pub use models::{load_model, resolve, spawn_model, BasicShape, Built, FromModel, ModelCache, ModelNodes, ModelRef, Primitive, Skinned};
 pub use input::{AxisSource, Control, Input, PadAxis, PadButton};
 pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, SunLight, View};
@@ -47,6 +49,7 @@ impl Game {
         world.insert_resource(ModelCache::default());
         let mut update = Schedule::default();
         update.add("animation", Animator::system);
+        update.add("first person", FirstPerson::system);
         Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new() }
     }
 
@@ -67,6 +70,7 @@ impl Game {
         let mut steps = 0;
         while self.behind >= step && steps < 8 {
             self.fixed.run(&mut self.world, step);
+            walker::step(&mut self.world, &self.physics, step);
             self.behind -= step;
             steps += 1;
         }

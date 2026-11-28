@@ -57,6 +57,16 @@ impl Shape {
 }
 
 /// Something touched something (or stopped touching).
+/// What a `walk` did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Walked {
+    pub moved: Vec3,
+    /// Standing on something.
+    pub grounded: bool,
+    /// Bumped into a wall on the way.
+    pub hit_wall: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Touch {
     Started(Entity, Entity),
@@ -231,6 +241,42 @@ impl Physics {
         let (collider, toi) = q.cast_ray(&Ray::new(to_r(from), to_r(dir.normalize_or_zero())), max, true)?;
         let parent = self.world.colliders.get(collider)?.parent()?;
         Some((*self.by_handle.get(&parent)?, toi))
+    }
+
+    /// Moves a walking character (a `Moved` body with a capsule or other shape) by `motion` the way a person
+    /// moves: sliding along walls, up steps no higher than `step_height`, up slopes no steeper than `max_slope`
+    /// degrees, and staying on the ground going down. Moves its transform; gives back what happened. None until
+    /// physics has the body (after the first `step`).
+    pub fn walk(&self, w: &mut World, e: Entity, motion: Vec3, dt: f32, step_height: f32, max_slope: f32) -> Option<Walked> {
+        use rapier3d::control::{CharacterAutostep, CharacterLength, KinematicCharacterController};
+        let h = *self.bodies.get(&e)?;
+        let body = self.world.bodies.get(h)?;
+        let collider = self.world.colliders.get(*body.colliders().first()?)?;
+        let t = *w.get::<Transform>(e)?;
+        let pose = rapier3d::math::Pose::from_parts(to_r(t.translation), rapier3d::math::Rotation::from_xyzw(t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w));
+        let slope = max_slope.clamp(1.0, 89.0).to_radians();
+        let ctrl = KinematicCharacterController {
+            up: RVec::Z,
+            offset: CharacterLength::Absolute(0.02),
+            autostep: (step_height > 0.0).then_some(CharacterAutostep { max_height: CharacterLength::Absolute(step_height), min_width: CharacterLength::Absolute(0.15), include_dynamic_bodies: false }),
+            max_slope_climb_angle: slope,
+            min_slope_slide_angle: (slope + 0.05).min(1.55),
+            snap_to_ground: Some(CharacterLength::Absolute(step_height.max(0.1))),
+            ..KinematicCharacterController::default()
+        };
+        let filter = QueryFilter::default().exclude_rigid_body(h).exclude_sensors();
+        let q = self.world.query_pipeline_with_filter(filter);
+        let mut hit_wall = false;
+        let m = ctrl.move_shape(dt, &q, collider.shape(), &pose, to_r(motion), |c| {
+            if c.hit.normal1.z.abs() < 0.7 {
+                hit_wall = true;
+            }
+        });
+        let moved = from_r(m.translation);
+        if let Some(t) = w.get_mut::<Transform>(e) {
+            t.translation += moved;
+        }
+        Some(Walked { moved, grounded: m.grounded, hit_wall })
     }
 
     /// Pushes a dynamic thing (an explosion, a kick).

@@ -17,6 +17,8 @@ pub fn registry() -> Registry {
     r.add::<ModelRef>("Model");
     r.add::<Primitive>("Primitive");
     r.add::<crate::Animator>("Animator");
+    r.add::<crate::Walker>("Walker");
+    r.add::<crate::FirstPerson>("FirstPerson");
     r.add::<View>("View");
     r.add::<Fly>("Fly");
     r.add::<SunLight>("Sun");

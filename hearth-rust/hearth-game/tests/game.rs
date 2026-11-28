@@ -268,3 +268,70 @@ fn an_animated_model_bends_its_bones_and_is_drawn_bent() {
     let (up, side) = (Vec3::new(0.0, 0.0, 1.8), Vec3::new(-0.7, 0.0, 1.0));
     assert!(px(&before, up) > px(&before, side) + 60 && px(&after, side) > px(&after, up) + 60, "the drawn leg bends");
 }
+
+#[test]
+fn the_player_falls_walks_climbs_a_step_stops_at_a_wall_and_jumps() {
+    use hearth_game::{FirstPerson, Walker};
+    use hearth_physics::{Body, Shape, ShapeKind};
+    let mut g = Game::new("walk");
+    let solid = |g: &mut Game, name: &str, at: Vec3, half: Vec3| {
+        let e = g.world.spawn_named(name, Transform::at(at));
+        g.world.insert(e, Body::Fixed);
+        g.world.insert(e, Shape::new(ShapeKind::Box { half }));
+    };
+    solid(&mut g, "Floor", Vec3::new(0.0, 0.0, -0.05), Vec3::new(20.0, 20.0, 0.05));
+    solid(&mut g, "Step", Vec3::new(0.0, 2.0, 0.12), Vec3::new(2.0, 0.5, 0.12));
+    solid(&mut g, "Wall", Vec3::new(0.0, 6.0, 1.5), Vec3::new(4.0, 0.2, 1.5));
+    let player = g.world.spawn_named("Player", Transform::at(Vec3::new(0.0, 0.0, 2.0)));
+    g.world.insert(player, Body::Moved);
+    g.world.insert(player, Shape::new(ShapeKind::Capsule { half_height: 0.6, radius: 0.3 }));
+    g.world.insert(player, Walker::default());
+    g.world.insert(player, FirstPerson::default());
+    let cam = g.world.spawn_named("Eyes", Transform::at(Vec3::new(0.0, 0.0, 0.7)));
+    g.world.insert(cam, View::default());
+    g.world.set_parent(cam, Some(player)).unwrap();
+    let z = |g: &Game| g.world.get::<Transform>(player).unwrap().translation;
+    // Falls onto the floor and stands there (capsule middle 0.9 up).
+    for _ in 0..90 {
+        g.tick(1.0 / 60.0);
+    }
+    let p = z(&g);
+    assert!(g.world.get::<Walker>(player).unwrap().grounded, "should be standing: {p:?}");
+    assert!((p.z - 0.9).abs() < 0.08, "standing height: {p:?}");
+    // Walks forward (W): over the step, then stopped by the wall.
+    g.input_mut().set(Control::Key(KeyCode::KeyW), true);
+    let mut highest = 0.0f32;
+    for _ in 0..240 {
+        g.tick(1.0 / 60.0);
+        highest = highest.max(z(&g).z);
+    }
+    let p = z(&g);
+    assert!(highest > 1.05, "climbed the 24 cm step on the way (highest {highest})");
+    assert!(p.y > 5.0 && p.y < 5.6, "walked up to the wall and stopped: {p:?}");
+    assert!((p.x).abs() < 0.05, "straight ahead");
+    g.input_mut().set(Control::Key(KeyCode::KeyW), false);
+    for _ in 0..30 {
+        g.tick(1.0 / 60.0);
+    }
+    // Jumps.
+    let ground = z(&g).z;
+    g.input_mut().set(Control::Key(KeyCode::Space), true);
+    let mut top = ground;
+    for _ in 0..40 {
+        g.tick(1.0 / 60.0);
+        g.input_mut().set(Control::Key(KeyCode::Space), false);
+        top = top.max(z(&g).z);
+    }
+    assert!(top > ground + 0.6, "jumped (from {ground} to {top})");
+    for _ in 0..60 {
+        g.tick(1.0 / 60.0);
+    }
+    assert!((z(&g).z - ground).abs() < 0.05, "and landed");
+    // Looking: the camera turns with the mouse.
+    g.input_mut().mouse_motion(-900.0, 0.0);
+    g.tick(1.0 / 60.0);
+    let mut scene = Scene::default();
+    extract(&g.world, &mut scene);
+    let forward = scene.camera.target - scene.camera.eye;
+    assert!((forward - Vec3::NEG_X).length() < 1e-2, "{forward:?}");
+}
