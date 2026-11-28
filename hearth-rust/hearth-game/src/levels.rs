@@ -16,6 +16,7 @@ pub fn registry() -> Registry {
     let mut r = Registry::new();
     r.add::<ModelRef>("Model");
     r.add::<Primitive>("Primitive");
+    r.add::<crate::Animator>("Animator");
     r.add::<View>("View");
     r.add::<Fly>("Fly");
     r.add::<SunLight>("Sun");

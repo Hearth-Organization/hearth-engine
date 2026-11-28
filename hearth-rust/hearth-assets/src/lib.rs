@@ -52,6 +52,67 @@ pub enum LightAsset {
     Lamp { color: [f32; 3], intensity: f32, range: f32, cone: Option<[f32; 2]> },
 }
 
+/// A skeleton: which nodes are its bones, and each bone's inverse bind matrix (from the bone to the mesh at rest).
+#[derive(Clone, Debug, Default)]
+pub struct SkinAsset {
+    pub joints: Vec<usize>,
+    pub inverse_bind: Vec<glam::Mat4>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Property {
+    Translation,
+    Rotation,
+    Scale,
+}
+
+/// One node's part of a clip: keys over time.
+#[derive(Clone, Debug)]
+pub struct Channel {
+    pub node: usize,
+    pub property: Property,
+    /// Seconds.
+    pub times: Vec<f32>,
+    /// xyz (and w for turns, as a quaternion).
+    pub values: Vec<[f32; 4]>,
+    /// Jumps from key to key instead of blending.
+    pub step: bool,
+}
+
+/// An animation clip (walk, run, attack...).
+#[derive(Clone, Debug, Default)]
+pub struct AnimationAsset {
+    pub name: String,
+    /// Seconds.
+    pub length: f32,
+    pub channels: Vec<Channel>,
+}
+
+impl AnimationAsset {
+    /// Where the channel is at `time` (blended between keys).
+    pub fn sample(c: &Channel, time: f32) -> [f32; 4] {
+        let n = c.times.len().min(c.values.len());
+        if n == 0 {
+            return [0.0, 0.0, 0.0, 1.0];
+        }
+        if n == 1 || time <= c.times[0] {
+            return c.values[0];
+        }
+        if time >= c.times[n - 1] {
+            return c.values[n - 1];
+        }
+        let k = c.times[..n].partition_point(|&t| t <= time).max(1) - 1;
+        let (t0, t1) = (c.times[k], c.times[k + 1]);
+        let f = if c.step || t1 <= t0 { 0.0 } else { (time - t0) / (t1 - t0) };
+        let (a, b) = (c.values[k], c.values[k + 1]);
+        if c.property == Property::Rotation {
+            let q = glam::Quat::from_array(a).slerp(glam::Quat::from_array(b), f);
+            return q.to_array();
+        }
+        [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, 1.0]
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct NodeAsset {
     pub name: String,
@@ -59,6 +120,8 @@ pub struct NodeAsset {
     pub rotation: Quat,
     pub scale: Vec3,
     pub mesh: Option<usize>,
+    /// The skeleton its mesh bends with.
+    pub skin: Option<usize>,
     pub light: Option<LightAsset>,
     pub children: Vec<usize>,
 }
@@ -69,6 +132,8 @@ pub struct ModelFile {
     pub materials: Vec<MaterialAsset>,
     pub images: Vec<Image>,
     pub nodes: Vec<NodeAsset>,
+    pub skins: Vec<SkinAsset>,
+    pub animations: Vec<AnimationAsset>,
     /// The nodes at the top of the scene.
     pub roots: Vec<usize>,
     /// What was skipped or fixed while reading (lines and points, missing normals...).
@@ -246,11 +311,26 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
                 continue;
             }
             let indices: Vec<u32> = indices[..indices.len() / 3 * 3].to_vec();
+            let mut joints: Vec<[u8; 4]> = Vec::new();
+            let mut weights: Vec<[f32; 4]> = Vec::new();
+            if let (Some(j), Some(w)) = (reader.read_joints(0), reader.read_weights(0)) {
+                let j: Vec<[u16; 4]> = j.into_u16().collect();
+                if j.iter().flatten().any(|&b| b as usize >= 128) {
+                    out.notes.push(format!("mesh \"{name}\" part {k} has more than 128 bones; it's drawn without bending"));
+                } else {
+                    joints = j.iter().map(|b| b.map(|x| x as u8)).collect();
+                    weights = w.into_f32().collect();
+                    if joints.len() != vertices.len() || weights.len() != vertices.len() {
+                        joints.clear();
+                        weights.clear();
+                    }
+                }
+            }
             if !has_normals {
                 make_normals(&mut vertices, &indices);
                 out.notes.push(format!("mesh \"{name}\" part {k} came without normals; they were worked out"));
             }
-            asset.parts.push((MeshData { vertices, indices }, prim.material().index()));
+            asset.parts.push((MeshData { vertices, indices, joints, weights }, prim.material().index()));
         }
         out.meshes.push(asset);
     }
@@ -273,9 +353,42 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
             rotation: Quat::from_array(r),
             scale: Vec3::from(s),
             mesh: node.mesh().map(|m| m.index()),
+            skin: node.skin().map(|s| s.index()),
             light,
             children: node.children().map(|c| c.index()).collect(),
         });
+    }
+    for skin in doc.skins() {
+        let joints: Vec<usize> = skin.joints().map(|j| j.index()).collect();
+        let reader = skin.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+        let mut inverse_bind: Vec<glam::Mat4> = reader.read_inverse_bind_matrices().map(|m| m.map(|c| glam::Mat4::from_cols_array_2d(&c)).collect()).unwrap_or_default();
+        inverse_bind.resize(joints.len(), glam::Mat4::IDENTITY);
+        out.skins.push(SkinAsset { joints, inverse_bind });
+    }
+    for (a, anim) in doc.animations().enumerate() {
+        let mut clip = AnimationAsset { name: anim.name().map(str::to_string).unwrap_or_else(|| format!("Clip {a}")), ..AnimationAsset::default() };
+        for ch in anim.channels() {
+            use gltf::animation::util::ReadOutputs;
+            let reader = ch.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+            let Some(times) = reader.read_inputs().map(|t| t.collect::<Vec<f32>>()) else { continue };
+            let (property, mut values): (Property, Vec<[f32; 4]>) = match reader.read_outputs() {
+                Some(ReadOutputs::Translations(t)) => (Property::Translation, t.map(|v| [v[0], v[1], v[2], 1.0]).collect()),
+                Some(ReadOutputs::Rotations(r)) => (Property::Rotation, r.into_f32().collect()),
+                Some(ReadOutputs::Scales(s)) => (Property::Scale, s.map(|v| [v[0], v[1], v[2], 1.0]).collect()),
+                _ => {
+                    out.notes.push(format!("clip \"{}\": face shapes (morph targets) aren't animated yet", clip.name));
+                    continue;
+                }
+            };
+            let interp = ch.sampler().interpolation();
+            if interp == gltf::animation::Interpolation::CubicSpline {
+                // Keys come as (in, value, out): keep the values.
+                values = values.chunks(3).filter_map(|c| c.get(1).copied()).collect();
+            }
+            clip.length = clip.length.max(times.last().copied().unwrap_or(0.0));
+            clip.channels.push(Channel { node: ch.target().node().index(), property, times, values, step: interp == gltf::animation::Interpolation::Step });
+        }
+        out.animations.push(clip);
     }
     let scene = doc.default_scene().or_else(|| doc.scenes().next());
     out.roots = match scene {
@@ -380,3 +493,87 @@ pub fn sample_gltf() -> Vec<u8> {
     .into_bytes()
 }
 
+
+/// A small animated model made in code, for tests and as a stand-in: a two-bone leg (Hip, Knee) that bends 90
+/// degrees at the knee over one second (the clip "Bend").
+pub fn sample_skinned_gltf() -> Vec<u8> {
+    let pos: [[f32; 3]; 6] = [[-0.2, 0.0, 0.0], [0.2, 0.0, 0.0], [-0.2, 1.0, 0.0], [0.2, 1.0, 0.0], [-0.2, 2.0, 0.0], [0.2, 2.0, 0.0]];
+    let mut buf: Vec<u8> = Vec::new();
+    let f = |buf: &mut Vec<u8>, v: f32| buf.extend_from_slice(&v.to_le_bytes());
+    for p in pos {
+        for v in p {
+            f(&mut buf, v);
+        }
+    }
+    for _ in 0..6 {
+        for v in [0.0, 0.0, 1.0] {
+            f(&mut buf, v);
+        }
+    }
+    // Bones: the bottom four follow the hip, the top two the knee.
+    for k in 0..6 {
+        buf.extend_from_slice(&[if k >= 4 { 1 } else { 0 }, 0, 0, 0]);
+    }
+    for _ in 0..6 {
+        for v in [1.0, 0.0, 0.0, 0.0] {
+            f(&mut buf, v);
+        }
+    }
+    for i in [0u16, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4] {
+        buf.extend_from_slice(&i.to_le_bytes());
+    }
+    // Inverse bind matrices: the hip at the origin, the knee 1 up.
+    for m in [glam::Mat4::IDENTITY, glam::Mat4::from_translation(glam::Vec3::new(0.0, -1.0, 0.0))] {
+        for v in m.to_cols_array() {
+            f(&mut buf, v);
+        }
+    }
+    for t in [0.0, 1.0] {
+        f(&mut buf, t);
+    }
+    let h = std::f32::consts::FRAC_1_SQRT_2;
+    for q in [[0.0, 0.0, 0.0, 1.0], [0.0, 0.0, h, h]] {
+        for v in q {
+            f(&mut buf, v);
+        }
+    }
+    assert_eq!(buf.len(), 456);
+    format!(
+        r#"{{
+  "asset": {{"version": "2.0"}},
+  "scene": 0,
+  "scenes": [{{"nodes": [0, 1]}}],
+  "nodes": [
+    {{"name": "Leg", "mesh": 0, "skin": 0}},
+    {{"name": "Hip", "children": [2]}},
+    {{"name": "Knee", "translation": [0.0, 1.0, 0.0]}}
+  ],
+  "meshes": [{{"name": "Leg", "primitives": [{{"attributes": {{"POSITION": 0, "NORMAL": 1, "JOINTS_0": 2, "WEIGHTS_0": 3}}, "indices": 4}}]}}],
+  "skins": [{{"joints": [1, 2], "inverseBindMatrices": 5}}],
+  "animations": [{{"name": "Bend", "channels": [{{"sampler": 0, "target": {{"node": 2, "path": "rotation"}}}}], "samplers": [{{"input": 6, "output": 7, "interpolation": "LINEAR"}}]}}],
+  "buffers": [{{"byteLength": 456, "uri": "data:application/octet-stream;base64,{data}"}}],
+  "bufferViews": [
+    {{"buffer": 0, "byteOffset": 0, "byteLength": 72}},
+    {{"buffer": 0, "byteOffset": 72, "byteLength": 72}},
+    {{"buffer": 0, "byteOffset": 144, "byteLength": 24}},
+    {{"buffer": 0, "byteOffset": 168, "byteLength": 96}},
+    {{"buffer": 0, "byteOffset": 264, "byteLength": 24}},
+    {{"buffer": 0, "byteOffset": 288, "byteLength": 128}},
+    {{"buffer": 0, "byteOffset": 416, "byteLength": 8}},
+    {{"buffer": 0, "byteOffset": 424, "byteLength": 32}}
+  ],
+  "accessors": [
+    {{"bufferView": 0, "componentType": 5126, "count": 6, "type": "VEC3", "min": [-0.2, 0.0, 0.0], "max": [0.2, 2.0, 0.0]}},
+    {{"bufferView": 1, "componentType": 5126, "count": 6, "type": "VEC3"}},
+    {{"bufferView": 2, "componentType": 5121, "count": 6, "type": "VEC4"}},
+    {{"bufferView": 3, "componentType": 5126, "count": 6, "type": "VEC4"}},
+    {{"bufferView": 4, "componentType": 5123, "count": 12, "type": "SCALAR"}},
+    {{"bufferView": 5, "componentType": 5126, "count": 2, "type": "MAT4"}},
+    {{"bufferView": 6, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0.0], "max": [1.0]}},
+    {{"bufferView": 7, "componentType": 5126, "count": 2, "type": "VEC4"}}
+  ]
+}}"#,
+        data = b64(&buf)
+    )
+    .into_bytes()
+}

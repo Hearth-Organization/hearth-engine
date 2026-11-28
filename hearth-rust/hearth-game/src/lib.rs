@@ -7,13 +7,15 @@
 //! - [`levels`]: a whole place saved in one file and loaded back.
 //! - [`run`]: opens the window and plays (sound included).
 
+pub mod animation;
 pub mod input;
 pub mod levels;
 pub mod models;
 pub mod view;
 mod window;
 
-pub use models::{load_model, resolve, spawn_model, BasicShape, Built, FromModel, ModelCache, ModelRef, Primitive};
+pub use animation::Animator;
+pub use models::{load_model, resolve, spawn_model, BasicShape, Built, FromModel, ModelCache, ModelNodes, ModelRef, Primitive, Skinned};
 pub use input::{AxisSource, Control, Input, PadAxis, PadButton};
 pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, SunLight, View};
 pub use window::{run, Settings};
@@ -43,7 +45,9 @@ impl Game {
         world.insert_resource(Input::game_defaults());
         world.insert_resource(Environment::default());
         world.insert_resource(ModelCache::default());
-        Game { title: title.to_string(), world, update: Schedule::default(), fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new() }
+        let mut update = Schedule::default();
+        update.add("animation", Animator::system);
+        Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new() }
     }
 
     pub fn input(&self) -> &Input {

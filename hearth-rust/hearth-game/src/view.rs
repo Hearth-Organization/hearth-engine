@@ -2,7 +2,7 @@
 //! scene hearth-render draws.
 
 use glam::{Mat4, Quat, Vec3};
-use hearth_render::{Camera, DetailId, DetailObject, GodRays, Material, MeshId, Object, PointLight, Post, Scene, Sky, Spot, Sun};
+use hearth_render::{Camera, DetailId, DetailObject, GodRays, Material, MeshId, Object, PointLight, Post, Scene, Sky, SkinnedObject, Spot, Sun};
 use hearth_world::{GlobalTransform, Time, Transform, World};
 use serde::{Deserialize, Serialize};
 
@@ -137,7 +137,19 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
         }
     }));
     scene.objects.clear();
-    scene.objects.extend(w.query::<Model>().filter(|(e, _)| !w.has::<Hidden>(*e)).map(|(e, m)| Object { mesh: m.mesh, transform: world_matrix(w, e), material: m.material }));
+    scene.skinned.clear();
+    for (e, m) in w.query::<Model>().filter(|(e, _)| !w.has::<Hidden>(*e)) {
+        let object = Object { mesh: m.mesh, transform: world_matrix(w, e), material: m.material };
+        match w.get::<crate::Skinned>(e) {
+            Some(s) => {
+                // Each bone: from the mesh at rest to where the bone is now, seen from the mesh.
+                let into_mesh = object.transform.inverse();
+                let bones = s.bones.iter().zip(&s.inverse_bind).map(|(&b, ibm)| into_mesh * world_matrix(w, b) * *ibm).collect();
+                scene.skinned.push(SkinnedObject { object, bones });
+            }
+            None => scene.objects.push(object),
+        }
+    }
     scene.details.clear();
     scene.details.extend(w.query::<Detailed>().filter(|(e, _)| !w.has::<Hidden>(*e)).map(|(e, d)| DetailObject { detail: d.detail, transform: world_matrix(w, e), material: d.material, max_pixels: d.max_pixels }));
     problems

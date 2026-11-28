@@ -38,6 +38,7 @@ pub fn plane(size: f32) -> MeshData {
             Vertex { pos: [-h, h, 0.0], normal: n, uv: [0.0, 1.0] },
         ],
         indices: vec![0, 1, 2, 0, 2, 3],
+        ..MeshData::default()
     }
 }
 

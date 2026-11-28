@@ -34,6 +34,10 @@ pub struct Vertex {
 pub struct MeshData {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    /// For skinned (animated) meshes: up to four bones per vertex (indices into the joint list) and how much each
+    /// moves it. Empty for meshes that don't bend.
+    pub joints: Vec<[u8; 4]>,
+    pub weights: Vec<[f32; 4]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -207,11 +211,21 @@ pub struct Scene {
     pub god_rays: Option<GodRays>,
     /// Bloom, colour grading, vignette, grain.
     pub post: Post,
+    /// Animated (skinned) models.
+    pub skinned: Vec<SkinnedObject>,
+}
+
+/// A skinned mesh and its bones this frame: for each bone, from the mesh's resting shape to where it is now, in the
+/// mesh's own space (the bone's place, times its inverse bind matrix, seen from the mesh).
+#[derive(Clone, Debug)]
+pub struct SkinnedObject {
+    pub object: Object,
+    pub bones: Vec<Mat4>,
 }
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default() }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new() }
     }
 }
 
@@ -249,6 +263,8 @@ struct GpuFrame {
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
+/// Bones a skinned mesh can have.
+pub const MAX_BONES: usize = 128;
 /// Spot lights that cast shadows at once (the first ones in the scene's list).
 pub const SPOT_SHADOWS: usize = 4;
 pub const SPOT_SHADOW_SIZE: u32 = 1024;
@@ -270,12 +286,14 @@ struct GpuObject {
 struct GpuDetail {
     detail: hearth_detail::Detail,
     vertices: wgpu::Buffer,
+    skin: wgpu::Buffer,
     bounds: (Vec3, Vec3),
 }
 
 /// One thing to draw this frame.
 struct Item {
     vb: wgpu::Buffer,
+    skin: wgpu::Buffer,
     ib: wgpu::Buffer,
     count: u32,
     group: wgpu::BindGroup,
@@ -286,6 +304,7 @@ struct Item {
 struct GpuMesh {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
+    skin: wgpu::Buffer,
     count: u32,
     /// The mesh's box (min, max), for fitting the sun's shadow to the scene.
     bounds: (Vec3, Vec3),
@@ -322,6 +341,8 @@ pub struct Renderer {
     white: wgpu::TextureView,
     /// A flat normal map (no bumps).
     flat: wgpu::TextureView,
+    /// Bone matrices for things that don't bend.
+    no_bones: wgpu::Buffer,
     sampler: wgpu::Sampler,
     next_mesh: u32,
     pub width: u32,
@@ -459,6 +480,12 @@ impl Renderer {
                 texture_entry(3, wgpu::TextureSampleType::Float { filterable: true }),
                 texture_entry(4, wgpu::TextureSampleType::Float { filterable: true }),
                 texture_entry(5, wgpu::TextureSampleType::Float { filterable: true }),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
+                    count: None,
+                },
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hearth pbr"), bind_group_layouts: &[Some(&frame_layout), Some(&object_layout)], immediate_size: 0 });
@@ -469,7 +496,14 @@ impl Renderer {
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 24, shader_location: 2 },
         ];
-        let buffers = [Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attributes })];
+        let skin_attributes = [
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint8x4, offset: 0, shader_location: 3 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 4, shader_location: 4 },
+        ];
+        let buffers = [
+            Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attributes }),
+            Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &skin_attributes }),
+        ];
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hearth pbr"),
             layout: Some(&layout),
@@ -670,6 +704,7 @@ impl Renderer {
             last_triangles: 0,
             white,
             flat,
+            no_bones: device.create_buffer(&wgpu::BufferDescriptor { label: Some("no bones"), size: (MAX_BONES * 64) as u64, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false }),
             sampler,
             next_mesh: 1,
             width,
@@ -691,13 +726,28 @@ impl Renderer {
         }
         let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX });
         let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("indices"), contents: bytemuck::cast_slice(&mesh.indices), usage: wgpu::BufferUsages::INDEX });
+        // Bones: four indices and four weights (0 to 255) a vertex; zeros for meshes that don't bend.
+        let mut skin_bytes = vec![0u8; mesh.vertices.len() * 8];
+        if !mesh.joints.is_empty() {
+            if mesh.joints.len() != mesh.vertices.len() || mesh.weights.len() != mesh.vertices.len() {
+                return Err("a skinned mesh needs bones and weights for every vertex".into());
+            }
+            for (k, (j, w)) in mesh.joints.iter().zip(&mesh.weights).enumerate() {
+                let total: f32 = w.iter().sum::<f32>().max(1e-6);
+                skin_bytes[k * 8..k * 8 + 4].copy_from_slice(j);
+                for c in 0..4 {
+                    skin_bytes[k * 8 + 4 + c] = ((w[c] / total).clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+            }
+        }
+        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skin"), contents: &skin_bytes, usage: wgpu::BufferUsages::VERTEX });
         let id = MeshId(self.next_mesh);
         self.next_mesh += 1;
         let (lo, hi) = mesh.vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| {
             let p = Vec3::from(v.pos);
             (lo.min(p), hi.max(p))
         });
-        self.meshes.insert(id, GpuMesh { vertices, indices, count: mesh.indices.len() as u32, bounds: (lo, hi) });
+        self.meshes.insert(id, GpuMesh { vertices, indices, skin, count: mesh.indices.len() as u32, bounds: (lo, hi) });
         Ok(id)
     }
 
@@ -711,7 +761,8 @@ impl Renderer {
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail vertices"), contents: bytemuck::cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX });
         let id = DetailId(self.next_mesh);
         self.next_mesh += 1;
-        self.details.insert(id, GpuDetail { detail, vertices: buffer, bounds: (lo, hi) });
+        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail skin"), contents: &vec![0u8; vertices.len() * 8], usage: wgpu::BufferUsages::VERTEX });
+        self.details.insert(id, GpuDetail { detail, vertices: buffer, skin, bounds: (lo, hi) });
         Ok(id)
     }
 
@@ -849,7 +900,7 @@ impl Renderer {
     /// The box around everything in the scene.
     fn scene_bounds(&self, scene: &Scene) -> Option<(Vec3, Vec3)> {
         let mut b: Option<(Vec3, Vec3)> = None;
-        let boxes = scene.objects.iter().filter_map(|o| self.meshes.get(&o.mesh).map(|m| (m.bounds, o.transform)));
+        let boxes = scene.objects.iter().chain(scene.skinned.iter().map(|s| &s.object)).filter_map(|o| self.meshes.get(&o.mesh).map(|m| (m.bounds, o.transform)));
         let detail_boxes = scene.details.iter().filter_map(|o| self.details.get(&o.detail).map(|d| (d.bounds, o.transform)));
         for ((lo, hi), transform) in boxes.chain(detail_boxes) {
             for k in 0..8 {
@@ -950,12 +1001,12 @@ impl Renderer {
         }
     }
 
-    fn object_group(&self, transform: &Mat4, m: &Material) -> Result<wgpu::BindGroup, String> {
+    fn object_group(&self, transform: &Mat4, m: &Material, bones: Option<&[Mat4]>) -> Result<wgpu::BindGroup, String> {
         let data = GpuObject {
             model: transform.to_cols_array_2d(),
             normal: transform.inverse().transpose().to_cols_array_2d(),
             color: m.color,
-            params: [m.metallic, m.roughness, if m.normal_map.is_some() { 1.0 } else { 0.0 }, 0.0],
+            params: [m.metallic, m.roughness, if m.normal_map.is_some() { 1.0 } else { 0.0 }, if bones.is_some() { 1.0 } else { 0.0 }],
             emissive: [m.emissive[0], m.emissive[1], m.emissive[2], 0.0],
         };
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("object"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
@@ -969,6 +1020,15 @@ impl Renderer {
         let normal = get(m.normal_map, "flat")?;
         let metal_rough = get(m.metal_rough_map, "white")?;
         let glow = get(m.emissive_map, "white")?;
+        let bone_buffer = bones.map(|b| {
+            let mut data = vec![Mat4::IDENTITY; MAX_BONES];
+            for (d, m) in data.iter_mut().zip(b.iter().take(MAX_BONES)) {
+                *d = *m;
+            }
+            let flat: Vec<f32> = data.iter().flat_map(|m| m.to_cols_array()).collect();
+            self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("bones"), contents: bytemuck::cast_slice(&flat), usage: wgpu::BufferUsages::UNIFORM })
+        });
+        let bones_binding = bone_buffer.as_ref().unwrap_or(&self.no_bones).as_entire_binding();
         Ok(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("object"),
             layout: &self.object_layout,
@@ -979,6 +1039,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(normal) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(metal_rough) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(glow) },
+                wgpu::BindGroupEntry { binding: 6, resource: bones_binding },
             ],
         }))
     }
@@ -988,7 +1049,12 @@ impl Renderer {
         let mut items = Vec::with_capacity(scene.objects.len() + scene.details.len());
         for o in &scene.objects {
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
-            items.push(Item { vb: mesh.vertices.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material)?, opaque: o.material.color[3] >= 0.999 });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999 });
+        }
+        for s in &scene.skinned {
+            let o = &s.object;
+            let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, Some(&s.bones))?, opaque: o.material.color[3] >= 0.999 });
         }
         // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
         let pixels_per_unit = self.height as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
@@ -1005,7 +1071,7 @@ impl Renderer {
                 continue;
             }
             let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
-            items.push(Item { vb: d.vertices.clone(), ib, count: indices.len() as u32, group: self.object_group(&o.transform, &o.material)?, opaque: o.material.color[3] >= 0.999 });
+            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999 });
         }
         Ok(items)
     }
@@ -1024,9 +1090,10 @@ impl Renderer {
         });
         pass.set_pipeline(&self.spot_pipeline);
         pass.set_bind_group(0, &self.spot_groups[slot], &[]);
-        for Item { vb, ib, count, group, .. } in items {
+        for Item { vb, skin, ib, count, group, .. } in items {
             pass.set_bind_group(1, group, &[]);
             pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..*count, 0, 0..1);
         }
@@ -1071,9 +1138,10 @@ impl Renderer {
             if scene.shadows && scene.sun.is_some() {
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.shadow_frame_group, &[]);
-                for Item { vb, ib, count, group, .. } in &items {
+                for Item { vb, skin, ib, count, group, .. } in &items {
                     pass.set_bind_group(1, group, &[]);
                     pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
                     pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..*count, 0, 0..1);
                 }
@@ -1103,9 +1171,10 @@ impl Renderer {
             });
             pass.set_pipeline(&self.depth_pipeline);
             pass.set_bind_group(0, &frame_group, &[]);
-            for Item { vb, ib, count, group, .. } in items.iter().filter(|i| i.opaque) {
+            for Item { vb, skin, ib, count, group, .. } in items.iter().filter(|i| i.opaque) {
                 pass.set_bind_group(1, group, &[]);
                 pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..*count, 0, 0..1);
             }
@@ -1142,9 +1211,10 @@ impl Renderer {
             pass.draw(0..3, 0..1);
         }
         pass.set_pipeline(&self.pipeline);
-        for Item { vb, ib, count, group, .. } in &items {
+        for Item { vb, skin, ib, count, group, .. } in &items {
             pass.set_bind_group(1, group, &[]);
             pass.set_vertex_buffer(0, vb.slice(..));
+                pass.set_vertex_buffer(1, skin.slice(..));
             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..*count, 0, 0..1);
         }

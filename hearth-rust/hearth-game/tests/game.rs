@@ -214,3 +214,57 @@ fn a_level_saves_and_loads_with_its_models_lights_and_look() {
     assert_eq!(made.len(), 4);
     assert!(notes.iter().any(|n| n.contains("gone.gltf")), "{notes:?}");
 }
+
+#[test]
+fn an_animated_model_bends_its_bones_and_is_drawn_bent() {
+    use hearth_game::{spawn_model, Animator, Environment};
+    use hearth_render::Renderer;
+    let (w, h) = (200, 200);
+    let mut r = match Renderer::headless(w, h) {
+        Ok(r) => r,
+        Err(e) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{e}");
+            return;
+        }
+    };
+    let file = hearth_assets::from_bytes(&hearth_assets::sample_skinned_gltf()).unwrap();
+    let mut g = Game::new("test");
+    let (leg, _) = spawn_model(&mut g.world, &mut r, &file, "Leg", Transform::default()).unwrap();
+    g.world.insert(leg, Animator { looping: false, ..Animator::play("Bend") });
+    let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(0.0, -6.0, 1.0)));
+    g.world.insert(cam, View { fov: 45.0, ..View::default() });
+    if let Some(env) = g.world.resource_mut::<Environment>() {
+        env.sky = None;
+        env.ambient = [0.6, 0.6, 0.6];
+    }
+    // Where the leg's top end is, by the bones: the knee's bone times the vertex at rest.
+    let top = |g: &Game, scene: &mut Scene| {
+        extract(&g.world, scene);
+        let s = &scene.skinned[0];
+        s.object.transform.transform_point3(s.bones[1].transform_point3(Vec3::new(0.0, 2.0, 0.0)))
+    };
+    let mut scene = Scene::default();
+    g.tick(0.0);
+    let straight = top(&g, &mut scene);
+    assert!((straight - Vec3::new(0.0, 0.0, 2.0)).length() < 1e-3, "at rest the leg stands straight up: {straight:?}");
+    let before = r.render(&scene).unwrap();
+    for _ in 0..8 {
+        g.tick(0.125);
+    }
+    let bent = top(&g, &mut scene);
+    // The knee (1 up) turned 90 degrees: the top end goes 1 to the side (glTF's -x), level with the knee.
+    assert!((bent - Vec3::new(-1.0, 0.0, 1.0)).length() < 1e-2, "after the clip the knee is bent: {bent:?}");
+    let after = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    hearth_render::save_png(&dir.join("skinned-straight.png"), &before, w, h).unwrap();
+    hearth_render::save_png(&dir.join("skinned-bent.png"), &after, w, h).unwrap();
+    // On screen: straight, the leg's top is above the middle; bent, there's leg off to the left at knee height.
+    let px = |img: &[u8], p: Vec3| {
+        let c = scene.camera.view_proj(1.0) * p.extend(1.0);
+        let (x, y) = (((c.x / c.w * 0.5 + 0.5) * w as f32) as u32, ((0.5 - c.y / c.w * 0.5) * h as f32) as u32);
+        let i = ((y * w + x) * 4) as usize;
+        img[i] as u32 + img[i + 1] as u32 + img[i + 2] as u32
+    };
+    let (up, side) = (Vec3::new(0.0, 0.0, 1.8), Vec3::new(-0.7, 0.0, 1.0));
+    assert!(px(&before, up) > px(&before, side) + 60 && px(&after, side) > px(&after, up) + 60, "the drawn leg bends");
+}

@@ -53,6 +53,20 @@ pub enum BasicShape {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Built(pub String);
 
+/// A skinned mesh's bones (entities made from the model file) and each one's inverse bind matrix.
+#[derive(Clone, Debug)]
+pub struct Skinned {
+    pub bones: Vec<Entity>,
+    pub inverse_bind: Vec<glam::Mat4>,
+}
+
+/// On a model's top entity: the entity made for each of the file's nodes, and the file's animation clips.
+#[derive(Clone, Debug)]
+pub struct ModelNodes {
+    pub nodes: Vec<Option<Entity>>,
+    pub clips: std::sync::Arc<Vec<hearth_assets::AnimationAsset>>,
+}
+
 /// On the entities made from a model file (they come from the file, so levels don't save them).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FromModel;
@@ -62,6 +76,7 @@ pub struct FromModel;
 pub struct Uploaded {
     pub file: ModelFile,
     parts: Vec<Vec<Model>>,
+    clips: std::sync::Arc<Vec<hearth_assets::AnimationAsset>>,
 }
 
 /// Puts a model's meshes and textures on the graphics card.
@@ -112,7 +127,8 @@ pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String
         }
         parts.push(list);
     }
-    (Uploaded { file, parts }, notes)
+    let clips = std::sync::Arc::new(file.animations.clone());
+    (Uploaded { file, parts, clips }, notes)
 }
 
 /// Makes the model's entities under `under` (marked FromModel). glTF is Y-up; an "Upright" entity turns it Z-up.
@@ -121,6 +137,8 @@ pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result
     let upright = world.spawn_named("Upright", Transform { rotation: ModelFile::UP_FIX, ..Transform::default() });
     world.insert(upright, FromModel);
     world.set_parent(upright, Some(under))?;
+    let mut made: Vec<Option<Entity>> = vec![None; model.file.nodes.len()];
+    let mut skinned: Vec<(Entity, usize)> = Vec::new();
     let mut todo: Vec<(usize, Entity, u32)> = model.file.roots.iter().map(|&n| (n, upright, 0)).collect();
     while let Some((n, parent, depth)) = todo.pop() {
         let Some(node) = model.file.nodes.get(n) else { continue };
@@ -131,16 +149,21 @@ pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result
         let label = if node.name.is_empty() { format!("Node {n}") } else { node.name.clone() };
         let e = world.spawn_named(&label, Transform { translation: node.translation, rotation: node.rotation, scale: node.scale });
         world.insert(e, FromModel);
+        made[n] = Some(e);
         world.set_parent(e, Some(parent))?;
         if let Some(parts) = node.mesh.and_then(|m| model.parts.get(m)) {
             for (k, part) in parts.iter().enumerate() {
-                if k == 0 {
-                    world.insert(e, *part);
+                let holder = if k == 0 {
+                    e
                 } else {
                     let extra = world.spawn_named(&format!("{label} part {k}"), Transform::default());
                     world.insert(extra, FromModel);
                     world.set_parent(extra, Some(e))?;
-                    world.insert(extra, *part);
+                    extra
+                };
+                world.insert(holder, *part);
+                if let Some(s) = node.skin {
+                    skinned.push((holder, s));
                 }
             }
         }
@@ -151,6 +174,17 @@ pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result
         }
         todo.extend(node.children.iter().map(|&c| (c, e, depth + 1)));
     }
+    // Skinned meshes find their bones (now that every node has its entity).
+    for (holder, s) in skinned {
+        let Some(skin) = model.file.skins.get(s) else { continue };
+        let bones: Vec<Entity> = skin.joints.iter().filter_map(|&j| made.get(j).copied().flatten()).collect();
+        if bones.len() != skin.joints.len() {
+            notes.push("a skinned mesh's bones aren't all in the model; it's drawn without bending".into());
+            continue;
+        }
+        world.insert(holder, Skinned { bones, inverse_bind: skin.inverse_bind.clone() });
+    }
+    world.insert(under, ModelNodes { nodes: made, clips: model.clips.clone() });
     Ok(notes)
 }
 

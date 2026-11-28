@@ -1,5 +1,5 @@
 use glam::Vec3;
-use hearth_assets::{from_bytes, sample_gltf, LightAsset};
+use hearth_assets::{from_bytes, sample_gltf, sample_skinned_gltf, AnimationAsset, LightAsset, Property};
 
 #[test]
 fn a_gltf_reads_with_its_tree_material_texture_and_light() {
@@ -28,4 +28,26 @@ fn a_gltf_reads_with_its_tree_material_texture_and_light() {
     }
     // Rubbish is explained, not a crash.
     assert!(from_bytes(b"not a model").is_err());
+}
+
+#[test]
+fn a_skinned_model_reads_with_its_bones_and_clip() {
+    let m = from_bytes(&sample_skinned_gltf()).unwrap();
+    assert_eq!(m.skins.len(), 1);
+    assert_eq!(m.skins[0].joints, vec![1, 2]);
+    assert!((m.skins[0].inverse_bind[1].w_axis.y + 1.0).abs() < 1e-6);
+    assert_eq!(m.nodes[0].skin, Some(0));
+    let (leg, _) = &m.meshes[0].parts[0];
+    assert_eq!(leg.joints.len(), 6);
+    assert_eq!(leg.joints[5], [1, 0, 0, 0]);
+    assert_eq!(m.animations.len(), 1);
+    let clip = &m.animations[0];
+    assert_eq!(clip.name, "Bend");
+    assert_eq!(clip.length, 1.0);
+    let ch = &clip.channels[0];
+    assert_eq!((ch.node, ch.property), (2, Property::Rotation));
+    // Halfway: 45 degrees.
+    let q = glam::Quat::from_array(AnimationAsset::sample(ch, 0.5));
+    assert!((q.angle_between(glam::Quat::IDENTITY) - std::f32::consts::FRAC_PI_4).abs() < 1e-3);
+    assert_eq!(AnimationAsset::sample(ch, 7.0), ch.values[1], "past the end it holds the last key");
 }
