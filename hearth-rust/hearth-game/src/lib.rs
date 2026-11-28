@@ -3,12 +3,15 @@
 //! - [`Game`]: the world, the game's systems (every frame, and 60 times a second for gameplay), physics.
 //! - [`input`]: keyboard, mouse and controllers, with named actions ("jump", "move_x") a game can rebind.
 //! - [`view`]: the world's models, lights and camera turned into what hearth-render draws.
+//! - [`models`]: glTF and GLB models (Blender, Tripo3D) put into the world.
 //! - [`run`]: opens the window and plays (sound included).
 
 pub mod input;
+pub mod models;
 pub mod view;
 mod window;
 
+pub use models::{load_model, spawn_model};
 pub use input::{AxisSource, Control, Input, PadAxis, PadButton};
 pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, SunLight, View};
 pub use window::{run, Settings};

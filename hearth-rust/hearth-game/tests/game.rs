@@ -106,3 +106,50 @@ fn the_world_becomes_the_scene_and_flying_moves_the_camera() {
     none.world.insert(e, Hidden);
     assert!(extract(&none.world, &mut scene).iter().any(|p| p.contains("no camera")));
 }
+
+#[test]
+fn a_model_file_becomes_entities_and_is_drawn() {
+    use hearth_game::{spawn_model, Environment, Model};
+    use hearth_render::Renderer;
+    let (w, h) = (256, 192);
+    let mut r = match Renderer::headless(w, h) {
+        Ok(r) => r,
+        Err(e) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{e}");
+            return;
+        }
+    };
+    let file = hearth_assets::from_bytes(&hearth_assets::sample_gltf()).unwrap();
+    let mut g = Game::new("test");
+    let (root, notes) = spawn_model(&mut g.world, &mut r, &file, "Sample", Transform::default()).unwrap();
+    assert!(notes.iter().any(|n| n.contains("without normals")), "{notes:?}");
+    g.world.update_transforms();
+    let sign = g.world.find("Sign").expect("the sign node is an entity");
+    assert!(g.world.has::<Model>(sign));
+    // In the file: parent at x 1, sign 2 up (Y). In Hearth that's z 2.
+    let at = g.world.get::<hearth_world::GlobalTransform>(sign).unwrap().0.transform_point3(Vec3::ZERO);
+    assert!((at - Vec3::new(1.0, 0.0, 2.0)).length() < 1e-4, "{at:?}");
+    let lamp = g.world.find("Lamp").unwrap();
+    assert!(g.world.has::<Lamp>(lamp));
+    assert!(g.world.is_alive(root));
+
+    // Look at it: the sign stands up, facing the camera, checker texture and all.
+    let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(1.0, -4.0, 2.0)));
+    g.world.insert(cam, View { fov: 50.0, ..View::default() });
+    if let Some(env) = g.world.resource_mut::<Environment>() {
+        env.sky = None;
+        env.ambient = [0.4, 0.4, 0.4];
+    }
+    g.world.update_transforms();
+    let mut scene = Scene::default();
+    assert!(extract(&g.world, &mut scene).is_empty());
+    let img = r.render(&scene).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/gltf-model.png");
+    hearth_render::save_png(&out, &img, w, h).unwrap();
+    // Both checker colours show in the middle of the picture.
+    let mid: Vec<[u8; 4]> = (0..60).map(|d| {
+        let i = (((h / 2) * w + w / 2 - 30 + d) * 4) as usize;
+        [img[i], img[i + 1], img[i + 2], img[i + 3]]
+    }).collect();
+    assert!(mid.iter().any(|p| p[0] > p[2] + 40) && mid.iter().any(|p| p[2] > p[0] + 40), "the checker should show: {:?}", &mid[..8]);
+}

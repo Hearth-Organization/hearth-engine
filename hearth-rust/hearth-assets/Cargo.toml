@@ -1,0 +1,14 @@
+[package]
+name = "hearth-assets"
+version = "0.0.0"  # the owner picks version numbers; this one isn't shipped on its own
+description = "Hearth Engine's model loading in Rust: glTF and GLB (Blender, Tripo3D) with their materials, textures, node trees and lights"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# gltf (MIT OR Apache-2.0): reads glTF 2.0; images through the image crate (PNG, JPEG).
+gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names", "KHR_lights_punctual"] }
+glam = "0.34"
+hearth-render = { path = "../hearth-render" }
+png = "0.17"

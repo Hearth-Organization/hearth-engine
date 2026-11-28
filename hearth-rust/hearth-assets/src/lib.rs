@@ -1,0 +1,340 @@
+//! Models from files: glTF 2.0 (.gltf and .glb, what Blender, Tripo3D and most tools export), read into
+//! meshes, materials, textures, the node tree and lights, ready for hearth-game to put into a world.
+//!
+//! glTF is Y-up and Hearth is Z-up: [`ModelFile::UP_FIX`] turns one into the other (hearth-game does this).
+
+use std::path::Path;
+
+use glam::{Quat, Vec3};
+use hearth_render::{MeshData, Vertex};
+
+#[derive(Clone, Debug, Default)]
+pub struct Image {
+    /// RGBA, 8 bits a channel, sRGB colour.
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug)]
+pub struct MaterialAsset {
+    pub name: String,
+    /// Linear colour and alpha.
+    pub color: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
+    pub emissive: [f32; 3],
+    /// An index into `images`.
+    pub texture: Option<usize>,
+}
+
+impl Default for MaterialAsset {
+    fn default() -> MaterialAsset {
+        MaterialAsset { name: String::new(), color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None }
+    }
+}
+
+/// A mesh: one or more parts, each with its own material.
+#[derive(Clone, Debug, Default)]
+pub struct MeshAsset {
+    pub name: String,
+    pub parts: Vec<(MeshData, Option<usize>)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LightAsset {
+    Sun { color: [f32; 3], intensity: f32 },
+    Lamp { color: [f32; 3], intensity: f32, range: f32 },
+}
+
+#[derive(Clone, Debug)]
+pub struct NodeAsset {
+    pub name: String,
+    pub translation: Vec3,
+    pub rotation: Quat,
+    pub scale: Vec3,
+    pub mesh: Option<usize>,
+    pub light: Option<LightAsset>,
+    pub children: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ModelFile {
+    pub meshes: Vec<MeshAsset>,
+    pub materials: Vec<MaterialAsset>,
+    pub images: Vec<Image>,
+    pub nodes: Vec<NodeAsset>,
+    /// The nodes at the top of the scene.
+    pub roots: Vec<usize>,
+    /// What was skipped or fixed while reading (lines and points, missing normals...).
+    pub notes: Vec<String>,
+}
+
+impl ModelFile {
+    /// Turns glTF's Y-up into Hearth's Z-up (a model's front, glTF's +Z, faces Hearth's -Y: toward an unturned camera).
+    pub const UP_FIX: Quat = Quat::from_xyzw(std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2);
+
+    pub fn triangles(&self) -> usize {
+        self.meshes.iter().flat_map(|m| &m.parts).map(|(d, _)| d.indices.len() / 3).sum()
+    }
+}
+
+/// Reads a .gltf (with its files next to it) or a .glb.
+pub fn load(path: &Path) -> Result<ModelFile, String> {
+    let (doc, buffers, images) = gltf::import(path).map_err(|e| format!("can't read the model {}: {e}", path.display()))?;
+    Ok(read(&doc, &buffers, &images))
+}
+
+/// Reads a .glb, or a .gltf whose files are all inside it.
+pub fn from_bytes(bytes: &[u8]) -> Result<ModelFile, String> {
+    let (doc, buffers, images) = gltf::import_slice(bytes).map_err(|e| format!("can't read the model: {e}"))?;
+    Ok(read(&doc, &buffers, &images))
+}
+
+fn to_rgba(img: &gltf::image::Data) -> Result<Image, String> {
+    use gltf::image::Format as F;
+    let n = (img.width * img.height) as usize;
+    let p = &img.pixels;
+    let bytes_per = match img.format {
+        F::R8 => 1,
+        F::R8G8 => 2,
+        F::R8G8B8 => 3,
+        F::R8G8B8A8 => 4,
+        F::R16 => 2,
+        F::R16G16 => 4,
+        F::R16G16B16 => 6,
+        F::R16G16B16A16 => 8,
+        F::R32G32B32FLOAT => 12,
+        F::R32G32B32A32FLOAT => 16,
+    };
+    if p.len() < n * bytes_per {
+        return Err("an image is shorter than its size says".into());
+    }
+    let mut out = Vec::with_capacity(n * 4);
+    for i in 0..n {
+        let px = &p[i * bytes_per..(i + 1) * bytes_per];
+        // 16-bit: take the high byte; float: clamp to 0..1.
+        let f = |k: usize| f32::from_le_bytes([px[k * 4], px[k * 4 + 1], px[k * 4 + 2], px[k * 4 + 3]]);
+        let px4: [u8; 4] = match img.format {
+            F::R8 => [px[0], px[0], px[0], 255],
+            F::R8G8 => [px[0], px[0], px[0], px[1]],
+            F::R8G8B8 => [px[0], px[1], px[2], 255],
+            F::R8G8B8A8 => [px[0], px[1], px[2], px[3]],
+            F::R16 => [px[1], px[1], px[1], 255],
+            F::R16G16 => [px[1], px[1], px[1], px[3]],
+            F::R16G16B16 => [px[1], px[3], px[5], 255],
+            F::R16G16B16A16 => [px[1], px[3], px[5], px[7]],
+            F::R32G32B32FLOAT => [f(0), f(1), f(2), 1.0].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8),
+            F::R32G32B32A32FLOAT => [f(0), f(1), f(2), f(3)].map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8),
+        };
+        out.extend_from_slice(&px4);
+    }
+    Ok(Image { rgba: out, width: img.width, height: img.height })
+}
+
+/// Normals from the triangles (smooth where they share corners), for models that came without them.
+fn make_normals(vertices: &mut [Vertex], indices: &[u32]) {
+    let mut sum = vec![Vec3::ZERO; vertices.len()];
+    for &[a, b, c] in indices.as_chunks::<3>().0 {
+        let (pa, pb, pc) = (Vec3::from(vertices[a as usize].pos), Vec3::from(vertices[b as usize].pos), Vec3::from(vertices[c as usize].pos));
+        let n = (pb - pa).cross(pc - pa);
+        for i in [a, b, c] {
+            sum[i as usize] += n;
+        }
+    }
+    for (v, n) in vertices.iter_mut().zip(sum) {
+        v.normal = n.normalize_or(Vec3::Z).to_array();
+    }
+}
+
+fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[gltf::image::Data]) -> ModelFile {
+    let mut out = ModelFile::default();
+    for (i, img) in images.iter().enumerate() {
+        match to_rgba(img) {
+            Ok(m) => out.images.push(m),
+            Err(e) => {
+                out.notes.push(format!("image {i}: {e}; it's left blank"));
+                out.images.push(Image { rgba: vec![255; 4], width: 1, height: 1 });
+            }
+        }
+    }
+    for m in doc.materials() {
+        let pbr = m.pbr_metallic_roughness();
+        out.materials.push(MaterialAsset {
+            name: m.name().unwrap_or("").to_string(),
+            color: pbr.base_color_factor(),
+            metallic: pbr.metallic_factor(),
+            roughness: pbr.roughness_factor(),
+            emissive: m.emissive_factor(),
+            texture: pbr.base_color_texture().map(|t| t.texture().source().index()).filter(|&i| i < out.images.len()),
+        });
+    }
+    for mesh in doc.meshes() {
+        let name = mesh.name().unwrap_or("").to_string();
+        let mut asset = MeshAsset { name: name.clone(), parts: Vec::new() };
+        for (k, prim) in mesh.primitives().enumerate() {
+            if prim.mode() != gltf::mesh::Mode::Triangles {
+                out.notes.push(format!("mesh \"{name}\" part {k}: only triangles are drawn ({:?} skipped)", prim.mode()));
+                continue;
+            }
+            let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+            let Some(positions) = reader.read_positions() else {
+                out.notes.push(format!("mesh \"{name}\" part {k} has no positions; skipped"));
+                continue;
+            };
+            let mut vertices: Vec<Vertex> = positions.map(|p| Vertex { pos: p, normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0] }).collect();
+            let has_normals = match reader.read_normals() {
+                Some(ns) => {
+                    for (v, n) in vertices.iter_mut().zip(ns) {
+                        v.normal = n;
+                    }
+                    true
+                }
+                None => false,
+            };
+            if let Some(uvs) = reader.read_tex_coords(0) {
+                for (v, uv) in vertices.iter_mut().zip(uvs.into_f32()) {
+                    v.uv = uv;
+                }
+            }
+            let indices: Vec<u32> = match reader.read_indices() {
+                Some(i) => i.into_u32().collect(),
+                None => (0..vertices.len() as u32).collect(),
+            };
+            let count = vertices.len() as u32;
+            if indices.len() < 3 || indices.iter().any(|&i| i >= count) {
+                out.notes.push(format!("mesh \"{name}\" part {k} has broken triangles; skipped"));
+                continue;
+            }
+            let indices: Vec<u32> = indices[..indices.len() / 3 * 3].to_vec();
+            if !has_normals {
+                make_normals(&mut vertices, &indices);
+                out.notes.push(format!("mesh \"{name}\" part {k} came without normals; they were worked out"));
+            }
+            asset.parts.push((MeshData { vertices, indices }, prim.material().index()));
+        }
+        out.meshes.push(asset);
+    }
+    for node in doc.nodes() {
+        let (t, r, s) = node.transform().decomposed();
+        let light = node.light().map(|l| {
+            use gltf::khr_lights_punctual::Kind;
+            // glTF lights are in real units (lux, candela); these are rough matches for Hearth's renderer.
+            match l.kind() {
+                Kind::Directional => LightAsset::Sun { color: l.color(), intensity: (l.intensity() / 300.0).clamp(0.1, 10.0) },
+                Kind::Point | Kind::Spot { .. } => LightAsset::Lamp { color: l.color(), intensity: (l.intensity() / 50.0).max(0.01), range: l.range().unwrap_or(10.0) },
+            }
+        });
+        out.nodes.push(NodeAsset {
+            name: node.name().unwrap_or("").to_string(),
+            translation: Vec3::from(t),
+            rotation: Quat::from_array(r),
+            scale: Vec3::from(s),
+            mesh: node.mesh().map(|m| m.index()),
+            light,
+            children: node.children().map(|c| c.index()).collect(),
+        });
+    }
+    let scene = doc.default_scene().or_else(|| doc.scenes().next());
+    out.roots = match scene {
+        Some(s) => s.nodes().map(|n| n.index()).collect(),
+        None => {
+            // No scene: every node that isn't someone's child.
+            let mut child = vec![false; out.nodes.len()];
+            for n in &out.nodes {
+                for &c in &n.children {
+                    child[c] = true;
+                }
+            }
+            (0..out.nodes.len()).filter(|&i| !child[i]).collect()
+        }
+    };
+    out
+}
+
+fn b64(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in data.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for k in 0..4 {
+            if k <= c.len() {
+                s.push(T[(n >> (18 - 6 * k) & 63) as usize] as char);
+            } else {
+                s.push('=');
+            }
+        }
+    }
+    s
+}
+
+fn png_bytes(rgba: &[u8], w: u32, h: u32) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut e = png::Encoder::new(&mut out, w, h);
+        e.set_color(png::ColorType::Rgba);
+        e.set_depth(png::BitDepth::Eight);
+        e.write_header().unwrap().write_image_data(rgba).unwrap();
+    }
+    out
+}
+
+/// A small glTF made in code, for tests and as a stand-in: a checker-textured square (without normals) on a
+/// child node, its parent moved 1 along X, and an orange lamp.
+pub fn sample_gltf() -> Vec<u8> {
+    let pos: [[f32; 3]; 4] = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0], [-1.0, 1.0, 0.0]];
+    let uv: [[f32; 2]; 4] = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
+    let idx: [u16; 6] = [0, 1, 2, 0, 2, 3];
+    let mut buf = Vec::new();
+    for p in pos {
+        for v in p {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    for t in uv {
+        for v in t {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    for i in idx {
+        buf.extend_from_slice(&i.to_le_bytes());
+    }
+    buf.extend_from_slice(&[0, 0]);
+    let n = 8;
+    let checker: Vec<u8> = (0..n * n).flat_map(|i| if ((i % n) / 2 + (i / n) / 2) % 2 == 0 { [230, 200, 60, 255] } else { [40, 60, 160, 255] }).collect();
+    let png = png_bytes(&checker, n as u32, n as u32);
+    format!(
+        r#"{{
+  "asset": {{"version": "2.0"}},
+  "extensionsUsed": ["KHR_lights_punctual"],
+  "extensions": {{"KHR_lights_punctual": {{"lights": [{{"type": "point", "color": [1.0, 0.5, 0.25], "intensity": 100.0, "range": 7.0}}]}}}},
+  "scene": 0,
+  "scenes": [{{"nodes": [0, 2]}}],
+  "nodes": [
+    {{"name": "Parent", "translation": [1.0, 0.0, 0.0], "children": [1]}},
+    {{"name": "Sign", "translation": [0.0, 2.0, 0.0], "mesh": 0}},
+    {{"name": "Lamp", "translation": [0.0, 3.0, 1.0], "extensions": {{"KHR_lights_punctual": {{"light": 0}}}}}}
+  ],
+  "meshes": [{{"name": "Square", "primitives": [{{"attributes": {{"POSITION": 0, "TEXCOORD_0": 1}}, "indices": 2, "material": 0}}]}}],
+  "materials": [{{"name": "Painted", "pbrMetallicRoughness": {{"baseColorFactor": [1.0, 1.0, 1.0, 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.7, "baseColorTexture": {{"index": 0}}}}}}],
+  "textures": [{{"source": 0}}],
+  "images": [{{"uri": "data:image/png;base64,{png}"}}],
+  "buffers": [{{"byteLength": {len}, "uri": "data:application/octet-stream;base64,{data}"}}],
+  "bufferViews": [
+    {{"buffer": 0, "byteOffset": 0, "byteLength": 48}},
+    {{"buffer": 0, "byteOffset": 48, "byteLength": 32}},
+    {{"buffer": 0, "byteOffset": 80, "byteLength": 12}}
+  ],
+  "accessors": [
+    {{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-1.0, -1.0, 0.0], "max": [1.0, 1.0, 0.0]}},
+    {{"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC2"}},
+    {{"bufferView": 2, "componentType": 5123, "count": 6, "type": "SCALAR"}}
+  ]
+}}"#,
+        png = b64(&png),
+        len = buf.len(),
+        data = b64(&buf)
+    )
+    .into_bytes()
+}
+

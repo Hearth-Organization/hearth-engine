@@ -15,4 +15,5 @@ hearth-render = { path = "../hearth-render" }
 hearth-world = { path = "../hearth-world" }
 hearth-physics = { path = "../hearth-physics" }
 hearth-audio = { path = "../hearth-audio" }
+hearth-assets = { path = "../hearth-assets" }
 kira = { version = "0.12", default-features = false, features = ["cpal"] }
