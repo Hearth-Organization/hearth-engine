@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 11 done, 65 started, 26 not started, of 102.
+Count (Nov 28): 11 done, 66 started, 25 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -167,7 +167,10 @@ Count (Nov 28): 11 done, 65 started, 26 not started, of 102.
   new projects, working on a project's levels. Missing: the approved look, project pictures, building a project,
   removing one from the list.
 - [ ] Lua editor (LuaIDE).
-- [ ] Grey-box modelling (WhiteBox): editing shapes' faces and edges.
+- [~] Grey-box modelling (WhiteBox): editing shapes' faces and edges: `hearth-game::whitebox` (faces pushed, pulled,
+  extruded, made smaller or bigger; drawn and solid; saved in levels) and the editor's Add › Grey box (Alt+click a
+  face, then Pull out, Push in, Extrude, Smaller, Bigger). Missing: dragging faces with a handle, edges and corners,
+  cutting faces, joining boxes, turning a grey box into a model.
 - [~] Profiler (Profiler, ImGui's views): `hearth-game::profile::Profile` (each system, physics, walking, drawing;
   frame-time graph). Missing: graphics card timings, a recording you can save and look through.
 - [~] In-game debug views (ImGui): console `stats 1` (frames a second and the frame's parts over the game).

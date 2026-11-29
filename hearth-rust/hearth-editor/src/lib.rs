@@ -117,6 +117,10 @@ pub struct Editor {
     pub show_about: bool,
     /// The Hub (the start page) fills the window instead of the level.
     pub show_hub: bool,
+    /// The grey box face picked (Alt+click a face of the chosen grey box).
+    pub picked_face: Option<usize>,
+    /// How far the grey box buttons push, pull and extrude (metres).
+    pub face_step: f32,
     /// The Project Manager, while it's open.
     pub projects: Option<projects::Projects>,
     /// Where the Project Manager looks (None: `~/.o3de`).
@@ -179,6 +183,8 @@ impl Editor {
             show_settings: false,
             show_about: false,
             show_hub: false,
+            picked_face: None,
+            face_step: 1.0,
             projects: None,
             projects_home: None,
             show_welcome: false,
@@ -657,6 +663,36 @@ impl Editor {
         best.map(|(_, e)| self.top_of_model(e))
     }
 
+    /// The face of the chosen grey box under a point in the view (0 to 1 across and down).
+    pub fn pick_face(&self, renderer: &Renderer, at: Vec2) -> Option<usize> {
+        let e = self.selected?;
+        let b = self.game.world.get::<hearth_game::WhiteBox>(e)?;
+        let aspect = renderer.width as f32 / renderer.height.max(1) as f32;
+        let inv = self.scene.camera.view_proj(aspect).inverse();
+        let ndc = Vec2::new(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
+        let (near, far) = (inv.project_point3(ndc.extend(0.0)), inv.project_point3(ndc.extend(1.0)));
+        let m = self.game.world.get::<GlobalTransform>(e).map(|g| g.0).unwrap_or(Mat4::IDENTITY).inverse();
+        b.ray(m.transform_point3(near), m.transform_vector3((far - near).normalize_or_zero())).map(|(f, _)| f)
+    }
+
+    fn draw_picked_face(&self, ui: &egui::Ui, rect: egui::Rect, renderer: &Renderer) {
+        let (Some(e), Some(f)) = (self.selected, self.picked_face) else { return };
+        let (Some(b), Some(g)) = (self.game.world.get::<hearth_game::WhiteBox>(e), self.game.world.get::<GlobalTransform>(e)) else { return };
+        let Some(face) = b.faces.get(f) else { return };
+        let vp = self.scene.camera.view_proj(renderer.width as f32 / renderer.height.max(1) as f32) * g.0;
+        let pts: Vec<egui::Pos2> = face
+            .iter()
+            .filter_map(|&i| {
+                let c = vp * Vec3::from(b.points[i as usize]).extend(1.0);
+                (c.w > 0.01).then(|| egui::pos2(rect.min.x + (c.x / c.w * 0.5 + 0.5) * rect.width(), rect.min.y + (0.5 - c.y / c.w * 0.5) * rect.height()))
+            })
+            .collect();
+        if pts.len() == face.len() {
+            let painter = ui.painter().with_clip_rect(rect);
+            painter.add(egui::Shape::convex_polygon(pts, egui::Color32::from_rgba_unmultiplied(255, 170, 60, 70), egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 170, 60))));
+        }
+    }
+
     // ---- The interface ----
 
     pub fn ui(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
@@ -963,6 +999,16 @@ impl Editor {
             Command::AddEmpty => {
                 self.add_empty(renderer);
             }
+            Command::AddWhiteBox => {
+                let e = self.add_empty(renderer);
+                if let Some(t) = self.game.world.get_mut::<Transform>(e) {
+                    t.translation.z = 0.0;
+                }
+                self.game.world.insert(e, hearth_game::WhiteBox::cube(Vec3::new(4.0, 4.0, 3.0)));
+                self.rename(e, "Grey box");
+                self.picked_face = Some(1);
+                self.changed();
+            }
             Command::AddTerrain => {
                 let e = self.add_empty(renderer);
                 if let Some(t) = self.game.world.get_mut::<Transform>(e) {
@@ -1088,6 +1134,7 @@ impl Editor {
                 for (c, n) in [(Command::AddLamp, "Lamp"), (Command::AddSpot, "Spot light"), (Command::AddSun, "Sun"), (Command::AddCamera, "Camera (from this view)"), (Command::AddEmpty, "Empty"), (Command::AddTerrain, "Terrain (hills)")] {
                     self.item(ui, c, n, renderer);
                 }
+                self.item(ui, Command::AddWhiteBox, "Grey box (block out rooms)", renderer);
                 ui.menu_button("Stain", |ui| {
                     for (c, n) in [(Command::AddBlood, "Blood"), (Command::AddMould, "Mould"), (Command::AddWetSpot, "Wet spot")] {
                         self.item(ui, c, n, renderer);
@@ -1458,6 +1505,63 @@ impl Editor {
                 done |= ui.checkbox(&mut s.paint, "Covers (blood, paint) instead of tinting").changed();
             });
         }
+        if let Some(b) = w.get_mut::<hearth_game::WhiteBox>(e) {
+            egui::CollapsingHeader::new("Grey box").default_open(true).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Colour");
+                    done |= ui.color_edit_button_rgba_unmultiplied(&mut b.color).changed();
+                    done |= ui.checkbox(&mut b.solid, "Solid").changed();
+                });
+                ui.label(format!("{} faces · Alt+click a face in the view to pick it", b.faces.len()));
+                let names = |b: &hearth_game::WhiteBox, f: usize| {
+                    let n = b.normal(f);
+                    let way = [(Vec3::Z, "top"), (-Vec3::Z, "bottom"), (Vec3::X, "+x side"), (-Vec3::X, "-x side"), (Vec3::Y, "+y side"), (-Vec3::Y, "-y side")].into_iter().max_by(|a, c| n.dot(a.0).total_cmp(&n.dot(c.0))).map(|x| x.1).unwrap_or("");
+                    format!("Face {} ({way})", f + 1)
+                };
+                let picked = self.picked_face.filter(|&f| f < b.faces.len());
+                egui::ComboBox::from_id_salt("whitebox face").selected_text(picked.map(|f| names(b, f)).unwrap_or_else(|| "No face picked".into())).show_ui(ui, |ui| {
+                    for f in 0..b.faces.len() {
+                        if ui.selectable_label(picked == Some(f), names(b, f)).clicked() {
+                            self.picked_face = Some(f);
+                        }
+                    }
+                });
+                ui.add(egui::Slider::new(&mut self.face_step, 0.05..=10.0).logarithmic(true).text("Step (m)"));
+                if let Some(f) = picked {
+                    let step = self.face_step;
+                    ui.horizontal(|ui| {
+                        if ui.button("Pull out").clicked() {
+                            b.push(f, step);
+                            done = true;
+                        }
+                        if ui.button("Push in").clicked() {
+                            b.push(f, -step);
+                            done = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Extrude out").on_hover_text("New faces around it: pull a corridor out of a wall").clicked() {
+                            b.extrude(f, step);
+                            done = true;
+                        }
+                        if ui.button("Extrude in").on_hover_text("A dent or a doorway").clicked() {
+                            b.extrude(f, -step);
+                            done = true;
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button("Smaller").clicked() {
+                            b.scale_face(f, 0.8);
+                            done = true;
+                        }
+                        if ui.button("Bigger").clicked() {
+                            b.scale_face(f, 1.25);
+                            done = true;
+                        }
+                    });
+                }
+            });
+        }
         if let Some(t) = w.get_mut::<hearth_game::Terrain>(e) {
             egui::CollapsingHeader::new("Terrain").default_open(true).show(ui, |ui| {
                 done |= finished(&ui.add(egui::Slider::new(&mut t.size, 8.0..=2048.0).logarithmic(true).text("Across (m)")));
@@ -1684,9 +1788,21 @@ impl Editor {
         if response.clicked_by(egui::PointerButton::Primary) {
             if let Some(p) = response.interact_pointer_pos() {
                 let at = (p - response.rect.min) / response.rect.size();
-                self.selected = self.pick(renderer, Vec2::new(at.x, at.y));
+                let alt = ui.input(|i| i.modifiers.alt);
+                let face = if alt { self.pick_face(renderer, Vec2::new(at.x, at.y)) } else { None };
+                match face {
+                    Some(f) => self.picked_face = Some(f),
+                    None => {
+                        let before = self.selected;
+                        self.selected = self.pick(renderer, Vec2::new(at.x, at.y));
+                        if self.selected != before {
+                            self.picked_face = None;
+                        }
+                    }
+                }
             }
         }
+        self.draw_picked_face(ui, response.rect, renderer);
         // A box around the chosen thing.
         if let Some(e) = self.selected {
             if let Some(m) = self.game.world.get::<Model>(e).copied().or_else(|| self.first_model_under(e).and_then(|c| self.game.world.get::<Model>(c).copied())) {

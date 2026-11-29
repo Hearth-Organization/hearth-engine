@@ -20,6 +20,7 @@ pub fn registry() -> Registry {
     r.add::<crate::Walker>("Walker");
     r.add::<crate::ParticleEmitter>("Particles");
     r.add::<crate::Terrain>("Terrain");
+    r.add::<crate::WhiteBox>("WhiteBox");
     r.add::<crate::Stain>("Stain");
     r.add::<crate::Prefab>("Prefab");
     r.add::<crate::Tweens>("Tweens");

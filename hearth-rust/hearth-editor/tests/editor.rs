@@ -403,3 +403,47 @@ fn the_hub_shows_the_project_its_parts_and_last_crash() {
     hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn grey_boxes_are_blocked_out_from_faces() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.run(Command::AddWhiteBox, &mut r);
+    let e = ed.selected.unwrap();
+    ed.game.world.get_mut::<Transform>(e).unwrap().translation = Vec3::new(0.0, 2.0, 0.0);
+    {
+        let b = ed.game.world.get_mut::<hearth_game::WhiteBox>(e).unwrap();
+        // A corridor out of the room's -y wall, narrower than the wall, then a doorway dent.
+        b.extrude(2, 0.01);
+        b.scale_face(2, 0.45);
+        b.extrude(2, 3.0);
+        b.color = [0.62, 0.6, 0.52, 1.0];
+    }
+    ed.frame(&mut r, 1.0 / 60.0);
+    assert!(ed.game.world.query::<hearth_game::whitebox::WhiteBoxSolid>().count() == 1, "it's solid");
+    ed.camera.eye = Vec3::new(7.0, -9.0, 6.0);
+    ed.camera.yaw = 35.0;
+    ed.camera.pitch = -25.0;
+    let size = [1280, 800];
+    let mut d = hearth_editor::Driver::new(&r, size);
+    let mut img = Vec::new();
+    for _ in 0..3 {
+        img = d.frame(&mut ed, &mut r, vec![]).unwrap();
+        ed.frame(&mut r, 1.0 / 60.0);
+    }
+    // Alt+click on the box's top picks the top face.
+    let b = ed.game.world.get::<hearth_game::WhiteBox>(e).unwrap().clone();
+    let top = (0..b.faces.len()).find(|&f| b.normal(f).z > 0.9 && b.center(f).y > 1.5).unwrap();
+    ed.picked_face = Some(top);
+    img = d.frame(&mut ed, &mut r, vec![]).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/grey-box.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    // Undo takes the grey box away again, and its solid part with it.
+    ed.changed();
+    ed.undo(&mut r);
+    ed.undo(&mut r);
+    ed.frame(&mut r, 1.0 / 60.0);
+    assert_eq!(ed.game.world.query::<hearth_game::WhiteBox>().count(), 0);
+    assert_eq!(ed.game.world.query::<hearth_game::whitebox::WhiteBoxSolid>().count(), 0);
+}
