@@ -210,12 +210,14 @@ fn the_command_palette_does_what_the_menus_do() {
     // Open, type, Enter.
     ed.palette = Some(Palette { text: "add cub".into(), picked: 0 });
     let size = [1280, 800];
-    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let mut d = hearth_editor::Driver::new(&r, size);
+    let mut img = Vec::new();
+    for _ in 0..3 {
+        img = d.frame(&mut ed, &mut r, vec![]).unwrap();
+    }
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/command-palette.png");
     hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     assert!(ed.palette.is_some(), "the palette stays open until something is chosen");
-    let mut d = hearth_editor::Driver::new(&r, size);
-    d.frame(&mut ed, &mut r, vec![]).unwrap();
     let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
     d.frame(&mut ed, &mut r, vec![enter]).unwrap();
     assert!(ed.palette.is_none(), "Enter closes it");
