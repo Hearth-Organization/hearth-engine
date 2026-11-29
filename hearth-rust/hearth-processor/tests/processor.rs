@@ -43,7 +43,7 @@ fn builds_textures_models_and_copies_then_only_what_changed() {
     let d = dds::read(&wall).unwrap();
     let data = d.data;
     assert_eq!((d.width, d.height, &d.fourcc, d.mips), (64, 32, b"DXT1", 4), "64x32, 32x16, 16x8, 8x4");
-    assert_eq!(data.len(), (16 * 8 + 8 * 4 + 4 * 2 + 2 * 1) * 8);
+    assert_eq!(data.len(), (16 * 8 + 8 * 4 + 4 * 2 + 2) * 8);
     assert_eq!(&dds::read(&std::fs::read(cache.join("textures/leaves.png.dds")).unwrap()).unwrap().fourcc, b"DXT5");
     assert_eq!(&dds::read(&std::fs::read(cache.join("textures/wall_n.png.dds")).unwrap()).unwrap().fourcc, b"ATI2");
     // The first mip decodes back close to the picture.
