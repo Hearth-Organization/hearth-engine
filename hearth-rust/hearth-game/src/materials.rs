@@ -165,7 +165,16 @@ pub fn preview(m: &MaterialFile, size: usize) -> Vec<u8> {
                 let ambient = 0.12;
                 let body = base * (1.0 - m.metallic) * (diffuse + ambient);
                 let tint = base.lerp(glam::Vec3::ONE, 1.0 - m.metallic);
-                let lit = body + tint * spec + glam::Vec3::from(m.emissive);
+                // What it reflects: a bright sky above, a dark ground below (blurred by roughness), strongest at the
+                // edges for non-metals (Fresnel), everywhere for metals.
+                let refl = 2.0 * n.dot(view) * n - view;
+                let up = (refl.y * 0.5 + 0.5).clamp(0.0, 1.0);
+                let sharp = 1.0 - rough;
+                let up = 0.5 + (up - 0.5) * (0.35 + 0.65 * sharp);
+                let env = glam::Vec3::new(0.12, 0.1, 0.09).lerp(glam::Vec3::new(0.85, 0.88, 0.95), up);
+                let fresnel = 0.04 + 0.96 * (1.0 - n.dot(view).max(0.0)).powi(5);
+                let reflect = env * tint * (m.metallic + (1.0 - m.metallic) * fresnel) * (0.4 + 0.6 * sharp);
+                let lit = body + tint * spec + reflect + glam::Vec3::from(m.emissive);
                 let a = m.color[3];
                 c = c * (1.0 - a) + lit * a;
             }
