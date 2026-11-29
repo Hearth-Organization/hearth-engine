@@ -381,6 +381,6 @@ fn the_interface_draws_over_the_game() {
     assert!(sanity[2] > 150, "sanity bar: {sanity:?}");
     let empty = px(18 + 200, 324);
     assert!(empty[2] < 120, "sanity past 60% is empty: {empty:?}");
-    let cube_px = px(320, 150);
+    let cube_px = px(305, 195);
     assert!(cube_px[0] > cube_px[2], "the 3D view shows behind the interface: {cube_px:?}");
 }
