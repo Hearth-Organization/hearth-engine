@@ -853,7 +853,7 @@ impl Editor {
         let mut chosen = if enter { hits.get(p.picked).copied() } else { None };
         let screen = ui.ctx().content_rect();
         let width = 520.0_f32.min(screen.width() - 32.0);
-        egui::Area::new(egui::Id::new("command palette"))
+        egui::Area::new(egui::Id::unique("command palette"))
             .fixed_pos(egui::pos2(screen.center().x - width / 2.0, screen.top() + 60.0))
             .order(egui::Order::Foreground)
             .fade_in(false)
