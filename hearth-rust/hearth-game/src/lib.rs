@@ -11,12 +11,14 @@ pub mod animation;
 pub mod console;
 pub mod debug;
 pub mod input;
+pub mod jobs;
 pub mod ui;
 pub mod walker;
 pub mod levels;
 pub mod particles;
 pub mod popups;
 pub mod prefabs;
+pub mod profile;
 pub mod states;
 pub mod stains;
 pub mod terrain;
@@ -66,15 +68,18 @@ impl Game {
         world.insert_resource(ModelCache::default());
         world.insert_resource(ui::Pointer::default());
         world.insert_resource(debug::DebugDraw::default());
-        world.insert_resource(console::Console::default());
+        let mut console = console::Console::default();
+        console.var("stats", console::Value::Switch(false), "show frames a second and what each part of a frame takes");
+        world.insert_resource(console);
         world.insert_resource(states::GameStates::default());
         world.insert_resource(popups::Popups::default());
+        world.insert_resource(profile::Profile::default());
         let mut update = Schedule::default();
         update.add("animation", Animator::system);
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
         update.add("tweens", tweens::system);
-        Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
+        Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
     }
 
     /// Adds an interface layer (drawn every frame, over the 3D view and the layers added before it).
@@ -95,6 +100,8 @@ impl Game {
     pub fn tick(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, 0.25);
         let step = 1.0 / FIXED_RATE;
+        let frame_start = std::time::Instant::now();
+        let mut parts: Vec<(String, f32)> = Vec::new();
         // A pausing state (a pause menu) stops gameplay; the frame's systems and the interface still run.
         let paused = self.world.resource::<states::GameStates>().is_some_and(|s| s.paused());
         if !paused {
@@ -103,7 +110,10 @@ impl Game {
         let mut steps = 0;
         while self.behind >= step && steps < 8 {
             self.fixed.run(&mut self.world, step);
+            parts.extend(self.fixed.timings().iter().cloned());
+            let t0 = std::time::Instant::now();
             walker::step(&mut self.world, &self.physics, step);
+            parts.push(("walking".into(), t0.elapsed().as_secs_f32() * 1000.0));
             self.behind -= step;
             steps += 1;
         }
@@ -111,11 +121,14 @@ impl Game {
             self.behind = 0.0;
         }
         if !paused {
+            let t0 = std::time::Instant::now();
             let problems = self.physics.step(&mut self.world, dt);
+            parts.push(("physics".into(), t0.elapsed().as_secs_f32() * 1000.0));
             self.note(problems);
         }
         self.world.update_transforms();
         self.update.run(&mut self.world, dt);
+        parts.extend(self.update.timings().iter().cloned());
         self.world.update_transforms();
         // The physics view (the console's physics_view), and debug lines ageing.
         let physics_view = self.world.resource::<console::Console>().is_some_and(|c| c.switch("physics_view"));
@@ -125,6 +138,14 @@ impl Game {
                 d.draw_physics(&self.world);
             }
             self.world.insert_resource(d);
+        }
+        let frame_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
+        if let Some(p) = self.world.resource_mut::<profile::Profile>() {
+            for (name, ms) in parts {
+                p.add(&name, ms);
+            }
+            // The window adds the drawing and ends the frame; a game run without one (tests, servers) ends it here.
+            p.add("game", frame_ms);
         }
         self.input_mut().end_frame();
     }

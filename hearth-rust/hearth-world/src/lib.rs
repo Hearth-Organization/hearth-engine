@@ -323,6 +323,8 @@ type System = Box<dyn FnMut(&mut World)>;
 #[derive(Default)]
 pub struct Schedule {
     systems: Vec<(String, System)>,
+    /// How long each system took last run (milliseconds), for the profiler.
+    timings: Vec<(String, f32)>,
 }
 
 impl Schedule {
@@ -339,9 +341,17 @@ impl Schedule {
     pub fn run(&mut self, world: &mut World, delta: f32) {
         let t = world.resource::<Time>().copied().unwrap_or_default();
         world.insert_resource(Time { delta, elapsed: t.elapsed + delta as f64, frame: t.frame + 1 });
-        for (_, s) in &mut self.systems {
+        self.timings.clear();
+        for (name, s) in &mut self.systems {
+            let t0 = std::time::Instant::now();
             s(world);
+            self.timings.push((name.clone(), t0.elapsed().as_secs_f32() * 1000.0));
         }
         world.update_transforms();
+    }
+
+    /// How long each system took last run (milliseconds).
+    pub fn timings(&self) -> &[(String, f32)] {
+        &self.timings
     }
 }

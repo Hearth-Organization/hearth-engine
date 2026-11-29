@@ -91,6 +91,8 @@ pub struct Editor {
     frame_time: f32,
     /// What the handles do (keys 1, 2, 3).
     pub tool: Tool,
+    /// The bottom panel shows the profiler instead of the notes.
+    pub show_profiler: bool,
     /// Where the handles were last drawn (the thing's middle, then the ends of x, y and z), in window points.
     pub handle_points: Option<[egui::Pos2; 4]>,
 }
@@ -136,6 +138,7 @@ impl Editor {
             asking: None,
             frame_time: 0.0,
             tool: Tool::Move,
+            show_profiler: false,
             handle_points: None,
         };
         let notes = resolve(&mut e.game.world, renderer, &e.folder.clone());
@@ -441,6 +444,7 @@ impl Editor {
     /// Steps the editor (or the game, while playing) and draws the level into the renderer's picture.
     pub fn frame(&mut self, renderer: &mut Renderer, dt: f32) {
         self.frame_time = self.frame_time * 0.9 + dt * 0.1;
+        let started = std::time::Instant::now();
         let [w, h] = self.wanted_view;
         if w > 0 && h > 0 && (w, h) != (renderer.width, renderer.height) {
             renderer.resize_picture(w, h);
@@ -462,8 +466,18 @@ impl Editor {
         if self.playing.is_none() || !self.game.world.query::<View>().any(|_| true) {
             self.scene.camera = self.camera.camera();
         }
+        let draw_start = std::time::Instant::now();
         if let Err(e) = renderer.draw_offscreen(&self.scene) {
             self.note(e);
+        }
+        let drawing = draw_start.elapsed().as_secs_f32() * 1000.0;
+        let editor = started.elapsed().as_secs_f32() * 1000.0 - drawing;
+        let triangles = renderer.last_triangles;
+        if let Some(p) = self.game.world.resource_mut::<hearth_game::profile::Profile>() {
+            p.add("editor", editor.max(0.0));
+            p.add("drawing", drawing);
+            p.triangles = triangles;
+            p.end_frame(dt * 1000.0);
         }
     }
 
@@ -741,7 +755,21 @@ impl Editor {
             let fps = if self.frame_time > 0.0 { 1.0 / self.frame_time } else { 0.0 };
             ui.label(format!("{} things · {} triangles drawn · {:.0} frames a second · {}", self.game.world.query::<Name>().count(), renderer.last_triangles, fps, renderer.adapter_name));
         });
+        ui.horizontal(|ui| {
+            if ui.selectable_label(!self.show_profiler, "Notes").clicked() {
+                self.show_profiler = false;
+            }
+            if ui.selectable_label(self.show_profiler, "Profiler").clicked() {
+                self.show_profiler = true;
+            }
+        });
         ui.separator();
+        if self.show_profiler {
+            if let Some(p) = self.game.world.resource::<hearth_game::profile::Profile>() {
+                egui::ScrollArea::vertical().show(ui, |ui| p.show(ui));
+            }
+            return;
+        }
         egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
             for n in self.notes.iter().rev().take(40).rev() {
                 ui.label(n);

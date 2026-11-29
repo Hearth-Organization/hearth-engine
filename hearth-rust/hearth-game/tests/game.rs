@@ -675,3 +675,35 @@ fn tweens_states_and_popups() {
     assert_eq!(p.answer("quit").as_deref(), Some("Save"));
     assert_eq!(p.answer("quit"), None);
 }
+
+#[test]
+fn the_profiler_times_each_part_and_models_load_in_the_background() {
+    use hearth_game::profile::Profile;
+    use hearth_game::ModelCache;
+    let mut g = Game::new("profile");
+    g.update.add("slow thing", |_| std::thread::sleep(std::time::Duration::from_millis(3)));
+    for _ in 0..5 {
+        g.tick(1.0 / 60.0);
+        g.world.resource_mut::<Profile>().unwrap().end_frame(16.0);
+    }
+    let p = g.world.resource::<Profile>().unwrap();
+    let slow = p.parts.iter().find(|(n, _)| n == "slow thing").map(|(_, t)| *t).unwrap();
+    assert!(slow >= 2.5, "the slow system shows its time: {slow} ms");
+    assert!(p.parts.iter().any(|(n, _)| n == "physics") && p.parts.iter().any(|(n, _)| n == "animation"));
+    assert!((p.fps() - 62.5).abs() < 0.5);
+    assert_eq!(hearth_game::jobs::par_map(&[1, 2, 3, 4, 5, 6, 7], |x| x * 10), vec![10, 20, 30, 40, 50, 60, 70]);
+
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-levels");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("background.gltf");
+    std::fs::write(&file, hearth_assets::sample_gltf()).unwrap();
+    let mut cache = ModelCache::default();
+    cache.preload(&file);
+    let mut waited = 0;
+    while !cache.ready(&file) && waited < 500 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        waited += 1;
+    }
+    assert!(cache.ready(&file), "read in the background");
+    assert_eq!(cache.poll(), 0);
+}

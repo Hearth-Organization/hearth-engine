@@ -63,38 +63,18 @@ impl NavMap {
         let cell = cell.max(0.05);
         let w = (((max.x - min.x) / cell).ceil() as i32).max(1);
         let h = (((max.y - min.y) / cell).ceil() as i32).max(1);
-        let mut cells = vec![Vec::new(); (w * h) as usize];
-        for y in 0..h {
+        // Each row on its own core (physics answers rays from many threads at once).
+        let rows: Vec<i32> = (0..h).collect();
+        let cells: Vec<Vec<Spot>> = hearth_game::jobs::par_map(&rows, |&y| {
+            let mut row = Vec::with_capacity(w as usize);
             for x in 0..w {
-                let c = Vec3::new(min.x + (x as f32 + 0.5) * cell, min.y + (y as f32 + 0.5) * cell, max.z);
-                // Down from the top: every surface we pass is a floor if something stands on it (ray goes on).
-                let mut from = c;
-                let mut floors = Vec::new();
-                let mut left = max.z - min.z;
-                while floors.len() < MAX_FLOORS && left > 0.0 {
-                    let Some((_, d)) = physics.ray(from, Vec3::NEG_Z, left, None) else { break };
-                    let z = from.z - d;
-                    // Room above: up from just over the floor to whatever's overhead.
-                    let up = Vec3::new(c.x, c.y, z + 0.05);
-                    let room = physics.ray(up, Vec3::Z, agent.height, None).map(|(_, r)| r + 0.05).unwrap_or(f32::INFINITY);
-                    floors.push(Spot { z, open: room >= agent.height });
-                    // Carry on below this surface (through its thickness).
-                    let mut below = z - 0.02;
-                    let mut tries = 0;
-                    while tries < 50 {
-                        match physics.ray(Vec3::new(c.x, c.y, below), Vec3::Z, 0.01, None) {
-                            Some(_) => below -= 0.05,
-                            None => break,
-                        }
-                        tries += 1;
-                    }
-                    left -= from.z - below;
-                    from = Vec3::new(c.x, c.y, below);
-                }
-                floors.reverse();
-                cells[(y * w + x) as usize] = floors;
+                row.push(column(physics, min, max, cell, &agent, x, y));
             }
-        }
+            row
+        })
+        .into_iter()
+        .flatten()
+        .collect();
         let mut map = NavMap { agent, cell, origin: min, w, h, cells };
         map.keep_from_walls();
         map
@@ -290,6 +270,38 @@ impl NavMap {
         let y = ((p.y - self.origin.y) / self.cell).floor() as i32;
         self.at(x, y).len()
     }
+}
+
+
+/// Every floor in one map cell, lowest first.
+fn column(physics: &Physics, min: Vec3, max: Vec3, cell: f32, agent: &Agent, x: i32, y: i32) -> Vec<Spot> {
+    let c = Vec3::new(min.x + (x as f32 + 0.5) * cell, min.y + (y as f32 + 0.5) * cell, max.z);
+    // Down from the top: every surface we pass is a floor if something stands on it (ray goes on).
+    let mut from = c;
+    let mut floors = Vec::new();
+    let mut left = max.z - min.z;
+    while floors.len() < MAX_FLOORS && left > 0.0 {
+        let Some((_, d)) = physics.ray(from, Vec3::NEG_Z, left, None) else { break };
+        let z = from.z - d;
+        // Room above: up from just over the floor to whatever's overhead.
+        let up = Vec3::new(c.x, c.y, z + 0.05);
+        let room = physics.ray(up, Vec3::Z, agent.height, None).map(|(_, r)| r + 0.05).unwrap_or(f32::INFINITY);
+        floors.push(Spot { z, open: room >= agent.height });
+        // Carry on below this surface (through its thickness).
+        let mut below = z - 0.02;
+        let mut tries = 0;
+        while tries < 50 {
+            match physics.ray(Vec3::new(c.x, c.y, below), Vec3::Z, 0.01, None) {
+                Some(_) => below -= 0.05,
+                None => break,
+            }
+            tries += 1;
+        }
+        left -= from.z - below;
+        from = Vec3::new(c.x, c.y, below);
+    }
+    floors.reverse();
+    floors
 }
 
 #[derive(PartialEq)]

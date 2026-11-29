@@ -192,6 +192,9 @@ pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result
 #[derive(Default)]
 pub struct ModelCache {
     loaded: HashMap<PathBuf, Uploaded>,
+    /// Files being read in the background (preload), and finished ones waiting to go on the graphics card.
+    reading: HashMap<PathBuf, std::sync::mpsc::Receiver<Result<ModelFile, String>>>,
+    read: HashMap<PathBuf, Result<ModelFile, String>>,
     basic: HashMap<BasicShape, hearth_render::MeshId>,
 }
 
@@ -222,7 +225,15 @@ impl ModelCache {
         let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let mut notes = Vec::new();
         if !self.loaded.contains_key(&key) {
-            let file = hearth_assets::load(path)?;
+            // Read in the background already? Use it (waiting if it's still going).
+            if let Some(rx) = self.reading.remove(&key) {
+                let r = rx.recv().map_err(|_| format!("reading {} stopped", path.display()))?;
+                self.read.insert(key.clone(), r);
+            }
+            let file = match self.read.remove(&key) {
+                Some(r) => r?,
+                None => hearth_assets::load(path)?,
+            };
             let (up, n) = upload(renderer, file);
             notes = n;
             self.loaded.insert(key.clone(), up);
@@ -232,6 +243,40 @@ impl ModelCache {
 
     pub fn len(&self) -> usize {
         self.loaded.len()
+    }
+
+    /// Starts reading a model file in the background (so a big level doesn't stop the game while it reads).
+    /// `get` uses it when it's done (or waits for it).
+    pub fn preload(&mut self, path: &Path) {
+        let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if self.loaded.contains_key(&key) || self.reading.contains_key(&key) || self.read.contains_key(&key) {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = path.to_path_buf();
+        std::thread::spawn(move || {
+            let _ = tx.send(hearth_assets::load(&p));
+        });
+        self.reading.insert(key, rx);
+    }
+
+    /// Picks up background reads that have finished. Gives back how many are still reading.
+    pub fn poll(&mut self) -> usize {
+        let done: Vec<PathBuf> = self.reading.iter().filter_map(|(k, rx)| rx.try_recv().ok().map(|r| (k.clone(), r))).map(|(k, r)| {
+            self.read.insert(k.clone(), r);
+            k
+        }).collect();
+        for k in done {
+            self.reading.remove(&k);
+        }
+        self.reading.len()
+    }
+
+    /// Is the file read (or uploaded) and ready to place without waiting?
+    pub fn ready(&mut self, path: &Path) -> bool {
+        self.poll();
+        let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.loaded.contains_key(&key) || self.read.contains_key(&key)
     }
 
     pub fn is_empty(&self) -> bool {

@@ -169,6 +169,7 @@ impl App {
     fn frame(&mut self) {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32();
+        let frame_ms = dt * 1000.0;
         self.last = now;
         self.read_pads();
         self.game.tick(dt);
@@ -181,6 +182,18 @@ impl App {
             self.game.note(problems);
         }
         self.apply_pointer();
+        let draw_start = Instant::now();
+        self.draw();
+        let drawing = draw_start.elapsed().as_secs_f32() * 1000.0;
+        let triangles = self.renderer.as_ref().map(|r| r.last_triangles).unwrap_or(0);
+        if let Some(p) = self.game.world.resource_mut::<crate::profile::Profile>() {
+            p.add("drawing", drawing);
+            p.triangles = triangles;
+            p.end_frame(frame_ms);
+        }
+    }
+
+    fn draw(&mut self) {
         let (Some(r), Some(window)) = (&mut self.renderer, &self.window) else { return };
         if self.game.ui.is_empty() {
             if let Err(e) = r.present(&self.scene) {
