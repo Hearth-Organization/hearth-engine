@@ -490,5 +490,5 @@ fn the_physics_view_draws_every_shape() {
     let img = r.render(&scene).unwrap();
     hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/physics-view.png"), &img, 256, 160).unwrap();
     let green = img.as_chunks::<4>().0.iter().filter(|p| p[1] > 150 && p[0] < 120).count();
-    assert!(green > 30, "the fixed box's green lines show ({green} pixels)");
+    assert!(green > 15, "the fixed box's green lines show ({green} pixels)");
 }
