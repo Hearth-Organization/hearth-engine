@@ -7,6 +7,7 @@
 //! The editor is plain data plus `ui()`, so it runs without a window too (the tests draw it into a picture).
 
 pub mod paint;
+mod anim_pane;
 pub mod crash;
 pub mod files;
 pub mod hub;
@@ -126,6 +127,8 @@ pub struct Editor {
     pub remote: Option<(u16, String, Vec<String>)>,
     /// The script editor, while it's open.
     pub scripts: Option<scripts::Scripts>,
+    /// The animation editor, while it's open.
+    pub show_animation: bool,
     /// The Project Manager, while it's open.
     pub projects: Option<projects::Projects>,
     /// Where the Project Manager looks (None: `~/.o3de`).
@@ -192,6 +195,7 @@ impl Editor {
             face_step: 1.0,
             remote: None,
             scripts: None,
+            show_animation: false,
             projects: None,
             projects_home: None,
             show_welcome: false,
@@ -750,6 +754,7 @@ impl Editor {
         self.about_box(ui, renderer);
         self.remote_box(ui);
         self.scripts_box(ui);
+        self.animation_box(ui);
         self.projects_box(ui);
         self.welcome_box(ui);
         self.crash_box(ui);
@@ -1128,6 +1133,7 @@ impl Editor {
             Command::Settings => self.show_settings = true,
             Command::About => self.show_about = true,
             Command::Hub => self.show_hub = !self.show_hub,
+            Command::Animation => self.show_animation = true,
             Command::Scripts => self.scripts = Some(scripts::Scripts::new(&self.folder)),
             Command::RemoteConsole => self.remote = Some((hearth_game::remote::PORT, String::new(), Vec::new())),
             Command::CheckFiles => {

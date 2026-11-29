@@ -477,3 +477,27 @@ fn the_script_editor_checks_as_you_type_and_runs_events() {
     hearth_render::save_png(&out.with_file_name("scripts-mistake.png"), &img, size[0], size[1]).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_animation_editor_shows_a_models_clips_and_moves_through_them() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-anim-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("leg.glb"), hearth_assets::sample_skinned_gltf()).unwrap();
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.folder = dir.clone();
+    let e = ed.add_model("leg.glb", &mut r).unwrap();
+    ed.frame(&mut r, 1.0 / 60.0);
+    ed.selected = Some(e);
+    ed.run(Command::Animation, &mut r);
+    assert!(ed.show_animation);
+    ed.game.world.insert(e, hearth_game::Animator { playing: false, time: 0.5, ..Default::default() });
+    let size = [1280, 800];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/animation-editor.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    assert!((ed.game.world.get::<hearth_game::Animator>(e).unwrap().time - 0.5).abs() < 1e-4, "paused: the time stays where it was put");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
