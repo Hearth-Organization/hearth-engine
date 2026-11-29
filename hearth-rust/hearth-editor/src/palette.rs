@@ -8,6 +8,7 @@ pub enum Command {
     RemoteConsole,
     Scripts,
     Animation,
+    AssetProcessor,
     ScriptBlocks,
     Materials,
     Cinematics,
@@ -59,6 +60,7 @@ pub enum Command {
 
 /// Every command with its name in the palette, the menu it lives in and its keys.
 pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
+    (Command::AssetProcessor, "Asset Processor (build the project's files for the game)", "File", ""),
     (Command::CheckFiles, "Check every level and prefab file here", "File", ""),
     (Command::Cinematics, "Cinematics (cutscenes)", "Game", ""),
     (Command::Materials, "Materials (material editor)", "Edit", ""),

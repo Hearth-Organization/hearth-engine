@@ -656,3 +656,56 @@ fn a_material_file_is_shared_and_previewed() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_asset_processor_builds_the_projects_files_and_shows_what_failed() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-processor-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("textures")).unwrap();
+    std::fs::write(dir.join("crate.glb"), hearth_assets::sample_gltf()).unwrap();
+    std::fs::write(dir.join("leg.glb"), hearth_assets::sample_skinned_gltf()).unwrap();
+    std::fs::write(dir.join("half-downloaded.glb"), b"glTF").unwrap();
+    std::fs::write(dir.join("gym.level"), b"{}").unwrap();
+    std::fs::write(dir.join("door.hs"), b"// opens\n").unwrap();
+    // Two pictures (PNG), written by hand so the test needs nothing else.
+    for name in ["textures/wall.png", "textures/wall_n.png"] {
+        let (w, h) = (32u32, 32u32);
+        let mut rows = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                rows.extend_from_slice(&[(x * 8) as u8, (y * 8) as u8, 128]);
+            }
+        }
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, w, h);
+            enc.set_color(png::ColorType::Rgb);
+            let mut wr = enc.write_header().unwrap();
+            wr.write_image_data(&rows).unwrap();
+        }
+        std::fs::write(dir.join(name), png).unwrap();
+    }
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.folder = dir.clone();
+    ed.run(Command::AssetProcessor, &mut r);
+    for _ in 0..400 {
+        if ed.processor.as_ref().unwrap().runs() > 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
+    let pane = ed.processor.as_ref().unwrap();
+    assert_eq!(pane.runs(), 1);
+    let failed = pane.failures();
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].0, "half-downloaded.glb");
+    assert!(dir.join("Cache/linux/textures/wall.png.dds").exists());
+    assert!(dir.join("Cache/linux/door.hs").exists());
+    let size = [1280, 800];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/asset-processor.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

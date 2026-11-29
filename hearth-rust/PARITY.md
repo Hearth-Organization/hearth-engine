@@ -41,7 +41,10 @@ Count (Nov 28): 11 done, 75 started, 16 not started, of 102.
 
 ## Assets
 
-- [ ] The Asset Processor (watches files, builds them for the game, keeps a cache, shows progress).
+- [x] The Asset Processor (watches files, builds them for the game, keeps a cache, shows progress):
+  `hearth-processor` (pictures to DDS textures with mipmaps, BC1/BC3/BC5 by kind; models checked; the rest copied;
+  only changed files built again; `hearth-processor --watch`; tests in `hearth-processor/tests`) and its editor
+  window (File › Asset Processor: progress bar, what failed and why, keep watching; `asset-processor.png`).
 - [~] Model import (SceneAPI, SceneProcessing): `hearth-assets` (glTF, GLB), `hearth-import` (checks). Missing: FBX,
   skinned meshes and animations from files, LODs, import settings saved per file.
 - [~] Textures (ImageProcessingAtom): `hearth-texture` (BC1–BC5, mips, normal maps). Missing: BC6H and BC7, presets

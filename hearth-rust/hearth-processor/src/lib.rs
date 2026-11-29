@@ -1,0 +1,392 @@
+//! The Asset Processor (O3DE's AssetProcessor): finds a project's files, builds each one for the game into the cache
+//! (`Cache/linux`), and remembers what it built so only changed files are built again. Watching keeps it going.
+//!
+//! - Pictures (PNG, JPEG) become compressed textures with all their mipmaps (`.dds`: BC1, BC3 with alpha, BC5 for
+//!   normal maps), made by `hearth-texture`.
+//! - Models (glTF, GLB) are read and checked (`hearth-import`); a model that would break the game fails with why,
+//!   otherwise it's copied with its check beside it (`.check.json`).
+//! - Everything else the game reads (levels, prefabs, scripts, sounds, materials, fonts) is copied.
+//!
+//! What it built is in `Cache/linux/assets.json` (written atomically, with a backup). A broken record only means
+//! everything is built again: the cache can always be made again from the project.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
+
+use serde::{Deserialize, Serialize};
+
+pub mod dds;
+
+/// Raised whenever a builder makes something different, so everything is built again.
+pub const BUILDERS: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Kind {
+    Texture,
+    Model,
+    Copy,
+}
+
+impl Kind {
+    /// What builds this file, or None when the game doesn't use it.
+    pub fn of(rel: &str) -> Option<Kind> {
+        let lower = rel.to_lowercase();
+        let ext = lower.rsplit('.').next().unwrap_or("");
+        Some(match ext {
+            "png" | "jpg" | "jpeg" => Kind::Texture,
+            "glb" | "gltf" => Kind::Model,
+            "json" | "level" | "hs" | "hscript" | "lua" | "detail" | "ogg" | "wav" | "mp3" | "flac" | "ttf" | "otf" | "dds" | "ktx2" | "bin" | "txt" => Kind::Copy,
+            _ => return None,
+        })
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Texture => "texture",
+            Kind::Model => "model",
+            Kind::Copy => "copy",
+        }
+    }
+}
+
+/// One file's record: what it was when it was built, and what came of it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    pub kind: Kind,
+    pub size: u64,
+    pub modified: u64,
+    pub hash: u64,
+    pub builders: u32,
+    /// In the cache, with forward slashes.
+    pub products: Vec<String>,
+    /// Why it couldn't be built (it's tried again when it changes).
+    pub error: Option<String>,
+    /// What the builder noticed (a model's warnings).
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Database {
+    pub files: BTreeMap<String, Record>,
+}
+
+/// What needs doing.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Plan {
+    pub build: Vec<(String, Kind)>,
+    /// Gone from the project: their products are removed.
+    pub remove: Vec<String>,
+    /// Unchanged since they were built.
+    pub kept: usize,
+}
+
+impl Plan {
+    pub fn is_empty(&self) -> bool {
+        self.build.is_empty() && self.remove.is_empty()
+    }
+}
+
+/// How far along a run is, for a progress bar.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Progress {
+    pub done: usize,
+    pub total: usize,
+    pub file: String,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Summary {
+    pub built: usize,
+    pub failed: Vec<(String, String)>,
+    pub removed: usize,
+    pub kept: usize,
+}
+
+pub struct Processor {
+    pub source: PathBuf,
+    pub cache: PathBuf,
+    pub db: Database,
+}
+
+/// FNV-1a: a quick fingerprint of a file's bytes.
+pub fn fingerprint(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn modified(meta: &std::fs::Metadata) -> u64 {
+    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64).unwrap_or(0)
+}
+
+impl Processor {
+    /// The project at `source`, built into `source/Cache/linux`.
+    pub fn for_project(source: &Path) -> Processor {
+        Processor::open(source, &source.join("Cache").join("linux"))
+    }
+
+    pub fn open(source: &Path, cache: &Path) -> Processor {
+        let db = std::fs::read(cache.join("assets.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Processor { source: source.to_path_buf(), cache: cache.to_path_buf(), db }
+    }
+
+    /// Every file the game uses, from the project folder, with forward slashes (hidden folders, the cache and build
+    /// output skipped).
+    pub fn sources(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        self.walk(&self.source.clone(), 0, &mut out);
+        out.sort();
+        out
+    }
+
+    fn walk(&self, dir: &Path, depth: usize, out: &mut Vec<String>) {
+        if depth > 12 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        for e in entries.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') {
+                continue;
+            }
+            if p.is_dir() {
+                if p == self.cache || (depth == 0 && matches!(name.as_str(), "Cache" | "target" | "build" | "user")) {
+                    continue;
+                }
+                self.walk(&p, depth + 1, out);
+            } else if let Ok(rel) = p.strip_prefix(&self.source) {
+                let rel = rel.to_string_lossy().replace('\\', "/");
+                if Kind::of(&rel).is_some() {
+                    out.push(rel);
+                }
+            }
+        }
+    }
+
+    /// What changed since the last run. Size and time first; when they differ, the bytes decide (a file saved again
+    /// unchanged isn't built again).
+    pub fn scan(&mut self) -> Plan {
+        let mut plan = Plan::default();
+        let found = self.sources();
+        for rel in &found {
+            let kind = Kind::of(rel).unwrap();
+            let Ok(meta) = std::fs::metadata(self.source.join(rel)) else { continue };
+            let (size, when) = (meta.len(), modified(&meta));
+            match self.db.files.get_mut(rel) {
+                Some(r) if r.builders == BUILDERS && r.kind == kind && r.size == size && r.modified == when && r.products.iter().all(|p| self.cache.join(p).exists()) => plan.kept += 1,
+                Some(r) if r.builders == BUILDERS && r.kind == kind && r.size == size && r.products.iter().all(|p| self.cache.join(p).exists()) => {
+                    let same = std::fs::read(self.source.join(rel)).map(|b| fingerprint(&b) == r.hash).unwrap_or(false);
+                    if same {
+                        r.modified = when;
+                        plan.kept += 1;
+                    } else {
+                        plan.build.push((rel.clone(), kind));
+                    }
+                }
+                _ => plan.build.push((rel.clone(), kind)),
+            }
+        }
+        for rel in self.db.files.keys() {
+            if found.binary_search(rel).is_err() {
+                plan.remove.push(rel.clone());
+            }
+        }
+        plan
+    }
+
+    /// Builds what the plan says on `threads` threads, telling `progress` after each file, then saves the record.
+    pub fn run(&mut self, plan: &Plan, threads: usize, progress: &(dyn Fn(Progress) + Sync)) -> Summary {
+        let mut summary = Summary { kept: plan.kept, ..Default::default() };
+        for rel in &plan.remove {
+            if let Some(r) = self.db.files.remove(rel) {
+                for p in r.products {
+                    let _ = std::fs::remove_file(self.cache.join(p));
+                }
+                summary.removed += 1;
+            }
+        }
+        let next = AtomicUsize::new(0);
+        let done = AtomicUsize::new(0);
+        let results: Mutex<Vec<(String, Record)>> = Mutex::new(Vec::new());
+        let total = plan.build.len();
+        let (source, cache) = (&self.source, &self.cache);
+        std::thread::scope(|s| {
+            for _ in 0..threads.clamp(1, 64).min(total.max(1)) {
+                s.spawn(|| loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some((rel, kind)) = plan.build.get(i) else { break };
+                    let rec = build(source, cache, rel, *kind);
+                    let n = done.fetch_add(1, Ordering::SeqCst) + 1;
+                    progress(Progress { done: n, total, file: rel.clone(), error: rec.error.clone() });
+                    results.lock().unwrap().push((rel.clone(), rec));
+                });
+            }
+        });
+        for (rel, rec) in results.into_inner().unwrap() {
+            match &rec.error {
+                Some(e) => summary.failed.push((rel.clone(), e.clone())),
+                None => summary.built += 1,
+            }
+            if let Some(old) = self.db.files.get(&rel) {
+                for p in &old.products {
+                    if !rec.products.contains(p) {
+                        let _ = std::fs::remove_file(cache.join(p));
+                    }
+                }
+            }
+            self.db.files.insert(rel, rec);
+        }
+        summary.failed.sort();
+        let _ = self.save();
+        summary
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(&self.db).map_err(|e| e.to_string())?;
+        let path = self.cache.join("assets.json");
+        if path.exists() {
+            let _ = std::fs::copy(&path, hearth_save::backup_path(&path));
+        }
+        hearth_save::write_atomic(&path, &bytes)
+    }
+
+    /// Scans and builds what changed. Returns None when nothing had changed.
+    pub fn update(&mut self, threads: usize, progress: &(dyn Fn(Progress) + Sync)) -> Option<Summary> {
+        let plan = self.scan();
+        if plan.is_empty() {
+            if plan.kept > 0 {
+                let _ = self.save();
+            }
+            return None;
+        }
+        Some(self.run(&plan, threads, progress))
+    }
+
+    /// Files that failed last time, with why.
+    pub fn failures(&self) -> Vec<(String, String)> {
+        self.db.files.iter().filter_map(|(k, r)| r.error.clone().map(|e| (k.clone(), e))).collect()
+    }
+
+    /// Where the game finds the built copy of a project file.
+    pub fn product(&self, rel: &str) -> Option<PathBuf> {
+        self.db.files.get(rel).filter(|r| r.error.is_none()).and_then(|r| r.products.first()).map(|p| self.cache.join(p))
+    }
+}
+
+/// Builds one file (on any thread).
+pub fn build(source: &Path, cache: &Path, rel: &str, kind: Kind) -> Record {
+    let mut rec = Record { kind, size: 0, modified: 0, hash: 0, builders: BUILDERS, products: Vec::new(), error: None, notes: Vec::new() };
+    let path = source.join(rel);
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) => {
+            rec.error = Some(format!("can't read it: {e}"));
+            return rec;
+        }
+    };
+    if let Ok(meta) = std::fs::metadata(&path) {
+        rec.size = meta.len();
+        rec.modified = modified(&meta);
+    }
+    rec.hash = fingerprint(&bytes);
+    let made = match kind {
+        Kind::Texture => build_texture(&bytes, rel),
+        Kind::Model => build_model(&path, &bytes, rel),
+        Kind::Copy => Ok(vec![(rel.to_string(), bytes)]),
+    };
+    match made {
+        Ok(products) => {
+            for (name, data) in products {
+                if let Some(note) = name.strip_prefix("note:") {
+                    rec.notes.push(note.to_string());
+                    continue;
+                }
+                if let Err(e) = hearth_save::write_atomic(&cache.join(&name), &data) {
+                    rec.error = Some(e);
+                    return rec;
+                }
+                rec.products.push(name);
+            }
+        }
+        Err(e) => rec.error = Some(e),
+    }
+    rec
+}
+
+/// Which kind of texture a picture is, from its name (as the engine's presets do): `_n`, `_normal`, `_nrm` are
+/// normal maps; `_mask`, `_rough`, `_metal`, `_ao`, `_height` are plain numbers, not colour.
+pub fn texture_kind(rel: &str) -> (bool, bool) {
+    let stem = rel.rsplit('/').next().unwrap_or(rel).to_lowercase();
+    let stem = stem.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(stem);
+    let normal = ["_n", "_normal", "_nrm", "_norm"].iter().any(|s| stem.ends_with(s));
+    let linear = normal || ["_mask", "_rough", "_roughness", "_metal", "_metallic", "_ao", "_height", "_orm"].iter().any(|s| stem.ends_with(s));
+    (normal, !linear)
+}
+
+fn build_texture(bytes: &[u8], rel: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("not a picture it can read: {e}"))?.to_rgba8();
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    if w < 4 || h < 4 {
+        return Err(format!("{w}x{h} is too small for a texture (4x4 at least)"));
+    }
+    let (normal, srgb) = texture_kind(rel);
+    let has_alpha = !normal && img.pixels().any(|p| p[3] < 250);
+    let bc = if normal {
+        hearth_texture::Bc::Bc5
+    } else if has_alpha {
+        hearth_texture::Bc::Bc3
+    } else {
+        hearth_texture::Bc::Bc1
+    };
+    let top = hearth_texture::mips::Image { width: w, height: h, pixels: img.pixels().map(|p| [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, p[3] as f32 / 255.0]).collect() };
+    let options = hearth_texture::mips::Options { srgb, normal_map: normal, smallest: 4, ..Default::default() };
+    let chain = hearth_texture::mips::chain(&top, &options);
+    let mut levels = Vec::new();
+    for m in &chain {
+        if m.width < 4 || m.height < 4 {
+            break;
+        }
+        let rgba: Vec<u8> = m.pixels.iter().flat_map(|p| p.map(|c| (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8)).collect();
+        levels.push(hearth_texture::compress(&rgba, m.width, m.height, bc, 2, [1.0, 1.0, 1.0]));
+    }
+    let out = format!("{}.dds", rel);
+    Ok(vec![(out, dds::write(w as u32, h as u32, bc, &levels))])
+}
+
+fn build_model(path: &Path, bytes: &[u8], rel: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let file = hearth_assets::load(path)?;
+    let mut mesh = hearth_detail::Mesh::default();
+    for m in &file.meshes {
+        for (part, _) in &m.parts {
+            let base = mesh.vertices.len() as u32;
+            mesh.vertices.extend(part.vertices.iter().map(|v| hearth_detail::mesh::Vertex { pos: v.pos, normal: v.normal, uv: v.uv }));
+            mesh.indices.extend(part.indices.iter().map(|i| i + base));
+        }
+    }
+    let report = hearth_import::check(&mesh, &hearth_import::Limits::default());
+    if report.worst() == hearth_import::Level::Stop {
+        let why: Vec<String> = report.findings.iter().filter(|f| f.level == hearth_import::Level::Stop).map(|f| format!("{} {}", f.what, f.fix)).collect();
+        return Err(why.join(" "));
+    }
+    let mut check = report.to_json();
+    check["materials"] = file.materials.len().into();
+    check["animations"] = file.animations.len().into();
+    check["file_notes"] = file.notes.clone().into();
+    let mut out = vec![(rel.to_string(), bytes.to_vec()), (format!("{rel}.check.json"), serde_json::to_vec_pretty(&check).unwrap_or_default())];
+    for f in report.findings.iter().filter(|f| f.level == hearth_import::Level::Warn) {
+        out.push((format!("note:{}", f.what), Vec::new()));
+    }
+    Ok(out)
+}

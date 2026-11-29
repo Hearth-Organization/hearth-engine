@@ -8,6 +8,7 @@
 
 pub mod paint;
 mod anim_pane;
+pub mod processor_pane;
 pub mod blocks;
 mod cine_pane;
 pub mod material_pane;
@@ -133,6 +134,8 @@ pub struct Editor {
     pub scripts: Option<scripts::Scripts>,
     /// The animation editor, while it's open.
     pub show_animation: bool,
+    /// The Asset Processor window, while it's open.
+    pub processor: Option<processor_pane::ProcessorPane>,
     /// The cinematics tool, while it's open.
     pub cine: Option<cine_pane::CinePane>,
     /// The script blocks window, while it's open.
@@ -210,6 +213,7 @@ impl Editor {
             remote: None,
             scripts: None,
             show_animation: false,
+            processor: None,
             cine: None,
             blocks: None,
             materials: None,
@@ -785,6 +789,7 @@ impl Editor {
         self.remote_box(ui);
         self.scripts_box(ui);
         self.animation_box(ui);
+        self.processor_box(ui);
         self.cinematics_box(ui);
         self.blocks_box(ui);
         self.material_box(ui);
@@ -1188,6 +1193,7 @@ impl Editor {
             Command::About => self.show_about = true,
             Command::Hub => self.show_hub = !self.show_hub,
             Command::Animation => self.show_animation = true,
+            Command::AssetProcessor => self.processor = Some(processor_pane::ProcessorPane::new(&self.folder)),
             Command::Materials => self.materials = Some(material_pane::MaterialPane::new(&self.folder)),
             Command::ScriptBlocks => self.blocks = Some(blocks::Pane::new(&self.folder)),
             Command::Cinematics => self.cine = Some(cine_pane::CinePane::default()),
@@ -1229,6 +1235,7 @@ impl Editor {
             ui.menu_button("File", |ui| {
                 self.item(ui, Command::Hub, "The Hub (start page)", renderer);
                 self.item(ui, Command::Projects, "Projects…", renderer);
+                self.item(ui, Command::AssetProcessor, "Asset Processor…", renderer);
                 ui.separator();
                 for (c, n) in [(Command::NewLevel, "New level"), (Command::Open, "Open…"), (Command::Save, "Save"), (Command::SaveAs, "Save as…")] {
                     self.item(ui, c, n, renderer);

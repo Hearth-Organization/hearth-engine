@@ -29,6 +29,8 @@ hearth-save = { path = "../hearth-save" }
 hearth-project = { path = "../hearth-project" }
 hearth-script = { path = "../hearth-script" }
 hearth-assets = { path = "../hearth-assets" }
+hearth-processor = { path = "../hearth-processor" }
 
 [dev-dependencies]
+png = "0.17"
 egui = { version = "0.37", features = ["default_fonts"] }
