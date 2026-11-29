@@ -577,3 +577,52 @@ fn the_ray_tracing_shader_is_valid_and_the_renderer_says_whether_it_is_on() {
     println!("::notice::{} on {}", r.ray_tracing_note, r.adapter_name);
     assert!(r.ray_tracing_note.starts_with("ray tracing"));
 }
+
+#[test]
+fn ray_traced_sun_shadows_match_the_shadow_maps() {
+    let (w, h) = (480, 320);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    if !r.ray_tracing() {
+        println!("no ray tracing here: {}", r.ray_tracing_note);
+        return;
+    }
+    let floor = r.add_mesh(&shapes::plane(14.0)).unwrap();
+    let ball = r.add_mesh(&shapes::sphere(32, 48)).unwrap();
+    let post = r.add_mesh(&shapes::cube()).unwrap();
+    let mut scene = Scene {
+        camera: Camera { eye: Vec3::new(0.0, -7.0, 3.0), target: Vec3::new(0.0, 0.0, 0.4), ..Camera::default() },
+        sun: Some(Sun { direction: Vec3::new(0.6, -0.5, -1.0), color: [1.0, 0.95, 0.85], intensity: 3.0 }),
+        sky: Some(Sky::default()),
+        ..Scene::default()
+    };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.85, 0.85, 0.82, 1.0], roughness: 0.9, ..Material::default() } });
+    scene.objects.push(Object { mesh: ball, transform: Mat4::from_translation(Vec3::new(-1.2, 0.0, 1.0)), material: Material { color: [0.8, 0.15, 0.1, 1.0], roughness: 0.4, ..Material::default() } });
+    // A thin pole: thin things are where traced shadows beat shadow maps.
+    scene.objects.push(Object {
+        mesh: post,
+        transform: Mat4::from_translation(Vec3::new(1.5, 0.5, 1.25)) * Mat4::from_scale(Vec3::new(0.08, 0.08, 2.5)),
+        material: Material { color: [0.2, 0.2, 0.22, 1.0], roughness: 0.6, ..Material::default() },
+    });
+    let traced = r.render(&scene).unwrap();
+    scene.ray_tracing = false;
+    let mapped = r.render(&scene).unwrap();
+    scene.shadows = false;
+    let none = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("ray-traced-shadows.png"), &traced, w, h).unwrap();
+    save_png(&dir.join("shadow-map-shadows.png"), &mapped, w, h).unwrap();
+    // Where the sun ray from the floor hits the ball, both kinds of shadow are dark.
+    let to_sun = -Vec3::new(0.6, -0.5, -1.0).normalize();
+    let spot = Vec3::new(-1.2, 0.0, 1.0) - to_sun * (1.0 / to_sun.z);
+    let (sx, sy) = on_screen(&scene, w, h, Vec3::new(spot.x, spot.y, 0.0));
+    let (t, m, n) = (bright(pixel(&traced, w, sx, sy)), bright(pixel(&mapped, w, sx, sy)), bright(pixel(&none, w, sx, sy)));
+    assert!(t * 10 < n * 7, "the traced shadow darkens the floor at {sx},{sy}: {t} traced, {n} without");
+    assert!(m * 10 < n * 7, "the mapped shadow darkens the floor at {sx},{sy}: {m} mapped, {n} without");
+    // Away from everything, the floor is lit the same either way.
+    let (lx, ly) = on_screen(&scene, w, h, Vec3::new(-2.5, -3.0, 0.0));
+    let (t, n) = (bright(pixel(&traced, w, lx, ly)), bright(pixel(&none, w, lx, ly)));
+    assert!(t * 10 > n * 9, "open floor stays lit with ray tracing at {lx},{ly}: {t} traced, {n} without");
+}

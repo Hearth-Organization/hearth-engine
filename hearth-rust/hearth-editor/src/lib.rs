@@ -1058,7 +1058,7 @@ impl Editor {
                     done |= finished(&ui.add(egui::Slider::new(&mut c[1], 1.0..=89.0).text("Width (°)")));
                     let width = c[1];
                     c[0] = c[0].min(width - 0.5).max(0.0);
-                    done |= finished(&ui.add(egui::Slider::new(&mut c[0], 0.0..=width).text("Sharp edge ↔ soft")));
+                    done |= finished(&ui.add(egui::Slider::new(&mut c[0], 0.0..=width).text("Sharp edge to soft")));
                 }
             });
         }
@@ -1251,7 +1251,7 @@ impl Editor {
             done |= finished(&ui.add(egui::Slider::new(&mut p.bloom_threshold, 0.2..=4.0).text("Glows above")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.saturation, 0.0..=2.0).text("Colour")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.contrast, 0.5..=1.5).text("Contrast")));
-            done |= finished(&ui.add(egui::Slider::new(&mut p.warmth, -1.0..=1.0).text("Cool ↔ warm")));
+            done |= finished(&ui.add(egui::Slider::new(&mut p.warmth, -1.0..=1.0).text("Cool to warm")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.vignette, 0.0..=1.0).text("Dark corners")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.grain, 0.0..=1.0).text("Film grain")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.ao, 0.0..=2.0).text("Shade in corners (AO)")));
