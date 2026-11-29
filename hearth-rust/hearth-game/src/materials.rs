@@ -1,0 +1,201 @@
+//! Materials as files (`name.material.json`): a colour, how metal and how rough, a glow, and pictures (colour,
+//! bumps, rough/metal, glow). Things use one with `UseMaterial`; change the file and everything using it changes.
+//! The editor's material editor makes and changes them.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
+
+use hearth_render::{DataKind, Material, Renderer, TextureId};
+use hearth_world::{Entity, World};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaterialFile {
+    /// Linear colour and alpha.
+    pub color: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
+    pub emissive: [f32; 3],
+    /// Pictures, from the material file's folder: colour, bumps (a normal map), rough (green) and metal (blue), glow.
+    pub texture: Option<String>,
+    pub normal_map: Option<String>,
+    pub metal_rough_map: Option<String>,
+    pub emissive_map: Option<String>,
+}
+
+impl Default for MaterialFile {
+    fn default() -> MaterialFile {
+        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None }
+    }
+}
+
+impl MaterialFile {
+    pub fn load(path: &Path) -> Result<MaterialFile, String> {
+        match hearth_save::load(path) {
+            hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => serde_json::from_value(v).map_err(|e| format!("{}: {e}", path.display())),
+            hearth_save::Loaded::Missing => Err(format!("there's no material at {}", path.display())),
+            hearth_save::Loaded::Broken(why) => Err(why),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        hearth_save::write_atomic(path, text.as_bytes())
+    }
+}
+
+/// "Use this material file" (saved in levels).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct UseMaterial {
+    pub file: String,
+}
+
+/// Material files and pictures already loaded (each loaded again when its file changes).
+#[derive(Default)]
+pub struct MaterialCache {
+    files: HashMap<PathBuf, (Option<SystemTime>, Result<Material, String>)>,
+    pictures: HashMap<(PathBuf, u8), Option<TextureId>>,
+}
+
+fn modified(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+fn picture(renderer: &mut Renderer, cache: &mut HashMap<(PathBuf, u8), Option<TextureId>>, path: PathBuf, kind: u8, notes: &mut Vec<String>) -> Option<TextureId> {
+    if let Some(t) = cache.get(&(path.clone(), kind)) {
+        return *t;
+    }
+    let t = match image::open(&path) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            let (w, h) = rgba.dimensions();
+            let r = match kind {
+                1 => renderer.add_data_texture(&rgba, w, h, DataKind::Normal),
+                2 => renderer.add_data_texture(&rgba, w, h, DataKind::Linear),
+                _ => renderer.add_texture(&rgba, w, h),
+            };
+            r.map_err(|e| notes.push(format!("{}: {e}", path.display()))).ok()
+        }
+        Err(e) => {
+            notes.push(format!("can't read the picture {}: {e}", path.display()));
+            None
+        }
+    };
+    cache.insert((path, kind), t);
+    t
+}
+
+impl MaterialCache {
+    /// The material a file makes (its pictures loaded), from the cache when the file hasn't changed.
+    pub fn get(&mut self, renderer: &mut Renderer, path: &Path, notes: &mut Vec<String>) -> Result<Material, String> {
+        let when = modified(path);
+        if let Some((w, m)) = self.files.get(path) {
+            if *w == when {
+                return m.clone();
+            }
+        }
+        let made = MaterialFile::load(path).map(|f| {
+            let dir = path.parent().unwrap_or(Path::new("."));
+            let mut pic = |p: &Option<String>, kind: u8| p.as_ref().filter(|s| !s.is_empty()).and_then(|s| picture(renderer, &mut self.pictures, dir.join(s), kind, notes));
+            Material {
+                color: f.color,
+                metallic: f.metallic,
+                roughness: f.roughness,
+                emissive: f.emissive,
+                texture: pic(&f.texture, 0),
+                normal_map: pic(&f.normal_map, 1),
+                metal_rough_map: pic(&f.metal_rough_map, 2),
+                emissive_map: pic(&f.emissive_map, 0),
+            }
+        });
+        if let Err(e) = &made {
+            notes.push(e.clone());
+        }
+        self.files.insert(path.to_path_buf(), (when, made.clone()));
+        made
+    }
+}
+
+/// Gives everything with `UseMaterial` its file's material (part of `resolve`).
+pub fn apply(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    let mut cache = world.remove_resource::<MaterialCache>().unwrap_or_default();
+    let users: Vec<(Entity, String)> = world.query::<UseMaterial>().map(|(e, u)| (e, u.file.clone())).collect();
+    for (e, file) in users {
+        let path = if Path::new(&file).is_absolute() { PathBuf::from(&file) } else { folder.join(&file) };
+        let Ok(m) = cache.get(renderer, &path, &mut notes) else { continue };
+        if let Some(model) = world.get_mut::<crate::Model>(e) {
+            if model.material != m {
+                model.material = m;
+            }
+        }
+    }
+    world.insert_resource(cache);
+    // A note once per problem, not every frame.
+    notes.sort();
+    notes.dedup();
+    notes
+}
+
+/// A ball lit from the top left, drawn on the processor: the material editor's preview (size × size, RGBA).
+pub fn preview(m: &MaterialFile, size: usize) -> Vec<u8> {
+    let mut px = vec![0u8; size * size * 4];
+    let light = glam::Vec3::new(-0.5, 0.6, 0.65).normalize();
+    let view = glam::Vec3::Z;
+    let half = (light + view).normalize();
+    let base = glam::Vec3::new(m.color[0], m.color[1], m.color[2]);
+    let rough = m.roughness.clamp(0.04, 1.0);
+    let shine = 2.0 / (rough * rough).max(1e-3) - 2.0;
+    for y in 0..size {
+        for x in 0..size {
+            let i = (y * size + x) * 4;
+            let u = (x as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+            let v = 1.0 - (y as f32 + 0.5) / size as f32 * 2.0;
+            let rr = u * u + v * v;
+            // The backdrop: a soft check, so see-through and shine show.
+            let check = if ((x / (size / 8).max(1)) + (y / (size / 8).max(1))) % 2 == 0 { 0.22 } else { 0.16 };
+            let mut c = glam::Vec3::splat(check);
+            if rr <= 1.0 {
+                let n = glam::Vec3::new(u, v, (1.0 - rr).sqrt());
+                let diffuse = n.dot(light).max(0.0);
+                let spec_strength = 0.04 + 0.96 * m.metallic;
+                let spec = n.dot(half).max(0.0).powf(shine) * (shine + 8.0) / 8.0 * spec_strength;
+                let ambient = 0.12;
+                let body = base * (1.0 - m.metallic) * (diffuse + ambient);
+                let tint = base.lerp(glam::Vec3::ONE, 1.0 - m.metallic);
+                let lit = body + tint * spec + glam::Vec3::from(m.emissive);
+                let a = m.color[3];
+                c = c * (1.0 - a) + lit * a;
+            }
+            // To the screen's colours (gamma).
+            let g = c.clamp(glam::Vec3::ZERO, glam::Vec3::ONE).powf(1.0 / 2.2);
+            px[i] = (g.x * 255.0) as u8;
+            px[i + 1] = (g.y * 255.0) as u8;
+            px[i + 2] = (g.z * 255.0) as u8;
+            px[i + 3] = 255;
+        }
+    }
+    px
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn material_files_round_trip_and_preview() {
+        let d = std::env::temp_dir().join(format!("hearth-mat-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let m = MaterialFile { color: [0.7, 0.1, 0.1, 1.0], metallic: 1.0, roughness: 0.2, texture: Some("rust.png".into()), ..Default::default() };
+        m.save(&d.join("red.material.json")).unwrap();
+        assert_eq!(MaterialFile::load(&d.join("red.material.json")).unwrap(), m);
+        let p = preview(&m, 64);
+        assert_eq!(p.len(), 64 * 64 * 4);
+        // The shiny spot (towards the light) is brighter than the dark side.
+        let at = |x: usize, y: usize| p[(y * 64 + x) * 4] as u32 + p[(y * 64 + x) * 4 + 1] as u32;
+        assert!(at(24, 22) > at(46, 46), "{} {}", at(24, 22), at(46, 46));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

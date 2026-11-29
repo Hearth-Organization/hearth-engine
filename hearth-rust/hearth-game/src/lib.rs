@@ -19,6 +19,7 @@ pub mod jobs;
 pub mod ui;
 pub mod walker;
 pub mod levels;
+pub mod materials;
 pub mod particles;
 pub mod popups;
 pub mod prefabs;

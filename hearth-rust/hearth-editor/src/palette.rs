@@ -9,6 +9,7 @@ pub enum Command {
     Scripts,
     Animation,
     ScriptBlocks,
+    Materials,
     Cinematics,
     CheckFiles,
     Projects,
@@ -60,6 +61,7 @@ pub enum Command {
 pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (Command::CheckFiles, "Check every level and prefab file here", "File", ""),
     (Command::Cinematics, "Cinematics (cutscenes)", "Game", ""),
+    (Command::Materials, "Materials (material editor)", "Edit", ""),
     (Command::ScriptBlocks, "Script blocks (scripts without typing code)", "Game", ""),
     (Command::Animation, "Animation editor", "Game", ""),
     (Command::Scripts, "Scripts (edit, check and try them)", "Game", ""),

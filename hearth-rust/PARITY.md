@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 11 done, 74 started, 17 not started, of 102.
+Count (Nov 28): 11 done, 75 started, 16 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -209,7 +209,10 @@ Count (Nov 28): 11 done, 74 started, 17 not started, of 102.
 - [~] Level Generator (HearthLevelGenerator): `hearth-levelgen`. Missing: the screen.
 - [~] Lighting and look (HearthLookPane): editor's "Sky and light" and "God rays". Missing: the approved screen and
   everything it sets that the renderer doesn't have yet.
-- [ ] Material editor and material canvas (HearthMaterialPane, HearthMaterialCanvasPane).
+- [~] Material editor and material canvas (HearthMaterialPane, HearthMaterialCanvasPane): `hearth-game::materials`
+  (material files with colour, metal, rough, glow and four pictures; things use one with UseMaterial and follow it
+  when it changes) and the editor's Materials window with a preview ball. Missing: the material canvas (node
+  graphs), a preview drawn by the real renderer, dragging pictures in.
 - [~] Physics settings (HearthPhysicsPane): editor's Physics and Collision shape. Missing: the approved screen.
 - [~] Audio and mixing (HearthAudioPane): missing the screen and mixing.
 - [~] Prefab editing (HearthPrefabPane): `hearth-editor::prefab_pane`: Edit the prefab opens it on its own (the

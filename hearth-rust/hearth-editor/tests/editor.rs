@@ -616,3 +616,43 @@ fn script_blocks_make_and_save_a_script() {
     hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_material_file_is_shared_and_previewed() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-mat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.folder = dir.clone();
+    let a = ed.add_primitive(BasicShape::Sphere, &mut r);
+    let b = ed.add_primitive(BasicShape::Cube, &mut r);
+    ed.game.world.get_mut::<Transform>(b).unwrap().translation.x += 2.0;
+    let brass = hearth_game::materials::MaterialFile { color: [0.85, 0.6, 0.2, 1.0], metallic: 1.0, roughness: 0.25, ..Default::default() };
+    brass.save(&dir.join("brass.material.json")).unwrap();
+    for e in [a, b] {
+        ed.game.world.insert(e, hearth_game::materials::UseMaterial { file: "brass.material.json".into() });
+    }
+    ed.frame(&mut r, 1.0 / 60.0);
+    for e in [a, b] {
+        let m = ed.game.world.get::<hearth_game::Model>(e).unwrap().material;
+        assert_eq!(m.metallic, 1.0, "both use the brass file");
+    }
+    ed.selected = Some(a);
+    ed.run(Command::Materials, &mut r);
+    let size = [1280, 800];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/material-editor.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    // Change the file: both follow.
+    let mut green = brass.clone();
+    green.color = [0.1, 0.7, 0.3, 1.0];
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    green.save(&dir.join("brass.material.json")).unwrap();
+    ed.frame(&mut r, 1.0 / 60.0);
+    for e in [a, b] {
+        assert!(ed.game.world.get::<hearth_game::Model>(e).unwrap().material.color[1] > 0.6, "follows the file");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

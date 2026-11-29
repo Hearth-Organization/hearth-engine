@@ -10,6 +10,7 @@ pub mod paint;
 mod anim_pane;
 pub mod blocks;
 mod cine_pane;
+pub mod material_pane;
 pub mod prefab_pane;
 pub mod crash;
 pub mod files;
@@ -136,6 +137,8 @@ pub struct Editor {
     pub cine: Option<cine_pane::CinePane>,
     /// The script blocks window, while it's open.
     pub blocks: Option<blocks::Pane>,
+    /// The material editor, while it's open.
+    pub materials: Option<material_pane::MaterialPane>,
     /// The level waiting while a prefab is open on its own.
     pub prefab_edit: Option<prefab_pane::PrefabEditing>,
     /// The inspector asked to open this prefab.
@@ -209,6 +212,7 @@ impl Editor {
             show_animation: false,
             cine: None,
             blocks: None,
+            materials: None,
             prefab_edit: None,
             wants_prefab_edit: None,
             projects: None,
@@ -783,6 +787,7 @@ impl Editor {
         self.animation_box(ui);
         self.cinematics_box(ui);
         self.blocks_box(ui);
+        self.material_box(ui);
         self.projects_box(ui);
         self.welcome_box(ui);
         self.crash_box(ui);
@@ -1183,6 +1188,7 @@ impl Editor {
             Command::About => self.show_about = true,
             Command::Hub => self.show_hub = !self.show_hub,
             Command::Animation => self.show_animation = true,
+            Command::Materials => self.materials = Some(material_pane::MaterialPane::new(&self.folder)),
             Command::ScriptBlocks => self.blocks = Some(blocks::Pane::new(&self.folder)),
             Command::Cinematics => self.cine = Some(cine_pane::CinePane::default()),
             Command::Scripts => self.scripts = Some(scripts::Scripts::new(&self.folder)),

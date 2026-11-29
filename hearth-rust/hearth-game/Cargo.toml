@@ -21,6 +21,8 @@ hearth-world = { path = "../hearth-world" }
 hearth-physics = { path = "../hearth-physics" }
 hearth-audio = { path = "../hearth-audio" }
 hearth-assets = { path = "../hearth-assets" }
+# Material files' pictures (PNG and JPEG); the same image crate glTF loading uses.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 hearth-save = { path = "../hearth-save" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

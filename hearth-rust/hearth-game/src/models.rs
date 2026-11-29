@@ -318,7 +318,13 @@ pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec
     for (e, p) in prims {
         match cache.basic(renderer, p.shape) {
             Ok(mesh) => {
-                let want = Model { mesh, material: p.material() };
+                // A thing using a material file gets its material from there (materials::apply).
+                let from_file = world.has::<crate::materials::UseMaterial>(e);
+                let material = match (from_file, world.get::<Model>(e)) {
+                    (true, Some(m)) => m.material,
+                    _ => p.material(),
+                };
+                let want = Model { mesh, material };
                 if world.get::<Model>(e).is_none_or(|m| m.mesh != want.mesh || m.material != want.material) {
                     world.insert(e, want);
                 }
@@ -354,5 +360,6 @@ pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec
     world.insert_resource(cache);
     notes.append(&mut crate::terrain::build(world, renderer));
     notes.append(&mut crate::whitebox::build(world, renderer));
+    notes.append(&mut crate::materials::apply(world, renderer, folder));
     notes
 }
