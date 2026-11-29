@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 11 done, 73 started, 18 not started, of 102.
+Count (Nov 28): 11 done, 74 started, 17 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -156,7 +156,10 @@ Count (Nov 28): 11 done, 73 started, 18 not started, of 102.
 - [x] Game states (GameState, GameStateSamples): `hearth-game::states::GameStates` (a stack; pausing states stop
   gameplay while menus still run).
 - [x] Message popups (MessagePopup): `hearth-game::popups::Popups` (title, message, buttons, answers by id).
-- [ ] Achievements, local users, presence, in-app purchases (Achievements, LocalUser, Presence, InAppPurchases).
+- [~] Achievements, local users, presence, in-app purchases (Achievements, LocalUser, Presence, InAppPurchases):
+  `hearth-game::achievements`: achievements with goals, kept per local player (up to four, each with a controller
+  and a folder; atomic, a backup, never over a broken file), "Achievement unlocked" notes, console commands, and
+  presence written for Hearth OS. Missing: in-app purchases, Steam achievements, the list screen in the game.
 - [~] Multiplayer (Multiplayer, MultiplayerCompression, AzNetworking, CertificateManager): `hearth-net` (GGRS rollback
   for order-based games). Missing: server and clients with replicated entities (for co-op Noclip Protocol),
   encryption, compression.

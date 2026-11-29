@@ -9,6 +9,7 @@
 
 pub mod remote;
 pub mod serialize;
+pub mod achievements;
 pub mod animation;
 pub mod cinematics;
 pub mod console;

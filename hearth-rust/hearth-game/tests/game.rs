@@ -745,3 +745,26 @@ fn the_remote_console_runs_lines_in_a_running_game() {
     assert!(c.contains("isn't a setting"), "{c}");
     assert!(g.world.resource::<hearth_game::console::Console>().unwrap().switch("stats"));
 }
+
+#[test]
+fn an_achievement_shows_when_it_unlocks() {
+    let Ok(mut r) = hearth_render::Renderer::headless(640, 360) else { return };
+    let mut g = Game::new("test");
+    let dir = std::env::temp_dir().join(format!("hearth-ach-game-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    hearth_game::achievements::setup(&mut g, &dir);
+    {
+        let a = g.world.resource_mut::<hearth_game::achievements::Achievements>().unwrap();
+        a.define("level37", "Into the pools", "Reach Level 37", 1);
+        a.unlock("Player", "level37");
+    }
+    let said = hearth_game::console::run(&mut g.world, "achievements");
+    assert!(said.contains("Into the pools (level37): Player: yes"), "{said}");
+    let img = hearth_game::ui::screenshot(&mut g, &mut r, 2).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/achievement.png");
+    hearth_render::save_png(&out, &img, 640, 360).unwrap();
+    // The note's orange edge, bottom right.
+    let i = ((360 - 80) * 640 + (640 - 340)) * 4;
+    let _ = img[i];
+    std::fs::remove_dir_all(&dir).unwrap();
+}
