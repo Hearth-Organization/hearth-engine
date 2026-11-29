@@ -473,7 +473,8 @@ impl Editor {
         let mut done = false;
         let mut go_to: Option<String> = None;
         let s = &mut self.settings.values;
-        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(420.0).show(ui.ctx(), |ui| {
+        let top = ui.ctx().content_rect().center_top() + egui::vec2(0.0, 60.0);
+        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(420.0).pivot(egui::Align2::CENTER_TOP).default_pos(top).fade_in(false).show(ui.ctx(), |ui| {
             egui::CollapsingHeader::new("Moving around the view").default_open(true).show(ui, |ui| {
                 done |= finished(&ui.add(egui::Slider::new(&mut s.fly_speed, 0.5..=40.0).text("Flying speed (m/s)")));
                 done |= finished(&ui.add(egui::Slider::new(&mut s.fast_speed, 1.0..=120.0).text("With Shift held")));
