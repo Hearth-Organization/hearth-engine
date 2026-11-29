@@ -82,7 +82,12 @@ impl Editor {
             ui.set_min_size(ui.available_size());
             // The header.
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("◆").color(colour::FLAME).size(26.0));
+                // The flame.
+                let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 34.0), egui::Sense::hover());
+                let c = r.center();
+                let pts = |s: f32| vec![c + egui::vec2(0.0, -15.0) * s, c + egui::vec2(9.0, 0.0) * s, c + egui::vec2(8.0, 9.0) * s, c + egui::vec2(0.0, 15.0) * s, c + egui::vec2(-8.0, 9.0) * s, c + egui::vec2(-9.0, 0.0) * s];
+                ui.painter().add(egui::Shape::convex_polygon(pts(1.0), colour::FLAME, egui::Stroke::NONE));
+                ui.painter().add(egui::Shape::convex_polygon(pts(0.5).into_iter().map(|p| p + egui::vec2(0.0, 6.0)).collect(), egui::Color32::from_rgb(0xFF, 0xD0, 0x80), egui::Stroke::NONE));
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new("Hearth Engine").color(colour::TEXT).size(22.0).strong());
                     ui.label(egui::RichText::new(format!("{} · all in Rust (Apache 2.0 or MIT)", env!("CARGO_PKG_VERSION"))).color(colour::DIM).small());
@@ -172,9 +177,9 @@ impl Editor {
                 ("Levels here", levels.to_string(), self.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                 ("Parts switched on", format!("{on} of {total}"), "others ready to turn on".to_string()),
             ] {
-                ui.allocate_ui(egui::vec2(w, 90.0), |ui| {
+                ui.allocate_ui_with_layout(egui::vec2(w, 90.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     card(ui, |ui| {
-                        ui.set_width(w - 28.0);
+                        ui.set_width(w - 30.0);
                         ui.label(egui::RichText::new(title).color(colour::DIM).small());
                         ui.label(egui::RichText::new(big).color(colour::TEXT).size(24.0).strong());
                         ui.label(egui::RichText::new(small).color(colour::DIM).small());
