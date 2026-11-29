@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 7 done, 50 started, 45 not started, of 102.
+Count (Nov 28): 10 done, 55 started, 37 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -24,10 +24,12 @@ Count (Nov 28): 7 done, 50 started, 45 not started, of 102.
   (Gestures), on-screen gamepad (VirtualGamepad), Barrier remote input (BarrierInput), input contexts.
 - [~] Windows and the game launcher (AzFramework windowing, LauncherUnified): `hearth-game::run`. Missing: the
   launcher as its own program, full-screen modes and resolution list, the game's settings file.
-- [ ] File reading in the background and streaming (AZ::IO Streamer, Streamer gem).
+- [~] File reading in the background and streaming (AZ::IO Streamer, Streamer gem): `ModelCache::preload` reads
+  models in the background. Missing: textures and levels streamed in and out as you move, priorities.
 - [~] Archives and compression (Archive, Compression): `hearth-pack` makes packages. Missing: reading game files out
   of an archive at run time.
-- [ ] Jobs and task graph (many cores).
+- [~] Jobs and task graph (many cores): `hearth-game::jobs::par_map` (navigation maps build on every core). Missing:
+  systems running side by side, a task graph.
 - [~] Logs and crash reports (CrashReporting, CrashHandler): `hearth-logs` reads them. Missing: catching a crash in
   the game and writing the report.
 - [~] Console commands and variables (CVars, the in-game console): `hearth-game::console` (settings and commands,
@@ -114,7 +116,8 @@ Count (Nov 28): 7 done, 50 started, 45 not started, of 102.
 - [ ] Motion matching (MotionMatching).
 - [~] Cinematics (Maestro): `hearth-anim` timeline. Missing: camera cuts, tracks for every component, the
   Cinematics tool, rendering a movie.
-- [ ] Tweens (ScriptedEntityTweener).
+- [x] Tweens (ScriptedEntityTweener): `hearth-game::Tweens` (move, turn, size; six easings; once, loop, there and
+  back; delays; saved in levels; test `tweens_states_and_popups`).
 
 ## Scripting
 
@@ -138,8 +141,9 @@ Count (Nov 28): 7 done, 50 started, 45 not started, of 102.
 - [~] Game UI (LyShine, LyShineExamples, UiBasics, TextureAtlas): `hearth-game::ui` (interface layers over the game,
   the pointer freed for menus, HUD bars, crosshair, prompts; test `hud.png`). Missing: UI files made in a UI editor
   (LyShine canvases), the military HUD look, texture atlases.
-- [ ] Game states (GameState, GameStateSamples): main menu, loading, paused.
-- [ ] Message popups (MessagePopup).
+- [x] Game states (GameState, GameStateSamples): `hearth-game::states::GameStates` (a stack; pausing states stop
+  gameplay while menus still run).
+- [x] Message popups (MessagePopup): `hearth-game::popups::Popups` (title, message, buttons, answers by id).
 - [ ] Achievements, local users, presence, in-app purchases (Achievements, LocalUser, Presence, InAppPurchases).
 - [~] Multiplayer (Multiplayer, MultiplayerCompression, AzNetworking, CertificateManager): `hearth-net` (GGRS rollback
   for order-based games). Missing: server and clients with replicated entities (for co-op Noclip Protocol),
@@ -153,8 +157,10 @@ Count (Nov 28): 7 done, 50 started, 45 not started, of 102.
 - [ ] Project Manager (ProjectManager): `hearth-project` has the project file work; missing the screen.
 - [ ] Lua editor (LuaIDE).
 - [ ] Grey-box modelling (WhiteBox): editing shapes' faces and edges.
-- [ ] Profiler (Profiler, ImGui's views).
-- [ ] In-game debug views (ImGui).
+- [~] Profiler (Profiler, ImGui's views): `hearth-game::profile::Profile` (each system, physics, walking, drawing;
+  frame-time graph). Missing: graphics card timings, a recording you can save and look through.
+- [~] In-game debug views (ImGui): console `stats 1` (frames a second and the frame's parts over the game).
+  Missing: views of the world's entities and settings while playing.
 - [ ] The system order viewer (TickBusOrderViewer).
 - [ ] Tests runner (AzTestRunner, TestImpactFramework) as an editor tool.
 - [ ] The serialize tools (SerializeContextTools).
@@ -185,7 +191,7 @@ Count (Nov 28): 7 done, 50 started, 45 not started, of 102.
 - [~] Project settings and engine parts (HearthProjectPane): `hearth-project`. Missing: the screen.
 - [~] Package the game (HearthPackagePane): `hearth-pack`. Missing: the screen.
 - [~] Monster pathing (HearthPathingPane): `hearth-rts` flow fields. Missing: nav meshes and the screen.
-- [ ] Profiler (HearthProfilerPane).
+- [~] Profiler (HearthProfilerPane): the editor's Profiler tab. Missing: the approved Profiler screen.
 - [~] Tests (HearthTestsPane): missing the screen.
 - [~] Full-screen playtest and its overlay (HearthPlaytestOverlay): `hearth-playtest` reports, `hearth-game::run`.
   Missing: Play full screen from the editor, the overlay.
