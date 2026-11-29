@@ -36,6 +36,7 @@ struct Object {
 @group(0) @binding(3) var spot_shadows: texture_depth_2d_array;
 @group(0) @binding(4) var ao_tex: texture_2d<f32>;
 @group(0) @binding(5) var lamp_shadows: texture_depth_2d_array;
+@group(0) @binding(6) var rt_shadow_tex: texture_2d<f32>;
 
 // Is this point lit by shadowed lamp `slot` at `from`? The lamp looked six ways; use the view this point is in.
 fn lamp_lit(slot: i32, bulb: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -197,7 +198,11 @@ fn sky(d: vec3<f32>) -> vec3<f32> {
     return mix(frame.sky_horizon.rgb, frame.sky_zenith.rgb, pow(clamp(up, 0.0, 1.0), 0.6));
 }
 
-fn sun_visible(world: vec3<f32>, n: vec3<f32>) -> f32 {
+fn sun_visible(world: vec3<f32>, n: vec3<f32>, px: vec2<f32>) -> f32 {
+    // Ray traced this frame (graphics cards with ray tracing).
+    if (frame.rays_more.w > 0.5) {
+        return textureLoad(rt_shadow_tex, vec2<i32>(px), 0).r;
+    }
     if (frame.shadow.x < 0.5) {
         return 1.0;
     }
@@ -299,7 +304,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         c += frame.ambient.rgb * albedo * open;
     }
     if (frame.sun_color.a > 0.0) {
-        c += shade(n, v, normalize(-frame.sun_dir.xyz), frame.sun_color.rgb, albedo, metallic, rough) * sun_visible(i.world, n);
+        c += shade(n, v, normalize(-frame.sun_dir.xyz), frame.sun_color.rgb, albedo, metallic, rough) * sun_visible(i.world, n, i.clip.xy);
     }
     let count = u32(frame.counts.x);
     for (var k = 0u; k < count; k++) {

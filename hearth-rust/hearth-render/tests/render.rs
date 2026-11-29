@@ -563,3 +563,17 @@ fn light_bounces_off_a_red_wall_onto_the_floor() {
     let (a, b) = (red(&bounced, near), red(&plain, near));
     assert!(a > b + 8, "the floor by the red wall picks up red: {a} with bounce, {b} without");
 }
+
+#[test]
+fn the_ray_tracing_shader_is_valid_and_the_renderer_says_whether_it_is_on() {
+    // The build machines have no ray tracing hardware: check the shader with the shader compiler itself.
+    let module = naga::front::wgsl::parse_str(hearth_render::rt::SHADER).expect("the ray tracing shader parses");
+    let mut v = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::RAY_QUERY);
+    v.validate(&module).expect("the ray tracing shader is valid");
+    let Ok(r) = Renderer::headless(64, 64) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    println!("::notice::{} on {}", r.ray_tracing_note, r.adapter_name);
+    assert!(r.ray_tracing_note.starts_with("ray tracing"));
+}

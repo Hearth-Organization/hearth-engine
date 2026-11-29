@@ -12,6 +12,7 @@ pub mod atmosphere;
 mod decals;
 mod particles;
 mod post;
+pub mod rt;
 mod ssr;
 pub use post::Post;
 
@@ -225,6 +226,8 @@ pub struct Scene {
     pub post: Post,
     /// Animated (skinned) models.
     pub skinned: Vec<SkinnedObject>,
+    /// Use ray tracing where the graphics card has it (sharp sun shadows through the real triangles).
+    pub ray_tracing: bool,
     /// Particles (the game simulates them).
     pub particles: Vec<ParticleBatch>,
     /// Debug lines (physics shapes, paths): seen through walls when `on_top`.
@@ -298,7 +301,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), particles: Vec::new(), lines: Vec::new(), decals: Vec::new() }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new() }
     }
 }
 
@@ -431,6 +434,12 @@ pub struct Renderer {
     line_view: wgpu::Buffer,
     /// What graphics card (or software driver) it's drawing with.
     pub adapter_name: String,
+    /// Whether ray tracing is on, or why it isn't.
+    pub ray_tracing_note: String,
+    rt: Option<rt::RayTracing>,
+    /// Each mesh's triangles for rays (only with ray tracing).
+    rt_meshes: HashMap<MeshId, rt::MeshBlas>,
+    rt_shadow: wgpu::Texture,
 }
 
 fn uniform_layout(device: &wgpu::Device, label: &str, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayout {
@@ -517,16 +526,26 @@ impl Renderer {
         let adapter = pollster::block_on(instance.request_adapter(&options))
             .map_err(|e| format!("no graphics card was found ({e}); on a computer without one, install Mesa's Vulkan driver (lavapipe)"))?;
         let adapter_name = adapter.get_info().name;
+        // Ray tracing when the card has it (it's still marked experimental in wgpu, so it's asked for only then).
+        let rt_capable = adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) && std::env::var_os("HEARTH_NO_RAY_TRACING").is_none();
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("hearth"),
-            required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            required_features: if rt_capable { wgpu::Features::EXPERIMENTAL_RAY_QUERY } else { wgpu::Features::empty() },
+            required_limits: if rt_capable { wgpu::Limits::downlevel_defaults().using_acceleration_structure_values(adapter.limits()) } else { wgpu::Limits::downlevel_defaults() },
+            experimental_features: if rt_capable { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { wgpu::ExperimentalFeatures::disabled() },
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
         }))
         .map_err(|e| format!("the graphics card wouldn't start: {e}"))?;
 
+        let (rt, rt_note) = if rt_capable {
+            match rt::RayTracing::new(&device) {
+                Ok(r) => (Some(r), "ray tracing: on".to_string()),
+                Err(e) => (None, e),
+            }
+        } else {
+            (None, "ray tracing: this graphics card doesn't have it (shadow maps and screen-space effects instead)".to_string())
+        };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth pbr"), source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()) });
         let frame_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("frame"),
@@ -541,6 +560,7 @@ impl Renderer {
                     count: None,
                 },
                 texture_entry(4, wgpu::TextureSampleType::Float { filterable: true }),
+                texture_entry(6, wgpu::TextureSampleType::Float { filterable: true }),
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -824,6 +844,10 @@ impl Renderer {
             line_layout,
             line_view,
             adapter_name,
+            ray_tracing_note: rt_note,
+            rt,
+            rt_meshes: HashMap::new(),
+            rt_shadow: rt_shadow_target(&device, width, height),
         })
     }
 
@@ -835,8 +859,9 @@ impl Renderer {
         if let Some(bad) = mesh.indices.iter().find(|&&i| i as usize >= mesh.vertices.len()) {
             return Err(format!("a triangle uses vertex {bad}, but the mesh has {}", mesh.vertices.len()));
         }
-        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX });
-        let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("indices"), contents: bytemuck::cast_slice(&mesh.indices), usage: wgpu::BufferUsages::INDEX });
+        let rays = if self.rt.is_some() { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
+        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX | rays });
+        let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("indices"), contents: bytemuck::cast_slice(&mesh.indices), usage: wgpu::BufferUsages::INDEX | rays });
         // Bones: four indices and four weights (0 to 255) a vertex; zeros for meshes that don't bend.
         let mut skin_bytes = vec![0u8; mesh.vertices.len() * 8];
         if !mesh.joints.is_empty() {
@@ -858,6 +883,10 @@ impl Renderer {
             let p = Vec3::from(v.pos);
             (lo.min(p), hi.max(p))
         });
+        if self.rt.is_some() && !mesh.indices.is_empty() {
+            let b = rt::RayTracing::add_mesh(&self.device, &self.queue, &vertices, &indices, mesh.vertices.len() as u32, mesh.indices.len() as u32, std::mem::size_of::<Vertex>() as u64);
+            self.rt_meshes.insert(id, b);
+        }
         self.meshes.insert(id, GpuMesh { vertices, indices, skin, count: mesh.indices.len() as u32, bounds: (lo, hi) });
         Ok(id)
     }
@@ -901,6 +930,7 @@ impl Renderer {
     }
 
     pub fn remove_mesh(&mut self, id: MeshId) {
+        self.rt_meshes.remove(&id);
         self.meshes.remove(&id);
     }
 
@@ -915,6 +945,7 @@ impl Renderer {
     pub fn resize_picture(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 && (width, height) != (self.width, self.height) {
             (self.color, self.depth) = targets(&self.device, width, height);
+            self.rt_shadow = rt_shadow_target(&self.device, width, height);
             self.post.resize(&self.device, width, height);
             self.ao.resize(&self.device, width, height);
             self.ssr.resize(&self.device, width, height);
@@ -1122,7 +1153,7 @@ impl Renderer {
                 (Some(g), Some(_)) => [g.density.max(0.0), g.steps.clamp(1, 128) as f32, g.toward_sun.clamp(-0.95, 0.95), g.strength.max(0.0)],
                 _ => [0.0; 4],
             },
-            rays_more: [scene.god_rays.map(|g| g.distance.max(0.1)).unwrap_or(0.0), sky.map(|s| s.stars).unwrap_or(0.0), to_sun.x, 0.0],
+            rays_more: [scene.god_rays.map(|g| g.distance.max(0.1)).unwrap_or(0.0), sky.map(|s| s.stars).unwrap_or(0.0), to_sun.x, if self.rt.is_some() && scene.ray_tracing && scene.shadows && scene.sun.is_some() { 1.0 } else { 0.0 }],
             spot_view_proj,
             point_view_proj,
             lights,
@@ -1239,6 +1270,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.spot_array) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&ao_view) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.point_array) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&self.rt_shadow.create_view(&wgpu::TextureViewDescriptor::default())) },
             ],
         })
     }
@@ -1311,6 +1343,13 @@ impl Renderer {
                 pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..*count, 0, 0..1);
             }
+        }
+        // Ray-traced sun shadows (only with ray tracing hardware).
+        if let (Some(rtx), true, true, Some(sun)) = (&self.rt, scene.ray_tracing, scene.shadows, scene.sun) {
+            let placed: Vec<(&wgpu::Blas, Mat4)> = scene.objects.iter().chain(scene.skinned.iter().map(|s| &s.object)).filter_map(|o| self.rt_meshes.get(&o.mesh).map(|b| (&b.blas, o.transform))).collect();
+            let vp = scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32);
+            let out = self.rt_shadow.create_view(&wgpu::TextureViewDescriptor::default());
+            rtx.sun_shadows(&self.device, &self.queue, encoder, &placed, &self.depth, &self.ssr.surface, vp, Some(-sun.direction), &out);
         }
         if scene.post.ao > 0.0 {
             let c = scene.camera;
@@ -1430,6 +1469,11 @@ impl Renderer {
     }
 
     /// The format the window is drawn in (None when headless).
+    /// Ray tracing is working on this graphics card.
+    pub fn ray_tracing(&self) -> bool {
+        self.rt.is_some()
+    }
+
     pub fn window_format(&self) -> Option<wgpu::TextureFormat> {
         self.window.as_ref().map(|w| w.view_format)
     }
@@ -1476,6 +1520,19 @@ impl Renderer {
         readback.unmap();
         Ok(out)
     }
+}
+
+fn rt_shadow_target(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("hearth ray traced shadows"),
+        size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: rt::SHADOW,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
 }
 
 /// Which lights get a spot shadow (their places in the scene's list): the first spots, up to SPOT_SHADOWS.

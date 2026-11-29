@@ -17,4 +17,5 @@ hearth-texture = { path = "../hearth-texture" }
 hearth-detail = { path = "../hearth-detail" }
 
 [dev-dependencies]
+naga = { version = "30", features = ["wgsl-in"] }
 hearth-detail = { path = "../hearth-detail" }
