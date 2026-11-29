@@ -4,6 +4,7 @@
 /// Everything the editor's menus can do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
+    Projects,
     NewLevel,
     Open,
     Save,
@@ -49,6 +50,7 @@ pub enum Command {
 
 /// Every command with its name in the palette, the menu it lives in and its keys.
 pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
+    (Command::Projects, "Projects (Project Manager)", "File", ""),
     (Command::NewLevel, "New level", "File", ""),
     (Command::Open, "Open a level…", "File", ""),
     (Command::Save, "Save", "File", "Ctrl+S"),

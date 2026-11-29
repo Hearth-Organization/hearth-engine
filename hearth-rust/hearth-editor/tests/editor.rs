@@ -319,3 +319,42 @@ fn the_system_order_shows_in_the_bottom_panel() {
     hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     assert!(ed.game.frame_order().iter().any(|s| s.name == "monster brains" && s.ms.is_some()));
 }
+
+#[test]
+fn the_project_manager_lists_projects_and_switches_gems_safely() {
+    let Some(mut r) = renderer() else { return };
+    let root = std::env::temp_dir().join(format!("hearth-editor-projects-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let w = |p: std::path::PathBuf, v: serde_json::Value| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    };
+    let engine = root.join("hearth-engine");
+    w(engine.join("engine.json"), serde_json::json!({"engine_name": "hearth-engine", "external_subdirectories": ["Gems/HearthRust", "Gems/Atom", "Gems/PhysX", "Gems/Monsters"]}));
+    w(engine.join("Gems/HearthRust/gem.json"), serde_json::json!({"gem_name": "HearthRust"}));
+    w(engine.join("Gems/Atom/gem.json"), serde_json::json!({"gem_name": "Atom"}));
+    w(engine.join("Gems/PhysX/gem.json"), serde_json::json!({"gem_name": "PhysX"}));
+    w(engine.join("Gems/Monsters/gem.json"), serde_json::json!({"gem_name": "Monsters", "dependencies": ["PhysX"]}));
+    let noclip = root.join("NoclipProtocol");
+    w(noclip.join("project.json"), serde_json::json!({"project_name": "Noclip Protocol", "engine": "hearth-engine", "gem_names": ["Atom", "HearthRust"]}));
+    w(root.join("o3de/o3de_manifest.json"), serde_json::json!({"engines": [engine.to_str().unwrap()], "projects": [noclip.to_str().unwrap()]}));
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.projects_home = Some(root.join("o3de"));
+    ed.run(Command::Projects, &mut r);
+    let pm = ed.projects.as_mut().unwrap();
+    pm.switch("Monsters", true);
+    assert!(hearth_project::enabled(&noclip).unwrap().contains(&"Monsters".to_string()));
+    pm.switch("PhysX", false);
+    assert!(pm.message.contains("need PhysX"), "{}", pm.message);
+    pm.new_name = "Gravesleep".into();
+    pm.new_folder = root.join("Gravesleep").to_string_lossy().into_owned();
+    pm.create();
+    pm.picked = Some(noclip.clone());
+    let size = [1280, 800];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/project-manager.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    assert_eq!(hearth_project::Home::load(Some(root.join("o3de"))).unwrap().projects().len(), 2);
+    std::fs::remove_dir_all(&root).unwrap();
+}

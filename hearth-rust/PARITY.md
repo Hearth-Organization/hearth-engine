@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 11 done, 62 started, 29 not started, of 102.
+Count (Nov 28): 11 done, 63 started, 28 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -162,7 +162,10 @@ Count (Nov 28): 11 done, 62 started, 29 not started, of 102.
 
 - [~] The editor: `hearth-editor` (the level view, list, settings, undo and redo, copy, delete, Play and Stop, click to
   pick, Move/Turn/Size handles, spot lights, the finish and god ray settings, save and open). Missing below.
-- [ ] Project Manager (ProjectManager): `hearth-project` has the project file work; missing the screen.
+- [~] Project Manager (ProjectManager): `hearth-project` (projects, engines, gems, `create`, `register`) and the
+  editor's File › Projects window: the projects, each one's engine and problems, gems switched on and off safely,
+  new projects, working on a project's levels. Missing: the approved look, project pictures, building a project,
+  removing one from the list.
 - [ ] Lua editor (LuaIDE).
 - [ ] Grey-box modelling (WhiteBox): editing shapes' faces and edges.
 - [~] Profiler (Profiler, ImGui's views): `hearth-game::profile::Profile` (each system, physics, walking, drawing;

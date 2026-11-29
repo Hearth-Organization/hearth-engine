@@ -54,6 +54,40 @@ impl Home {
     pub fn engines(&self) -> Vec<PathBuf> {
         strings(&self.manifest["engines"]).into_iter().map(PathBuf::from).collect()
     }
+
+    pub fn projects(&self) -> Vec<PathBuf> {
+        strings(&self.manifest["projects"]).into_iter().map(PathBuf::from).collect()
+    }
+
+    /// Adds a project to the manifest's list (atomic, with a backup; the rest of the manifest is kept).
+    pub fn register(&mut self, project: &Path) -> Result<(), String> {
+        let p = project.to_string_lossy().into_owned();
+        let mut list: Vec<Value> = self.manifest["projects"].as_array().cloned().unwrap_or_default();
+        if list.iter().any(|v| v.as_str() == Some(p.as_str())) {
+            return Ok(());
+        }
+        list.push(json!(p));
+        self.manifest = hearth_save::save_changes(&self.dir.join("o3de_manifest.json"), &json!({ "projects": list }))?;
+        Ok(())
+    }
+}
+
+/// A project's name (project.json "project_name", else its folder's name).
+pub fn project_name(project: &Path) -> String {
+    read(&project.join("project.json")).ok().and_then(|pj| pj["project_name"].as_str().map(str::to_string)).unwrap_or_else(|| project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default())
+}
+
+/// Makes a new project: its folder, project.json naming the engine, a Levels folder, and registers it. Refuses a
+/// folder that already has a project in it.
+pub fn create(home: &mut Home, project: &Path, name: &str, engine: &Path) -> Result<(), String> {
+    if project.join("project.json").exists() {
+        return Err(format!("there's already a project at {}. Nothing was changed", project.display()));
+    }
+    let ej = read(&engine.join("engine.json"))?;
+    let engine_name = ej["engine_name"].as_str().unwrap_or("o3de");
+    fs::create_dir_all(project.join("Levels")).map_err(|e| format!("can't make {}: {e}", project.display()))?;
+    write_project(project, &json!({ "project_name": name, "engine": engine_name, "gem_names": [] }))?;
+    home.register(project)
 }
 
 /// The engine a project uses: `<project>/user/project.json` "engine_path" first, then the registered engine whose

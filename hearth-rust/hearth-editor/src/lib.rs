@@ -10,6 +10,7 @@ pub mod paint;
 pub mod crash;
 pub mod files;
 pub mod palette;
+pub mod projects;
 pub mod settings;
 
 pub use palette::{Command, Palette};
@@ -113,6 +114,10 @@ pub struct Editor {
     pub settings: settings::Settings,
     pub show_settings: bool,
     pub show_about: bool,
+    /// The Project Manager, while it's open.
+    pub projects: Option<projects::Projects>,
+    /// Where the Project Manager looks (None: `~/.o3de`).
+    pub projects_home: Option<PathBuf>,
     /// The welcome (the editor's window opens it on the first run; tools and tests don't).
     pub show_welcome: bool,
     /// A crash report from last time, shown once.
@@ -170,6 +175,8 @@ impl Editor {
             settings: settings::Settings::load(&settings::default_path()),
             show_settings: false,
             show_about: false,
+            projects: None,
+            projects_home: None,
             show_welcome: false,
             crash_report: None,
         };
@@ -677,8 +684,33 @@ impl Editor {
         self.palette_box(ui, renderer);
         self.settings_box(ui, renderer);
         self.about_box(ui, renderer);
+        self.projects_box(ui);
         self.welcome_box(ui);
         self.crash_box(ui);
+    }
+
+    fn projects_box(&mut self, ui: &mut egui::Ui) {
+        let Some(pm) = &mut self.projects else { return };
+        let mut open = true;
+        let mut asked = projects::Asked::Nothing;
+        let top = ui.ctx().content_rect().center_top() + egui::vec2(0.0, 50.0);
+        egui::Window::new("Projects").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_TOP).default_pos(top).fade_in(false).show(ui.ctx(), |ui| {
+            asked = pm.ui(ui);
+        });
+        if !open {
+            self.projects = None;
+        }
+        if let projects::Asked::OpenLevels(dir) = asked {
+            if let Err(e) = std::fs::create_dir_all(&dir) {
+                self.note(format!("can't make {}: {e}", dir.display()));
+                return;
+            }
+            self.folder = dir;
+            self.show_files = true;
+            self.files = None;
+            self.projects = None;
+            self.note(format!("working in {}", self.folder.display()));
+        }
     }
 
     fn about_box(&mut self, ui: &mut egui::Ui, renderer: &Renderer) {
@@ -977,6 +1009,7 @@ impl Editor {
             Command::ShowLevel => self.show_files = false,
             Command::Settings => self.show_settings = true,
             Command::About => self.show_about = true,
+            Command::Projects => self.projects = Some(projects::Projects::open(self.projects_home.clone())),
             Command::Welcome => self.show_welcome = true,
             Command::RayTracing => {
                 if let Some(env) = self.game.world.resource_mut::<Environment>() {
@@ -1001,6 +1034,8 @@ impl Editor {
     fn menu(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                self.item(ui, Command::Projects, "Projects…", renderer);
+                ui.separator();
                 for (c, n) in [(Command::NewLevel, "New level"), (Command::Open, "Open…"), (Command::Save, "Save"), (Command::SaveAs, "Save as…")] {
                     self.item(ui, c, n, renderer);
                 }
@@ -1156,8 +1191,7 @@ impl Editor {
                         ui.strong(stage);
                     }
                     ui.horizontal(|ui| {
-                        ui.add_sized([28.0, 14.0], egui::Label::new(egui::RichText::new(format!("{k}.")).weak()));
-                        ui.add_sized([180.0, 14.0], egui::Label::new(&step.name));
+                        ui.label(egui::RichText::new(format!("{k:>3}.  {:<28}", step.name)).monospace());
                         ui.weak(step.ms.map(|ms| format!("{ms:.2} ms")).unwrap_or_else(|| "didn't run".into()));
                     });
                 }

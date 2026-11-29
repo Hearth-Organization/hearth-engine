@@ -77,3 +77,21 @@ fn a_wrong_engine_name_is_explained() {
     assert!(engine_for(&home, &project).unwrap_err().contains("\"other-engine\""));
     assert_eq!(bare("Atom_RPI>=1.2.3"), "Atom_RPI");
 }
+
+#[test]
+fn new_projects_are_made_and_listed() {
+    let (mut home, project, engine) = setup("new");
+    write(&home.dir.join("o3de_manifest.json"), json!({"engines": [engine.to_str().unwrap()], "projects": [project.to_str().unwrap()], "default_engines_folder": "/kept"}));
+    home = Home::load(Some(home.dir.clone())).unwrap();
+    let fresh = project.parent().unwrap().join("Fresh");
+    hearth_project::create(&mut home, &fresh, "Fresh game", &engine).unwrap();
+    assert_eq!(hearth_project::project_name(&fresh), "Fresh game");
+    assert!(fresh.join("Levels").is_dir());
+    assert_eq!(home.projects().len(), 2);
+    let again = Home::load(Some(home.dir.clone())).unwrap();
+    assert_eq!(again.projects().len(), 2, "the manifest was saved");
+    assert_eq!(again.manifest["default_engines_folder"], "/kept", "the rest of the manifest is kept");
+    assert!(hearth_project::check(&again, &fresh).unwrap().is_empty());
+    assert!(hearth_project::create(&mut home, &fresh, "again", &engine).is_err(), "never over a project");
+    assert_eq!(hearth_project::project_name(&project), "Game");
+}
