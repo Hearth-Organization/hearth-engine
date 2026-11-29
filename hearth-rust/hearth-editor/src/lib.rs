@@ -1823,6 +1823,8 @@ fn ray_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
 /// Draws the editor into a picture without a window (for tests and screenshots): `frames` frames at `size`.
 pub fn screenshot(editor: &mut Editor, renderer: &mut Renderer, size: [u32; 2], frames: u32) -> Result<Vec<u8>, String> {
     let mut d = Driver::new(renderer, size);
+    // A new painter: the view's picture is handed to it afresh.
+    editor.view_texture = None;
     let mut last = Vec::new();
     for _ in 0..frames.max(1) {
         last = d.frame(editor, renderer, Vec::new())?;
