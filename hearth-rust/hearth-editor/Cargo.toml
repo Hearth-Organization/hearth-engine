@@ -27,4 +27,5 @@ hearth-audio = { path = "../hearth-audio" }
 hearth-save = { path = "../hearth-save" }
 
 [dev-dependencies]
+hearth-assets = { path = "../hearth-assets" }
 egui = { version = "0.37", features = ["default_fonts"] }

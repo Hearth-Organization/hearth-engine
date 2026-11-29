@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 10 done, 59 started, 33 not started, of 102.
+Count (Nov 28): 10 done, 60 started, 32 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -181,7 +181,10 @@ Count (Nov 28): 10 done, 59 started, 33 not started, of 102.
 - [~] Command palette (HearthCommandPalette): `hearth-editor::palette`, Ctrl+P, Ctrl+Shift+P or F1; every menu item
   is a command, found from a few letters, with its keys; ones that can't be used now are left out. Missing: the
   approved look, recent commands first, levels, files and settings in it.
-- [ ] Asset browser and summary (HearthAssetBrowser, HearthAssetsSummary).
+- [~] Asset browser and summary (HearthAssetBrowser, HearthAssetsSummary): `hearth-editor::files`, the left panel's
+  Files tab: the level folder's levels, prefabs, models, pictures, sounds and scripts, a summary with sizes, search;
+  click a level to open it, a model or prefab to add it. Missing: the approved look, thumbnails, dragging into the
+  view, renaming and moving files.
 - [~] Import (HearthImportPane): `hearth-import` checks. Missing: the screen.
 - [~] Asset processing (HearthProcessingPane): missing with the Asset Processor.
 - [~] Level dialogs (HearthLevelDialogs): editor Open and Save as boxes. Missing: the approved new/open/save screens.

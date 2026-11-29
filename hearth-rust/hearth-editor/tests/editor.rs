@@ -223,3 +223,31 @@ fn the_command_palette_does_what_the_menus_do() {
     assert!(ed.palette.is_none(), "Enter closes it");
     assert!(names(ed.world()).contains_key("Cube"), "and adds the cube");
 }
+
+#[test]
+fn the_files_panel_lists_the_level_folder() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-files-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("models")).unwrap();
+    let mut ed = Editor::new(&mut r);
+    ed.folder = dir.clone();
+    ed.save(&dir.join("backrooms-level-0.json")).unwrap();
+    ed.save(&dir.join("hub.json")).unwrap();
+    std::fs::write(dir.join("models/chair.glb"), hearth_assets::sample_gltf()).unwrap();
+    std::fs::write(dir.join("wallpaper.png"), [0u8; 4096]).unwrap();
+    std::fs::write(dir.join("hum.ogg"), [0u8; 900]).unwrap();
+    ed.selected = None;
+    let p = dir.join("lamp.prefab.json");
+    ed.add_lamp(&mut r);
+    ed.save_prefab(&p).unwrap();
+    ed.run(Command::ShowFiles, &mut r);
+    let size = [1280, 800];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/asset-browser.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    let files = hearth_editor::files::scan(&dir);
+    assert_eq!(files.len(), 6, "{files:?}");
+    assert!(hearth_editor::files::summary(&files).starts_with("2 levels, 1 prefabs, 1 models, 1 pictures, 1 sounds"));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -7,6 +7,7 @@
 //! The editor is plain data plus `ui()`, so it runs without a window too (the tests draw it into a picture).
 
 pub mod paint;
+pub mod files;
 pub mod palette;
 
 pub use palette::{Command, Palette};
@@ -100,6 +101,10 @@ pub struct Editor {
     pub handle_points: Option<[egui::Pos2; 4]>,
     /// The command palette, while it's open.
     pub palette: Option<Palette>,
+    /// The left panel shows the files in the level's folder instead of what's in the level.
+    pub show_files: bool,
+    files: Option<Vec<files::File>>,
+    files_search: String,
 }
 
 const MAX_UNDO: usize = 200;
@@ -146,6 +151,9 @@ impl Editor {
             show_profiler: false,
             handle_points: None,
             palette: None,
+            show_files: false,
+            files: None,
+            files_search: String::new(),
         };
         let notes = resolve(&mut e.game.world, renderer, &e.folder.clone());
         e.note_all(notes);
@@ -546,7 +554,23 @@ impl Editor {
         self.shortcuts(ui, renderer);
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui, renderer));
         egui::Panel::bottom("notes").resizable(true).default_size(96.0).show(ui, |ui| self.notes_panel(ui, renderer));
-        egui::Panel::left("level").resizable(true).default_size(230.0).show(ui, |ui| self.tree(ui));
+        egui::Panel::left("level").resizable(true).default_size(230.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.selectable_label(!self.show_files, "In the level").clicked() {
+                    self.show_files = false;
+                }
+                if ui.selectable_label(self.show_files, "Files").clicked() {
+                    self.show_files = true;
+                    self.files = None;
+                }
+            });
+            ui.separator();
+            if self.show_files {
+                self.files_panel(ui, renderer);
+            } else {
+                self.tree(ui);
+            }
+        });
         egui::Panel::right("settings").resizable(true).default_size(300.0).show(ui, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
         });
@@ -747,6 +771,11 @@ impl Editor {
             Command::Stop => self.stop(renderer),
             Command::ShowNotes => self.show_profiler = false,
             Command::ShowProfiler => self.show_profiler = true,
+            Command::ShowFiles => {
+                self.show_files = true;
+                self.files = None;
+            }
+            Command::ShowLevel => self.show_files = false,
             Command::RayTracing => {
                 if let Some(env) = self.game.world.resource_mut::<Environment>() {
                     env.ray_tracing = !env.ray_tracing;
@@ -918,9 +947,57 @@ impl Editor {
         });
     }
 
-    fn tree(&mut self, ui: &mut egui::Ui) {
-        ui.heading("In the level");
+    /// The asset browser: the level folder's files by kind, a summary, a search box.
+    fn files_panel(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
+        let all = self.files.get_or_insert_with(|| files::scan(&self.folder)).clone();
+        ui.weak(self.folder.to_string_lossy().into_owned());
+        ui.label(files::summary(&all));
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.files_search).hint_text("Search the files").desired_width(ui.available_width() - 70.0));
+            if ui.button("Refresh").clicked() {
+                self.files = None;
+            }
+        });
         ui.separator();
+        let shown = files::filter(&all, &self.files_search);
+        let mut chosen: Option<files::File> = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            for k in files::Kind::ALL {
+                let these: Vec<&&files::File> = shown.iter().filter(|f| f.kind == k).collect();
+                if these.is_empty() {
+                    continue;
+                }
+                egui::CollapsingHeader::new(format!("{} ({})", k.label(), these.len())).default_open(true).show(ui, |ui| {
+                    for f in these {
+                        let hint = match k {
+                            files::Kind::Level => "Open it",
+                            files::Kind::Prefab | files::Kind::Model => "Add it to the level",
+                            _ => "",
+                        };
+                        let r = ui.add(egui::Button::new(&f.name).frame(false)).on_hover_text(format!("{} · {}", files::size(f.bytes), hint));
+                        if r.clicked() {
+                            chosen = Some((*f).clone());
+                        }
+                    }
+                });
+            }
+        });
+        let Some(f) = chosen else { return };
+        let name = f.path.to_string_lossy().into_owned();
+        let result = match f.kind {
+            files::Kind::Level => self.open(&f.path, renderer),
+            files::Kind::Prefab => self.add_prefab(&name, renderer).map(|_| ()),
+            files::Kind::Model => self.add_model(&name, renderer).map(|_| ()),
+            _ => Err(format!("{} can be used from a thing's settings (a material, a sound), not added by itself.", f.name)),
+        };
+        match result {
+            Err(e) => self.note(e),
+            Ok(()) if f.kind == files::Kind::Level => self.files = None,
+            Ok(()) => {}
+        }
+    }
+
+    fn tree(&mut self, ui: &mut egui::Ui) {
         let roots: Vec<Entity> = self.game.world.query::<Name>().map(|(e, _)| e).filter(|&e| !self.game.world.has::<Parent>(e)).collect();
         egui::ScrollArea::vertical().show(ui, |ui| {
             for e in roots {
