@@ -153,7 +153,7 @@ fn fs_gi(i: Out) -> @location(0) vec4<f32> {
                 let scene = world_at(uv, sd);
                 let behind = distance(view.camera.xyz, q) - distance(view.camera.xyz, scene);
                 if (behind > 0.0 && behind < 0.5) {
-                    gathered += textureSampleLevel(colour_tex, samp, uv, 0.0).rgb * (1.0 - dist / reach);
+                    gathered += textureSampleLevel(colour_tex, samp, uv, 0.0).rgb * max(1.0 - dist / max(reach, 0.01), 0.0);
                     break;
                 }
             }

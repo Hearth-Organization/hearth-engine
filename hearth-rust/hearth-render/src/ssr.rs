@@ -24,6 +24,8 @@ pub(crate) struct SsrPass {
     gi_raw: wgpu::Texture,
     gi_soft: wgpu::Texture,
     view: wgpu::Buffer,
+    /// The bounce pass's own settings (the reflections' are written in the same frame).
+    bounce_view: wgpu::Buffer,
     sampler: wgpu::Sampler,
     /// Each pixel's facing (xyz) and how shiny it is (a), written by the depth pass.
     pub surface: wgpu::Texture,
@@ -88,6 +90,7 @@ impl SsrPass {
             gi_soft: target(device, "hearth bounce soft", w, h),
             add: make("fs_add", hdr, Some(add)),
             view: device.create_buffer(&wgpu::BufferDescriptor { label: Some("ssr view"), size: std::mem::size_of::<GpuView>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
+            bounce_view: device.create_buffer(&wgpu::BufferDescriptor { label: Some("bounce view"), size: std::mem::size_of::<GpuView>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor { label: Some("ssr"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
             surface: target(device, "hearth surfaces", w, h),
             tint: target_as(device, "hearth reflection tint", w, h, TINT),
@@ -107,7 +110,7 @@ impl SsrPass {
     /// Light bouncing off what's near, added onto the scene (see fs_gi). Run before the reflections.
     #[allow(clippy::too_many_arguments)]
     pub fn run_bounce(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::Texture, hdr: &wgpu::Texture, view_proj: Mat4, eye: Vec3, strength: f32, reach: f32) {
-        queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&GpuView { view_proj: view_proj.to_cols_array_2d(), inv_view_proj: view_proj.inverse().to_cols_array_2d(), camera: eye.extend(1.0).to_array(), params: [strength, 40.0, 0.35, reach.max(0.5)] }));
+        queue.write_buffer(&self.bounce_view, 0, bytemuck::bytes_of(&GpuView { view_proj: view_proj.to_cols_array_2d(), inv_view_proj: view_proj.inverse().to_cols_array_2d(), camera: eye.extend(1.0).to_array(), params: [strength, 40.0, 0.35, reach.max(0.5)] }));
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
         let (surface, colour, tint) = (self.surface.create_view(&Default::default()), hdr.create_view(&Default::default()), self.tint.create_view(&Default::default()));
         let (raw, soft) = (self.gi_raw.create_view(&Default::default()), self.gi_soft.create_view(&Default::default()));
@@ -117,7 +120,7 @@ impl SsrPass {
                 label: Some("bounce"),
                 layout: &self.layout,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.view.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 0, resource: self.bounce_view.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth_view) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(second) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(colour_in) },
