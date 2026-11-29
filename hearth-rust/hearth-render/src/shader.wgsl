@@ -151,8 +151,9 @@ fn fs_prepass(i: VOut) -> Prepass {
     let shine = mix(0.04, 1.0, metallic) * pow(1.0 - rough, 3.0);
     var o: Prepass;
     o.surface = vec4<f32>(normalize(i.normal), shine);
-    // Metals colour what they reflect (gold reflects gold); other things reflect it as it is.
-    o.tint = vec4<f32>(mix(vec3<f32>(1.0), object.color.rgb * tex.rgb, metallic), 1.0);
+    // The surface's colour and how metal it is: metals colour their reflections, and light bouncing off walls
+    // takes the colour of what it lands on.
+    o.tint = vec4<f32>(object.color.rgb * tex.rgb, metallic);
     return o;
 }
 

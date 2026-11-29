@@ -529,3 +529,37 @@ fn shiny_floors_reflect_what_is_on_screen() {
     let (a, b) = (pixel(&shiny, w, x, y), pixel(&plain, w, x, y));
     assert!(a[0] as i32 > b[0] as i32 + 30 && a[0] > a[2] + 20, "the block reflects red in the floor at {x},{y}: {a:?} with, {b:?} without");
 }
+
+#[test]
+fn light_bounces_off_a_red_wall_onto_the_floor() {
+    let (w, h) = (256, 192);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(12.0)).unwrap();
+    let block = r.add_mesh(&shapes::cube()).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(-3.0, -5.0, 3.0), target: Vec3::new(0.5, 0.0, 0.5), ..Camera::default() }, ambient: [0.01; 3], ..Scene::default() };
+    scene.post.bloom = 0.0;
+    scene.post.reflections = 0.0;
+    scene.shadows = false;
+    // A white floor and a big red wall, both brightly lit from the front.
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.8, 0.8, 0.8, 1.0], roughness: 1.0, ..Material::default() } });
+    scene.objects.push(Object { mesh: block, transform: Mat4::from_translation(Vec3::new(1.5, 0.0, 1.0)) * Mat4::from_scale(Vec3::new(0.2, 4.0, 2.0)), material: Material { color: [0.9, 0.05, 0.05, 1.0], roughness: 1.0, ..Material::default() } });
+    scene.sun = Some(Sun { direction: Vec3::new(1.0, 0.3, -0.5), color: [1.0; 3], intensity: 4.0 });
+    let bounced = r.render(&scene).unwrap();
+    scene.post.bounce = 0.0;
+    let plain = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("bounce-light.png"), &bounced, w, h).unwrap();
+    save_png(&dir.join("no-bounce-light.png"), &plain, w, h).unwrap();
+    // The floor right by the wall turns reddish with bounced light; far from it, little changes.
+    let red = |img: &[u8], p: Vec3| {
+        let (x, y) = on_screen(&scene, w, h, p);
+        let c = pixel(img, w, x, y);
+        c[0] as i32 - c[2] as i32
+    };
+    let near = Vec3::new(1.1, 0.0, 0.0);
+    let (a, b) = (red(&bounced, near), red(&plain, near));
+    assert!(a > b + 8, "the floor by the red wall picks up red: {a} with bounce, {b} without");
+}

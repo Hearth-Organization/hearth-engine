@@ -33,11 +33,15 @@ pub struct Post {
     pub reflections: f32,
     /// How far reflections look (metres).
     pub reflection_reach: f32,
+    /// Light bouncing off what's near (global illumination): 0 = off, 1 = normal.
+    pub bounce: f32,
+    /// How far bounced light reaches (metres).
+    pub bounce_reach: f32,
 }
 
 impl Default for Post {
     fn default() -> Post {
-        Post { bloom: 0.06, bloom_threshold: 1.0, saturation: 1.0, contrast: 1.0, warmth: 0.0, vignette: 0.0, grain: 0.0, ao: 1.0, ao_radius: 0.5, smooth_edges: true, reflections: 1.0, reflection_reach: 40.0 }
+        Post { bloom: 0.06, bloom_threshold: 1.0, saturation: 1.0, contrast: 1.0, warmth: 0.0, vignette: 0.0, grain: 0.0, ao: 1.0, ao_radius: 0.5, smooth_edges: true, reflections: 1.0, reflection_reach: 40.0, bounce: 1.0, bounce_reach: 3.0 }
     }
 }
 

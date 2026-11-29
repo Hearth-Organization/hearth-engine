@@ -19,6 +19,10 @@ pub(crate) struct SsrPass {
     layout: wgpu::BindGroupLayout,
     trace: wgpu::RenderPipeline,
     add: wgpu::RenderPipeline,
+    gi: wgpu::RenderPipeline,
+    gi_blur: wgpu::RenderPipeline,
+    gi_raw: wgpu::Texture,
+    gi_soft: wgpu::Texture,
     view: wgpu::Buffer,
     sampler: wgpu::Sampler,
     /// Each pixel's facing (xyz) and how shiny it is (a), written by the depth pass.
@@ -78,6 +82,10 @@ impl SsrPass {
         let add = wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent::OVER };
         SsrPass {
             trace: make("fs_trace", SURFACE, None),
+            gi: make("fs_gi", SURFACE, None),
+            gi_blur: make("fs_gi_blur", SURFACE, None),
+            gi_raw: target(device, "hearth bounce", w, h),
+            gi_soft: target(device, "hearth bounce soft", w, h),
             add: make("fs_add", hdr, Some(add)),
             view: device.create_buffer(&wgpu::BufferDescriptor { label: Some("ssr view"), size: std::mem::size_of::<GpuView>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor { label: Some("ssr"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
@@ -92,6 +100,46 @@ impl SsrPass {
         self.surface = target(device, "hearth surfaces", w, h);
         self.tint = target_as(device, "hearth reflection tint", w, h, TINT);
         self.result = target(device, "hearth reflections", w, h);
+        self.gi_raw = target(device, "hearth bounce", w, h);
+        self.gi_soft = target(device, "hearth bounce soft", w, h);
+    }
+
+    /// Light bouncing off what's near, added onto the scene (see fs_gi). Run before the reflections.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_bounce(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::Texture, hdr: &wgpu::Texture, view_proj: Mat4, eye: Vec3, strength: f32, reach: f32) {
+        queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&GpuView { view_proj: view_proj.to_cols_array_2d(), inv_view_proj: view_proj.inverse().to_cols_array_2d(), camera: eye.extend(1.0).to_array(), params: [strength, 40.0, 0.35, reach.max(0.5)] }));
+        let depth_view = depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
+        let (surface, colour, tint) = (self.surface.create_view(&Default::default()), hdr.create_view(&Default::default()), self.tint.create_view(&Default::default()));
+        let (raw, soft) = (self.gi_raw.create_view(&Default::default()), self.gi_soft.create_view(&Default::default()));
+        let dummy = target(device, "bounce dummy", 1, 1).create_view(&Default::default());
+        let run = |encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, second: &wgpu::TextureView, colour_in: &wgpu::TextureView, out: &wgpu::TextureView, add: bool| {
+            let g = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bounce"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.view.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(second) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(colour_in) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&tint) },
+                ],
+            });
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hearth bounce"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: out, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: if add { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) }, store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &g, &[]);
+            pass.draw(0..3, 0..1);
+        };
+        run(encoder, &self.gi, &surface, &colour, &raw, false);
+        run(encoder, &self.gi_blur, &raw, &dummy, &soft, false);
+        run(encoder, &self.add, &soft, &dummy, &colour, true);
     }
 
     #[allow(clippy::too_many_arguments)]

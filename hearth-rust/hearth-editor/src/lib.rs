@@ -1116,6 +1116,7 @@ impl Editor {
             done |= finished(&ui.add(egui::Slider::new(&mut p.ao_radius, 0.1..=3.0).text("AO reach (m)")));
             done |= ui.checkbox(&mut p.smooth_edges, "Smooth jagged edges").changed();
             done |= finished(&ui.add(egui::Slider::new(&mut p.reflections, 0.0..=2.0).text("Reflections")));
+            done |= finished(&ui.add(egui::Slider::new(&mut p.bounce, 0.0..=3.0).text("Bounced light")));
         });
         egui::CollapsingHeader::new("God rays").default_open(true).show(ui, |ui| {
             let mut on = env.god_rays.is_some();

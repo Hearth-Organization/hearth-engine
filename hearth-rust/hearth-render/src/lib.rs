@@ -1362,7 +1362,10 @@ impl Renderer {
         // Decals onto the solid things (they read the depth picture to find the surfaces).
         let vp = cam.view_proj(self.width as f32 / self.height.max(1) as f32);
         self.decal_pass.draw(&self.device, &self.queue, encoder, &color_view, &self.depth, &scene.decals, vp, [self.width, self.height], &textures, &self.sampler);
-        // Reflections of what's on screen in shiny surfaces.
+        // Light bouncing off what's near (walls lit red light the floor red), then reflections in shiny surfaces.
+        if scene.post.bounce > 0.0 {
+            self.ssr.run_bounce(&self.device, &self.queue, encoder, &self.depth, &self.post.hdr, vp, cam.eye, scene.post.bounce, scene.post.bounce_reach);
+        }
         if scene.post.reflections > 0.0 {
             self.ssr.run(&self.device, &self.queue, encoder, &self.depth, &self.post.hdr, vp, cam.eye, scene.post.reflections, scene.post.reflection_reach);
         }

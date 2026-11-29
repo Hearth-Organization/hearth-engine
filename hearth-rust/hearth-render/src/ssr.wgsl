@@ -93,7 +93,8 @@ fn fs_trace(i: Out) -> @location(0) vec4<f32> {
             let edge = smoothstep(0.0, 0.08, min(min(uh.x, uh.y), min(1.0 - uh.x, 1.0 - uh.y)));
             let far = 1.0 - smoothstep(view.params.y * 0.6, view.params.y, hi);
             let colour = textureSampleLevel(colour_tex, samp, uh, 0.0).rgb;
-            let tint = textureLoad(tint_tex, px, 0).rgb;
+            let st = textureLoad(tint_tex, px, 0);
+            let tint = mix(vec3<f32>(1.0), st.rgb, st.a);
             return vec4<f32>(colour * tint * amount * edge * far, 1.0);
         }
         prev = t;
@@ -105,4 +106,86 @@ fn fs_trace(i: Out) -> @location(0) vec4<f32> {
 fn fs_add(i: Out) -> @location(0) vec4<f32> {
     let px = vec2<i32>(i.clip.xy);
     return vec4<f32>(textureLoad(surface_tex, px, 0).rgb, 1.0);
+}
+
+// Light bouncing off what's near (global illumination, from the picture): a few short rays round each surface
+// gather the colour of what they hit; the surface takes that light in its own colour.
+fn hash(p: vec2<f32>, k: f32) -> f32 {
+    return fract(sin(dot(p + vec2<f32>(k * 17.13, k * 3.71), vec2<f32>(12.9898, 78.233))) * 43758.5453);
+}
+
+@fragment
+fn fs_gi(i: Out) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(i.clip.xy);
+    let d = textureLoad(depth_tex, px, 0);
+    if (d >= 1.0) {
+        return vec4<f32>(0.0);
+    }
+    let s = textureLoad(surface_tex, px, 0);
+    let st = textureLoad(tint_tex, px, 0);
+    let p = world_at(i.uv, d);
+    let n = normalize(s.xyz);
+    var t = normalize(cross(n, select(vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.z) > 0.9)));
+    let b = cross(n, t);
+    let reach = view.params.w;
+    var gathered = vec3<f32>(0.0);
+    let rays = 6;
+    for (var k = 0; k < rays; k++) {
+        // Spread like light falling on a surface (more straight out than sideways).
+        let u1 = hash(vec2<f32>(px), f32(k) * 2.0 + 0.5);
+        let u2 = hash(vec2<f32>(px), f32(k) * 2.0 + 1.5);
+        let r = sqrt(u1);
+        let a = 6.2831853 * u2;
+        let dir = normalize(t * (r * cos(a)) + b * (r * sin(a)) + n * sqrt(max(1.0 - u1, 0.0)));
+        var dist = reach / 10.0 * (0.5 + hash(vec2<f32>(px), f32(k) + 9.0));
+        for (var j = 0; j < 10; j++) {
+            let q = p + n * 0.02 + dir * dist;
+            let c = view.view_proj * vec4<f32>(q, 1.0);
+            if (c.w <= 0.0) {
+                break;
+            }
+            let uv = vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+            if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+                break;
+            }
+            let sd = depth_at(uv);
+            if (sd < 1.0) {
+                let scene = world_at(uv, sd);
+                let behind = distance(view.camera.xyz, q) - distance(view.camera.xyz, scene);
+                if (behind > 0.0 && behind < 0.5) {
+                    gathered += textureSampleLevel(colour_tex, samp, uv, 0.0).rgb * (1.0 - dist / reach);
+                    break;
+                }
+            }
+            dist += reach / 10.0;
+        }
+    }
+    let light = gathered / f32(rays);
+    return vec4<f32>(light * st.rgb * (1.0 - st.a) * view.params.x, 1.0);
+}
+
+// The bounced light is grainy: blur it, keeping edges (only neighbours at about the same depth and facing).
+@fragment
+fn fs_gi_blur(i: Out) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(i.clip.xy);
+    let size = vec2<i32>(textureDimensions(depth_tex));
+    let d = textureLoad(depth_tex, px, 0);
+    if (d >= 1.0) {
+        return vec4<f32>(0.0);
+    }
+    let here = world_at(i.uv, d);
+    var sum = vec3<f32>(0.0);
+    var weight = 0.0;
+    for (var y = -3; y <= 3; y++) {
+        for (var x = -3; x <= 3; x++) {
+            let q = clamp(px + vec2<i32>(x, y) * 2, vec2<i32>(0), size - vec2<i32>(1));
+            let qd = textureLoad(depth_tex, q, 0);
+            let quv = (vec2<f32>(q) + vec2<f32>(0.5)) / vec2<f32>(size);
+            let there = world_at(quv, qd);
+            let w = select(0.0, 1.0, distance(here, there) < 0.3 && qd < 1.0);
+            sum += textureLoad(surface_tex, q, 0).rgb * w;
+            weight += w;
+        }
+    }
+    return vec4<f32>(sum / max(weight, 1.0), 1.0);
 }
