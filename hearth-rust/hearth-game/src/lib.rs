@@ -8,6 +8,8 @@
 //! - [`run`]: opens the window and plays (sound included).
 
 pub mod animation;
+pub mod console;
+pub mod debug;
 pub mod input;
 pub mod ui;
 pub mod walker;
@@ -53,11 +55,13 @@ impl Game {
         world.insert_resource(Environment::default());
         world.insert_resource(ModelCache::default());
         world.insert_resource(ui::Pointer::default());
+        world.insert_resource(debug::DebugDraw::default());
+        world.insert_resource(console::Console::default());
         let mut update = Schedule::default();
         update.add("animation", Animator::system);
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
-        Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: Vec::new() }
+        Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("console".to_string(), Box::new(console::layer) as ui::Layer)] }
     }
 
     /// Adds an interface layer (drawn every frame, over the 3D view and the layers added before it).
@@ -94,6 +98,15 @@ impl Game {
         self.world.update_transforms();
         self.update.run(&mut self.world, dt);
         self.world.update_transforms();
+        // The physics view (the console's physics_view), and debug lines ageing.
+        let physics_view = self.world.resource::<console::Console>().is_some_and(|c| c.switch("physics_view"));
+        if let Some(mut d) = self.world.remove_resource::<debug::DebugDraw>() {
+            d.age(dt);
+            if physics_view || d.physics {
+                d.draw_physics(&self.world);
+            }
+            self.world.insert_resource(d);
+        }
         self.input_mut().end_frame();
     }
 

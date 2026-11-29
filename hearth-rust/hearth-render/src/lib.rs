@@ -225,6 +225,19 @@ pub struct Scene {
     pub skinned: Vec<SkinnedObject>,
     /// Particles (the game simulates them).
     pub particles: Vec<ParticleBatch>,
+    /// Debug lines (physics shapes, paths): seen through walls when `on_top`.
+    pub lines: Vec<Line>,
+}
+
+/// A straight debug line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Line {
+    pub a: Vec3,
+    pub b: Vec3,
+    /// Linear colour and alpha.
+    pub color: [f32; 4],
+    /// Drawn over everything (seen through walls); otherwise hidden behind things.
+    pub on_top: bool,
 }
 
 /// One particle this frame.
@@ -259,7 +272,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), particles: Vec::new() }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), particles: Vec::new(), lines: Vec::new() }
     }
 }
 
@@ -385,6 +398,9 @@ pub struct Renderer {
     depth: wgpu::Texture,
     post: post::PostChain,
     particle_pass: particles::ParticlePass,
+    line_pipelines: [wgpu::RenderPipeline; 2],
+    line_layout: wgpu::BindGroupLayout,
+    line_view: wgpu::Buffer,
     /// What graphics card (or software driver) it's drawing with.
     pub adapter_name: String,
 }
@@ -707,6 +723,27 @@ impl Renderer {
         let post = post::PostChain::new(&device, COLOR, width, height);
         let ao = ao::AoPass::new(&device, width, height);
         let particle_pass = particles::ParticlePass::new(&device, HDR, DEPTH);
+        let line_layout = uniform_layout(&device, "lines", wgpu::ShaderStages::VERTEX);
+        let line_view = device.create_buffer(&wgpu::BufferDescriptor { label: Some("line view"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let line_pipelines = {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth lines"), source: wgpu::ShaderSource::Wgsl(include_str!("lines.wgsl").into()) });
+            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("lines"), bind_group_layouts: &[Some(&line_layout)], immediate_size: 0 });
+            let attrs = [wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 }, wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 12, shader_location: 1 }];
+            let make = |compare: wgpu::CompareFunction| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("hearth lines"),
+                    layout: Some(&pl),
+                    vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_line"), compilation_options: Default::default(), buffers: &[Some(wgpu::VertexBufferLayout { array_stride: 28, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attrs })] },
+                    fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_line"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })] }),
+                    primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
+                    depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(false), depth_compare: Some(compare), stencil: Default::default(), bias: Default::default() }),
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            [make(wgpu::CompareFunction::LessEqual), make(wgpu::CompareFunction::Always)]
+        };
         let no_bones = device.create_buffer(&wgpu::BufferDescriptor { label: Some("no bones"), size: (MAX_BONES * 64) as u64, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false });
         let window = match surface {
             Some(surface) => Some(WindowTarget::new(&device, &adapter, surface, width, height)?),
@@ -750,6 +787,9 @@ impl Renderer {
             depth,
             post,
             particle_pass,
+            line_pipelines,
+            line_layout,
+            line_view,
             adapter_name,
         })
     }
@@ -1281,6 +1321,22 @@ impl Renderer {
             }
         };
         self.particle_pass.draw(&self.device, &self.queue, &mut pass, &scene.particles, cam.view_proj(self.width as f32 / self.height.max(1) as f32), cam.eye, (cam.target - cam.eye).normalize_or(Vec3::Y), cam.up, &textures, &self.sampler);
+        // Debug lines: hidden behind things, then the ones seen through walls.
+        if !scene.lines.is_empty() {
+            self.queue.write_buffer(&self.line_view, 0, bytemuck::cast_slice(&cam.view_proj(self.width as f32 / self.height.max(1) as f32).to_cols_array()));
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lines"), layout: &self.line_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: self.line_view.as_entire_binding() }] });
+            for (k, on_top) in [false, true].into_iter().enumerate() {
+                let data: Vec<f32> = scene.lines.iter().filter(|l| l.on_top == on_top).flat_map(|l| [l.a.x, l.a.y, l.a.z, l.color[0], l.color[1], l.color[2], l.color[3], l.b.x, l.b.y, l.b.z, l.color[0], l.color[1], l.color[2], l.color[3]]).collect();
+                if data.is_empty() {
+                    continue;
+                }
+                let vb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("lines"), contents: bytemuck::cast_slice(&data), usage: wgpu::BufferUsages::VERTEX });
+                pass.set_pipeline(&self.line_pipelines[k]);
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.draw(0..(data.len() / 7) as u32, 0..1);
+            }
+        }
         drop(pass);
         // The finishing pass: from high range to the picture.
         let out = self.color.create_view(&wgpu::TextureViewDescriptor::default());

@@ -1,0 +1,118 @@
+//! Debug drawing: lines, boxes, spheres and arrows in the world for one frame (or for a while), and the physics
+//! view that draws every collision shape. A world resource: `world.resource_mut::<DebugDraw>()`.
+
+use glam::{Mat4, Vec3};
+use hearth_physics::{Body, Shape, ShapeKind};
+use hearth_render::Line;
+use hearth_world::{GlobalTransform, Transform, World};
+
+#[derive(Clone, Debug, Default)]
+pub struct DebugDraw {
+    /// Lines and how many more seconds they stay (0: this frame only).
+    lines: Vec<(Line, f32)>,
+    /// Draw every physics shape (green: fixed, blue: moved by the game, orange: moved by physics, grey: sensors).
+    pub physics: bool,
+}
+
+impl DebugDraw {
+    pub fn line(&mut self, a: Vec3, b: Vec3, color: [f32; 4], on_top: bool, seconds: f32) {
+        self.lines.push((Line { a, b, color, on_top }, seconds));
+    }
+
+    pub fn arrow(&mut self, from: Vec3, to: Vec3, color: [f32; 4]) {
+        self.line(from, to, color, true, 0.0);
+        let d = (to - from).normalize_or(Vec3::X);
+        let side = d.cross(Vec3::Z).normalize_or(Vec3::X) * 0.12 * (to - from).length().min(2.0);
+        let back = to - d * 0.25 * (to - from).length().min(2.0);
+        self.line(to, back + side, color, true, 0.0);
+        self.line(to, back - side, color, true, 0.0);
+    }
+
+    /// A box (`half` its half sizes) placed by `m`.
+    pub fn cube(&mut self, m: Mat4, half: Vec3, color: [f32; 4], on_top: bool) {
+        let c = |i: u32| m.transform_point3(Vec3::new(if i & 1 == 0 { -half.x } else { half.x }, if i & 2 == 0 { -half.y } else { half.y }, if i & 4 == 0 { -half.z } else { half.z }));
+        for (a, b) in [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)] {
+            self.line(c(a), c(b), color, on_top, 0.0);
+        }
+    }
+
+    /// A sphere as three rings.
+    pub fn sphere(&mut self, m: Mat4, radius: f32, color: [f32; 4], on_top: bool) {
+        let n = 24;
+        for axis in 0..3 {
+            for k in 0..n {
+                let ring = |t: f32| {
+                    let (s, c) = (t.sin() * radius, t.cos() * radius);
+                    m.transform_point3(match axis {
+                        0 => Vec3::new(c, s, 0.0),
+                        1 => Vec3::new(c, 0.0, s),
+                        _ => Vec3::new(0.0, c, s),
+                    })
+                };
+                let (a, b) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
+                self.line(ring(a), ring(b), color, on_top, 0.0);
+            }
+        }
+    }
+
+    /// An upright capsule: two rings and four sides.
+    pub fn capsule(&mut self, m: Mat4, half_height: f32, radius: f32, color: [f32; 4], on_top: bool) {
+        let n = 20;
+        for z in [-half_height, half_height] {
+            for k in 0..n {
+                let p = |t: f32| m.transform_point3(Vec3::new(t.cos() * radius, t.sin() * radius, z));
+                let (a, b) = (k as f32 / n as f32 * std::f32::consts::TAU, (k + 1) as f32 / n as f32 * std::f32::consts::TAU);
+                self.line(p(a), p(b), color, on_top, 0.0);
+            }
+        }
+        for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let top = Vec3::new(x * radius, y * radius, half_height);
+            self.line(m.transform_point3(top), m.transform_point3(top - Vec3::Z * half_height * 2.0), color, on_top, 0.0);
+            self.line(m.transform_point3(top), m.transform_point3(Vec3::Z * (half_height + radius)), color, on_top, 0.0);
+            self.line(m.transform_point3(top - Vec3::Z * half_height * 2.0), m.transform_point3(-Vec3::Z * (half_height + radius)), color, on_top, 0.0);
+        }
+    }
+
+    /// This frame's lines (for the renderer); lines whose time is up are dropped after.
+    pub fn lines(&self) -> Vec<Line> {
+        self.lines.iter().map(|(l, _)| *l).collect()
+    }
+
+    /// Ages the lines by `dt` (Game::tick does it).
+    pub fn age(&mut self, dt: f32) {
+        self.lines.retain_mut(|(_, left)| {
+            *left -= dt;
+            *left > 0.0
+        });
+    }
+
+    /// The physics view: every shape, as physics sees it.
+    pub fn draw_physics(&mut self, w: &World) {
+        for (e, shape) in w.query::<Shape>() {
+            let Some(body) = w.get::<Body>(e) else { continue };
+            let m = w.get::<GlobalTransform>(e).map(|g| g.0).or_else(|| w.get::<Transform>(e).map(|t| t.matrix())).unwrap_or(Mat4::IDENTITY);
+            let color = if shape.sensor {
+                [0.7, 0.7, 0.7, 0.8]
+            } else {
+                match body {
+                    Body::Fixed => [0.2, 1.0, 0.3, 0.9],
+                    Body::Moved => [0.3, 0.6, 1.0, 0.9],
+                    Body::Dynamic => [1.0, 0.6, 0.15, 0.9],
+                }
+            };
+            match &shape.kind {
+                ShapeKind::Box { half } => self.cube(m, *half, color, true),
+                ShapeKind::Ball { radius } => self.sphere(m, *radius, color, true),
+                ShapeKind::Capsule { half_height, radius } => self.capsule(m, *half_height, *radius, color, true),
+                ShapeKind::Mesh { vertices, triangles } => {
+                    for t in triangles.iter().take(20_000) {
+                        let p = |i: u32| m.transform_point3(vertices.get(i as usize).copied().unwrap_or_default());
+                        self.line(p(t[0]), p(t[1]), color, true, 0.0);
+                        self.line(p(t[1]), p(t[2]), color, true, 0.0);
+                        self.line(p(t[2]), p(t[0]), color, true, 0.0);
+                    }
+                }
+            }
+        }
+    }
+}

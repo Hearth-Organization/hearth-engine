@@ -440,3 +440,55 @@ fn particles_come_out_fall_fade_and_glow() {
     let total = |img: &[u8]| img.as_chunks::<4>().0.iter().map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum::<u64>();
     assert!(total(&lit) > total(&dark) + 3000, "the sparks should light the dark: {} lit, {} dark", total(&lit), total(&dark));
 }
+
+#[test]
+fn the_console_sets_settings_and_runs_commands() {
+    use hearth_game::console::{run, Console, Value};
+    let mut g = Game::new("console");
+    g.world.resource_mut::<Console>().unwrap().var("fov", Value::Number(70.0), "how wide the view is");
+    g.world.resource_mut::<Console>().unwrap().command("hello", "says hello", |_, words| format!("hello {}", words.join(" ")));
+    assert_eq!(run(&mut g.world, "fov"), "fov = 70");
+    assert_eq!(run(&mut g.world, "fov 90"), "fov = 90");
+    assert_eq!(g.world.resource::<Console>().unwrap().number("fov"), Some(90.0));
+    assert!(run(&mut g.world, "fov wide").contains("needs a number"));
+    assert_eq!(run(&mut g.world, "hello there"), "hello there");
+    assert!(run(&mut g.world, "help").contains("physics_view"));
+    assert!(run(&mut g.world, "nonsense").contains("isn't a setting"));
+    assert_eq!(run(&mut g.world, "physics_view on"), "physics_view = 1");
+    assert!(g.world.resource::<Console>().unwrap().history.len() >= 10);
+}
+
+#[test]
+fn the_physics_view_draws_every_shape() {
+    use hearth_game::debug::DebugDraw;
+    use hearth_physics::{Body, Shape, ShapeKind};
+    use hearth_render::Renderer;
+    let mut g = Game::new("debug");
+    for (k, kind) in [ShapeKind::Box { half: Vec3::splat(0.5) }, ShapeKind::Ball { radius: 0.5 }, ShapeKind::Capsule { half_height: 0.5, radius: 0.3 }].into_iter().enumerate() {
+        let e = g.world.spawn_named("Thing", Transform::at(Vec3::new(k as f32 * 1.6 - 1.6, 0.0, 1.0)));
+        g.world.insert(e, if k == 0 { Body::Fixed } else { Body::Moved });
+        g.world.insert(e, Shape::new(kind));
+    }
+    hearth_game::console::run(&mut g.world, "physics_view 1");
+    g.tick(1.0 / 60.0);
+    let mut scene = Scene::default();
+    let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(0.0, -5.0, 1.0)));
+    g.world.insert(cam, View::default());
+    g.world.update_transforms();
+    extract(&g.world, &mut scene);
+    assert!(scene.lines.len() > 12 + 72, "a box (12 lines), a ball, a capsule: {}", scene.lines.len());
+    g.world.resource_mut::<DebugDraw>().unwrap().arrow(Vec3::ZERO, Vec3::new(0.0, 0.0, 2.0), [1.0, 0.0, 1.0, 1.0]);
+    extract(&g.world, &mut scene);
+    let mut r = match Renderer::headless(256, 160) {
+        Ok(r) => r,
+        Err(e) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{e}");
+            return;
+        }
+    };
+    scene.sky = None;
+    let img = r.render(&scene).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/physics-view.png"), &img, 256, 160).unwrap();
+    let green = img.as_chunks::<4>().0.iter().filter(|p| p[1] > 150 && p[0] < 120).count();
+    assert!(green > 30, "the fixed box's green lines show ({green} pixels)");
+}
