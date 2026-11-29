@@ -492,3 +492,59 @@ fn the_physics_view_draws_every_shape() {
     let green = img.as_chunks::<4>().0.iter().filter(|p| p[1] > 150 && p[0] < 120).count();
     assert!(green > 15, "the fixed box's green lines show ({green} pixels)");
 }
+
+#[test]
+fn terrain_is_built_drawn_walked_on_saved_and_rebuilt() {
+    use hearth_game::{levels, resolve, Environment, Terrain, Walker};
+    use hearth_physics::{Body, Shape, ShapeKind};
+    use hearth_render::Renderer;
+    let mut r = match Renderer::headless(320, 200) {
+        Ok(r) => r,
+        Err(e) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{e}");
+            return;
+        }
+    };
+    let mut g = Game::new("hills");
+    let land = Terrain { size: 96.0, spacing: 1.0, height: 10.0, hill_size: 30.0, ..Terrain::default() };
+    let e = g.world.spawn_named("Terrain", Transform::default());
+    g.world.insert(e, land.clone());
+    let notes = resolve(&mut g.world, &mut r, std::path::Path::new("."));
+    assert!(notes.is_empty(), "{notes:?}");
+    let chunks = g.world.query::<hearth_game::Model>().count();
+    assert_eq!(chunks, 4, "96 points a side in 64-point chunks");
+    // A walker dropped on it lands on the ground at that spot.
+    let p = g.world.spawn_named("Player", Transform::at(Vec3::new(10.0, -7.0, 30.0)));
+    g.world.insert(p, Body::Moved);
+    g.world.insert(p, Shape::new(ShapeKind::Capsule { half_height: 0.6, radius: 0.3 }));
+    g.world.insert(p, Walker::default());
+    for _ in 0..240 {
+        g.tick(1.0 / 60.0);
+    }
+    let at = g.world.get::<Transform>(p).unwrap().translation;
+    let ground = land.height_at(at.x, at.y);
+    assert!((at.z - 0.9 - ground).abs() < 0.25, "standing on the hill: feet {} m, ground {ground} m", at.z - 0.9);
+    // Drawn, under a real sky.
+    let cam = g.world.spawn_named("Camera", Transform { translation: Vec3::new(0.0, -55.0, 22.0), rotation: glam::Quat::from_rotation_x(-0.3), ..Transform::default() });
+    g.world.insert(cam, View::default());
+    let sun = g.world.spawn_named("Sun", Transform { rotation: glam::Quat::from_rotation_x(0.9) * glam::Quat::from_rotation_y(0.4), ..Transform::default() });
+    g.world.insert(sun, SunLight::default());
+    if let Some(env) = g.world.resource_mut::<Environment>() {
+        env.sky = Some(hearth_render::Sky { physical: true, ..Default::default() });
+    }
+    g.world.update_transforms();
+    let mut scene = Scene::default();
+    extract(&g.world, &mut scene);
+    let img = r.render(&scene).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/terrain.png"), &img, 320, 200).unwrap();
+    // Saved as its settings only; loaded back, rebuilt.
+    let reg = levels::registry();
+    let level = levels::save(&g.world, &reg);
+    let text = level.to_string();
+    assert!(text.contains("\"Terrain\"") && !text.contains("Terrain chunk"), "{}", &text[..text.len().min(400)]);
+    // Changing it rebuilds the chunks (and the ground under them).
+    g.world.get_mut::<Terrain>(e).unwrap().height = 0.0;
+    resolve(&mut g.world, &mut r, std::path::Path::new("."));
+    assert_eq!(g.world.query::<hearth_game::Model>().count(), 4);
+    assert_eq!(g.world.query::<hearth_game::terrain::TerrainGround>().count(), 4);
+}

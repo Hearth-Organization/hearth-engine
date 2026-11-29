@@ -15,12 +15,14 @@ pub mod ui;
 pub mod walker;
 pub mod levels;
 pub mod particles;
+pub mod terrain;
 pub mod models;
 pub mod view;
 mod window;
 
 pub use animation::Animator;
 pub use particles::{ParticleEmitter, ParticleState};
+pub use terrain::Terrain;
 pub use walker::{FirstPerson, Walker};
 pub use models::{load_model, resolve, spawn_model, BasicShape, Built, FromModel, ModelCache, ModelNodes, ModelRef, Primitive, Skinned};
 pub use input::{AxisSource, Control, Input, PadAxis, PadButton};

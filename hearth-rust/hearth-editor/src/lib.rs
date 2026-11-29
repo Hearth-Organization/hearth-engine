@@ -634,6 +634,17 @@ impl Editor {
                 if ui.button("Empty").clicked() {
                     self.add_empty(renderer);
                 }
+                if ui.button("Terrain (hills)").clicked() {
+                    let e = self.add_empty(renderer);
+                    if let Some(t) = self.game.world.get_mut::<Transform>(e) {
+                        t.translation = Vec3::ZERO;
+                    }
+                    self.game.world.insert(e, hearth_game::Terrain::default());
+                    if let Some(n) = self.game.world.get_mut::<Name>(e) {
+                        n.0 = "Terrain".into();
+                    }
+                    self.changed();
+                }
                 ui.menu_button("Particles", |ui| {
                     for (label, make) in [("Sparks", hearth_game::ParticleEmitter::sparks as fn() -> hearth_game::ParticleEmitter), ("Dust in the air", hearth_game::ParticleEmitter::dust), ("Smoke", hearth_game::ParticleEmitter::smoke)] {
                         if ui.button(label).clicked() {
@@ -843,6 +854,20 @@ impl Editor {
             egui::CollapsingHeader::new("Camera").default_open(true).show(ui, |ui| {
                 ui.label(egui::RichText::new("While playing, the game looks through this camera.").weak());
                 done |= finished(&ui.add(egui::Slider::new(&mut v.fov, 20.0..=120.0).text("Field of view (°)")));
+            });
+        }
+        if let Some(t) = w.get_mut::<hearth_game::Terrain>(e) {
+            egui::CollapsingHeader::new("Terrain").default_open(true).show(ui, |ui| {
+                done |= finished(&ui.add(egui::Slider::new(&mut t.size, 8.0..=2048.0).logarithmic(true).text("Across (m)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut t.spacing, 0.25..=8.0).logarithmic(true).text("Point spacing (m)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut t.height, 0.0..=200.0).text("Hill height (m)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut t.hill_size, 2.0..=500.0).logarithmic(true).text("Hill width (m)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut t.roughness, 0.0..=1.0).text("Rough")));
+                done |= finished(&ui.add(egui::DragValue::new(&mut t.seed).prefix("Seed ")));
+                ui.horizontal(|ui| {
+                    ui.label("Ground");
+                    done |= ui.color_edit_button_rgba_unmultiplied(&mut t.color).changed();
+                });
             });
         }
         if let Some(p) = w.get_mut::<hearth_game::ParticleEmitter>(e) {
