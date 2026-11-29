@@ -129,6 +129,10 @@ pub fn build(world: &mut World, renderer: &mut Renderer) -> Vec<String> {
                 world.despawn(c);
             }
         }
+        let old_ground: Vec<Entity> = world.query::<TerrainGround>().filter(|(_, g)| g.0 == e).map(|(x, _)| x).collect();
+        for x in old_ground {
+            world.despawn(x);
+        }
         world.insert(e, BuiltTerrain(t.clone()));
         let at = world.get::<Transform>(e).copied().unwrap_or_default();
         for (k, mesh) in t.chunks(64).into_iter().enumerate() {
