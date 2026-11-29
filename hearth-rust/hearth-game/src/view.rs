@@ -136,6 +136,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
             shadows: l.shadows,
         }
     }));
+    scene.particles = crate::particles::batches(w);
     scene.objects.clear();
     scene.skinned.clear();
     for (e, m) in w.query::<Model>().filter(|(e, _)| !w.has::<Hidden>(*e)) {

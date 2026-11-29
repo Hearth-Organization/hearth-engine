@@ -8,6 +8,7 @@
 
 pub mod shapes;
 mod ao;
+mod particles;
 mod post;
 pub use post::Post;
 
@@ -213,6 +214,30 @@ pub struct Scene {
     pub post: Post,
     /// Animated (skinned) models.
     pub skinned: Vec<SkinnedObject>,
+    /// Particles (the game simulates them).
+    pub particles: Vec<ParticleBatch>,
+}
+
+/// One particle this frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Particle {
+    pub position: Vec3,
+    /// Across, in metres.
+    pub size: f32,
+    /// Linear colour (brighter than 1 glows) and how see-through.
+    pub color: [f32; 4],
+    /// Turn, in radians.
+    pub rotation: f32,
+}
+
+/// Particles drawn the same way.
+#[derive(Clone, Debug, Default)]
+pub struct ParticleBatch {
+    pub particles: Vec<Particle>,
+    /// A picture for each particle (smoke puffs, sparks); none draws soft round dots.
+    pub texture: Option<TextureId>,
+    /// Added to what's behind (sparks, fire, magic) instead of covering it (smoke, dust, blood).
+    pub glow: bool,
 }
 
 /// A skinned mesh and its bones this frame: for each bone, from the mesh's resting shape to where it is now, in the
@@ -225,7 +250,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new() }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), particles: Vec::new() }
     }
 }
 
@@ -350,6 +375,7 @@ pub struct Renderer {
     color: wgpu::Texture,
     depth: wgpu::Texture,
     post: post::PostChain,
+    particle_pass: particles::ParticlePass,
     /// What graphics card (or software driver) it's drawing with.
     pub adapter_name: String,
 }
@@ -671,6 +697,7 @@ impl Renderer {
         let (color, depth) = targets(&device, width, height);
         let post = post::PostChain::new(&device, COLOR, width, height);
         let ao = ao::AoPass::new(&device, width, height);
+        let particle_pass = particles::ParticlePass::new(&device, HDR, DEPTH);
         let no_bones = device.create_buffer(&wgpu::BufferDescriptor { label: Some("no bones"), size: (MAX_BONES * 64) as u64, usage: wgpu::BufferUsages::UNIFORM, mapped_at_creation: false });
         let window = match surface {
             Some(surface) => Some(WindowTarget::new(&device, &adapter, surface, width, height)?),
@@ -713,6 +740,7 @@ impl Renderer {
             color,
             depth,
             post,
+            particle_pass,
             adapter_name,
         })
     }
@@ -1219,6 +1247,15 @@ impl Renderer {
             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..*count, 0, 0..1);
         }
+        // Particles last, over everything solid.
+        let cam = scene.camera;
+        let textures = |t: Option<TextureId>| -> Option<wgpu::TextureView> {
+            match t {
+                Some(t) => self.textures.get(&t).cloned(),
+                None => Some(self.white.clone()),
+            }
+        };
+        self.particle_pass.draw(&self.device, &self.queue, &mut pass, &scene.particles, cam.view_proj(self.width as f32 / self.height.max(1) as f32), cam.eye, (cam.target - cam.eye).normalize_or(Vec3::Y), cam.up, &textures, &self.sampler);
         drop(pass);
         // The finishing pass: from high range to the picture.
         let out = self.color.create_view(&wgpu::TextureViewDescriptor::default());

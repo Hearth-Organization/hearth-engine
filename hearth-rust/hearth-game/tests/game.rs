@@ -384,3 +384,58 @@ fn the_interface_draws_over_the_game() {
     let cube_px = px(305, 195);
     assert!(cube_px[0] > cube_px[2], "the 3D view shows behind the interface: {cube_px:?}");
 }
+
+#[test]
+fn particles_come_out_fall_fade_and_glow() {
+    use hearth_game::{ParticleEmitter, ParticleState};
+    use hearth_render::Renderer;
+    let mut g = Game::new("sparks");
+    let e = g.world.spawn_named("Sparks", Transform::at(Vec3::new(0.0, 0.0, 1.0)));
+    g.world.insert(e, ParticleEmitter { rate: 200.0, lifetime: [1.0, 1.0], spread: 10.0, ..ParticleEmitter::sparks() });
+    for _ in 0..30 {
+        g.tick(1.0 / 60.0);
+    }
+    let n = g.world.get::<ParticleState>(e).unwrap().count();
+    assert!((90..=110).contains(&n), "half a second at 200 a second: {n}");
+    for _ in 0..90 {
+        g.tick(1.0 / 60.0);
+    }
+    let st = g.world.get::<ParticleState>(e).unwrap();
+    assert!((190..=210).contains(&st.count()), "they live a second, so about 200 at once: {}", st.count());
+    assert!(st.positions().any(|p| p.z < 1.0), "sparks fall");
+    // Off: no new ones; a second later, none left.
+    g.world.get_mut::<ParticleEmitter>(e).unwrap().on = false;
+    for _ in 0..70 {
+        g.tick(1.0 / 60.0);
+    }
+    assert_eq!(g.world.get::<ParticleState>(e).unwrap().count(), 0);
+
+    // Drawn: glowing sparks light up the dark.
+    let mut r = match Renderer::headless(256, 192) {
+        Ok(r) => r,
+        Err(err) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{err}");
+            return;
+        }
+    };
+    g.world.get_mut::<ParticleEmitter>(e).unwrap().on = true;
+    let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(0.0, -4.0, 1.0)));
+    g.world.insert(cam, View::default());
+    if let Some(env) = g.world.resource_mut::<hearth_game::Environment>() {
+        env.sky = None;
+        env.ambient = [0.0; 3];
+    }
+    for _ in 0..40 {
+        g.tick(1.0 / 60.0);
+    }
+    let mut scene = Scene::default();
+    extract(&g.world, &mut scene);
+    assert_eq!(scene.particles.len(), 1);
+    let lit = r.render(&scene).unwrap();
+    scene.particles.clear();
+    let dark = r.render(&scene).unwrap();
+    let total = |img: &[u8]| img.iter().map(|&b| b as u64).sum::<u64>();
+    assert!(total(&lit) > total(&dark) * 2 + 50_000, "the sparks should light the dark");
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/particles.png");
+    hearth_render::save_png(&out, &lit, 256, 192).unwrap();
+}

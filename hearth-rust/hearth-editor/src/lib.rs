@@ -431,6 +431,10 @@ impl Editor {
             self.note_all(n);
         } else {
             self.game.world.update_transforms();
+            // Particles move in the editor too, so you can see them.
+            let t = self.game.world.resource::<hearth_world::Time>().copied().unwrap_or_default();
+            self.game.world.insert_resource(hearth_world::Time { delta: dt, elapsed: t.elapsed + dt as f64, frame: t.frame + 1 });
+            hearth_game::particles::system(&mut self.game.world);
         }
         let _ = extract(&self.game.world, &mut self.scene);
         if self.playing.is_none() || !self.game.world.query::<View>().any(|_| true) {
@@ -630,6 +634,18 @@ impl Editor {
                 if ui.button("Empty").clicked() {
                     self.add_empty(renderer);
                 }
+                ui.menu_button("Particles", |ui| {
+                    for (label, make) in [("Sparks", hearth_game::ParticleEmitter::sparks as fn() -> hearth_game::ParticleEmitter), ("Dust in the air", hearth_game::ParticleEmitter::dust), ("Smoke", hearth_game::ParticleEmitter::smoke)] {
+                        if ui.button(label).clicked() {
+                            let e = self.add_empty(renderer);
+                            self.game.world.insert(e, make());
+                            if let Some(n) = self.game.world.get_mut::<Name>(e) {
+                                n.0 = label.to_string();
+                            }
+                            self.changed();
+                        }
+                    }
+                });
                 ui.separator();
                 if ui.button("Model file (.glb, .gltf)…").clicked() {
                     self.asking = Some((Asking::AddModel, String::new()));
@@ -827,6 +843,25 @@ impl Editor {
             egui::CollapsingHeader::new("Camera").default_open(true).show(ui, |ui| {
                 ui.label(egui::RichText::new("While playing, the game looks through this camera.").weak());
                 done |= finished(&ui.add(egui::Slider::new(&mut v.fov, 20.0..=120.0).text("Field of view (°)")));
+            });
+        }
+        if let Some(p) = w.get_mut::<hearth_game::ParticleEmitter>(e) {
+            egui::CollapsingHeader::new("Particles").default_open(true).show(ui, |ui| {
+                done |= ui.checkbox(&mut p.on, "On").changed();
+                done |= finished(&ui.add(egui::Slider::new(&mut p.rate, 0.0..=1000.0).logarithmic(true).text("A second")));
+                done |= finished(&ui.add(egui::Slider::new(&mut p.speed[1], 0.0..=20.0).text("Speed")));
+                done |= finished(&ui.add(egui::Slider::new(&mut p.spread, 0.0..=180.0).text("Spread (°)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut p.gravity, -5.0..=20.0).text("Falls")));
+                done |= finished(&ui.add(egui::Slider::new(&mut p.lifetime[1], 0.05..=20.0).logarithmic(true).text("Lives (s)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut p.size[0], 0.005..=3.0).logarithmic(true).text("Size at start")));
+                done |= finished(&ui.add(egui::Slider::new(&mut p.size[1], 0.005..=3.0).logarithmic(true).text("Size at end")));
+                ui.horizontal(|ui| {
+                    ui.label("Colour");
+                    done |= ui.color_edit_button_rgba_unmultiplied(&mut p.color_start).changed();
+                    ui.label("to");
+                    done |= ui.color_edit_button_rgba_unmultiplied(&mut p.color_end).changed();
+                });
+                done |= ui.checkbox(&mut p.glow, "Glows (adds light)").changed();
             });
         }
         if let Some(b) = w.get_mut::<Body>(e) {
