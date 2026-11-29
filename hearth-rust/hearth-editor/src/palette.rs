@@ -41,6 +41,8 @@ pub enum Command {
     ShowFiles,
     ShowLevel,
     Settings,
+    About,
+    Welcome,
     RayTracing,
 }
 
@@ -83,6 +85,8 @@ pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (Command::ShowFiles, "Show the files (asset browser)", "View", ""),
     (Command::ShowLevel, "Show what's in the level", "View", ""),
     (Command::Settings, "Settings", "Edit", ""),
+    (Command::About, "About the editor", "Edit", ""),
+    (Command::Welcome, "Show the welcome again", "Help", ""),
     (Command::RayTracing, "Ray tracing on or off", "Level", ""),
 ];
 

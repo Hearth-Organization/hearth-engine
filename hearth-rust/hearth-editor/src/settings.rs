@@ -23,11 +23,13 @@ pub struct EditorSettings {
     pub open_last_level: bool,
     /// Levels opened or saved, newest first.
     pub recent: Vec<String>,
+    /// The welcome has been shown and closed.
+    pub welcomed: bool,
 }
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        EditorSettings { fly_speed: 6.0, fast_speed: 20.0, look_speed: 0.2, ui_scale: 1.0, vsync: true, open_last_level: true, recent: Vec::new() }
+        EditorSettings { fly_speed: 6.0, fast_speed: 20.0, look_speed: 0.2, ui_scale: 1.0, vsync: true, open_last_level: true, recent: Vec::new(), welcomed: false }
     }
 }
 

@@ -7,6 +7,7 @@
 //! The editor is plain data plus `ui()`, so it runs without a window too (the tests draw it into a picture).
 
 pub mod paint;
+pub mod crash;
 pub mod files;
 pub mod palette;
 pub mod settings;
@@ -109,6 +110,11 @@ pub struct Editor {
     /// The editor's own settings (File › Settings).
     pub settings: settings::Settings,
     pub show_settings: bool,
+    pub show_about: bool,
+    /// The welcome (the editor's window opens it on the first run; tools and tests don't).
+    pub show_welcome: bool,
+    /// A crash report from last time, shown once.
+    pub crash_report: Option<(PathBuf, String)>,
 }
 
 const MAX_UNDO: usize = 200;
@@ -160,6 +166,9 @@ impl Editor {
             files_search: String::new(),
             settings: settings::Settings::load(&settings::default_path()),
             show_settings: false,
+            show_about: false,
+            show_welcome: false,
+            crash_report: None,
         };
         if let Some(n) = e.settings.note.take() {
             e.notes.push(n);
@@ -502,7 +511,7 @@ impl Editor {
             });
             ui.separator();
             if ui.button("Put every setting back to how it started").clicked() {
-                *s = settings::EditorSettings { recent: s.recent.clone(), ..settings::EditorSettings::default() };
+                *s = settings::EditorSettings { recent: s.recent.clone(), welcomed: s.welcomed, ..settings::EditorSettings::default() };
                 done = true;
             }
             ui.weak(format!("Kept in {}", self.settings.path.display()));
@@ -664,6 +673,94 @@ impl Editor {
         self.asking_box(ui, renderer);
         self.palette_box(ui, renderer);
         self.settings_box(ui, renderer);
+        self.about_box(ui, renderer);
+        self.welcome_box(ui);
+        self.crash_box(ui);
+    }
+
+    fn about_box(&mut self, ui: &mut egui::Ui, renderer: &Renderer) {
+        if !self.show_about {
+            return;
+        }
+        let mut open = true;
+        let top = ui.ctx().content_rect().center_top() + egui::vec2(0.0, 80.0);
+        egui::Window::new("About the Hearth Editor").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_TOP).default_pos(top).fade_in(false).show(ui.ctx(), |ui| {
+            ui.heading("Hearth Engine");
+            ui.label(format!("Editor {}, all in Rust", env!("CARGO_PKG_VERSION")));
+            ui.separator();
+            egui::Grid::new("about").num_columns(2).show(ui, |ui| {
+                ui.weak("Graphics");
+                ui.label(&renderer.adapter_name);
+                ui.end_row();
+                ui.weak("Ray tracing");
+                ui.label(&renderer.ray_tracing_note);
+                ui.end_row();
+                ui.weak("Settings");
+                ui.label(self.settings.path.display().to_string());
+                ui.end_row();
+                ui.weak("Crash reports");
+                ui.label(crash::default_dir().display().to_string());
+                ui.end_row();
+            });
+            ui.separator();
+            ui.label("Made by Dragongamer9. Licensed Apache-2.0 or MIT.");
+            ui.weak("Built with wgpu, egui, rapier, kira, glam, gltf and winit: their notices are in BORROWED.md.");
+        });
+        self.show_about = open;
+    }
+
+    /// The first time the editor opens: what to do first.
+    fn welcome_box(&mut self, ui: &mut egui::Ui) {
+        if !self.show_welcome || self.crash_report.is_some() {
+            return;
+        }
+        let mut done = false;
+        let top = ui.ctx().content_rect().center_top() + egui::vec2(0.0, 80.0);
+        egui::Window::new("Welcome to the Hearth Editor").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_TOP).default_pos(top).fade_in(false).show(ui.ctx(), |ui| {
+            ui.label("A few things to start with:");
+            for line in [
+                "Right-drag in the view to look around; WASD flies while you hold it (Shift is faster).",
+                "Click a thing to pick it. 1, 2 and 3 move, turn and size it with the handles.",
+                "Add puts in shapes, lights, terrain, particles, models and prefabs.",
+                "Ctrl+P finds any command by typing a few letters.",
+                "Play tries the level with physics; Stop puts everything back.",
+                "Ctrl+Z undoes. Ctrl+S saves.",
+            ] {
+                ui.label(format!("•  {line}"));
+            }
+            ui.separator();
+            done = ui.button("Start").clicked();
+        });
+        if done {
+            self.show_welcome = false;
+            if !self.settings.values.welcomed {
+                self.settings.values.welcomed = true;
+                self.save_settings();
+            }
+        }
+    }
+
+    fn crash_box(&mut self, ui: &mut egui::Ui) {
+        let Some((path, text)) = self.crash_report.clone() else { return };
+        let mut close = false;
+        let top = ui.ctx().content_rect().center_top() + egui::vec2(0.0, 60.0);
+        egui::Window::new("The editor stopped unexpectedly last time").collapsible(false).resizable(true).default_width(640.0).pivot(egui::Align2::CENTER_TOP).default_pos(top).fade_in(false).show(ui.ctx(), |ui| {
+            ui.label("Sorry about that. Here's what happened; Send logs can send it, and the report is kept.");
+            ui.weak(path.display().to_string());
+            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(&text).monospace().size(11.0)).wrap());
+            });
+            ui.horizontal(|ui| {
+                if ui.button("Copy the report").clicked() {
+                    ui.ctx().copy_text(text.clone());
+                }
+                close = ui.button("Carry on").clicked();
+            });
+        });
+        if close {
+            crash::mark_seen(&path);
+            self.crash_report = None;
+        }
     }
 
     fn shortcuts(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
@@ -869,6 +966,8 @@ impl Editor {
             }
             Command::ShowLevel => self.show_files = false,
             Command::Settings => self.show_settings = true,
+            Command::About => self.show_about = true,
+            Command::Welcome => self.show_welcome = true,
             Command::RayTracing => {
                 if let Some(env) = self.game.world.resource_mut::<Environment>() {
                     env.ray_tracing = !env.ray_tracing;
@@ -898,6 +997,7 @@ impl Editor {
             });
             ui.menu_button("Edit", |ui| {
                 self.item(ui, Command::Settings, "Settings…", renderer);
+                self.item(ui, Command::About, "About the editor", renderer);
                 ui.separator();
                 self.item(ui, Command::Undo, "Undo", renderer);
                 self.item(ui, Command::Redo, "Redo", renderer);

@@ -49,7 +49,10 @@ impl ApplicationHandler for App {
         let Some(format) = renderer.window_format() else { return };
         let egui_renderer = egui_wgpu::Renderer::new(renderer.device(), format, egui_wgpu::RendererOptions::default());
         let state = egui_winit::State::new(self.ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(renderer.device().limits().max_texture_dimension_2d as usize));
+        hearth_editor::crash::set_about(format!("Graphics: {} ({})", renderer.adapter_name, renderer.ray_tracing_note));
         let mut editor = Editor::new(&mut renderer);
+        editor.crash_report = hearth_editor::crash::unseen(&hearth_editor::crash::default_dir());
+        editor.show_welcome = !editor.settings.values.welcomed;
         let last = editor.settings.values.recent.first().filter(|_| editor.settings.values.open_last_level).map(std::path::PathBuf::from).filter(|p| p.exists());
         if let Some(path) = self.open.take().or(last) {
             if let Err(e) = editor.open(&path, &mut renderer) {
@@ -123,6 +126,7 @@ impl App {
 }
 
 fn main() {
+    hearth_editor::crash::install(&hearth_editor::crash::default_dir());
     let open = std::env::args().nth(1).map(std::path::PathBuf::from);
     let event_loop = match EventLoop::new() {
         Ok(l) => l,

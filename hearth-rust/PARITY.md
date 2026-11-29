@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 10 done, 61 started, 31 not started, of 102.
+Count (Nov 28): 10 done, 62 started, 30 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -217,7 +217,10 @@ Count (Nov 28): 10 done, 61 started, 31 not started, of 102.
 - [ ] Claude in the editor (HearthClaudePane).
 - [~] The Hearth Engine agent (HearthAgentClient, `scripts/hearth/agent`): `hearth-helper`. Missing: the agent
   driving the Rust editor.
-- [ ] Startup splash with real progress, About box, first-run setup, crash and error screen.
+- [~] Startup splash with real progress, About box, first-run setup, crash and error screen: `hearth-editor`'s About
+  box, a welcome on the first run, and `crash` (a panic writes a report with the steps that led there; the next start
+  shows it once, with Copy). Missing: the splash with real progress, the approved looks, sending a report from the
+  crash screen.
 - [ ] The Hub (games, news, start page): `hearth-helper` has the Hub start page data; missing the screen.
 - [x] Hearth Script and Detail in the editor (the HearthRust gem): in Rust from the start (`hearth-script`,
   `hearth-detail`).

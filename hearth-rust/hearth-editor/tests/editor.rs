@@ -274,3 +274,29 @@ fn the_settings_window_shows_and_saves_only_what_changed() {
     assert!(v.get("vsync").is_none(), "unchanged settings aren't written: {v}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_welcome_about_and_crash_screens() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let size = [1280, 800];
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    ed.run(Command::Welcome, &mut r);
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    hearth_render::save_png(&dir.join("editor-welcome.png"), &img, size[0], size[1]).unwrap();
+    ed.show_welcome = false;
+    ed.run(Command::About, &mut r);
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    hearth_render::save_png(&dir.join("editor-about.png"), &img, size[0], size[1]).unwrap();
+    ed.show_about = false;
+    let crashes = std::env::temp_dir().join(format!("hearth-editor-crash-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&crashes);
+    hearth_editor::crash::set_about("Graphics: llvmpipe (test)");
+    hearth_editor::crash::write_report(&crashes, "index out of bounds: the len is 3 but the index is 7", "hearth-game/src/doors.rs:88", "main", "   0: hearth_game::doors::open\n   1: hearth_game::Game::tick\n   2: hearth_editor::Editor::frame").unwrap();
+    ed.crash_report = hearth_editor::crash::unseen(&crashes);
+    assert!(ed.crash_report.is_some());
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    hearth_render::save_png(&dir.join("editor-crash.png"), &img, size[0], size[1]).unwrap();
+    std::fs::remove_dir_all(&crashes).unwrap();
+}
