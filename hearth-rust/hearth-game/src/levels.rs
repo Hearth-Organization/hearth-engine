@@ -24,6 +24,7 @@ pub fn registry() -> Registry {
     r.add::<crate::Stain>("Stain");
     r.add::<crate::Prefab>("Prefab");
     r.add::<crate::Tweens>("Tweens");
+    r.add::<crate::Cinematic>("Cinematic");
     r.add::<crate::FirstPerson>("FirstPerson");
     r.add::<View>("View");
     r.add::<Fly>("Fly");

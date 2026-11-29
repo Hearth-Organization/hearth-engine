@@ -117,7 +117,9 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.god_rays = env.god_rays;
     scene.post = env.post;
     scene.ray_tracing = env.ray_tracing;
-    match w.query::<View>().next() {
+    // A cinematic's shot, else the first camera.
+    let cut = w.resource::<crate::cinematics::ActiveCamera>().and_then(|a| a.0).filter(|&e| w.is_alive(e)).and_then(|e| w.get::<View>(e).map(|v| (e, v)));
+    match cut.or_else(|| w.query::<View>().next()) {
         Some((e, v)) => {
             let m = world_matrix(w, e);
             let eye = m.transform_point3(Vec3::ZERO);

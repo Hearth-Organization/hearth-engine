@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 11 done, 69 started, 22 not started, of 102.
+Count (Nov 28): 11 done, 70 started, 21 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -124,8 +124,9 @@ Count (Nov 28): 11 done, 69 started, 22 not started, of 102.
   clips played on the bones, saved in levels). Missing: blending clips on real bones (blend trees), IK, ragdoll link,
   root motion, the animation editor.
 - [ ] Motion matching (MotionMatching).
-- [~] Cinematics (Maestro): `hearth-anim` timeline. Missing: camera cuts, tracks for every component, the
-  Cinematics tool, rendering a movie.
+- [~] Cinematics (Maestro): `hearth-anim` timeline and `hearth-game::cinematics` (saved in levels: camera cuts,
+  things moved and turned between eased keys, console lines at moments; the game sees through the shot's camera).
+  Missing: tracks for every component, rendering a movie.
 - [x] Tweens (ScriptedEntityTweener): `hearth-game::Tweens` (move, turn, size; six easings; once, loop, there and
   back; delays; saved in levels; test `tweens_states_and_popups`).
 
@@ -211,7 +212,9 @@ Count (Nov 28): 11 done, 69 started, 22 not started, of 102.
 - [~] Animation editor (HearthAnimationPane): the editor's Animation window: the picked model's clips, a timeline with
   every animated part's keys, play, pause, frame steps, dragging through it, speed and loop (saved in the level).
   Missing: editing keys, making clips, blend trees and state machines on the screen.
-- [ ] Cinematics (HearthCinematicsPane).
+- [~] Cinematics (HearthCinematicsPane): the editor's Cinematics window: camera shots, a row of keys for each thing,
+  moments (console lines), drag through it, look through the shot's camera, cut here, key the picked thing here.
+  Missing: dragging keys, more than places (lights, colours, sounds as tracks), rendering a movie.
 - [ ] Script blocks (HearthScriptBlocksPane).
 - [~] Script console (HearthScriptConsole): `hearth-script` CLI and the Scripts window's "Try it" (fire an event with
   a value, see what the script says). Missing: the approved screen, running against the level that's open.

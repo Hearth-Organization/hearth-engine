@@ -8,6 +8,7 @@
 
 pub mod paint;
 mod anim_pane;
+mod cine_pane;
 pub mod crash;
 pub mod files;
 pub mod hub;
@@ -129,6 +130,8 @@ pub struct Editor {
     pub scripts: Option<scripts::Scripts>,
     /// The animation editor, while it's open.
     pub show_animation: bool,
+    /// The cinematics tool, while it's open.
+    pub cine: Option<cine_pane::CinePane>,
     /// The Project Manager, while it's open.
     pub projects: Option<projects::Projects>,
     /// Where the Project Manager looks (None: `~/.o3de`).
@@ -196,6 +199,7 @@ impl Editor {
             remote: None,
             scripts: None,
             show_animation: false,
+            cine: None,
             projects: None,
             projects_home: None,
             show_welcome: false,
@@ -755,6 +759,7 @@ impl Editor {
         self.remote_box(ui);
         self.scripts_box(ui);
         self.animation_box(ui);
+        self.cinematics_box(ui);
         self.projects_box(ui);
         self.welcome_box(ui);
         self.crash_box(ui);
@@ -1134,6 +1139,7 @@ impl Editor {
             Command::About => self.show_about = true,
             Command::Hub => self.show_hub = !self.show_hub,
             Command::Animation => self.show_animation = true,
+            Command::Cinematics => self.cine = Some(cine_pane::CinePane::default()),
             Command::Scripts => self.scripts = Some(scripts::Scripts::new(&self.folder)),
             Command::RemoteConsole => self.remote = Some((hearth_game::remote::PORT, String::new(), Vec::new())),
             Command::CheckFiles => {

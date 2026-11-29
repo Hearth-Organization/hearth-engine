@@ -10,6 +10,7 @@
 pub mod remote;
 pub mod serialize;
 pub mod animation;
+pub mod cinematics;
 pub mod console;
 pub mod debug;
 pub mod input;
@@ -31,6 +32,7 @@ pub mod view;
 mod window;
 
 pub use animation::Animator;
+pub use cinematics::Cinematic;
 pub use particles::{ParticleEmitter, ParticleState};
 pub use prefabs::Prefab;
 pub use stains::Stain;
@@ -91,6 +93,7 @@ impl Game {
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
         update.add("tweens", tweens::system);
+        update.add("cinematics", cinematics::system);
         Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
     }
 

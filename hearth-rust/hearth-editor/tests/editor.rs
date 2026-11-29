@@ -501,3 +501,43 @@ fn the_animation_editor_shows_a_models_clips_and_moves_through_them() {
     assert!((ed.game.world.get::<hearth_game::Animator>(e).unwrap().time - 0.5).abs() < 1e-4, "paused: the time stays where it was put");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn cinematics_cut_between_cameras_and_move_things_between_keys() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let door = ed.add_primitive(BasicShape::Cube, &mut r);
+    ed.game.world.get_mut::<hearth_world::Name>(door).unwrap().0 = "Gym door".into();
+    ed.game.world.get_mut::<Primitive>(door).unwrap().color = [0.6, 0.45, 0.25, 1.0];
+    let wide = ed.add_camera(&mut r);
+    ed.game.world.get_mut::<hearth_world::Name>(wide).unwrap().0 = "Wide".into();
+    let close = ed.add_camera(&mut r);
+    ed.game.world.get_mut::<hearth_world::Name>(close).unwrap().0 = "Close".into();
+    let mut c = hearth_game::Cinematic { length: 6.0, ..Default::default() };
+    c.add_shot(0.0, "Wide");
+    c.add_shot(3.5, "Close");
+    let key = |at: f32, z: f32, turn: f32| hearth_game::cinematics::PlaceKey { at, position: Vec3::new(0.0, 0.0, z), turn: Vec3::new(0.0, 0.0, turn), ease: hearth_game::Ease::InOut };
+    c.key("Gym door", key(0.0, 0.5, 0.0));
+    c.key("Gym door", key(2.0, 0.5, 90.0));
+    c.key("Gym door", key(5.0, 2.5, 90.0));
+    c.moments.push(hearth_game::cinematics::Moment { at: 1.0, line: "stats 1".into() });
+    let ce = ed.game.world.spawn_named("Gym door opens", Transform::default());
+    ed.game.world.insert(ce, c);
+    ed.run(Command::Cinematics, &mut r);
+    let size = [1280, 800];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/cinematics.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    // Playing it in the game: the door moves, the moment runs, the picture cuts to the close camera.
+    ed.game.world.get_mut::<hearth_game::Cinematic>(ce).unwrap().playing = true;
+    ed.play();
+    for _ in 0..240 {
+        ed.frame(&mut r, 1.0 / 60.0);
+    }
+    let z = ed.game.world.get::<Transform>(door).unwrap().translation.z;
+    assert!(z > 0.8 && z < 2.5, "4 s in, the door is on its way up: {z}");
+    assert_eq!(ed.game.world.resource::<hearth_game::cinematics::ActiveCamera>().and_then(|a| a.0), Some(close), "cut to the close camera");
+    assert!(ed.game.world.resource::<hearth_game::console::Console>().unwrap().switch("stats"), "the moment ran its console line");
+    ed.stop(&mut r);
+}
