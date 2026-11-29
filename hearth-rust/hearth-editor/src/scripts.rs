@@ -1,0 +1,279 @@
+//! The script editor and console (LuaIDE, HearthScriptConsole): the level folder's Hearth Script files, edited with
+//! colours, checked as you type (the mistake's line marked, with how to fix it), saved safely, and run with an
+//! event to see what they say.
+
+use std::path::{Path, PathBuf};
+
+const KEYWORDS: &[&str] = &["let", "keep", "fn", "return", "if", "else", "while", "for", "in", "when", "and", "or", "not", "true", "false", "nil", "break", "continue"];
+
+pub struct Scripts {
+    pub folder: PathBuf,
+    pub open: Option<PathBuf>,
+    pub text: String,
+    saved_text: String,
+    /// The mistake in the text as it is (line, message).
+    pub mistake: Option<(u32, String)>,
+    /// What's typed in the console: an event and its values ("picked_up Gym key").
+    pub console: String,
+    pub output: Vec<String>,
+    pub new_name: String,
+}
+
+/// Script files: .hs (and the older .hscript).
+pub fn is_script(p: &Path) -> bool {
+    matches!(p.extension().and_then(|e| e.to_str()), Some("hs") | Some("hscript"))
+}
+
+pub fn list(folder: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_script(p)).collect();
+    for sub in ["scripts", "Scripts"] {
+        out.extend(std::fs::read_dir(folder.join(sub)).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| is_script(p)));
+    }
+    out.sort();
+    out
+}
+
+/// The mistake in a script, if any (its line, and the message with the hint).
+pub fn check(src: &str) -> Option<(u32, String)> {
+    hearth_script::parser::parse(src).err().map(|e| (e.at.line, match &e.hint {
+        Some(h) => format!("line {}: {} ({h})", e.at.line, e.message),
+        None => format!("line {}: {}", e.at.line, e.message),
+    }))
+}
+
+/// Loads the script and fires an event with values (numbers where they look like numbers); what it says comes back.
+pub fn run(name: &str, src: &str, line: &str) -> Vec<String> {
+    let mut engine = hearth_script::Engine::new(name);
+    let mut out = Vec::new();
+    let loaded = engine.load(src);
+    out.extend(engine.take_output());
+    if let Err(e) = loaded {
+        out.push(e.to_string());
+        return out;
+    }
+    let mut words = line.split_whitespace();
+    if let Some(event) = words.next() {
+        let rest: Vec<&str> = words.collect();
+        // One text value unless they're all numbers ("picked_up Gym key" is one value).
+        let values: Vec<hearth_script::Value> = if !rest.is_empty() && rest.iter().all(|w| w.parse::<f64>().is_ok()) {
+            rest.iter().map(|w| hearth_script::Value::Num(w.parse().unwrap_or(0.0))).collect()
+        } else if rest.is_empty() {
+            Vec::new()
+        } else {
+            vec![hearth_script::Value::text(&rest.join(" "))]
+        };
+        if !engine.listens(event) {
+            out.push(format!("nothing in {name} listens for {event}"));
+        }
+        let fired = engine.fire(event, &values);
+        out.extend(engine.take_output());
+        if let Err(e) = fired {
+            out.push(e.to_string());
+        }
+    }
+    if out.is_empty() {
+        out.push("(it ran and said nothing)".into());
+    }
+    out
+}
+
+/// Colours for the code: keywords, text in quotes, numbers, comments; the line with the mistake underlined.
+pub fn colour(src: &str, mistake_line: Option<u32>, font: egui::FontId) -> egui::text::LayoutJob {
+    use egui::{text::TextFormat, Color32};
+    let plain = TextFormat { font_id: font.clone(), color: Color32::from_rgb(0xEC, 0xE6, 0xDE), ..Default::default() };
+    let with = |c: Color32| TextFormat { color: c, ..plain.clone() };
+    let mut job = egui::text::LayoutJob::default();
+    for (ln, line) in src.split_inclusive('\n').enumerate() {
+        let bad = mistake_line == Some(ln as u32 + 1);
+        let fmt = |f: TextFormat| if bad { TextFormat { underline: egui::Stroke::new(1.5, Color32::from_rgb(0xFF, 0x7A, 0x60)), ..f } } else { f };
+        let chars: Vec<char> = line.chars().collect();
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            let start = i;
+            let f = if c == '#' || (c == '/' && chars.get(i + 1) == Some(&'/')) {
+                i = chars.len();
+                with(Color32::from_rgb(0x8A, 0x82, 0x78))
+            } else if c == '"' {
+                i += 1;
+                while i < chars.len() && chars[i] != '"' {
+                    i += 1;
+                }
+                i = (i + 1).min(chars.len());
+                with(Color32::from_rgb(0xA8, 0xD8, 0x8C))
+            } else if c.is_ascii_digit() {
+                while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+                    i += 1;
+                }
+                with(Color32::from_rgb(0xE8, 0xB8, 0x6A))
+            } else if c.is_alphabetic() || c == '_' {
+                while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                let w: String = chars[start..i].iter().collect();
+                if KEYWORDS.contains(&w.as_str()) {
+                    with(Color32::from_rgb(0xF0, 0x8C, 0x3C))
+                } else if chars.get(i) == Some(&'(') {
+                    with(Color32::from_rgb(0x8C, 0xC4, 0xF0))
+                } else {
+                    plain.clone()
+                }
+            } else {
+                i += 1;
+                plain.clone()
+            };
+            job.append(&chars[start..i].iter().collect::<String>(), 0.0, fmt(f));
+        }
+    }
+    job
+}
+
+impl Scripts {
+    pub fn new(folder: &Path) -> Scripts {
+        let mut s = Scripts { folder: folder.to_path_buf(), open: None, text: String::new(), saved_text: String::new(), mistake: None, console: String::new(), output: Vec::new(), new_name: "door.hs".into() };
+        if let Some(first) = list(folder).into_iter().next() {
+            s.open_file(&first);
+        }
+        s
+    }
+
+    pub fn unsaved(&self) -> bool {
+        self.text != self.saved_text
+    }
+
+    pub fn open_file(&mut self, p: &Path) {
+        match std::fs::read_to_string(p) {
+            Ok(t) => {
+                self.text = t.clone();
+                self.saved_text = t;
+                self.open = Some(p.to_path_buf());
+                self.mistake = check(&self.text);
+                self.output.clear();
+            }
+            Err(e) => self.output.push(format!("can't open {}: {e}", p.display())),
+        }
+    }
+
+    pub fn save(&mut self) -> Result<(), String> {
+        let Some(p) = &self.open else { return Err("no script is open".into()) };
+        hearth_save::write_atomic(p, self.text.as_bytes())?;
+        self.saved_text = self.text.clone();
+        Ok(())
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let files = list(&self.folder);
+        let mut pick = None;
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(170.0);
+                ui.strong("Scripts");
+                if files.is_empty() {
+                    ui.weak("None here yet.");
+                }
+                for f in &files {
+                    let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if ui.selectable_label(self.open.as_deref() == Some(f.as_path()), name).clicked() {
+                        pick = Some(f.clone());
+                    }
+                }
+                ui.separator();
+                ui.add(egui::TextEdit::singleline(&mut self.new_name).desired_width(160.0));
+                if ui.button("New script").clicked() {
+                    let name = if self.new_name.ends_with(".hs") { self.new_name.clone() } else { format!("{}.hs", self.new_name) };
+                    let p = self.folder.join(&name);
+                    if p.exists() {
+                        self.output.push(format!("{name} is already there"));
+                    } else {
+                        let start = "# What happens in the game.\nwhen level_started() {\n    say(\"hello\")\n}\n";
+                        match hearth_save::write_atomic(&p, start.as_bytes()) {
+                            Ok(()) => pick = Some(p),
+                            Err(e) => self.output.push(e),
+                        }
+                    }
+                }
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                let Some(p) = self.open.clone() else {
+                    ui.weak("Pick or make a script.");
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    ui.strong(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                    if self.unsaved() {
+                        ui.weak("(not saved)");
+                    }
+                    if ui.add_enabled(self.unsaved(), egui::Button::new("Save")).clicked() {
+                        if let Err(e) = self.save() {
+                            self.output.push(e);
+                        }
+                    }
+                });
+                let mistake = self.mistake.clone();
+                let font = egui::FontId::monospace(13.0);
+                let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                    let mut job = colour(text.as_str(), mistake.as_ref().map(|m| m.0), font.clone());
+                    job.wrap.max_width = wrap;
+                    ui.painter().layout_job(job)
+                };
+                let edit = egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    ui.add(egui::TextEdit::multiline(&mut self.text).code_editor().desired_rows(16).desired_width(f32::INFINITY).layouter(&mut layouter))
+                });
+                if edit.inner.changed() {
+                    self.mistake = check(&self.text);
+                }
+                match &self.mistake {
+                    Some((_, m)) => ui.colored_label(egui::Color32::from_rgb(0xFF, 0x9F, 0x8F), m),
+                    None => ui.colored_label(egui::Color32::from_rgb(0x6E, 0xBE, 0x78), "No mistakes found."),
+                };
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Try it:");
+                    let r = ui.add(egui::TextEdit::singleline(&mut self.console).hint_text("an event and its value: picked_up Gym key").desired_width(320.0));
+                    let go = ui.button("Run").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                    if go {
+                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        self.output.push(format!("> {}", self.console));
+                        let said = run(&name, &self.text, &self.console);
+                        self.output.extend(said);
+                    }
+                });
+                egui::ScrollArea::vertical().id_salt("script output").max_height(120.0).stick_to_bottom(true).show(ui, |ui| {
+                    for l in self.output.iter().rev().take(200).rev() {
+                        ui.label(egui::RichText::new(l).monospace());
+                    }
+                });
+            });
+        });
+        if let Some(p) = pick {
+            if self.unsaved() {
+                if let Err(e) = self.save() {
+                    self.output.push(e);
+                    return;
+                }
+            }
+            self.open_file(&p);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scripts_are_checked_and_run() {
+        let ok = "when picked_up(item) {\n    if item == \"Gym key\" { say(\"the gym door clicks\") }\n}\n";
+        assert!(check(ok).is_none());
+        let (line, m) = check("when picked_up(item) {\n    if item == {\n}\n").expect("a mistake");
+        assert!(line >= 2, "{line}: {m}");
+        let out = run("door.hs", ok, "picked_up Gym key");
+        assert_eq!(out, ["the gym door clicks"]);
+        let out = run("door.hs", ok, "opened 3");
+        assert!(out[0].contains("nothing in door.hs listens for opened"), "{out:?}");
+        let job = colour(ok, Some(2), egui::FontId::monospace(12.0));
+        assert!(job.sections.len() > 10);
+        assert_eq!(job.text, ok);
+    }
+}

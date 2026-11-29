@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 11 done, 67 started, 24 not started, of 102.
+Count (Nov 28): 11 done, 68 started, 23 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -168,7 +168,9 @@ Count (Nov 28): 11 done, 67 started, 24 not started, of 102.
   editor's File › Projects window: the projects, each one's engine and problems, gems switched on and off safely,
   new projects, working on a project's levels. Missing: the approved look, project pictures, building a project,
   removing one from the list.
-- [ ] Lua editor (LuaIDE).
+- [~] Lua editor (LuaIDE): the editor's Scripts window for Hearth Script (Hearth's Lua): the folder's scripts,
+  colours, checked as you type with the mistake's line underlined and how to fix it, saved atomically, new scripts.
+  Missing: stepping through a script while the game runs (the debugger), finding where a name is used.
 - [~] Grey-box modelling (WhiteBox): editing shapes' faces and edges: `hearth-game::whitebox` (faces pushed, pulled,
   extruded, made smaller or bigger; drawn and solid; saved in levels) and the editor's Add › Grey box (Alt+click a
   face, then Pull out, Push in, Extrude, Smaller, Bigger). Missing: dragging faces with a handle, edges and corners,
@@ -209,7 +211,8 @@ Count (Nov 28): 11 done, 67 started, 24 not started, of 102.
 - [ ] Animation editor (HearthAnimationPane).
 - [ ] Cinematics (HearthCinematicsPane).
 - [ ] Script blocks (HearthScriptBlocksPane).
-- [~] Script console (HearthScriptConsole): `hearth-script` CLI. Missing: the screen.
+- [~] Script console (HearthScriptConsole): `hearth-script` CLI and the Scripts window's "Try it" (fire an event with
+  a value, see what the script says). Missing: the approved screen, running against the level that's open.
 - [~] Console and logs (HearthConsolePane): editor notes. Missing: the approved screen.
 - [~] Settings (HearthSettingsPane): `hearth-editor::settings`, Edit › Settings: flying and turning speed, text
   size, vsync, opening the last level, recent levels; saved with `hearth-save` (atomic, a backup, only changed keys,

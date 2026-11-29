@@ -446,3 +446,34 @@ fn grey_boxes_are_blocked_out_from_faces() {
     assert_eq!(ed.game.world.query::<hearth_game::WhiteBox>().count(), 0);
     assert_eq!(ed.game.world.query::<hearth_game::whitebox::WhiteBoxSolid>().count(), 0);
 }
+
+#[test]
+fn the_script_editor_checks_as_you_type_and_runs_events() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-scripts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("gym-door.hs"), "# The gym door opens with its key.\nkeep tries = 0\n\nwhen picked_up(item) {\n    tries = tries + 1\n    if item == \"Gym key\" {\n        say(\"the gym door clicks open\")\n    } else {\n        say(\"that doesn't fit (try \" + tries + \")\")\n    }\n}\n").unwrap();
+    std::fs::write(dir.join("lights.hs"), "when level_started() {\n    say(\"the lights hum\"\n}\n").unwrap();
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.folder = dir.clone();
+    ed.run(Command::Scripts, &mut r);
+    let sc = ed.scripts.as_mut().unwrap();
+    assert!(sc.open.as_ref().unwrap().ends_with("gym-door.hs"));
+    assert!(sc.mistake.is_none());
+    sc.console = "picked_up Mop".into();
+    sc.output = hearth_editor::scripts::run("gym-door.hs", &sc.text, "picked_up Mop");
+    sc.output.extend(hearth_editor::scripts::run("gym-door.hs", &sc.text, "picked_up Gym key"));
+    assert!(sc.output.iter().any(|l| l.contains("clicks open")), "{:?}", sc.output);
+    let size = [1280, 800];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/scripts.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    let sc = ed.scripts.as_mut().unwrap();
+    sc.open_file(&dir.join("lights.hs"));
+    assert!(sc.mistake.is_some(), "the missing bracket is found");
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    hearth_render::save_png(&out.with_file_name("scripts-mistake.png"), &img, size[0], size[1]).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

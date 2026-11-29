@@ -27,6 +27,7 @@ hearth-physics = { path = "../hearth-physics" }
 hearth-audio = { path = "../hearth-audio" }
 hearth-save = { path = "../hearth-save" }
 hearth-project = { path = "../hearth-project" }
+hearth-script = { path = "../hearth-script" }
 
 [dev-dependencies]
 hearth-assets = { path = "../hearth-assets" }

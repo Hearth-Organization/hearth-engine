@@ -12,6 +12,7 @@ pub mod files;
 pub mod hub;
 pub mod palette;
 pub mod projects;
+pub mod scripts;
 pub mod settings;
 
 pub use palette::{Command, Palette};
@@ -123,6 +124,8 @@ pub struct Editor {
     pub face_step: f32,
     /// The remote console window: the port, what's typed, and what came back.
     pub remote: Option<(u16, String, Vec<String>)>,
+    /// The script editor, while it's open.
+    pub scripts: Option<scripts::Scripts>,
     /// The Project Manager, while it's open.
     pub projects: Option<projects::Projects>,
     /// Where the Project Manager looks (None: `~/.o3de`).
@@ -188,6 +191,7 @@ impl Editor {
             picked_face: None,
             face_step: 1.0,
             remote: None,
+            scripts: None,
             projects: None,
             projects_home: None,
             show_welcome: false,
@@ -745,12 +749,28 @@ impl Editor {
         self.settings_box(ui, renderer);
         self.about_box(ui, renderer);
         self.remote_box(ui);
+        self.scripts_box(ui);
         self.projects_box(ui);
         self.welcome_box(ui);
         self.crash_box(ui);
     }
 
     /// Typing console lines into a game running on its own (full screen, or a standalone build).
+    fn scripts_box(&mut self, ui: &mut egui::Ui) {
+        let Some(sc) = &mut self.scripts else { return };
+        let mut open = true;
+        egui::Window::new("Scripts").open(&mut open).default_width(760.0).fade_in(false).show(ui.ctx(), |ui| sc.ui(ui));
+        if !open {
+            if sc.unsaved() {
+                if let Err(e) = sc.save() {
+                    self.note(e);
+                    return;
+                }
+            }
+            self.scripts = None;
+        }
+    }
+
     fn remote_box(&mut self, ui: &mut egui::Ui) {
         let Some((port, text, log)) = &mut self.remote else { return };
         let mut open = true;
@@ -1108,6 +1128,7 @@ impl Editor {
             Command::Settings => self.show_settings = true,
             Command::About => self.show_about = true,
             Command::Hub => self.show_hub = !self.show_hub,
+            Command::Scripts => self.scripts = Some(scripts::Scripts::new(&self.folder)),
             Command::RemoteConsole => self.remote = Some((hearth_game::remote::PORT, String::new(), Vec::new())),
             Command::CheckFiles => {
                 let reports = hearth_game::serialize::check_folder(&self.folder);

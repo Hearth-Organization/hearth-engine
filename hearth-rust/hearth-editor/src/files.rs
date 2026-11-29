@@ -25,7 +25,7 @@ impl Kind {
                 "glb" | "gltf" => Kind::Model,
                 "png" | "jpg" | "jpeg" | "ktx2" | "dds" => Kind::Picture,
                 "ogg" | "wav" | "mp3" | "flac" => Kind::Sound,
-                "hscript" | "lua" | "detail" => Kind::Script,
+                "hs" | "hscript" | "lua" | "detail" => Kind::Script,
                 _ => return None,
             }
         })
