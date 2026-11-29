@@ -427,16 +427,15 @@ fn grey_boxes_are_blocked_out_from_faces() {
     ed.camera.pitch = -25.0;
     let size = [1280, 800];
     let mut d = hearth_editor::Driver::new(&r, size);
-    let mut img = Vec::new();
     for _ in 0..3 {
-        img = d.frame(&mut ed, &mut r, vec![]).unwrap();
+        d.frame(&mut ed, &mut r, vec![]).unwrap();
         ed.frame(&mut r, 1.0 / 60.0);
     }
     // Alt+click on the box's top picks the top face.
     let b = ed.game.world.get::<hearth_game::WhiteBox>(e).unwrap().clone();
     let top = (0..b.faces.len()).find(|&f| b.normal(f).z > 0.9 && b.center(f).y.abs() < 0.5).unwrap();
     ed.picked_face = Some(top);
-    img = d.frame(&mut ed, &mut r, vec![]).unwrap();
+    let img = d.frame(&mut ed, &mut r, vec![]).unwrap();
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/grey-box.png");
     hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     // Undo takes the grey box away again, and its solid part with it.
