@@ -643,6 +643,15 @@ impl Editor {
         if !self.can(c) {
             return;
         }
+        // One command is one step to undo, however many changes it makes.
+        let steps = self.undo.len();
+        self.run_steps(c, renderer);
+        if self.undo.len() > steps + 1 {
+            self.undo.truncate(steps + 1);
+        }
+    }
+
+    fn run_steps(&mut self, c: Command, renderer: &mut Renderer) {
         match c {
             Command::NewLevel => *self = Editor::new(renderer),
             Command::Open => self.asking = Some((Asking::Open, self.folder.join("level.json").to_string_lossy().into_owned())),
