@@ -1,0 +1,151 @@
+//! Prefabs: a group of things saved in its own file (a lamp post, a furnished room, a barricade) and placed as many
+//! times as wanted. Each copy follows the file (change the file, every copy changes), can change parts of itself
+//! (`overrides`), can hold other prefabs, and can be unpacked into ordinary things to edit freely.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use hearth_world::{Children, Entity, Name, Parent, Transform, World};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::models::FromModel;
+
+/// "Put this prefab here." Saved in levels; what's in it is made when the level loads.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Prefab {
+    /// The prefab file, from the level's folder (or a full path).
+    pub file: String,
+    /// Changes for this copy: "Part name/Component" → the component as it should be (as saved in level files).
+    #[serde(default)]
+    pub overrides: BTreeMap<String, Value>,
+}
+
+/// What a copy was last made from (so it's remade when the file name or overrides change).
+#[derive(Clone, Debug, PartialEq)]
+pub struct BuiltPrefab(pub String, pub BTreeMap<String, Value>);
+
+/// How many prefabs deep (a prefab can hold prefabs; this stops one that holds itself).
+#[derive(Clone, Copy, Debug)]
+pub struct PrefabDepth(pub u8);
+
+const MAX_DEPTH: u8 = 8;
+
+/// Saves `root` and everything under it (that isn't from a file) as a prefab file, `root` placed at the middle.
+pub fn save(world: &World, root: Entity, path: &Path) -> Result<(), String> {
+    let mut keep = std::collections::HashSet::new();
+    let mut todo = vec![root];
+    while let Some(e) = todo.pop() {
+        if world.has::<FromModel>(e) && e != root {
+            continue;
+        }
+        keep.insert(e);
+        if let Some(c) = world.get::<Children>(e) {
+            todo.extend(c.0.iter().copied());
+        }
+    }
+    let reg = crate::levels::registry();
+    let mut level = reg.save_where(world, |e| keep.contains(&e));
+    // The root at the middle (a copy is placed by its own entity), and not a child of anything.
+    if let Some(list) = level["entities"].as_array_mut() {
+        for item in list {
+            if item["id"].as_u64() == Some(root.index as u64) {
+                item["components"]["Transform"] = serde_json::to_value(Transform::default()).unwrap_or(Value::Null);
+                if let Some(o) = item.as_object_mut() {
+                    o.remove("parent");
+                }
+            }
+        }
+    }
+    let text = serde_json::to_string_pretty(&level).map_err(|e| e.to_string())?;
+    hearth_save::write_atomic(path, text.as_bytes())
+}
+
+/// Makes every copy that needs making (new ones, and ones whose file or overrides changed). `resolve` calls this
+/// before models and shapes, a few rounds deep for prefabs in prefabs.
+pub fn build(world: &mut World, folder: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    let reg = crate::levels::registry();
+    for _round in 0..MAX_DEPTH {
+        let todo: Vec<(Entity, Prefab)> = world.query::<Prefab>().filter(|(e, p)| world.get::<BuiltPrefab>(*e).is_none_or(|b| b.0 != p.file || b.1 != p.overrides)).map(|(e, p)| (e, p.clone())).collect();
+        if todo.is_empty() {
+            break;
+        }
+        for (e, p) in todo {
+            world.insert(e, BuiltPrefab(p.file.clone(), p.overrides.clone()));
+            // Last time's contents go.
+            for c in world.get::<Children>(e).map(|c| c.0.clone()).unwrap_or_default() {
+                if world.has::<FromModel>(c) {
+                    world.despawn(c);
+                }
+            }
+            let depth = world.get::<PrefabDepth>(e).map(|d| d.0).unwrap_or(0);
+            if depth >= MAX_DEPTH {
+                notes.push(format!("{}: prefabs inside prefabs too deep (does it hold itself?)", p.file));
+                continue;
+            }
+            let path = if Path::new(&p.file).is_absolute() { PathBuf::from(&p.file) } else { folder.join(&p.file) };
+            let level = match hearth_save::load(&path) {
+                hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => v,
+                hearth_save::Loaded::Missing => {
+                    notes.push(format!("there's no prefab at {}", path.display()));
+                    continue;
+                }
+                hearth_save::Loaded::Broken(why) => {
+                    notes.push(why);
+                    continue;
+                }
+            };
+            let (ids, mut n) = match reg.load(world, &level) {
+                Ok(r) => r,
+                Err(err) => {
+                    notes.push(format!("{}: {err}", p.file));
+                    continue;
+                }
+            };
+            notes.append(&mut n);
+            let made: Vec<Entity> = ids.values().copied().collect();
+            for &m in &made {
+                world.insert(m, FromModel);
+                world.insert(m, PrefabDepth(depth + 1));
+                if !world.has::<Parent>(m) {
+                    let _ = world.set_parent(m, Some(e));
+                }
+            }
+            // This copy's changes.
+            for (key, value) in &p.overrides {
+                let Some((part, component)) = key.rsplit_once('/') else {
+                    notes.push(format!("{}: the change \"{key}\" needs a part name and a component (\"Lamp/Lamp\")", p.file));
+                    continue;
+                };
+                let Some(&target) = made.iter().find(|&&m| world.get::<Name>(m).is_some_and(|n| n.0 == part)) else {
+                    notes.push(format!("{}: there's no part called \"{part}\"", p.file));
+                    continue;
+                };
+                let one = serde_json::json!({ "format": 1, "entities": [{ "id": 0, "components": { component: value } }] });
+                match reg.load_onto(world, &one, target) {
+                    Ok(mut n) => notes.append(&mut n),
+                    Err(err) => notes.push(format!("{}: the change to {key} is broken: {err}", p.file)),
+                }
+            }
+        }
+    }
+    notes
+}
+
+/// Turns a copy into ordinary things (editable, saved with the level, no longer following the file).
+pub fn unpack(world: &mut World, e: Entity) {
+    world.remove::<Prefab>(e);
+    world.remove::<BuiltPrefab>(e);
+    let mut todo: Vec<Entity> = world.get::<Children>(e).map(|c| c.0.clone()).unwrap_or_default();
+    while let Some(x) = todo.pop() {
+        if world.has::<PrefabDepth>(x) {
+            world.remove::<FromModel>(x);
+            world.remove::<PrefabDepth>(x);
+            // Models from files stay "from the file" inside; only the prefab's own parts are unpacked.
+            if let Some(c) = world.get::<Children>(x) {
+                todo.extend(c.0.iter().copied());
+            }
+        }
+    }
+}

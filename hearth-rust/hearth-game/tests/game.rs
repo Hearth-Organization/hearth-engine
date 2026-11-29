@@ -548,3 +548,80 @@ fn terrain_is_built_drawn_walked_on_saved_and_rebuilt() {
     assert_eq!(g.world.query::<hearth_game::Model>().count(), 4);
     assert_eq!(g.world.query::<hearth_game::terrain::TerrainGround>().count(), 4);
 }
+
+#[test]
+fn prefabs_place_copies_that_follow_the_file_change_parts_nest_and_unpack() {
+    use hearth_game::prefabs::{self, Prefab};
+    use hearth_game::{levels, resolve, BasicShape, Primitive};
+    use hearth_render::Renderer;
+    let mut r = match Renderer::headless(64, 64) {
+        Ok(r) => r,
+        Err(e) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{e}");
+            return;
+        }
+    };
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/test-levels/prefabs");
+    std::fs::create_dir_all(&dir).unwrap();
+    let here = |p: &str| dir.join(p);
+    // A lamp post: a post with a bulb on top.
+    let mut g = Game::new("make");
+    let post = g.world.spawn_named("Lamp post", Transform::at(Vec3::new(5.0, 5.0, 0.0)));
+    g.world.insert(post, Primitive::new(BasicShape::Cube));
+    let bulb = g.world.spawn_named("Bulb", Transform::at(Vec3::new(0.0, 0.0, 3.0)));
+    g.world.insert(bulb, Lamp { color: [1.0, 0.9, 0.7], intensity: 5.0, range: 8.0, cone: None, shadows: false });
+    g.world.set_parent(bulb, Some(post)).unwrap();
+    prefabs::save(&g.world, post, &here("lamp-post.prefab.json")).unwrap();
+    // A street: two lamp posts (prefabs in a prefab).
+    let mut s = Game::new("street");
+    let street = s.world.spawn_named("Street", Transform::default());
+    for x in [-4.0f32, 4.0] {
+        let p = s.world.spawn_named("Post", Transform::at(Vec3::new(x, 0.0, 0.0)));
+        s.world.insert(p, Prefab { file: "lamp-post.prefab.json".into(), overrides: Default::default() });
+        s.world.set_parent(p, Some(street)).unwrap();
+    }
+    prefabs::save(&s.world, street, &here("street.prefab.json")).unwrap();
+
+    // A level: two lamp posts (one with a red bulb) and a street.
+    let mut l = Game::new("level");
+    for (k, x) in [0.0f32, 10.0].into_iter().enumerate() {
+        let e = l.world.spawn_named("Post copy", Transform::at(Vec3::new(x, 0.0, 0.0)));
+        let mut overrides = std::collections::BTreeMap::new();
+        if k == 1 {
+            overrides.insert("Bulb/Lamp".to_string(), serde_json::json!({ "color": [1.0, 0.0, 0.0], "intensity": 5.0, "range": 8.0 }));
+        }
+        l.world.insert(e, Prefab { file: "lamp-post.prefab.json".into(), overrides });
+    }
+    let st = l.world.spawn_named("Street copy", Transform::at(Vec3::new(0.0, 20.0, 0.0)));
+    l.world.insert(st, Prefab { file: "street.prefab.json".into(), overrides: Default::default() });
+    let notes = resolve(&mut l.world, &mut r, &dir);
+    assert!(notes.is_empty(), "{notes:?}");
+    l.world.update_transforms();
+    let lamps: Vec<(Vec3, [f32; 3])> = l.world.query::<Lamp>().map(|(e, lamp)| (l.world.get::<hearth_world::GlobalTransform>(e).unwrap().0.transform_point3(Vec3::ZERO), lamp.color)).collect();
+    assert_eq!(lamps.len(), 4, "two posts and a street of two: {lamps:?}");
+    assert!(lamps.iter().any(|(p, c)| (p.x - 10.0).abs() < 1e-3 && c == &[1.0, 0.0, 0.0]), "the second copy's bulb is red: {lamps:?}");
+    assert!(lamps.iter().any(|(p, _)| (*p - Vec3::new(-4.0, 20.0, 3.0)).length() < 1e-3), "the street's posts are where the street is: {lamps:?}");
+    // Saved, only the copies go in the file.
+    let reg = levels::registry();
+    let text = levels::save(&l.world, &reg).to_string();
+    assert!(text.contains("lamp-post.prefab.json") && !text.contains("\"Bulb\""));
+    // Change the prefab file: every copy follows.
+    let mut g2 = Game::new("edit");
+    let mut reg2 = hearth_world::scene::Registry::new();
+    let _ = &mut reg2;
+    let (ids, _) = levels::registry().load(&mut g2.world, &hearth_world::scene::Registry::new().save(&g.world)).unwrap();
+    let _ = ids;
+    g.world.get_mut::<Lamp>(bulb).unwrap().intensity = 50.0;
+    prefabs::save(&g.world, post, &here("lamp-post.prefab.json")).unwrap();
+    for (e, _) in l.world.query::<Prefab>().map(|(e, p)| (e, p.clone())).collect::<Vec<_>>() {
+        l.world.remove::<hearth_game::prefabs::BuiltPrefab>(e);
+    }
+    resolve(&mut l.world, &mut r, &dir);
+    let strong = l.world.query::<Lamp>().filter(|(_, lamp)| lamp.intensity == 50.0).count();
+    assert_eq!(strong, 3, "the copies without a change follow the file (the red one keeps its own lamp)");
+    // Unpack: the parts become ordinary, saved with the level.
+    let first = l.world.find("Post copy").unwrap();
+    prefabs::unpack(&mut l.world, first);
+    let text = levels::save(&l.world, &reg).to_string();
+    assert!(text.contains("\"Bulb\""), "unpacked parts are saved with the level");
+}

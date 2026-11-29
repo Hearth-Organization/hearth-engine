@@ -60,6 +60,8 @@ enum Asking {
     Open,
     SaveAs,
     AddModel,
+    AddPrefab,
+    SavePrefab,
 }
 
 pub struct Editor {
@@ -284,6 +286,26 @@ impl Editor {
     pub fn add_empty(&mut self, renderer: &mut Renderer) -> Entity {
         let e = self.game.world.spawn_named("Empty", Transform::at(self.spot()));
         self.after_add(e, renderer)
+    }
+
+    /// Places a copy of a prefab file in front of the camera.
+    pub fn add_prefab(&mut self, file: &str, renderer: &mut Renderer) -> Result<Entity, String> {
+        let path = if Path::new(file).is_absolute() { PathBuf::from(file) } else { self.folder.join(file) };
+        if !path.exists() {
+            return Err(format!("there's no prefab at {}", path.display()));
+        }
+        let name = path.file_name().and_then(|n| n.to_str()).map(|n| n.trim_end_matches(".json").trim_end_matches(".prefab").to_string()).unwrap_or_else(|| "Prefab".into());
+        let e = self.game.world.spawn_named(&name, Transform::at(self.spot()));
+        self.game.world.insert(e, hearth_game::Prefab { file: file.to_string(), overrides: Default::default() });
+        Ok(self.after_add(e, renderer))
+    }
+
+    /// Saves the chosen thing and what's under it as a prefab file.
+    pub fn save_prefab(&mut self, path: &Path) -> Result<(), String> {
+        let e = self.selected.ok_or("choose something to save as a prefab")?;
+        hearth_game::prefabs::save(&self.game.world, e, path)?;
+        self.note(format!("saved the prefab {}", path.display()));
+        Ok(())
     }
 
     pub fn add_model(&mut self, file: &str, renderer: &mut Renderer) -> Result<Entity, String> {
@@ -600,6 +622,18 @@ impl Editor {
                 if ui.add_enabled(self.selected.is_some(), egui::Button::new("Delete  (Del)")).clicked() {
                     self.delete_selected();
                 }
+                ui.separator();
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Save as a prefab…")).clicked() {
+                    let name = self.selected.and_then(|e| self.game.world.get::<Name>(e)).map(|n| n.0.to_lowercase().replace(' ', "-")).unwrap_or_else(|| "prefab".into());
+                    self.asking = Some((Asking::SavePrefab, self.folder.join(format!("{name}.prefab.json")).to_string_lossy().into_owned()));
+                }
+                let is_copy = self.selected.is_some_and(|e| self.game.world.has::<hearth_game::Prefab>(e));
+                if ui.add_enabled(is_copy, egui::Button::new("Unpack the prefab")).clicked() {
+                    if let Some(e) = self.selected {
+                        hearth_game::prefabs::unpack(&mut self.game.world, e);
+                        self.changed();
+                    }
+                }
             });
             ui.menu_button("Add", |ui| {
                 if ui.button("Cube").clicked() {
@@ -676,6 +710,9 @@ impl Editor {
                 ui.separator();
                 if ui.button("Model file (.glb, .gltf)…").clicked() {
                     self.asking = Some((Asking::AddModel, String::new()));
+                }
+                if ui.button("Prefab…").clicked() {
+                    self.asking = Some((Asking::AddPrefab, String::new()));
                 }
             });
             ui.separator();
@@ -1251,6 +1288,8 @@ impl Editor {
             Asking::Open => "Open a level",
             Asking::SaveAs => "Save the level as",
             Asking::AddModel => "Add a model file",
+            Asking::AddPrefab => "Add a prefab",
+            Asking::SavePrefab => "Save this as a prefab",
         };
         let mut close = false;
         let mut go = false;
@@ -1267,7 +1306,8 @@ impl Editor {
                 go |= ui.button(match what {
                     Asking::Open => "Open",
                     Asking::SaveAs => "Save",
-                    Asking::AddModel => "Add",
+                    Asking::AddModel | Asking::AddPrefab => "Add",
+                    Asking::SavePrefab => "Save",
                 })
                 .clicked();
                 close |= ui.button("Cancel").clicked();
@@ -1279,6 +1319,8 @@ impl Editor {
                 Asking::Open => self.open(Path::new(&text), renderer),
                 Asking::SaveAs => self.save(Path::new(&text)),
                 Asking::AddModel => self.add_model(&text, renderer).map(|_| ()),
+                Asking::AddPrefab => self.add_prefab(&text, renderer).map(|_| ()),
+                Asking::SavePrefab => self.save_prefab(Path::new(&text)),
             };
             match result {
                 Ok(()) => close = true,

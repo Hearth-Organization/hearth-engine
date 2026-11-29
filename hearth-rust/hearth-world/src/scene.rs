@@ -99,6 +99,21 @@ impl Registry {
         Ok((ids, notes))
     }
 
+    /// Loads one saved entity's components onto an existing entity (overwriting the ones it has). The level must
+    /// hold exactly one entity.
+    pub fn load_onto(&self, world: &mut World, level: &Value, target: Entity) -> Result<Vec<String>, String> {
+        let items = level["entities"].as_array().ok_or("the level has no entity list")?;
+        let [item] = items.as_slice() else { return Err("load_onto needs exactly one entity".into()) };
+        let mut notes = Vec::new();
+        for (name, value) in item["components"].as_object().into_iter().flatten() {
+            match self.kinds.iter().find(|(n, _, _)| n == name) {
+                Some((_, _, load)) => load(world, target, value)?,
+                None => notes.push(format!("\"{name}\" isn't a component this game has, so it was left out")),
+            }
+        }
+        Ok(notes)
+    }
+
     pub fn save_file(&self, world: &World, path: &Path) -> Result<(), String> {
         let text = serde_json::to_string_pretty(&self.save(world)).map_err(|e| e.to_string())?;
         hearth_save::write_atomic(path, text.as_bytes())

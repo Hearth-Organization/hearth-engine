@@ -267,7 +267,7 @@ pub fn spawn_model(world: &mut World, renderer: &mut Renderer, file: &ModelFile,
 /// `folder`). Run after loading a level, and whenever these may have changed (the editor does it every frame:
 /// it's quick when nothing changed). A model file that won't load is a note, once.
 pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<String> {
-    let mut notes = Vec::new();
+    let mut notes = crate::prefabs::build(world, folder);
     let mut cache = world.remove_resource::<ModelCache>().unwrap_or_default();
     let prims: Vec<(Entity, Primitive)> = world.query::<Primitive>().map(|(e, p)| (e, *p)).collect();
     for (e, p) in prims {

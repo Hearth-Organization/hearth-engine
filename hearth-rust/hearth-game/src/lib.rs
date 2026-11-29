@@ -15,6 +15,7 @@ pub mod ui;
 pub mod walker;
 pub mod levels;
 pub mod particles;
+pub mod prefabs;
 pub mod stains;
 pub mod terrain;
 pub mod models;
@@ -23,6 +24,7 @@ mod window;
 
 pub use animation::Animator;
 pub use particles::{ParticleEmitter, ParticleState};
+pub use prefabs::Prefab;
 pub use stains::Stain;
 pub use terrain::Terrain;
 pub use walker::{FirstPerson, Walker};
