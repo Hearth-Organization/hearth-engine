@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 10 done, 55 started, 37 not started, of 102.
+Count (Nov 28): 10 done, 56 started, 36 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -58,7 +58,8 @@ Count (Nov 28): 10 done, 55 started, 37 not started, of 102.
   triangles by distance).
 - [ ] Ray tracing (the owner wants it on in every level).
 - [ ] Global illumination (DiffuseProbeGrid).
-- [ ] Reflection probes and screen-space reflections.
+- [~] Reflection probes and screen-space reflections: `hearth-render` screen-space reflections (shiny and wet floors,
+  metal tinted by its colour; test `reflections.png`). Missing: reflection probes (for what's off screen).
 - [~] Post effects: `hearth-render` finishing pass (bloom, ACES tone mapping, saturation, contrast, warmth, vignette,
   film grain; render test `bloom.png`), ambient occlusion (`ambient-occlusion.png`), FXAA edge smoothing
   (`edges-smooth.png`). Missing: depth of field, motion blur, eye adaptation, TAA.
