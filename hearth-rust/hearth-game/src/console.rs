@@ -104,7 +104,7 @@ pub fn run(w: &mut World, line: &str) -> String {
     let Some(&first) = words.first() else { return String::new() };
     let Some(c) = w.resource_mut::<Console>() else { return "no console".into() };
     c.history.push(format!("> {line}"));
-    let answer = if let Some((f, _)) = c.commands.get(first).copied() {
+    let answer = if let Some(f) = c.commands.get(first).map(|(f, _)| *f) {
         f(w, &words[1..])
     } else {
         let c = w.resource_mut::<Console>().expect("checked above");
