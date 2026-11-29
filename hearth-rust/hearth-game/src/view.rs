@@ -85,11 +85,18 @@ pub struct Environment {
     /// Bloom, colour grading, vignette, grain.
     #[serde(default)]
     pub post: Post,
+    /// Ray tracing where the graphics card has it.
+    #[serde(default = "on")]
+    pub ray_tracing: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl Default for Environment {
     fn default() -> Environment {
-        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default() }
+        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true }
     }
 }
 
@@ -109,6 +116,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.shadows = env.shadows;
     scene.god_rays = env.god_rays;
     scene.post = env.post;
+    scene.ray_tracing = env.ray_tracing;
     match w.query::<View>().next() {
         Some((e, v)) => {
             let m = world_matrix(w, e);

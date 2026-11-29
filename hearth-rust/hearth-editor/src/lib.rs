@@ -753,7 +753,7 @@ impl Editor {
     fn notes_panel(&mut self, ui: &mut egui::Ui, renderer: &Renderer) {
         ui.horizontal(|ui| {
             let fps = if self.frame_time > 0.0 { 1.0 / self.frame_time } else { 0.0 };
-            ui.label(format!("{} things · {} triangles drawn · {:.0} frames a second · {}", self.game.world.query::<Name>().count(), renderer.last_triangles, fps, renderer.adapter_name));
+            ui.label(format!("{} things · {} triangles drawn · {:.0} frames a second · {} · {}", self.game.world.query::<Name>().count(), renderer.last_triangles, fps, renderer.adapter_name, renderer.ray_tracing_note));
         });
         ui.horizontal(|ui| {
             if ui.selectable_label(!self.show_profiler, "Notes").clicked() {
@@ -1102,6 +1102,7 @@ impl Editor {
             }
             done |= finished(&ui.add(egui::Slider::new(&mut env.exposure, 0.1..=4.0).logarithmic(true).text("Exposure")));
             done |= ui.checkbox(&mut env.shadows, "Sun shadows").changed();
+            done |= ui.checkbox(&mut env.ray_tracing, "Ray tracing (on graphics cards that have it)").changed();
         });
         egui::CollapsingHeader::new("Finish").default_open(true).show(ui, |ui| {
             let p = &mut env.post;
