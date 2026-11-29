@@ -619,8 +619,10 @@ fn ray_traced_sun_shadows_match_the_shadow_maps() {
     let spot = Vec3::new(-1.2, 0.0, 1.0) - to_sun * (1.0 / to_sun.z);
     let (sx, sy) = on_screen(&scene, w, h, Vec3::new(spot.x, spot.y, 0.0));
     let (t, m, n) = (bright(pixel(&traced, w, sx, sy)), bright(pixel(&mapped, w, sx, sy)), bright(pixel(&none, w, sx, sy)));
-    assert!(t * 10 < n * 7, "the traced shadow darkens the floor at {sx},{sy}: {t} traced, {n} without");
-    assert!(m * 10 < n * 7, "the mapped shadow darkens the floor at {sx},{sy}: {m} mapped, {n} without");
+    // (The bright sky still lights the floor inside a shadow, a blue tint.)
+    assert!(t * 10 < n * 8, "the traced shadow darkens the floor at {sx},{sy}: {t} traced, {n} without");
+    assert!(m * 10 < n * 8, "the mapped shadow darkens the floor at {sx},{sy}: {m} mapped, {n} without");
+    assert!(t.abs_diff(m) * 10 < n, "traced and mapped shadows are as dark as each other: {t} and {m}");
     // Away from everything, the floor is lit the same either way.
     let (lx, ly) = on_screen(&scene, w, h, Vec3::new(-2.5, -3.0, 0.0));
     let (t, n) = (bright(pixel(&traced, w, lx, ly)), bright(pixel(&none, w, lx, ly)));
