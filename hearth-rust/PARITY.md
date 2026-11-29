@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 11 done, 71 started, 20 not started, of 102.
+Count (Nov 28): 11 done, 73 started, 18 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -134,8 +134,9 @@ Count (Nov 28): 11 done, 71 started, 20 not started, of 102.
 
 - [~] Scripts: `hearth-script` (Hearth Script, reloads when saved). Missing: Lua (the game's existing Lua), script
   events (ScriptEvents), expression evaluation (ExpressionEvaluation).
-- [ ] Script Canvas (visual scripting: ScriptCanvas, ScriptCanvasPhysics, ScriptCanvasDeveloper, ScriptCanvasTesting)
-  and its node graph (GraphCanvas, GraphModel).
+- [~] Script Canvas (visual scripting: ScriptCanvas, ScriptCanvasPhysics, ScriptCanvasDeveloper, ScriptCanvasTesting):
+  started as script blocks (stacks that become Hearth Script). Missing: node graphs with wires, physics nodes,
+  stepping through a graph while it runs, graph tests.
 - [ ] Python in the editor (EditorPythonBindings, QtForPython) and automation (ScriptAutomation).
 
 ## Game systems
@@ -218,7 +219,9 @@ Count (Nov 28): 11 done, 71 started, 20 not started, of 102.
 - [~] Cinematics (HearthCinematicsPane): the editor's Cinematics window: camera shots, a row of keys for each thing,
   moments (console lines), drag through it, look through the shot's camera, cut here, key the picked thing here.
   Missing: dragging keys, more than places (lights, colours, sounds as tracks), rendering a movie.
-- [ ] Script blocks (HearthScriptBlocksPane).
+- [~] Script blocks (HearthScriptBlocksPane): `hearth-editor::blocks`: When stacks of say, set, change, if/else,
+  repeat and do blocks, turned into Hearth Script as you go (checked, tried, saved as name.blocks.json and name.hs).
+  Missing: dragging blocks, the approved look, blocks for every game action with their choices listed.
 - [~] Script console (HearthScriptConsole): `hearth-script` CLI and the Scripts window's "Try it" (fire an event with
   a value, see what the script says). Missing: the approved screen, running against the level that's open.
 - [~] Console and logs (HearthConsolePane): editor notes. Missing: the approved screen.

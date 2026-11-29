@@ -587,3 +587,32 @@ fn a_prefab_is_edited_on_its_own_and_every_copy_follows() {
     let _ = (a, b);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn script_blocks_make_and_save_a_script() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-blocks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.folder = dir.clone();
+    ed.run(Command::ScriptBlocks, &mut r);
+    let pane = ed.blocks.as_mut().unwrap();
+    pane.open = Some(dir.join("gym-door.blocks.json"));
+    pane.blocks = hearth_editor::blocks::Blocks::example();
+    pane.blocks.stacks.push(hearth_editor::blocks::Stack {
+        when: "level_started".into(),
+        with: String::new(),
+        blocks: vec![hearth_editor::blocks::Block::Repeat { times: "3".into(), body: vec![hearth_editor::blocks::Block::Say { what: "the lights hum".into() }] }],
+    });
+    pane.save().unwrap();
+    pane.output = hearth_editor::scripts::run("blocks", &pane.blocks.script(), "level_started");
+    assert_eq!(pane.output.len(), 3, "{:?}", pane.output);
+    assert!(std::fs::read_to_string(dir.join("gym-door.hs")).unwrap().contains("when level_started() {"));
+    let size = [1280, 800];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/script-blocks.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}

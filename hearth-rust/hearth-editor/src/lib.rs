@@ -8,6 +8,7 @@
 
 pub mod paint;
 mod anim_pane;
+pub mod blocks;
 mod cine_pane;
 pub mod prefab_pane;
 pub mod crash;
@@ -133,6 +134,8 @@ pub struct Editor {
     pub show_animation: bool,
     /// The cinematics tool, while it's open.
     pub cine: Option<cine_pane::CinePane>,
+    /// The script blocks window, while it's open.
+    pub blocks: Option<blocks::Pane>,
     /// The level waiting while a prefab is open on its own.
     pub prefab_edit: Option<prefab_pane::PrefabEditing>,
     /// The inspector asked to open this prefab.
@@ -205,6 +208,7 @@ impl Editor {
             scripts: None,
             show_animation: false,
             cine: None,
+            blocks: None,
             prefab_edit: None,
             wants_prefab_edit: None,
             projects: None,
@@ -778,12 +782,28 @@ impl Editor {
         self.scripts_box(ui);
         self.animation_box(ui);
         self.cinematics_box(ui);
+        self.blocks_box(ui);
         self.projects_box(ui);
         self.welcome_box(ui);
         self.crash_box(ui);
     }
 
     /// Typing console lines into a game running on its own (full screen, or a standalone build).
+    fn blocks_box(&mut self, ui: &mut egui::Ui) {
+        let Some(b) = &mut self.blocks else { return };
+        let mut open = true;
+        egui::Window::new("Script blocks").open(&mut open).default_width(820.0).fade_in(false).show(ui.ctx(), |ui| b.ui(ui));
+        if !open {
+            if b.unsaved() {
+                if let Err(e) = b.save() {
+                    self.note(e);
+                    return;
+                }
+            }
+            self.blocks = None;
+        }
+    }
+
     fn scripts_box(&mut self, ui: &mut egui::Ui) {
         let Some(sc) = &mut self.scripts else { return };
         let mut open = true;
@@ -1163,6 +1183,7 @@ impl Editor {
             Command::About => self.show_about = true,
             Command::Hub => self.show_hub = !self.show_hub,
             Command::Animation => self.show_animation = true,
+            Command::ScriptBlocks => self.blocks = Some(blocks::Pane::new(&self.folder)),
             Command::Cinematics => self.cine = Some(cine_pane::CinePane::default()),
             Command::Scripts => self.scripts = Some(scripts::Scripts::new(&self.folder)),
             Command::RemoteConsole => self.remote = Some((hearth_game::remote::PORT, String::new(), Vec::new())),
