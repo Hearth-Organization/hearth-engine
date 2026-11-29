@@ -453,7 +453,7 @@ fn the_script_editor_checks_as_you_type_and_runs_events() {
     let dir = std::env::temp_dir().join(format!("hearth-editor-scripts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("gym-door.hs"), "# The gym door opens with its key.\nkeep tries = 0\n\nwhen picked_up(item) {\n    tries = tries + 1\n    if item == \"Gym key\" {\n        say(\"the gym door clicks open\")\n    } else {\n        say(\"that doesn't fit (try \" + tries + \")\")\n    }\n}\n").unwrap();
+    std::fs::write(dir.join("gym-door.hs"), "// The gym door opens with its key.\nkeep let tries = 0\n\nwhen picked_up(item) {\n    tries = tries + 1\n    if item == \"Gym key\" {\n        say(\"the gym door clicks open\")\n    } else {\n        say(\"that doesn't fit (try \" + tries + \")\")\n    }\n}\n").unwrap();
     std::fs::write(dir.join("lights.hs"), "when level_started() {\n    say(\"the lights hum\"\n}\n").unwrap();
     let mut ed = Editor::new(&mut r);
     ed.settings = hearth_editor::settings::Settings::in_memory();

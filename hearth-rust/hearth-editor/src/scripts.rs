@@ -91,7 +91,7 @@ pub fn colour(src: &str, mistake_line: Option<u32>, font: egui::FontId) -> egui:
         while i < chars.len() {
             let c = chars[i];
             let start = i;
-            let f = if c == '#' || (c == '/' && chars.get(i + 1) == Some(&'/')) {
+            let f = if c == '/' && chars.get(i + 1) == Some(&'/') {
                 i = chars.len();
                 with(Color32::from_rgb(0x8A, 0x82, 0x78))
             } else if c == '"' {
@@ -185,7 +185,7 @@ impl Scripts {
                     if p.exists() {
                         self.output.push(format!("{name} is already there"));
                     } else {
-                        let start = "# What happens in the game.\nwhen level_started() {\n    say(\"hello\")\n}\n";
+                        let start = "// What happens in the game.\nwhen level_started() {\n    say(\"hello\")\n}\n";
                         match hearth_save::write_atomic(&p, start.as_bytes()) {
                             Ok(()) => pick = Some(p),
                             Err(e) => self.output.push(e),
