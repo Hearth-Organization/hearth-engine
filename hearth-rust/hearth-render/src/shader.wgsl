@@ -308,6 +308,74 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(c, object.color.a * tex.a);
 }
 
+// The physical sky (the same maths as atmosphere.rs).
+fn ray_top(o: vec3<f32>, d: vec3<f32>, r: f32) -> f32 {
+    let b = dot(o, d);
+    let c = dot(o, o) - r * r;
+    let h = b * b - c;
+    if (h < 0.0) {
+        return -1.0;
+    }
+    return -b + sqrt(h);
+}
+
+fn atmosphere(dir: vec3<f32>, to_sun: vec3<f32>) -> vec3<f32> {
+    let earth = 6360000.0;
+    let top = 6420000.0;
+    let rayleigh = vec3<f32>(5.8e-6, 13.5e-6, 33.1e-6);
+    let mie = 21e-6;
+    let g = 0.76;
+    let o = vec3<f32>(0.0, 0.0, earth + 2.0);
+    let d = normalize(vec3<f32>(dir.x, dir.y, max(dir.z, 0.0)) + vec3<f32>(0.0, 0.0, 1e-5));
+    let len = ray_top(o, d, top);
+    if (len <= 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let ds = len / 16.0;
+    let mu = dot(d, to_sun);
+    let phase_r = 3.0 / (16.0 * PI) * (1.0 + mu * mu);
+    let phase_m = 3.0 / (8.0 * PI) * ((1.0 - g * g) * (1.0 + mu * mu)) / ((2.0 + g * g) * pow(1.0 + g * g - 2.0 * g * mu, 1.5));
+    var sum_r = vec3<f32>(0.0);
+    var sum_m = vec3<f32>(0.0);
+    var od_r = 0.0;
+    var od_m = 0.0;
+    for (var i = 0; i < 16; i++) {
+        let p = o + d * (ds * (f32(i) + 0.5));
+        let h = length(p) - earth;
+        let hr = exp(-h / 7994.0) * ds;
+        let hm = exp(-h / 1200.0) * ds;
+        od_r += hr;
+        od_m += hm;
+        let l_len = ray_top(p, to_sun, top);
+        let lds = l_len / 8.0;
+        var lr = 0.0;
+        var lm = 0.0;
+        var blocked = false;
+        for (var j = 0; j < 8; j++) {
+            let q = p + to_sun * (lds * (f32(j) + 0.5));
+            let qh = length(q) - earth;
+            if (qh < 0.0) {
+                blocked = true;
+                break;
+            }
+            lr += exp(-qh / 7994.0) * lds;
+            lm += exp(-qh / 1200.0) * lds;
+        }
+        if (blocked) {
+            continue;
+        }
+        let tau = rayleigh * (od_r + lr) + vec3<f32>(mie * 1.1 * (od_m + lm));
+        let att = exp(-tau);
+        sum_r += att * hr;
+        sum_m += att * hm;
+    }
+    return (sum_r * rayleigh * phase_r + sum_m * mie * phase_m) * 22.0;
+}
+
+fn hash3(p: vec3<f32>) -> f32 {
+    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+}
+
 // The sky behind everything: one triangle over the whole screen.
 struct SkyOut { @builtin(position) clip: vec4<f32>, @location(0) ndc: vec2<f32> };
 
@@ -326,5 +394,26 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
     let near = frame.inv_view_proj * vec4<f32>(i.ndc, 0.0, 1.0);
     let d = normalize(far.xyz / far.w - near.xyz / near.w);
     let haze = air(frame.camera.xyz + d * max(frame.rays_more.x, 0.1), i.clip.xy);
-    return vec4<f32>(sky(d) * haze.a + haze.rgb, 1.0);
+    var c = sky(d);
+    if (frame.sky_ground.w > 0.5) {
+        var to_sun = normalize(vec3<f32>(0.3, 0.2, 0.9));
+        if (frame.sun_color.a > 0.0) {
+            to_sun = -normalize(frame.sun_dir.xyz);
+        }
+        if (d.z >= 0.0) {
+            c = atmosphere(d, to_sun);
+            // The sun's disc (dimmed by the air it shines through).
+            let disc = smoothstep(0.99985, 0.99995, dot(d, to_sun));
+            c += disc * 40.0 * atmosphere(to_sun, to_sun) / max(dot(atmosphere(to_sun, to_sun), vec3<f32>(0.333)), 0.001);
+            // Stars, as the sky gets dark.
+            let dark = clamp(1.0 - dot(c, vec3<f32>(3.0)), 0.0, 1.0);
+            let cell = floor(d * 280.0);
+            let star = step(0.9965, hash3(cell)) * hash3(cell + vec3<f32>(7.0)) * frame.rays_more.y * dark;
+            c += vec3<f32>(star);
+        } else {
+            // Below the horizon: the ground, lit a little by the sky.
+            c = frame.sky_ground.rgb * (dot(frame.sky_zenith.rgb, vec3<f32>(0.333)) + 0.02);
+        }
+    }
+    return vec4<f32>(c * haze.a + haze.rgb, 1.0);
 }

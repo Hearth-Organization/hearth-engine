@@ -430,3 +430,45 @@ fn lamps_cast_shadows_all_round() {
     let (cx, cy) = on_screen(&scene, w, h, Vec3::ZERO);
     assert!(bright(pixel(&shadowed, w, cx, cy)) + 10 >= bright(pixel(&plain, w, cx, cy)));
 }
+
+#[test]
+fn the_physical_sky_is_blue_at_noon_orange_at_sunset_and_starry_at_night() {
+    let (w, h) = (256, 160);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let ground = r.add_mesh(&shapes::plane(400.0)).unwrap();
+    let sky = Sky { physical: true, stars: 3.0, ..Sky::default() };
+    // Looking along +Y, slightly up.
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, 0.0, 1.7), target: Vec3::new(0.0, 10.0, 3.0), fov: 75.0, ..Camera::default() }, sky: Some(sky), ..Scene::default() };
+    scene.objects.push(Object { mesh: ground, transform: Mat4::IDENTITY, material: Material { color: [0.3, 0.3, 0.28, 1.0], roughness: 1.0, ..Material::default() } });
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    let sun = |to_sun: Vec3| Some(Sun { direction: -to_sun.normalize(), color: [1.0, 0.95, 0.9], intensity: 3.0 });
+    scene.sun = sun(Vec3::new(0.2, 0.3, 1.0));
+    let noon = r.render(&scene).unwrap();
+    save_png(&dir.join("sky-noon.png"), &noon, w, h).unwrap();
+    // Sunset straight ahead, just above the horizon.
+    scene.sun = sun(Vec3::new(0.0, 1.0, 0.03));
+    let sunset = r.render(&scene).unwrap();
+    save_png(&dir.join("sky-sunset.png"), &sunset, w, h).unwrap();
+    scene.sun = sun(Vec3::new(0.0, 1.0, -0.4));
+    scene.sun.as_mut().unwrap().intensity = 0.0;
+    let night = r.render(&scene).unwrap();
+    save_png(&dir.join("sky-night.png"), &night, w, h).unwrap();
+    let top = pixel(&noon, w, w / 2, 4);
+    assert!(top[2] > top[0] + 30, "the noon sky is blue: {top:?}");
+    // Low in the sunset sky, toward the sun: orange.
+    let (sx, sy) = on_screen(&scene, w, h, Vec3::new(0.0, 1000.0, 1.7 + 60.0));
+    let glow = pixel(&sunset, w, sx, sy);
+    assert!(glow[0] > glow[2] + 30, "sunset is orange near the sun: {glow:?} at {sx},{sy}");
+    // Night: dark, with a few bright stars.
+    let rows: Vec<[u8; 4]> = (0..h / 3).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| pixel(&night, w, x, y)).collect();
+    let dark = rows.iter().filter(|p| bright(**p) < 40).count();
+    let stars = rows.iter().filter(|p| bright(**p) > 200).count();
+    assert!(dark > rows.len() * 8 / 10, "night is dark ({dark} of {})", rows.len());
+    assert!(stars >= 3, "with stars ({stars})");
+    // The noon scene is lit by the sky's own blue, so the ground isn't black in shadow-free places either.
+    let g = pixel(&noon, w, w / 2, h - 4);
+    assert!(bright(g) > 60, "the ground is lit: {g:?}");
+}

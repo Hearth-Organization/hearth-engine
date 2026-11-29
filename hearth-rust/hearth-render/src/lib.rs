@@ -8,6 +8,7 @@
 
 pub mod shapes;
 mod ao;
+pub mod atmosphere;
 mod particles;
 mod post;
 pub use post::Post;
@@ -68,17 +69,25 @@ impl Default for Material {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextureId(u32);
 
-/// A simple sky: colours straight up, at the horizon and below. It lights the scene and shows in reflections.
+/// The sky: colours straight up, at the horizon and below, or (with `physical`) the real thing worked out from
+/// where the sun is. It lights the scene and shows in reflections.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Sky {
     pub zenith: [f32; 3],
     pub horizon: [f32; 3],
     pub ground: [f32; 3],
+    /// Work the sky out from the sun (blue by day, orange at sunset, dark at night); the colours above are then
+    /// only the ground's.
+    #[serde(default)]
+    pub physical: bool,
+    /// How bright the stars are when the sun is down (0 = none).
+    #[serde(default)]
+    pub stars: f32,
 }
 
 impl Default for Sky {
     fn default() -> Sky {
-        Sky { zenith: [0.15, 0.3, 0.7], horizon: [0.7, 0.75, 0.8], ground: [0.15, 0.13, 0.12] }
+        Sky { zenith: [0.15, 0.3, 0.7], horizon: [0.7, 0.75, 0.8], ground: [0.15, 0.13, 0.12], physical: false, stars: 0.0 }
     }
 }
 
@@ -1005,6 +1014,21 @@ impl Renderer {
         let vp = scene.camera.view_proj(self.width as f32 / self.height as f32);
         let light = if scene.shadows { self.sun_view(scene) } else { None };
         let sky = scene.sky;
+        // The physical sky lights the scene with its own colours, straight up and at the horizon.
+        let to_sun = scene.sun.map(|s| -s.direction.normalize_or(Vec3::NEG_Z)).unwrap_or(Vec3::new(0.3, 0.2, 0.9).normalize());
+        let sky_colours = match sky {
+            Some(s) if s.physical => {
+                let up = atmosphere::atmosphere(Vec3::Z, to_sun);
+                let mut around = Vec3::ZERO;
+                for k in 0..8 {
+                    let a = k as f32 / 8.0 * std::f32::consts::TAU;
+                    around += atmosphere::atmosphere(Vec3::new(a.cos(), a.sin(), 0.08).normalize(), to_sun);
+                }
+                (up.to_array(), (around / 8.0).to_array(), s.ground)
+            }
+            Some(s) => (s.zenith, s.horizon, s.ground),
+            None => ([0.0; 3], [0.0; 3], [0.0; 3]),
+        };
         let c3 = |c: [f32; 3], on: bool| [c[0], c[1], c[2], if on { 1.0 } else { 0.0 }];
         GpuFrame {
             view_proj: vp.to_cols_array_2d(),
@@ -1015,15 +1039,16 @@ impl Renderer {
             sun_color,
             ambient: [scene.ambient[0], scene.ambient[1], scene.ambient[2], 0.0],
             counts: [scene.lights.len().min(MAX_LIGHTS) as f32, scene.exposure, 0.0, 0.0],
-            sky_zenith: c3(sky.map(|s| s.zenith).unwrap_or_default(), sky.is_some()),
-            sky_horizon: c3(sky.map(|s| s.horizon).unwrap_or_default(), sky.is_some()),
-            sky_ground: c3(sky.map(|s| s.ground).unwrap_or_default(), sky.is_some()),
+            sky_zenith: c3(sky_colours.0, sky.is_some()),
+            sky_horizon: c3(sky_colours.1, sky.is_some()),
+            // w: 1 for the physical sky; the stars' brightness rides along in rays_more.y.
+            sky_ground: [sky_colours.2[0], sky_colours.2[1], sky_colours.2[2], if sky.is_some_and(|s| s.physical) { 1.0 } else { 0.0 }],
             shadow: [if light.is_some() { 1.0 } else { 0.0 }, 0.0015, 1.0 / SHADOW_SIZE as f32, if scene.post.ao > 0.0 { 1.0 } else { 0.0 }],
             rays: match (scene.god_rays, scene.sun) {
                 (Some(g), Some(_)) => [g.density.max(0.0), g.steps.clamp(1, 128) as f32, g.toward_sun.clamp(-0.95, 0.95), g.strength.max(0.0)],
                 _ => [0.0; 4],
             },
-            rays_more: [scene.god_rays.map(|g| g.distance.max(0.1)).unwrap_or(0.0), 0.0, 0.0, 0.0],
+            rays_more: [scene.god_rays.map(|g| g.distance.max(0.1)).unwrap_or(0.0), sky.map(|s| s.stars).unwrap_or(0.0), to_sun.x, 0.0],
             spot_view_proj,
             point_view_proj,
             lights,

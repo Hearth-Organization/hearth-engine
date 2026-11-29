@@ -962,6 +962,10 @@ impl Editor {
                 done = true;
             }
             if let Some(s) = &mut env.sky {
+                done |= ui.checkbox(&mut s.physical, "Real sky (from where the sun is: turn the sun for sunset or night)").changed();
+                if s.physical {
+                    done |= finished(&ui.add(egui::Slider::new(&mut s.stars, 0.0..=5.0).text("Stars at night")));
+                }
                 for (label, c) in [("Overhead", &mut s.zenith), ("Horizon", &mut s.horizon), ("Ground", &mut s.ground)] {
                     ui.horizontal(|ui| {
                         ui.label(label);
