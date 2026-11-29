@@ -168,7 +168,7 @@ mod tests {
         c.key("Door", PlaceKey { at: 2.02, position: Vec3::new(0.0, 0.0, 4.0), turn: Vec3::ZERO, ease: Ease::Linear });
         assert_eq!(c.tracks[0].keys.len(), 2, "a key that close replaces the one there");
         let (p, _) = c.tracks[0].place(1.01).unwrap();
-        assert!((p.z - 2.0 * 1.01 / 2.02).abs() < 1e-3, "{p}");
+        assert!((p.z - 2.0).abs() < 1e-3, "halfway between 0 and the key at 2.02 s (z 4): {p}");
         c.add_shot(0.0, "Wide");
         c.add_shot(3.0, "Close");
         assert_eq!(c.shot_at(0.0), Some("Wide"));
