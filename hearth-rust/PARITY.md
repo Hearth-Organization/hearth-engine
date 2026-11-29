@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 6 done, 45 started, 51 not started, of 102.
+Count (Nov 28): 7 done, 47 started, 48 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -28,7 +28,8 @@ Count (Nov 28): 6 done, 45 started, 51 not started, of 102.
 - [ ] Jobs and task graph (many cores).
 - [~] Logs and crash reports (CrashReporting, CrashHandler): `hearth-logs` reads them. Missing: catching a crash in
   the game and writing the report.
-- [ ] Console commands and variables (CVars, the in-game console).
+- [~] Console commands and variables (CVars, the in-game console): `hearth-game::console` (settings and commands,
+  help, history; ` opens it). Missing: settings remembered in a file, keys bound to commands.
 - [ ] Remote tools and remote console (RemoteTools, RemoteConsole).
 - [x] Save data (SaveData): `hearth-save` (atomic writes, backup, slots; tests in `hearth-save/tests`).
 
@@ -80,7 +81,8 @@ Count (Nov 28): 6 done, 45 started, 51 not started, of 102.
 - [ ] Terrain (Terrain, GradientSignal, SurfaceData, FastNoise) and vegetation (Vegetation, LandscapeCanvas).
   `hearth-levelgen` has the noise.
 - [ ] Video playback (VideoPlaybackFramework).
-- [ ] Debug drawing in the world: lines, boxes, text (DebugDraw).
+- [~] Debug drawing in the world (DebugDraw): `hearth-game::debug::DebugDraw` (lines, boxes, spheres, capsules,
+  arrows, for a frame or for a while, through walls or not). Missing: text in the world.
 - [ ] Rendering on two graphics cards (AFR).
 - [~] Built-in shapes and textures (PrimitiveAssets, DevTextures, AtomContent): `hearth-render::shapes`, the
   editor's Cube, Ball, Plane. Missing: the rest of the primitive set, the dev textures, the default materials.
@@ -90,7 +92,7 @@ Count (Nov 28): 6 done, 45 started, 51 not started, of 102.
 - [~] Physics (PhysX Common, Core): `hearth-physics` (Rapier: bodies, balls, boxes, capsules, meshes, rays, pushes,
   touches, a character controller: `Physics::walk`). Missing: joints, ragdolls, force regions, collision layers and
   groups, heightfield terrain, shape casts.
-- [ ] Physics debug view (PhysX Debug).
+- [x] Physics debug view (PhysX Debug): `DebugDraw::draw_physics`, console `physics_view 1` (test `physics-view.png`).
 
 ## Sound
 
