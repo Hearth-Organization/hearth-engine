@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 7 done, 49 started, 46 not started, of 102.
+Count (Nov 28): 7 done, 50 started, 45 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -16,8 +16,10 @@ Count (Nov 28): 7 done, 49 started, 46 not started, of 102.
   between components (EBus), component dependencies and activation order, jobs on many cores.
 - [~] Saving and loading the world (serialize context): `hearth-world::scene`, `hearth-game::levels`. Missing: older
   file versions brought up to date (version converters).
-- [ ] Prefabs (nested, with overrides, instanced from a file; Prefab, PrefabBuilder gems). `hearth-anim` has prefab
-  linking for its own data only.
+- [~] Prefabs (Prefab, PrefabBuilder): `hearth-game::prefabs` (groups saved as files, copies that follow the file,
+  changes per copy, prefabs in prefabs, unpacking; editor Edit › Save as a prefab, Add › Prefab; test
+  `prefabs_place_copies_...`). Missing: editing a copy's parts in place with the changes recorded for you, copies
+  updating the moment their file is saved.
 - [~] Input (keyboard, mouse, controllers; StartingPointInput): `hearth-game::input`. Missing: touch, gestures
   (Gestures), on-screen gamepad (VirtualGamepad), Barrier remote input (BarrierInput), input contexts.
 - [~] Windows and the game launcher (AzFramework windowing, LauncherUnified): `hearth-game::run`. Missing: the
