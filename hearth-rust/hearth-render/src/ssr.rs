@@ -1,0 +1,145 @@
+//! Screen-space reflections (see ssr.wgsl).
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Mat4, Vec3};
+
+pub const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct GpuView {
+    view_proj: [[f32; 4]; 4],
+    inv_view_proj: [[f32; 4]; 4],
+    camera: [f32; 4],
+    params: [f32; 4],
+}
+
+pub(crate) struct SsrPass {
+    layout: wgpu::BindGroupLayout,
+    trace: wgpu::RenderPipeline,
+    add: wgpu::RenderPipeline,
+    view: wgpu::Buffer,
+    sampler: wgpu::Sampler,
+    /// Each pixel's facing (xyz) and how shiny it is (a), written by the depth pass.
+    pub surface: wgpu::Texture,
+    result: wgpu::Texture,
+}
+
+fn target(device: &wgpu::Device, label: &str, w: u32, h: u32) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: SURFACE,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    })
+}
+
+impl SsrPass {
+    pub fn new(device: &wgpu::Device, hdr: wgpu::TextureFormat, w: u32, h: u32) -> SsrPass {
+        let e = |binding, ty| wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty, count: None };
+        let float = |filterable| wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ssr"),
+            entries: &[
+                e(0, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
+                e(1, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                e(2, float(false)),
+                e(3, float(true)),
+                e(4, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+            ],
+        });
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth ssr"), source: wgpu::ShaderSource::Wgsl(include_str!("ssr.wgsl").into()) });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("ssr"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
+        let make = |entry: &str, format, blend| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+                fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some(entry), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend, write_mask: wgpu::ColorWrites::COLOR })] }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let add = wgpu::BlendState { color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add }, alpha: wgpu::BlendComponent::OVER };
+        SsrPass {
+            trace: make("fs_trace", SURFACE, None),
+            add: make("fs_add", hdr, Some(add)),
+            view: device.create_buffer(&wgpu::BufferDescriptor { label: Some("ssr view"), size: std::mem::size_of::<GpuView>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
+            sampler: device.create_sampler(&wgpu::SamplerDescriptor { label: Some("ssr"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
+            surface: target(device, "hearth surfaces", w, h),
+            result: target(device, "hearth reflections", w, h),
+            layout,
+        }
+    }
+
+    pub fn resize(&mut self, device: &wgpu::Device, w: u32, h: u32) {
+        self.surface = target(device, "hearth surfaces", w, h);
+        self.result = target(device, "hearth reflections", w, h);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::Texture, hdr: &wgpu::Texture, view_proj: Mat4, eye: Vec3, strength: f32, reach: f32) {
+        queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&GpuView { view_proj: view_proj.to_cols_array_2d(), inv_view_proj: view_proj.inverse().to_cols_array_2d(), camera: eye.extend(1.0).to_array(), params: [strength, reach.max(1.0), 0.35, 0.0] }));
+        let depth_view = depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
+        let (surface, result, colour) = (self.surface.create_view(&Default::default()), self.result.create_view(&Default::default()), hdr.create_view(&Default::default()));
+        let group = |second: &wgpu::TextureView| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ssr"),
+                layout: &self.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.view.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(second) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&colour) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                ],
+            })
+        };
+        // Trace into the reflections picture...
+        {
+            let g = group(&surface);
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hearth ssr"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &result, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.trace);
+            pass.set_bind_group(0, &g, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        // ...then add them onto the scene (a separate layout use: colour isn't read here).
+        let dummy = target(device, "ssr dummy", 1, 1).create_view(&Default::default());
+        let g = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssr add"),
+            layout: &self.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.view.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&depth_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&result) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&dummy) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+            ],
+        });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hearth ssr add"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &colour, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.add);
+        pass.set_bind_group(0, &g, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}

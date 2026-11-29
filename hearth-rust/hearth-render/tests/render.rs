@@ -502,3 +502,30 @@ fn decals_tint_and_paint_the_floor() {
     let (ox, oy) = on_screen(&scene, w, h, Vec3::new(0.0, 2.5, 0.0));
     assert_eq!(pixel(&marked, w, ox, oy), pixel(&plain, w, ox, oy), "outside the decals nothing changes");
 }
+
+#[test]
+fn shiny_floors_reflect_what_is_on_screen() {
+    let (w, h) = (256, 192);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(20.0)).unwrap();
+    let block = r.add_mesh(&shapes::cube()).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -6.0, 1.2), target: Vec3::new(0.0, 0.0, 0.3), ..Camera::default() }, ambient: [0.05; 3], ..Scene::default() };
+    scene.post.bloom = 0.0;
+    scene.lights.push(PointLight { position: Vec3::new(0.0, -2.0, 3.0), color: [1.0; 3], intensity: 30.0, range: 20.0, spot: None, shadows: false });
+    // A dark, polished floor (like a wet one) and a glowing red block standing on it.
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.05, 0.05, 0.06, 1.0], metallic: 1.0, roughness: 0.05, ..Material::default() } });
+    scene.objects.push(Object { mesh: block, transform: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.75)) * Mat4::from_scale(Vec3::splat(1.5)), material: Material { color: [0.6, 0.05, 0.05, 1.0], emissive: [2.0, 0.1, 0.1], ..Material::default() } });
+    let shiny = r.render(&scene).unwrap();
+    scene.post.reflections = 0.0;
+    let plain = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("reflections.png"), &shiny, w, h).unwrap();
+    save_png(&dir.join("no-reflections.png"), &plain, w, h).unwrap();
+    // On the floor in front of the block: its red reflection.
+    let (x, y) = on_screen(&scene, w, h, Vec3::new(0.0, -1.3, 0.0));
+    let (a, b) = (pixel(&shiny, w, x, y), pixel(&plain, w, x, y));
+    assert!(a[0] as i32 > b[0] as i32 + 30 && a[0] > a[2] + 20, "the block reflects red in the floor at {x},{y}: {a:?} with, {b:?} without");
+}

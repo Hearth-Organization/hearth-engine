@@ -12,6 +12,7 @@ pub mod atmosphere;
 mod decals;
 mod particles;
 mod post;
+mod ssr;
 pub use post::Post;
 
 use std::collections::HashMap;
@@ -424,6 +425,7 @@ pub struct Renderer {
     post: post::PostChain,
     particle_pass: particles::ParticlePass,
     decal_pass: decals::DecalPass,
+    ssr: ssr::SsrPass,
     line_pipelines: [wgpu::RenderPipeline; 2],
     line_layout: wgpu::BindGroupLayout,
     line_view: wgpu::Buffer,
@@ -608,7 +610,8 @@ impl Renderer {
             label: Some("hearth depth"),
             layout: Some(&layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &buffers },
-            fragment: None,
+            // Also each surface's facing and shine (for reflections).
+            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_prepass"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: ssr::SURFACE, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
             primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() }),
             multisample: wgpu::MultisampleState::default(),
@@ -750,6 +753,7 @@ impl Renderer {
         let ao = ao::AoPass::new(&device, width, height);
         let particle_pass = particles::ParticlePass::new(&device, HDR, DEPTH);
         let decal_pass = decals::DecalPass::new(&device, HDR);
+        let ssr = ssr::SsrPass::new(&device, HDR, width, height);
         let line_layout = uniform_layout(&device, "lines", wgpu::ShaderStages::VERTEX);
         let line_view = device.create_buffer(&wgpu::BufferDescriptor { label: Some("line view"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let line_pipelines = {
@@ -815,6 +819,7 @@ impl Renderer {
             post,
             particle_pass,
             decal_pass,
+            ssr,
             line_pipelines,
             line_layout,
             line_view,
@@ -912,6 +917,7 @@ impl Renderer {
             (self.color, self.depth) = targets(&self.device, width, height);
             self.post.resize(&self.device, width, height);
             self.ao.resize(&self.device, width, height);
+            self.ssr.resize(&self.device, width, height);
             (self.width, self.height) = (width, height);
         }
     }
@@ -1282,10 +1288,11 @@ impl Renderer {
         }
         let frame_group = self.frame_group();
         let depth_view = self.depth.create_view(&wgpu::TextureViewDescriptor::default());
+        let surface_view = self.ssr.surface.create_view(&wgpu::TextureViewDescriptor::default());
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hearth depth"),
-                color_attachments: &[],
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &surface_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
                 occlusion_query_set: None,
                 timestamp_writes: None,
@@ -1351,6 +1358,10 @@ impl Renderer {
         // Decals onto the solid things (they read the depth picture to find the surfaces).
         let vp = cam.view_proj(self.width as f32 / self.height.max(1) as f32);
         self.decal_pass.draw(&self.device, &self.queue, encoder, &color_view, &self.depth, &scene.decals, vp, [self.width, self.height], &textures, &self.sampler);
+        // Reflections of what's on screen in shiny surfaces.
+        if scene.post.reflections > 0.0 {
+            self.ssr.run(&self.device, &self.queue, encoder, &self.depth, &self.post.hdr, vp, cam.eye, scene.post.reflections, scene.post.reflection_reach);
+        }
         // Particles and debug lines last, over everything solid (hidden behind walls by the depth picture).
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hearth over"),

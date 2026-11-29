@@ -29,11 +29,15 @@ pub struct Post {
     pub ao_radius: f32,
     /// Smooth the jagged edges (FXAA).
     pub smooth_edges: bool,
+    /// Reflections of what's on screen in shiny surfaces (0 = off, 1 = normal).
+    pub reflections: f32,
+    /// How far reflections look (metres).
+    pub reflection_reach: f32,
 }
 
 impl Default for Post {
     fn default() -> Post {
-        Post { bloom: 0.06, bloom_threshold: 1.0, saturation: 1.0, contrast: 1.0, warmth: 0.0, vignette: 0.0, grain: 0.0, ao: 1.0, ao_radius: 0.5, smooth_edges: true }
+        Post { bloom: 0.06, bloom_threshold: 1.0, saturation: 1.0, contrast: 1.0, warmth: 0.0, vignette: 0.0, grain: 0.0, ao: 1.0, ao_radius: 0.5, smooth_edges: true, reflections: 1.0, reflection_reach: 40.0 }
     }
 }
 

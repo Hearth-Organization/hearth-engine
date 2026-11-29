@@ -139,6 +139,16 @@ fn vs_main(v: VIn) -> VOut {
     return o;
 }
 
+// The depth pass also notes each surface's facing and how shiny it is (for reflections).
+@fragment
+fn fs_prepass(i: VOut) -> @location(0) vec4<f32> {
+    let mr = textureSample(metal_rough_tex, base_sampler, i.uv);
+    let metallic = clamp(object.params.x * mr.b, 0.0, 1.0);
+    let rough = clamp(object.params.y * mr.g, 0.0, 1.0);
+    let shine = mix(0.04, 1.0, metallic) * pow(1.0 - rough, 3.0);
+    return vec4<f32>(normalize(i.normal), shine);
+}
+
 // The sun's view, for the shadow map.
 @vertex
 fn vs_shadow(v: VIn) -> @builtin(position) vec4<f32> {
