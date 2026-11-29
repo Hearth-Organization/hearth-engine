@@ -137,6 +137,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
         }
     }));
     scene.particles = crate::particles::batches(w);
+    scene.decals = crate::stains::decals(w);
     scene.lines = w.resource::<crate::debug::DebugDraw>().map(|d| d.lines()).unwrap_or_default();
     scene.objects.clear();
     scene.skinned.clear();

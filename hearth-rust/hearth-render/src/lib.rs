@@ -9,6 +9,7 @@
 pub mod shapes;
 mod ao;
 pub mod atmosphere;
+mod decals;
 mod particles;
 mod post;
 pub use post::Post;
@@ -227,6 +228,30 @@ pub struct Scene {
     pub particles: Vec<ParticleBatch>,
     /// Debug lines (physics shapes, paths): seen through walls when `on_top`.
     pub lines: Vec<Line>,
+    /// Stains, splats and marks painted onto surfaces.
+    pub decals: Vec<Decal>,
+}
+
+/// A decal: the unit box placed by `transform` paints the surfaces inside it (projected along the box's -Z).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Decal {
+    pub transform: Mat4,
+    /// Linear colour and how strong.
+    pub color: [f32; 4],
+    /// A picture, or (none) a shape worked out from `shape` and `seed`.
+    pub texture: Option<TextureId>,
+    pub shape: DecalShape,
+    /// Changes the shape's pattern.
+    pub seed: f32,
+    /// Cover what's there (blood, paint) instead of tinting it (dirt, mould, water marks).
+    pub paint: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum DecalShape {
+    Blot,
+    Splat,
+    Stain,
 }
 
 /// A straight debug line.
@@ -272,7 +297,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), particles: Vec::new(), lines: Vec::new() }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), particles: Vec::new(), lines: Vec::new(), decals: Vec::new() }
     }
 }
 
@@ -398,6 +423,7 @@ pub struct Renderer {
     depth: wgpu::Texture,
     post: post::PostChain,
     particle_pass: particles::ParticlePass,
+    decal_pass: decals::DecalPass,
     line_pipelines: [wgpu::RenderPipeline; 2],
     line_layout: wgpu::BindGroupLayout,
     line_view: wgpu::Buffer,
@@ -723,6 +749,7 @@ impl Renderer {
         let post = post::PostChain::new(&device, COLOR, width, height);
         let ao = ao::AoPass::new(&device, width, height);
         let particle_pass = particles::ParticlePass::new(&device, HDR, DEPTH);
+        let decal_pass = decals::DecalPass::new(&device, HDR);
         let line_layout = uniform_layout(&device, "lines", wgpu::ShaderStages::VERTEX);
         let line_view = device.create_buffer(&wgpu::BufferDescriptor { label: Some("line view"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let line_pipelines = {
@@ -787,6 +814,7 @@ impl Renderer {
             depth,
             post,
             particle_pass,
+            decal_pass,
             line_pipelines,
             line_layout,
             line_view,
@@ -1292,7 +1320,7 @@ impl Renderer {
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &depth_view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }),
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
                 stencil_ops: None,
             }),
             occlusion_query_set: None,
@@ -1312,7 +1340,7 @@ impl Renderer {
             pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..*count, 0, 0..1);
         }
-        // Particles last, over everything solid.
+        drop(pass);
         let cam = scene.camera;
         let textures = |t: Option<TextureId>| -> Option<wgpu::TextureView> {
             match t {
@@ -1320,6 +1348,18 @@ impl Renderer {
                 None => Some(self.white.clone()),
             }
         };
+        // Decals onto the solid things (they read the depth picture to find the surfaces).
+        let vp = cam.view_proj(self.width as f32 / self.height.max(1) as f32);
+        self.decal_pass.draw(&self.device, &self.queue, encoder, &color_view, &self.depth, &scene.decals, vp, [self.width, self.height], &textures, &self.sampler);
+        // Particles and debug lines last, over everything solid (hidden behind walls by the depth picture).
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hearth over"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &color_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }), stencil_ops: None }),
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
         self.particle_pass.draw(&self.device, &self.queue, &mut pass, &scene.particles, cam.view_proj(self.width as f32 / self.height.max(1) as f32), cam.eye, (cam.target - cam.eye).normalize_or(Vec3::Y), cam.up, &textures, &self.sampler);
         // Debug lines: hidden behind things, then the ones seen through walls.
         if !scene.lines.is_empty() {

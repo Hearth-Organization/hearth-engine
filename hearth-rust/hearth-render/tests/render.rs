@@ -1,5 +1,5 @@
 use glam::{Mat4, Vec3};
-use hearth_render::{save_png, shapes, Camera, DataKind, GodRays, Material, Object, PointLight, Renderer, Scene, Sky, Spot, Sun};
+use hearth_render::{save_png, shapes, Camera, DataKind, Decal, DecalShape, GodRays, Material, Object, PointLight, Renderer, Scene, Sky, Spot, Sun};
 
 fn pixel(img: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
     let i = ((y * w + x) * 4) as usize;
@@ -471,4 +471,34 @@ fn the_physical_sky_is_blue_at_noon_orange_at_sunset_and_starry_at_night() {
     // The noon scene is lit by the sky's own blue, so the ground isn't black in shadow-free places either.
     let g = pixel(&noon, w, w / 2, h - 4);
     assert!(bright(g) > 60, "the ground is lit: {g:?}");
+}
+
+#[test]
+fn decals_tint_and_paint_the_floor() {
+    let (w, h) = (256, 192);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(10.0)).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -0.01, 6.0), target: Vec3::ZERO, ..Camera::default() }, sky: Some(Sky::default()), ..Scene::default() };
+    scene.post.bloom = 0.0;
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.75, 0.68, 0.45, 1.0], roughness: 0.9, ..Material::default() } });
+    let plain = r.render(&scene).unwrap();
+    // A blood splat painted on the left, a mould stain tinted on the right.
+    let place = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0)) * Mat4::from_scale(Vec3::new(1.6, 1.6, 0.5));
+    scene.decals.push(Decal { transform: place(-1.4), color: [0.25, 0.01, 0.01, 0.95], texture: None, shape: DecalShape::Splat, seed: 3.0, paint: true });
+    scene.decals.push(Decal { transform: place(1.4), color: [0.25, 0.3, 0.15, 0.9], texture: None, shape: DecalShape::Stain, seed: 1.0, paint: false });
+    let marked = r.render(&scene).unwrap();
+    save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/decals.png"), &marked, w, h).unwrap();
+    let (bx, by) = on_screen(&scene, w, h, Vec3::new(-1.4, 0.0, 0.0));
+    let blood = pixel(&marked, w, bx, by);
+    let before = pixel(&plain, w, bx, by);
+    assert!(blood[0] > blood[1] + 20 && bright(blood) + 100 < bright(before), "the splat's middle is dark red: {blood:?} (was {before:?})");
+    // The stain darkens some of its patch (patchy), and nothing outside the decals changes.
+    let (sx, sy) = on_screen(&scene, w, h, Vec3::new(1.4, 0.0, 0.0));
+    let darker = (0..30).flat_map(|dy| (0..30).map(move |dx| (dx, dy))).filter(|&(dx, dy)| bright(pixel(&marked, w, sx - 15 + dx, sy - 15 + dy)) + 20 < bright(pixel(&plain, w, sx - 15 + dx, sy - 15 + dy))).count();
+    assert!(darker > 60, "the stain darkens patches ({darker} of 900)");
+    let (ox, oy) = on_screen(&scene, w, h, Vec3::new(0.0, 2.5, 0.0));
+    assert_eq!(pixel(&marked, w, ox, oy), pixel(&plain, w, ox, oy), "outside the decals nothing changes");
 }

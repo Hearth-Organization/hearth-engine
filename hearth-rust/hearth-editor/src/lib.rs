@@ -645,6 +645,22 @@ impl Editor {
                     }
                     self.changed();
                 }
+                ui.menu_button("Stain", |ui| {
+                    for (label, make) in [("Blood", hearth_game::Stain::blood as fn() -> hearth_game::Stain), ("Mould", hearth_game::Stain::mould), ("Wet spot", hearth_game::Stain::wet)] {
+                        if ui.button(label).clicked() {
+                            let e = self.add_empty(renderer);
+                            if let Some(t) = self.game.world.get_mut::<Transform>(e) {
+                                t.translation.z = 0.0;
+                                t.scale = Vec3::new(1.5, 1.5, 0.6);
+                            }
+                            self.game.world.insert(e, make());
+                            if let Some(n) = self.game.world.get_mut::<Name>(e) {
+                                n.0 = label.to_string();
+                            }
+                            self.changed();
+                        }
+                    }
+                });
                 ui.menu_button("Particles", |ui| {
                     for (label, make) in [("Sparks", hearth_game::ParticleEmitter::sparks as fn() -> hearth_game::ParticleEmitter), ("Dust in the air", hearth_game::ParticleEmitter::dust), ("Smoke", hearth_game::ParticleEmitter::smoke)] {
                         if ui.button(label).clicked() {
@@ -854,6 +870,22 @@ impl Editor {
             egui::CollapsingHeader::new("Camera").default_open(true).show(ui, |ui| {
                 ui.label(egui::RichText::new("While playing, the game looks through this camera.").weak());
                 done |= finished(&ui.add(egui::Slider::new(&mut v.fov, 20.0..=120.0).text("Field of view (°)")));
+            });
+        }
+        if let Some(s) = w.get_mut::<hearth_game::Stain>(e) {
+            egui::CollapsingHeader::new("Stain").default_open(true).show(ui, |ui| {
+                ui.label(egui::RichText::new("Paints what's inside its box (Place › Size). Point its -Z at the surface.").weak());
+                egui::ComboBox::from_id_salt("stain shape").selected_text(format!("{:?}", s.shape)).show_ui(ui, |ui| {
+                    for k in [hearth_render::DecalShape::Blot, hearth_render::DecalShape::Splat, hearth_render::DecalShape::Stain] {
+                        done |= ui.selectable_value(&mut s.shape, k, format!("{k:?}")).clicked();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Colour");
+                    done |= ui.color_edit_button_rgba_unmultiplied(&mut s.color).changed();
+                });
+                done |= finished(&ui.add(egui::Slider::new(&mut s.seed, 0.0..=100.0).text("Pattern")));
+                done |= ui.checkbox(&mut s.paint, "Covers (blood, paint) instead of tinting").changed();
             });
         }
         if let Some(t) = w.get_mut::<hearth_game::Terrain>(e) {
