@@ -300,3 +300,22 @@ fn the_welcome_about_and_crash_screens() {
     hearth_render::save_png(&dir.join("editor-crash.png"), &img, size[0], size[1]).unwrap();
     std::fs::remove_dir_all(&crashes).unwrap();
 }
+
+#[test]
+fn the_system_order_shows_in_the_bottom_panel() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.game.fixed.add("monster brains", |_| {});
+    ed.game.update.add("flashlight flicker", |_| {});
+    ed.play();
+    for _ in 0..3 {
+        ed.frame(&mut r, 1.0 / 30.0);
+    }
+    ed.run(Command::ShowOrder, &mut r);
+    let size = [1280, 800];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/system-order.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    assert!(ed.game.frame_order().iter().any(|s| s.name == "monster brains" && s.ms.is_some()));
+}

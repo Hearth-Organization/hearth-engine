@@ -707,3 +707,19 @@ fn the_profiler_times_each_part_and_models_load_in_the_background() {
     assert!(cache.ready(&file), "read in the background");
     assert_eq!(cache.poll(), 0);
 }
+
+#[test]
+fn the_frame_order_lists_every_system_where_it_runs() {
+    let mut g = Game::new("test");
+    g.fixed.add("doors", |_| {});
+    g.update.add("hud numbers", |_| {});
+    g.tick(1.0 / 30.0);
+    let order = g.frame_order();
+    let names: Vec<&str> = order.iter().map(|s| s.name.as_str()).collect();
+    let at = |n: &str| names.iter().position(|x| *x == n).unwrap_or_else(|| panic!("{n} missing from {names:?}"));
+    assert!(at("doors") < at("walking") && at("walking") < at("physics") && at("physics") < at("animation"));
+    assert!(at("tweens") < at("hud numbers") && at("hud numbers") < at("stats"));
+    assert_eq!(order[at("doors")].stage, "Fixed steps (60 a second)");
+    assert_eq!(order[at("console")].stage, "Interface layers");
+    assert!(order[at("doors")].ms.is_some(), "it ran, so it has a time");
+}

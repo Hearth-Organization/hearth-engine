@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 10 done, 62 started, 30 not started, of 102.
+Count (Nov 28): 11 done, 62 started, 29 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -169,7 +169,8 @@ Count (Nov 28): 10 done, 62 started, 30 not started, of 102.
   frame-time graph). Missing: graphics card timings, a recording you can save and look through.
 - [~] In-game debug views (ImGui): console `stats 1` (frames a second and the frame's parts over the game).
   Missing: views of the world's entities and settings while playing.
-- [ ] The system order viewer (TickBusOrderViewer).
+- [x] The system order viewer (TickBusOrderViewer): `Game::frame_order` and the editor's System order tab: every
+  system in the order it runs (fixed steps, once a frame, interface layers) with last frame's time.
 - [ ] Tests runner (AzTestRunner, TestImpactFramework) as an editor tool.
 - [ ] The serialize tools (SerializeContextTools).
 

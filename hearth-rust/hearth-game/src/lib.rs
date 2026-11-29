@@ -42,6 +42,14 @@ pub use window::{run, Settings};
 use hearth_physics::Physics;
 use hearth_world::{Schedule, World};
 
+/// One line of the frame order: which part of the frame, the system's name, how long it took last frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameStep {
+    pub stage: &'static str,
+    pub name: String,
+    pub ms: Option<f32>,
+}
+
 /// Gameplay steps this many times a second, whatever the frame rate.
 pub const FIXED_RATE: f32 = 60.0;
 
@@ -80,6 +88,26 @@ impl Game {
         update.add("particles", particles::system);
         update.add("tweens", tweens::system);
         Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
+    }
+
+    /// The order everything runs in each frame (the system order viewer, TickBusOrderViewer), with how long each
+    /// took last frame when it ran.
+    pub fn frame_order(&self) -> Vec<FrameStep> {
+        let took = |name: &str| self.world.resource::<profile::Profile>().and_then(|p| p.parts.iter().find(|(n, _)| n == name).map(|(_, ms)| *ms));
+        let mut out = Vec::new();
+        let mut push = |stage: &'static str, name: &str| out.push(FrameStep { stage, name: name.to_string(), ms: took(name) });
+        for n in self.fixed.names() {
+            push("Fixed steps (60 a second)", n);
+        }
+        push("Fixed steps (60 a second)", "walking");
+        push("Once a frame", "physics");
+        for n in self.update.names() {
+            push("Once a frame", n);
+        }
+        for (n, _) in &self.ui {
+            push("Interface layers", n);
+        }
+        out
     }
 
     /// Adds an interface layer (drawn every frame, over the 3D view and the layers added before it).

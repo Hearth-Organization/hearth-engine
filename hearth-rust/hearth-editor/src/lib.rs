@@ -99,6 +99,8 @@ pub struct Editor {
     pub tool: Tool,
     /// The bottom panel shows the profiler instead of the notes.
     pub show_profiler: bool,
+    /// The bottom panel shows the order systems run in (wins over the profiler).
+    pub show_order: bool,
     /// Where the handles were last drawn (the thing's middle, then the ends of x, y and z), in window points.
     pub handle_points: Option<[egui::Pos2; 4]>,
     /// The command palette, while it's open.
@@ -159,6 +161,7 @@ impl Editor {
             frame_time: 0.0,
             tool: Tool::Move,
             show_profiler: false,
+            show_order: false,
             handle_points: None,
             palette: None,
             show_files: false,
@@ -958,8 +961,15 @@ impl Editor {
             Command::ToolSize => self.tool = Tool::Size,
             Command::Play => self.play(),
             Command::Stop => self.stop(renderer),
-            Command::ShowNotes => self.show_profiler = false,
-            Command::ShowProfiler => self.show_profiler = true,
+            Command::ShowNotes => {
+                self.show_profiler = false;
+                self.show_order = false;
+            }
+            Command::ShowProfiler => {
+                self.show_profiler = true;
+                self.show_order = false;
+            }
+            Command::ShowOrder => self.show_order = true,
             Command::ShowFiles => {
                 self.show_files = true;
                 self.files = None;
@@ -1121,14 +1131,40 @@ impl Editor {
             ui.label(format!("{} things · {} triangles drawn · {:.0} frames a second · {} · {}", self.game.world.query::<Name>().count(), renderer.last_triangles, fps, renderer.adapter_name, renderer.ray_tracing_note));
         });
         ui.horizontal(|ui| {
-            if ui.selectable_label(!self.show_profiler, "Notes").clicked() {
+            if ui.selectable_label(!self.show_profiler && !self.show_order, "Notes").clicked() {
                 self.show_profiler = false;
+                self.show_order = false;
             }
-            if ui.selectable_label(self.show_profiler, "Profiler").clicked() {
+            if ui.selectable_label(self.show_profiler && !self.show_order, "Profiler").clicked() {
                 self.show_profiler = true;
+                self.show_order = false;
+            }
+            if ui.selectable_label(self.show_order, "System order").clicked() {
+                self.show_order = true;
             }
         });
         ui.separator();
+        if self.show_order {
+            let order = self.game.frame_order();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.weak(if self.playing.is_some() { "Each frame runs these, top to bottom." } else { "Each frame runs these, top to bottom, when you Play (times are from the last frame that ran)." });
+                let mut stage = "";
+                let mut k = 0;
+                for step in order {
+                    if step.stage != stage {
+                        stage = step.stage;
+                        ui.strong(stage);
+                    }
+                    k += 1;
+                    ui.horizontal(|ui| {
+                        ui.add_sized([28.0, 14.0], egui::Label::new(egui::RichText::new(format!("{k}.")).weak()));
+                        ui.add_sized([180.0, 14.0], egui::Label::new(&step.name));
+                        ui.weak(step.ms.map(|ms| format!("{ms:.2} ms")).unwrap_or_else(|| "didn't run".into()));
+                    });
+                }
+            });
+            return;
+        }
         if self.show_profiler {
             if let Some(p) = self.game.world.resource::<hearth_game::profile::Profile>() {
                 egui::ScrollArea::vertical().show(ui, |ui| p.show(ui));
