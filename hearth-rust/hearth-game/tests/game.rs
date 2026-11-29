@@ -606,11 +606,6 @@ fn prefabs_place_copies_that_follow_the_file_change_parts_nest_and_unpack() {
     let text = levels::save(&l.world, &reg).to_string();
     assert!(text.contains("lamp-post.prefab.json") && !text.contains("\"Bulb\""));
     // Change the prefab file: every copy follows.
-    let mut g2 = Game::new("edit");
-    let mut reg2 = hearth_world::scene::Registry::new();
-    let _ = &mut reg2;
-    let (ids, _) = levels::registry().load(&mut g2.world, &hearth_world::scene::Registry::new().save(&g.world)).unwrap();
-    let _ = ids;
     g.world.get_mut::<Lamp>(bulb).unwrap().intensity = 50.0;
     prefabs::save(&g.world, post, &here("lamp-post.prefab.json")).unwrap();
     for (e, _) in l.world.query::<Prefab>().map(|(e, p)| (e, p.clone())).collect::<Vec<_>>() {

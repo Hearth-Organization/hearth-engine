@@ -72,6 +72,10 @@ pub fn build(world: &mut World, folder: &Path) -> Vec<String> {
             break;
         }
         for (e, p) in todo {
+            // Gone already (it was inside another copy remade this round).
+            if !world.is_alive(e) {
+                continue;
+            }
             world.insert(e, BuiltPrefab(p.file.clone(), p.overrides.clone()));
             // Last time's contents go.
             for c in world.get::<Children>(e).map(|c| c.0.clone()).unwrap_or_default() {
