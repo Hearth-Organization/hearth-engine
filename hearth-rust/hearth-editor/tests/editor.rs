@@ -541,3 +541,48 @@ fn cinematics_cut_between_cameras_and_move_things_between_keys() {
     assert!(ed.game.world.resource::<hearth_game::console::Console>().unwrap().switch("stats"), "the moment ran its console line");
     ed.stop(&mut r);
 }
+
+#[test]
+fn a_prefab_is_edited_on_its_own_and_every_copy_follows() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-prefab-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.folder = dir.clone();
+    // A lamp post: a pole with a lamp, saved as a prefab, placed twice.
+    let post = ed.add_primitive(BasicShape::Cube, &mut r);
+    ed.game.world.get_mut::<hearth_world::Name>(post).unwrap().0 = "Lamp post".into();
+    ed.game.world.get_mut::<Transform>(post).unwrap().scale = Vec3::new(0.15, 0.15, 3.0);
+    ed.selected = Some(post);
+    ed.save_prefab(&dir.join("lamp-post.prefab.json")).unwrap();
+    ed.delete_selected();
+    let a = ed.add_prefab("lamp-post.prefab.json", &mut r).unwrap();
+    let b = ed.add_prefab("lamp-post.prefab.json", &mut r).unwrap();
+    ed.game.world.get_mut::<Transform>(b).unwrap().translation.x += 3.0;
+    ed.frame(&mut r, 1.0 / 60.0);
+    ed.save(&dir.join("street.json")).unwrap();
+    let names_before = names(ed.world()).len();
+    // Open it, make the pole orange, save, go back.
+    ed.edit_prefab(std::path::Path::new("lamp-post.prefab.json"), &mut r).unwrap();
+    assert!(ed.prefab_edit.is_some());
+    let root = ed.selected.unwrap();
+    ed.game.world.get_mut::<Primitive>(root).unwrap().color = [0.95, 0.45, 0.1, 1.0];
+    ed.changed();
+    let size = [1280, 800];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/prefab-editing.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    ed.save_open_prefab().unwrap();
+    ed.leave_prefab(&mut r).unwrap();
+    ed.frame(&mut r, 1.0 / 60.0);
+    assert!(ed.prefab_edit.is_none());
+    assert_eq!(names(ed.world()).len(), names_before, "the level is back as it was");
+    assert_eq!(ed.path.as_deref(), Some(dir.join("street.json").as_path()));
+    // Both copies are orange now.
+    let orange = ed.game.world.query::<Primitive>().filter(|(_, p)| p.color[0] > 0.9).count();
+    assert_eq!(orange, 2, "every copy follows the file");
+    let _ = (a, b);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

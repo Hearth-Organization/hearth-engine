@@ -91,7 +91,7 @@ impl Editor {
         while t <= len + 1e-4 {
             let x = x_of(t);
             p.line_segment([egui::pos2(x, rect.top() + 14.0), egui::pos2(x, rect.bottom())], egui::Stroke::new(1.0, egui::Color32::from_gray(38)));
-            p.text(egui::pos2(x + 2.0, rect.top() + 2.0), egui::Align2::LEFT_TOP, format!("{t:.0}"), egui::FontId::proportional(10.0), egui::Color32::from_gray(120));
+            p.text(egui::pos2(x + 2.0, rect.top() + 2.0), egui::Align2::LEFT_TOP, if step < 1.0 { format!("{t:.1}") } else { format!("{t:.0}") }, egui::FontId::proportional(10.0), egui::Color32::from_gray(120));
             t += step;
         }
         let row_y = |r: usize| rect.top() + 20.0 + r as f32 * row_h + row_h / 2.0;

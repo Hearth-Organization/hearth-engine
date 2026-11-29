@@ -9,6 +9,7 @@
 pub mod paint;
 mod anim_pane;
 mod cine_pane;
+pub mod prefab_pane;
 pub mod crash;
 pub mod files;
 pub mod hub;
@@ -132,6 +133,10 @@ pub struct Editor {
     pub show_animation: bool,
     /// The cinematics tool, while it's open.
     pub cine: Option<cine_pane::CinePane>,
+    /// The level waiting while a prefab is open on its own.
+    pub prefab_edit: Option<prefab_pane::PrefabEditing>,
+    /// The inspector asked to open this prefab.
+    wants_prefab_edit: Option<String>,
     /// The Project Manager, while it's open.
     pub projects: Option<projects::Projects>,
     /// Where the Project Manager looks (None: `~/.o3de`).
@@ -200,6 +205,8 @@ impl Editor {
             scripts: None,
             show_animation: false,
             cine: None,
+            prefab_edit: None,
+            wants_prefab_edit: None,
             projects: None,
             projects_home: None,
             show_welcome: false,
@@ -248,6 +255,9 @@ impl Editor {
 
     /// Call after a change is made: the state before it goes on the undo list.
     pub fn changed(&mut self) {
+        if let Some(pe) = &mut self.prefab_edit {
+            pe.unsaved = true;
+        }
         if self.playing.is_some() {
             return;
         }
@@ -722,6 +732,14 @@ impl Editor {
     pub fn ui(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         self.shortcuts(ui, renderer);
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui, renderer));
+        if self.prefab_edit.is_some() {
+            egui::Panel::top("prefab bar").frame(egui::Frame::new()).show(ui, |ui| self.prefab_bar(ui, renderer));
+        }
+        if let Some(f) = self.wants_prefab_edit.take() {
+            if let Err(e) = self.edit_prefab(Path::new(&f), renderer) {
+                self.note(e);
+            }
+        }
         if self.show_hub {
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| self.hub(ui, renderer));
             self.palette_box(ui, renderer);
@@ -969,6 +987,12 @@ impl Editor {
     }
 
     fn save_or_ask(&mut self) {
+        if self.prefab_edit.is_some() {
+            if let Err(e) = self.save_open_prefab() {
+                self.note(e);
+            }
+            return;
+        }
         match self.path.clone() {
             Some(p) => {
                 if let Err(e) = self.save(&p) {
@@ -1751,6 +1775,7 @@ impl Editor {
                 done = true;
             }
         });
+        done |= self.prefab_section(ui, e);
         if done {
             self.game.world.update_transforms();
             self.changed();
