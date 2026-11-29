@@ -66,8 +66,9 @@ Count (Nov 28): 6 done, 45 started, 51 not started, of 102.
 - [ ] Decals.
 - [~] Fog and god rays: `hearth-render` god rays (render test `god-rays.png`). Missing: height fog, smoothing the
   beams' grain.
-- [~] Sky (SkyAtmosphere, Stars): `hearth-render` gradient sky. Missing: the physical atmosphere, sun disc, stars,
-  clouds.
+- [~] Sky (SkyAtmosphere, Stars): `hearth-render` physical sky (sunlight scattered by air and haze, from where the
+  sun is; sun disc; stars at night; it lights the scene; tests `sky-noon.png`, `sky-sunset.png`, `sky-night.png`), or
+  a colour gradient. Missing: clouds, the moon.
 - [x] Skinned meshes (animated characters drawn): `hearth-render` bends meshes by up to 128 bones on the graphics
   card, shadows included (`hearth-game` test `skinned-bent.png`).
 - [ ] Hair (AtomTressFX).
