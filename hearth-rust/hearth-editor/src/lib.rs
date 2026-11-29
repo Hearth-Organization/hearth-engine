@@ -1149,13 +1149,12 @@ impl Editor {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.weak(if self.playing.is_some() { "Each frame runs these, top to bottom." } else { "Each frame runs these, top to bottom, when you Play (times are from the last frame that ran)." });
                 let mut stage = "";
-                let mut k = 0;
-                for step in order {
+                for (i, step) in order.into_iter().enumerate() {
+                    let k = i + 1;
                     if step.stage != stage {
                         stage = step.stage;
                         ui.strong(stage);
                     }
-                    k += 1;
                     ui.horizontal(|ui| {
                         ui.add_sized([28.0, 14.0], egui::Label::new(egui::RichText::new(format!("{k}.")).weak()));
                         ui.add_sized([180.0, 14.0], egui::Label::new(&step.name));
