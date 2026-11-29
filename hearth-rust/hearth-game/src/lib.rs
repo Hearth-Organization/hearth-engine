@@ -93,7 +93,7 @@ impl Game {
     /// The order everything runs in each frame (the system order viewer, TickBusOrderViewer), with how long each
     /// took last frame when it ran.
     pub fn frame_order(&self) -> Vec<FrameStep> {
-        let took = |name: &str| self.world.resource::<profile::Profile>().and_then(|p| p.parts.iter().find(|(n, _)| n == name).map(|(_, ms)| *ms));
+        let took = |name: &str| self.world.resource::<profile::Profile>().and_then(|p| p.took(name));
         let mut out = Vec::new();
         let mut push = |stage: &'static str, name: &str| out.push(FrameStep { stage, name: name.to_string(), ms: took(name) });
         for n in self.fixed.names() {

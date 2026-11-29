@@ -25,6 +25,12 @@ impl Profile {
         }
     }
 
+    /// How long a part took in the last finished frame (or this one, before any frame has finished).
+    pub fn took(&self, name: &str) -> Option<f32> {
+        let find = |v: &[(String, f32)]| v.iter().find(|(n, _)| n == name).map(|(_, ms)| *ms);
+        find(&self.parts).or_else(|| find(&self.building))
+    }
+
     /// Ends the frame: its parts become `parts`, its length goes on the graph.
     pub fn end_frame(&mut self, frame_ms: f32) {
         self.parts = std::mem::take(&mut self.building);
