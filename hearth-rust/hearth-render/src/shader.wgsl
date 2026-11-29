@@ -140,13 +140,20 @@ fn vs_main(v: VIn) -> VOut {
 }
 
 // The depth pass also notes each surface's facing and how shiny it is (for reflections).
+struct Prepass { @location(0) surface: vec4<f32>, @location(1) tint: vec4<f32> };
+
 @fragment
-fn fs_prepass(i: VOut) -> @location(0) vec4<f32> {
+fn fs_prepass(i: VOut) -> Prepass {
     let mr = textureSample(metal_rough_tex, base_sampler, i.uv);
+    let tex = textureSample(base_tex, base_sampler, i.uv);
     let metallic = clamp(object.params.x * mr.b, 0.0, 1.0);
     let rough = clamp(object.params.y * mr.g, 0.0, 1.0);
     let shine = mix(0.04, 1.0, metallic) * pow(1.0 - rough, 3.0);
-    return vec4<f32>(normalize(i.normal), shine);
+    var o: Prepass;
+    o.surface = vec4<f32>(normalize(i.normal), shine);
+    // Metals colour what they reflect (gold reflects gold); other things reflect it as it is.
+    o.tint = vec4<f32>(mix(vec3<f32>(1.0), object.color.rgb * tex.rgb, metallic), 1.0);
+    return o;
 }
 
 // The sun's view, for the shadow map.

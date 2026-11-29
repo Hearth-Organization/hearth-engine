@@ -7,6 +7,7 @@ struct View { view_proj: mat4x4<f32>, inv_view_proj: mat4x4<f32>, camera: vec4<f
 @group(0) @binding(2) var surface_tex: texture_2d<f32>;
 @group(0) @binding(3) var colour_tex: texture_2d<f32>;
 @group(0) @binding(4) var samp: sampler;
+@group(0) @binding(5) var tint_tex: texture_2d<f32>;
 
 struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> };
 
@@ -92,7 +93,8 @@ fn fs_trace(i: Out) -> @location(0) vec4<f32> {
             let edge = smoothstep(0.0, 0.08, min(min(uh.x, uh.y), min(1.0 - uh.x, 1.0 - uh.y)));
             let far = 1.0 - smoothstep(view.params.y * 0.6, view.params.y, hi);
             let colour = textureSampleLevel(colour_tex, samp, uh, 0.0).rgb;
-            return vec4<f32>(colour * amount * edge * far, 1.0);
+            let tint = textureLoad(tint_tex, px, 0).rgb;
+            return vec4<f32>(colour * tint * amount * edge * far, 1.0);
         }
         prev = t;
     }

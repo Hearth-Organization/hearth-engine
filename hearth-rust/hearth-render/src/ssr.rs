@@ -4,6 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
 pub const SURFACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub const TINT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -22,17 +23,23 @@ pub(crate) struct SsrPass {
     sampler: wgpu::Sampler,
     /// Each pixel's facing (xyz) and how shiny it is (a), written by the depth pass.
     pub surface: wgpu::Texture,
+    /// The colour metals give their reflections.
+    pub tint: wgpu::Texture,
     result: wgpu::Texture,
 }
 
 fn target(device: &wgpu::Device, label: &str, w: u32, h: u32) -> wgpu::Texture {
+    target_as(device, label, w, h, SURFACE)
+}
+
+fn target_as(device: &wgpu::Device, label: &str, w: u32, h: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: SURFACE,
+        format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     })
@@ -50,6 +57,7 @@ impl SsrPass {
                 e(2, float(false)),
                 e(3, float(true)),
                 e(4, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                e(5, float(false)),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth ssr"), source: wgpu::ShaderSource::Wgsl(include_str!("ssr.wgsl").into()) });
@@ -74,6 +82,7 @@ impl SsrPass {
             view: device.create_buffer(&wgpu::BufferDescriptor { label: Some("ssr view"), size: std::mem::size_of::<GpuView>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor { label: Some("ssr"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() }),
             surface: target(device, "hearth surfaces", w, h),
+            tint: target_as(device, "hearth reflection tint", w, h, TINT),
             result: target(device, "hearth reflections", w, h),
             layout,
         }
@@ -81,6 +90,7 @@ impl SsrPass {
 
     pub fn resize(&mut self, device: &wgpu::Device, w: u32, h: u32) {
         self.surface = target(device, "hearth surfaces", w, h);
+        self.tint = target_as(device, "hearth reflection tint", w, h, TINT);
         self.result = target(device, "hearth reflections", w, h);
     }
 
@@ -89,6 +99,7 @@ impl SsrPass {
         queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&GpuView { view_proj: view_proj.to_cols_array_2d(), inv_view_proj: view_proj.inverse().to_cols_array_2d(), camera: eye.extend(1.0).to_array(), params: [strength, reach.max(1.0), 0.35, 0.0] }));
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
         let (surface, result, colour) = (self.surface.create_view(&Default::default()), self.result.create_view(&Default::default()), hdr.create_view(&Default::default()));
+        let tint = self.tint.create_view(&Default::default());
         let group = |second: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ssr"),
@@ -99,6 +110,7 @@ impl SsrPass {
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(second) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&colour) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&tint) },
                 ],
             })
         };
@@ -128,6 +140,7 @@ impl SsrPass {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&result) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&dummy) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&tint) },
             ],
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
