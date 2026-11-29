@@ -46,11 +46,14 @@ pub fn save(world: &World, root: Entity, path: &Path) -> Result<(), String> {
     }
     let reg = crate::levels::registry();
     let mut level = reg.save_where(world, |e| keep.contains(&e));
-    // The root at the middle (a copy is placed by its own entity), and not a child of anything.
+    // The root at the middle (a copy is placed by its own entity), and not a child of anything; it keeps its size
+    // and turn (a tall lamp post stays tall).
+    let mut middle = world.get::<Transform>(root).copied().unwrap_or_default();
+    middle.translation = glam::Vec3::ZERO;
     if let Some(list) = level["entities"].as_array_mut() {
         for item in list {
             if item["id"].as_u64() == Some(root.index as u64) {
-                item["components"]["Transform"] = serde_json::to_value(Transform::default()).unwrap_or(Value::Null);
+                item["components"]["Transform"] = serde_json::to_value(middle).unwrap_or(Value::Null);
                 if let Some(o) = item.as_object_mut() {
                     o.remove("parent");
                 }

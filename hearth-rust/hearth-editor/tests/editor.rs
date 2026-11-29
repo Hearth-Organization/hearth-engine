@@ -568,6 +568,7 @@ fn a_prefab_is_edited_on_its_own_and_every_copy_follows() {
     ed.edit_prefab(std::path::Path::new("lamp-post.prefab.json"), &mut r).unwrap();
     assert!(ed.prefab_edit.is_some());
     let root = ed.selected.unwrap();
+    assert_eq!(ed.game.world.get::<Transform>(root).unwrap().scale, Vec3::new(0.15, 0.15, 3.0), "the post keeps its size in the prefab");
     ed.game.world.get_mut::<Primitive>(root).unwrap().color = [0.95, 0.45, 0.1, 1.0];
     ed.changed();
     let size = [1280, 800];
