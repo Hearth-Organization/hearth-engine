@@ -688,6 +688,15 @@ impl Editor {
             })
             .collect();
         if pts.len() == face.len() {
+            // egui fills polygons whose corners go clockwise on screen.
+            let mut pts = pts;
+            let area: f32 = (0..pts.len()).map(|k| {
+                let (a, b) = (pts[k], pts[(k + 1) % pts.len()]);
+                a.x * b.y - b.x * a.y
+            }).sum();
+            if area < 0.0 {
+                pts.reverse();
+            }
             let painter = ui.painter().with_clip_rect(rect);
             painter.add(egui::Shape::convex_polygon(pts, egui::Color32::from_rgba_unmultiplied(255, 170, 60, 70), egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 170, 60))));
         }
