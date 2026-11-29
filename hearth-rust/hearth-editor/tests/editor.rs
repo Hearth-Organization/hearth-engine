@@ -434,7 +434,7 @@ fn grey_boxes_are_blocked_out_from_faces() {
     }
     // Alt+click on the box's top picks the top face.
     let b = ed.game.world.get::<hearth_game::WhiteBox>(e).unwrap().clone();
-    let top = (0..b.faces.len()).find(|&f| b.normal(f).z > 0.9 && b.center(f).y > 1.5).unwrap();
+    let top = (0..b.faces.len()).find(|&f| b.normal(f).z > 0.9 && b.center(f).y.abs() < 0.5).unwrap();
     ed.picked_face = Some(top);
     img = d.frame(&mut ed, &mut r, vec![]).unwrap();
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/grey-box.png");
