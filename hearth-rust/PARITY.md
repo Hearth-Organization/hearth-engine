@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 6 done, 44 started, 52 not started, of 102.
+Count (Nov 28): 6 done, 45 started, 51 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -72,7 +72,10 @@ Count (Nov 28): 6 done, 44 started, 52 not started, of 102.
   card, shadows included (`hearth-game` test `skinned-bent.png`).
 - [ ] Hair (AtomTressFX).
 - [ ] Cloth (NvCloth).
-- [ ] Particles (OpenParticleSystem).
+- [~] Particles (OpenParticleSystem): `hearth-game::ParticleEmitter` (sparks, dust, smoke presets; rate, bursts,
+  cones, gravity, drag, size and colour over life) drawn by `hearth-render` (see-through sorted, or glowing; test
+  `particles.png`), in levels and the editor. Missing: pictures on particles from files, particles bumping into things,
+  particles lit by lamps, the particle editor screen.
 - [ ] Terrain (Terrain, GradientSignal, SurfaceData, FastNoise) and vegetation (Vegetation, LandscapeCanvas).
   `hearth-levelgen` has the noise.
 - [ ] Video playback (VideoPlaybackFramework).
