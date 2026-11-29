@@ -155,7 +155,7 @@ pub fn preview(m: &MaterialFile, size: usize) -> Vec<u8> {
             let v = 1.0 - (y as f32 + 0.5) / size as f32 * 2.0;
             let rr = u * u + v * v;
             // The backdrop: a soft check, so see-through and shine show.
-            let check = if ((x / (size / 8).max(1)) + (y / (size / 8).max(1))) % 2 == 0 { 0.22 } else { 0.16 };
+            let check = if ((x / (size / 8).max(1)) + (y / (size / 8).max(1))).is_multiple_of(2) { 0.22 } else { 0.16 };
             let mut c = glam::Vec3::splat(check);
             if rr <= 1.0 {
                 let n = glam::Vec3::new(u, v, (1.0 - rr).sqrt());
