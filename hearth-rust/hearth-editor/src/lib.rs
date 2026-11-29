@@ -698,7 +698,7 @@ impl Editor {
                 pts.reverse();
             }
             let painter = ui.painter().with_clip_rect(rect);
-            painter.add(egui::Shape::convex_polygon(pts, egui::Color32::from_rgba_unmultiplied(255, 170, 60, 70), egui::Stroke::new(2.0, egui::Color32::from_rgb(255, 170, 60))));
+            painter.add(egui::Shape::convex_polygon(pts, egui::Color32::from_rgba_unmultiplied(255, 150, 40, 140), egui::Stroke::new(3.0, egui::Color32::from_rgb(255, 200, 90))));
         }
     }
 
