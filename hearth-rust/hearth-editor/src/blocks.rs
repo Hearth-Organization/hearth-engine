@@ -269,36 +269,6 @@ pub fn ui_blocks(ui: &mut egui::Ui, blocks: &mut Vec<Block>, adding: Option<&str
     changed
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn blocks_make_hearth_script_that_runs() {
-        let b = Blocks::example();
-        let code = b.script();
-        assert!(code.contains("keep let found = 0"), "{code}");
-        assert!(code.contains("when picked_up(item) {"));
-        assert!(code.contains("unlock(\"Gym door\")"), "{code}");
-        assert!(crate::scripts::check(&code).is_none(), "{code}\n{:?}", crate::scripts::check(&code));
-        // unlock() isn't in the plain script engine (the game adds it), so try a version with say only.
-        let mut b2 = b.clone();
-        if let Block::If { then, .. } = &mut b2.stacks[0].blocks[1] {
-            then.remove(0);
-        }
-        let out = crate::scripts::run("t.hs", &b2.script(), "picked_up Gym key");
-        assert_eq!(out, ["the gym door clicks open"], "{}", b2.script());
-        let json = serde_json::to_string(&b).unwrap();
-        assert_eq!(serde_json::from_str::<Blocks>(&json).unwrap(), b);
-        assert_eq!(value("Gym key"), "\"Gym key\"");
-        assert_eq!(value("3"), "3");
-        assert_eq!(value("=found + 1"), "found + 1");
-        assert_eq!(value("item"), "\"item\"", "a word is text");
-        assert_eq!(value("=item"), "item", "= makes it a name");
-        assert_eq!(expr("found + 1"), "found + 1");
-    }
-}
-
 /// The Script blocks window.
 pub struct Pane {
     pub folder: std::path::PathBuf,
@@ -472,5 +442,35 @@ impl Pane {
             }
             self.open_file(&f);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocks_make_hearth_script_that_runs() {
+        let b = Blocks::example();
+        let code = b.script();
+        assert!(code.contains("keep let found = 0"), "{code}");
+        assert!(code.contains("when picked_up(item) {"));
+        assert!(code.contains("unlock(\"Gym door\")"), "{code}");
+        assert!(crate::scripts::check(&code).is_none(), "{code}\n{:?}", crate::scripts::check(&code));
+        // unlock() isn't in the plain script engine (the game adds it), so try a version with say only.
+        let mut b2 = b.clone();
+        if let Block::If { then, .. } = &mut b2.stacks[0].blocks[1] {
+            then.remove(0);
+        }
+        let out = crate::scripts::run("t.hs", &b2.script(), "picked_up Gym key");
+        assert_eq!(out, ["the gym door clicks open"], "{}", b2.script());
+        let json = serde_json::to_string(&b).unwrap();
+        assert_eq!(serde_json::from_str::<Blocks>(&json).unwrap(), b);
+        assert_eq!(value("Gym key"), "\"Gym key\"");
+        assert_eq!(value("3"), "3");
+        assert_eq!(value("=found + 1"), "found + 1");
+        assert_eq!(value("item"), "\"item\"", "a word is text");
+        assert_eq!(value("=item"), "item", "= makes it a name");
+        assert_eq!(expr("found + 1"), "found + 1");
     }
 }
