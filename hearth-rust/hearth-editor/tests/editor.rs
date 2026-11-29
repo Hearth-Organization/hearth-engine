@@ -251,3 +251,26 @@ fn the_files_panel_lists_the_level_folder() {
     assert!(hearth_editor::files::summary(&files).starts_with("2 levels, 1 prefabs, 1 models, 1 pictures, 1 sounds"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_settings_window_shows_and_saves_only_what_changed() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::load(&dir.join("editor-settings.json"));
+    ed.settings.remember_level(std::path::Path::new("/home/dragon/noclip/levels/level-0.json"));
+    ed.settings.remember_level(std::path::Path::new("/home/dragon/noclip/levels/hub.json"));
+    ed.run(Command::Settings, &mut r);
+    assert!(ed.show_settings);
+    let size = [1280, 800];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/editor-settings.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    ed.settings.values.fly_speed = 12.0;
+    ed.settings.save().unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("editor-settings.json")).unwrap()).unwrap();
+    assert_eq!(v["fly_speed"], 12.0);
+    assert!(v.get("vsync").is_none(), "unchanged settings aren't written: {v}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

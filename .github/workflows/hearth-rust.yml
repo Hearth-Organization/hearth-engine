@@ -60,6 +60,8 @@ jobs:
       - name: Tests
         env:
           HEARTH_NEED_GPU: "1"
+          # The editor tests never touch a real person's settings.
+          HEARTH_EDITOR_SETTINGS: ${{ runner.temp }}/editor-settings.json
         run: cargo test 2>&1 | tee test.log; test ${PIPESTATUS[0]} -eq 0 || { grep -E "^test .*FAILED|^error" test.log | head -8 | sed 's/^/::error::/'; grep -m3 -A25 "panicked at" test.log | head -75 | awk 'BEGIN{ORS="%0A"} {print}' | sed 's/^/::error title=Test panic::/'; echo; exit 1; }
 
       - name: Lint

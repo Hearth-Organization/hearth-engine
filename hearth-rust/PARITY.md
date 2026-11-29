@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 10 done, 60 started, 32 not started, of 102.
+Count (Nov 28): 10 done, 61 started, 31 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -200,7 +200,10 @@ Count (Nov 28): 10 done, 60 started, 32 not started, of 102.
 - [ ] Script blocks (HearthScriptBlocksPane).
 - [~] Script console (HearthScriptConsole): `hearth-script` CLI. Missing: the screen.
 - [~] Console and logs (HearthConsolePane): editor notes. Missing: the approved screen.
-- [ ] Settings (HearthSettingsPane).
+- [~] Settings (HearthSettingsPane): `hearth-editor::settings`, Edit › Settings: flying and turning speed, text
+  size, vsync, opening the last level, recent levels; saved with `hearth-save` (atomic, a backup, only changed keys,
+  never over a broken file, defaults never written by themselves). Missing: the approved look and the engine-wide
+  settings in it (graphics, sound, keys).
 - [~] Project settings and engine parts (HearthProjectPane): `hearth-project`. Missing: the screen.
 - [~] Package the game (HearthPackagePane): `hearth-pack`. Missing: the screen.
 - [~] Monster pathing (HearthPathingPane): `hearth-rts` flow fields. Missing: nav meshes and the screen.

@@ -9,6 +9,7 @@
 pub mod paint;
 pub mod files;
 pub mod palette;
+pub mod settings;
 
 pub use palette::{Command, Palette};
 
@@ -105,6 +106,9 @@ pub struct Editor {
     pub show_files: bool,
     files: Option<Vec<files::File>>,
     files_search: String,
+    /// The editor's own settings (File › Settings).
+    pub settings: settings::Settings,
+    pub show_settings: bool,
 }
 
 const MAX_UNDO: usize = 200;
@@ -154,7 +158,15 @@ impl Editor {
             show_files: false,
             files: None,
             files_search: String::new(),
+            settings: settings::Settings::load(&settings::default_path()),
+            show_settings: false,
         };
+        if let Some(n) = e.settings.note.take() {
+            e.notes.push(n);
+        }
+        if let Some(p) = &e.settings.problem {
+            e.notes.push(format!("Editor settings: {p}"));
+        }
         let notes = resolve(&mut e.game.world, renderer, &e.folder.clone());
         e.note_all(notes);
         e.game.world.update_transforms();
@@ -409,6 +421,7 @@ impl Editor {
         self.path = Some(path.to_path_buf());
         self.unsaved = false;
         self.note(format!("saved {}", path.display()));
+        self.remember_level(path);
         Ok(())
     }
 
@@ -432,7 +445,79 @@ impl Editor {
         self.path = Some(path.to_path_buf());
         self.unsaved = false;
         self.note(format!("opened {}", path.display()));
+        self.remember_level(path);
         Ok(())
+    }
+
+    fn remember_level(&mut self, path: &Path) {
+        let full = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        self.settings.remember_level(&full);
+        self.save_settings();
+    }
+
+    fn save_settings(&mut self) {
+        if self.settings.problem.is_some() && self.settings.path.as_os_str().is_empty() {
+            return; // in memory only
+        }
+        if let Err(e) = self.settings.save() {
+            self.note(e);
+        }
+    }
+
+    /// The Settings window.
+    fn settings_box(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
+        if !self.show_settings {
+            return;
+        }
+        let mut open = true;
+        let mut done = false;
+        let mut go_to: Option<String> = None;
+        let s = &mut self.settings.values;
+        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(420.0).show(ui.ctx(), |ui| {
+            egui::CollapsingHeader::new("Moving around the view").default_open(true).show(ui, |ui| {
+                done |= finished(&ui.add(egui::Slider::new(&mut s.fly_speed, 0.5..=40.0).text("Flying speed (m/s)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut s.fast_speed, 1.0..=120.0).text("With Shift held")));
+                done |= finished(&ui.add(egui::Slider::new(&mut s.look_speed, 0.05..=1.0).text("Turning speed")));
+            });
+            egui::CollapsingHeader::new("Look").default_open(true).show(ui, |ui| {
+                done |= finished(&ui.add(egui::Slider::new(&mut s.ui_scale, 0.75..=2.0).step_by(0.05).text("Text and control size")));
+                done |= ui.checkbox(&mut s.vsync, "Wait for the screen (vsync: no tearing, less power)").changed();
+            });
+            egui::CollapsingHeader::new("Starting").default_open(true).show(ui, |ui| {
+                done |= ui.checkbox(&mut s.open_last_level, "Open the last level when the editor starts").changed();
+                ui.label("Recent levels:");
+                if s.recent.is_empty() {
+                    ui.weak("None yet.");
+                }
+                for p in s.recent.clone() {
+                    if ui.add(egui::Button::new(&p).frame(false)).on_hover_text("Open it").clicked() {
+                        go_to = Some(p);
+                    }
+                }
+                if !s.recent.is_empty() && ui.button("Clear the list").clicked() {
+                    s.recent.clear();
+                    done = true;
+                }
+            });
+            ui.separator();
+            if ui.button("Put every setting back to how it started").clicked() {
+                *s = settings::EditorSettings { recent: s.recent.clone(), ..settings::EditorSettings::default() };
+                done = true;
+            }
+            ui.weak(format!("Kept in {}", self.settings.path.display()));
+            if let Some(p) = &self.settings.problem {
+                ui.colored_label(egui::Color32::from_rgb(230, 150, 80), p);
+            }
+        });
+        if done {
+            self.save_settings();
+        }
+        self.show_settings = open;
+        if let Some(p) = go_to {
+            if let Err(e) = self.open(Path::new(&p), renderer) {
+                self.note(e);
+            }
+        }
     }
 
     // ---- Playing ----
@@ -577,6 +662,7 @@ impl Editor {
         egui::CentralPanel::default().show(ui, |ui| self.viewport(ui, renderer));
         self.asking_box(ui, renderer);
         self.palette_box(ui, renderer);
+        self.settings_box(ui, renderer);
     }
 
     fn shortcuts(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
@@ -677,7 +763,12 @@ impl Editor {
 
     fn run_steps(&mut self, c: Command, renderer: &mut Renderer) {
         match c {
-            Command::NewLevel => *self = Editor::new(renderer),
+            Command::NewLevel => {
+                let settings = self.settings.clone();
+                *self = Editor::new(renderer);
+                self.settings = settings;
+                self.notes.truncate(1);
+            }
             Command::Open => self.asking = Some((Asking::Open, self.folder.join("level.json").to_string_lossy().into_owned())),
             Command::Save => self.save_or_ask(),
             Command::SaveAs => {
@@ -776,6 +867,7 @@ impl Editor {
                 self.files = None;
             }
             Command::ShowLevel => self.show_files = false,
+            Command::Settings => self.show_settings = true,
             Command::RayTracing => {
                 if let Some(env) = self.game.world.resource_mut::<Environment>() {
                     env.ray_tracing = !env.ray_tracing;
@@ -804,6 +896,8 @@ impl Editor {
                 }
             });
             ui.menu_button("Edit", |ui| {
+                self.item(ui, Command::Settings, "Settings…", renderer);
+                ui.separator();
                 self.item(ui, Command::Undo, "Undo", renderer);
                 self.item(ui, Command::Redo, "Redo", renderer);
                 ui.separator();
@@ -1373,8 +1467,9 @@ impl Editor {
         // Look around with the right mouse button, fly with WASD (Q and E down and up) while holding it.
         if response.dragged_by(egui::PointerButton::Secondary) {
             let d = response.drag_delta();
-            self.camera.yaw -= d.x * 0.2;
-            self.camera.pitch = (self.camera.pitch - d.y * 0.2).clamp(-89.0, 89.0);
+            let look = self.settings.values.look_speed;
+            self.camera.yaw -= d.x * look;
+            self.camera.pitch = (self.camera.pitch - d.y * look).clamp(-89.0, 89.0);
             let dt = ui.input(|i| i.stable_dt).min(0.1);
             let (fwd, side, up, fast) = ui.input(|i| {
                 use egui::Key;
@@ -1382,7 +1477,7 @@ impl Editor {
                 (k(Key::W, Key::S), k(Key::D, Key::A), k(Key::E, Key::Q), i.modifiers.shift)
             });
             let r = self.camera.rotation();
-            let speed = if fast { 20.0 } else { 6.0 };
+            let speed = if fast { self.settings.values.fast_speed } else { self.settings.values.fly_speed };
             self.camera.eye += (r * Vec3::Y * fwd + r * Vec3::X * side + Vec3::Z * up) * speed * dt;
             ui.ctx().request_repaint();
         }

@@ -22,6 +22,7 @@ struct App {
     ctx: egui::Context,
     last: Instant,
     failed: Option<String>,
+    vsync: Option<bool>,
 }
 
 impl ApplicationHandler for App {
@@ -49,7 +50,8 @@ impl ApplicationHandler for App {
         let egui_renderer = egui_wgpu::Renderer::new(renderer.device(), format, egui_wgpu::RendererOptions::default());
         let state = egui_winit::State::new(self.ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(renderer.device().limits().max_texture_dimension_2d as usize));
         let mut editor = Editor::new(&mut renderer);
-        if let Some(path) = self.open.take() {
+        let last = editor.settings.values.recent.first().filter(|_| editor.settings.values.open_last_level).map(std::path::PathBuf::from).filter(|p| p.exists());
+        if let Some(path) = self.open.take().or(last) {
             if let Err(e) = editor.open(&path, &mut renderer) {
                 editor.note(e);
             }
@@ -94,6 +96,15 @@ impl App {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.25);
         self.last = now;
+        // The editor's settings: text size and vsync follow them as soon as they change.
+        let (scale, vsync) = (editor.settings.values.ui_scale.clamp(0.5, 3.0), editor.settings.values.vsync);
+        if self.ctx.zoom_factor() != scale {
+            self.ctx.set_zoom_factor(scale);
+        }
+        if self.vsync != Some(vsync) {
+            renderer.set_vsync(vsync);
+            self.vsync = Some(vsync);
+        }
         editor.sync_view_texture(egui_r, renderer);
         let input = state.take_egui_input(window);
         let mut full = self.ctx.run_ui(input, |ui| editor.ui(ui, renderer));
@@ -131,6 +142,7 @@ fn main() {
         ctx: egui::Context::default(),
         last: Instant::now(),
         failed: None,
+        vsync: None,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("the window stopped: {e}");
