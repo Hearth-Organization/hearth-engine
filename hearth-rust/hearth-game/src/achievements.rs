@@ -15,7 +15,6 @@ use std::path::{Path, PathBuf};
 
 use hearth_world::World;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Achievement {
@@ -199,6 +198,7 @@ pub fn layer(ui: &mut egui::Ui, w: &mut World) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
 
     fn dir(n: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("hearth-ach-{n}-{}", std::process::id()));
