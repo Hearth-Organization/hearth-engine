@@ -48,13 +48,23 @@ pub fn write(width: u32, height: u32, bc: Bc, levels: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// Reads back what `write` made: (width, height, four letters, mip count, the data after the header).
-pub fn read(bytes: &[u8]) -> Result<(u32, u32, [u8; 4], u32, &[u8]), String> {
+/// What a DDS file holds (read back by `read`).
+pub struct Dds<'a> {
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: [u8; 4],
+    pub mips: u32,
+    /// Every mip's blocks, after the header.
+    pub data: &'a [u8],
+}
+
+/// Reads back what `write` made.
+pub fn read(bytes: &[u8]) -> Result<Dds<'_>, String> {
     if bytes.len() < 128 || &bytes[0..4] != b"DDS " {
         return Err("not a DDS file".into());
     }
     let at = |i: usize| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap());
-    let mut four = [0u8; 4];
-    four.copy_from_slice(&bytes[84..88]);
-    Ok((at(16), at(12), four, at(28), &bytes[128..]))
+    let mut fourcc = [0u8; 4];
+    fourcc.copy_from_slice(&bytes[84..88]);
+    Ok(Dds { width: at(16), height: at(12), fourcc, mips: at(28), data: &bytes[128..] })
 }

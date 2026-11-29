@@ -40,11 +40,12 @@ fn builds_textures_models_and_copies_then_only_what_changed() {
     // The textures: DDS with every mip down to 4x4, the right compression for each kind.
     let cache = dir.join("Cache/linux");
     let wall = std::fs::read(cache.join("textures/wall.png.dds")).unwrap();
-    let (w, h, four, mips, data) = dds::read(&wall).unwrap();
-    assert_eq!((w, h, &four, mips), (64, 32, b"DXT1", 4), "64x32, 32x16, 16x8, 8x4");
+    let d = dds::read(&wall).unwrap();
+    let data = d.data;
+    assert_eq!((d.width, d.height, &d.fourcc, d.mips), (64, 32, b"DXT1", 4), "64x32, 32x16, 16x8, 8x4");
     assert_eq!(data.len(), (16 * 8 + 8 * 4 + 4 * 2 + 2 * 1) * 8);
-    assert_eq!(&dds::read(&std::fs::read(cache.join("textures/leaves.png.dds")).unwrap()).unwrap().2, b"DXT5");
-    assert_eq!(&dds::read(&std::fs::read(cache.join("textures/wall_n.png.dds")).unwrap()).unwrap().2, b"ATI2");
+    assert_eq!(&dds::read(&std::fs::read(cache.join("textures/leaves.png.dds")).unwrap()).unwrap().fourcc, b"DXT5");
+    assert_eq!(&dds::read(&std::fs::read(cache.join("textures/wall_n.png.dds")).unwrap()).unwrap().fourcc, b"ATI2");
     // The first mip decodes back close to the picture.
     let back = hearth_texture::decompress(&data[..16 * 8 * 8], 64, 32, hearth_texture::Bc::Bc1).unwrap();
     let orig = image::open(dir.join("textures/wall.png")).unwrap().to_rgba8().into_raw();
