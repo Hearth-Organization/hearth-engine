@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 11 done, 66 started, 25 not started, of 102.
+Count (Nov 28): 11 done, 67 started, 24 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -34,7 +34,9 @@ Count (Nov 28): 11 done, 66 started, 25 not started, of 102.
   the game and writing the report.
 - [~] Console commands and variables (CVars, the in-game console): `hearth-game::console` (settings and commands,
   help, history; ` opens it). Missing: settings remembered in a file, keys bound to commands.
-- [ ] Remote tools and remote console (RemoteTools, RemoteConsole).
+- [~] Remote tools and remote console (RemoteTools, RemoteConsole): `hearth-game::remote` (`Game::listen_remote`: a
+  running game takes console lines from this computer only) and the editor's Remote console window. Missing: other
+  computers on the network (with a password), the logs coming back as they happen, the editor finding running games.
 - [x] Save data (SaveData): `hearth-save` (atomic writes, backup, slots; tests in `hearth-save/tests`).
 
 ## Assets

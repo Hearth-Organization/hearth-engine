@@ -121,6 +121,8 @@ pub struct Editor {
     pub picked_face: Option<usize>,
     /// How far the grey box buttons push, pull and extrude (metres).
     pub face_step: f32,
+    /// The remote console window: the port, what's typed, and what came back.
+    pub remote: Option<(u16, String, Vec<String>)>,
     /// The Project Manager, while it's open.
     pub projects: Option<projects::Projects>,
     /// Where the Project Manager looks (None: `~/.o3de`).
@@ -185,6 +187,7 @@ impl Editor {
             show_hub: false,
             picked_face: None,
             face_step: 1.0,
+            remote: None,
             projects: None,
             projects_home: None,
             show_welcome: false,
@@ -741,9 +744,37 @@ impl Editor {
         self.palette_box(ui, renderer);
         self.settings_box(ui, renderer);
         self.about_box(ui, renderer);
+        self.remote_box(ui);
         self.projects_box(ui);
         self.welcome_box(ui);
         self.crash_box(ui);
+    }
+
+    /// Typing console lines into a game running on its own (full screen, or a standalone build).
+    fn remote_box(&mut self, ui: &mut egui::Ui) {
+        let Some((port, text, log)) = &mut self.remote else { return };
+        let mut open = true;
+        egui::Window::new("Remote console").open(&mut open).default_width(520.0).fade_in(false).show(ui.ctx(), |ui| {
+            ui.horizontal(|ui| {
+                ui.label("The game on this computer, port");
+                ui.add(egui::DragValue::new(port).range(1..=65535));
+            });
+            egui::ScrollArea::vertical().max_height(240.0).stick_to_bottom(true).show(ui, |ui| {
+                for l in log.iter() {
+                    ui.label(egui::RichText::new(l).monospace());
+                }
+            });
+            let r = ui.add(egui::TextEdit::singleline(text).hint_text("A console line (help lists them)").desired_width(f32::INFINITY));
+            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !text.trim().is_empty() {
+                log.push(format!("> {text}"));
+                log.push(hearth_game::remote::send(*port, text).unwrap_or_else(|e| e));
+                text.clear();
+                r.request_focus();
+            }
+        });
+        if !open {
+            self.remote = None;
+        }
     }
 
     fn projects_box(&mut self, ui: &mut egui::Ui) {
@@ -1077,6 +1108,7 @@ impl Editor {
             Command::Settings => self.show_settings = true,
             Command::About => self.show_about = true,
             Command::Hub => self.show_hub = !self.show_hub,
+            Command::RemoteConsole => self.remote = Some((hearth_game::remote::PORT, String::new(), Vec::new())),
             Command::CheckFiles => {
                 let reports = hearth_game::serialize::check_folder(&self.folder);
                 let bad = reports.iter().filter(|r| !r.ok()).count();

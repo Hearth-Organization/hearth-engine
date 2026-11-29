@@ -5,6 +5,7 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
     Hub,
+    RemoteConsole,
     CheckFiles,
     Projects,
     NewLevel,
@@ -54,6 +55,7 @@ pub enum Command {
 /// Every command with its name in the palette, the menu it lives in and its keys.
 pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (Command::CheckFiles, "Check every level and prefab file here", "File", ""),
+    (Command::RemoteConsole, "Remote console (a running game)", "Game", ""),
     (Command::Hub, "The Hub (start page)", "File", ""),
     (Command::Projects, "Projects (Project Manager)", "File", ""),
     (Command::NewLevel, "New level", "File", ""),

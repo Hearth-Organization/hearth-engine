@@ -7,6 +7,7 @@
 //! - [`levels`]: a whole place saved in one file and loaded back.
 //! - [`run`]: opens the window and plays (sound included).
 
+pub mod remote;
 pub mod serialize;
 pub mod animation;
 pub mod console;
@@ -111,6 +112,16 @@ impl Game {
             push("Interface layers", n);
         }
         out
+    }
+
+    /// Lets the editor or a terminal type console lines into this game while it runs (this computer only).
+    /// Returns the port (0: any free one).
+    pub fn listen_remote(&mut self, port: u16) -> Result<u16, String> {
+        let port = remote::listen(&mut self.world, port)?;
+        if !self.update.names().contains(&"remote console") {
+            self.update.add("remote console", remote::system);
+        }
+        Ok(port)
     }
 
     /// Adds an interface layer (drawn every frame, over the 3D view and the layers added before it).

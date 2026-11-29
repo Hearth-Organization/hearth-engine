@@ -723,3 +723,25 @@ fn the_frame_order_lists_every_system_where_it_runs() {
     assert_eq!(order[at("console")].stage, "Interface layers");
     assert!(order[at("doors")].ms.is_some(), "it ran, so it has a time");
 }
+
+#[test]
+fn the_remote_console_runs_lines_in_a_running_game() {
+    let mut g = Game::new("test");
+    let port = g.listen_remote(0).unwrap();
+    // Someone else (the editor, a terminal) talks to the game while it runs.
+    let talker = std::thread::spawn(move || {
+        let a = hearth_game::remote::send(port, "stats 1").unwrap();
+        let b = hearth_game::remote::send(port, "stats").unwrap();
+        let c = hearth_game::remote::send(port, "nonsense").unwrap();
+        (a, b, c)
+    });
+    while !talker.is_finished() {
+        g.tick(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let (a, b, c) = talker.join().unwrap();
+    assert!(a.contains("stats = 1"), "{a}");
+    assert_eq!(b, "stats = 1");
+    assert!(c.contains("isn't a setting"), "{c}");
+    assert!(g.world.resource::<hearth_game::console::Console>().unwrap().switch("stats"));
+}
