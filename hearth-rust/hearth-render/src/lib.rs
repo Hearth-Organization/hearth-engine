@@ -771,6 +771,7 @@ impl Renderer {
         let (color, depth) = targets(&device, width, height);
         let post = post::PostChain::new(&device, COLOR, width, height);
         let ao = ao::AoPass::new(&device, width, height);
+        let rt_shadow = rt_shadow_target(&device, width, height);
         let particle_pass = particles::ParticlePass::new(&device, HDR, DEPTH);
         let decal_pass = decals::DecalPass::new(&device, HDR);
         let ssr = ssr::SsrPass::new(&device, HDR, width, height);
@@ -847,7 +848,7 @@ impl Renderer {
             ray_tracing_note: rt_note,
             rt,
             rt_meshes: HashMap::new(),
-            rt_shadow: rt_shadow_target(&device, width, height),
+            rt_shadow,
         })
     }
 
