@@ -15,9 +15,12 @@ pub mod ui;
 pub mod walker;
 pub mod levels;
 pub mod particles;
+pub mod popups;
 pub mod prefabs;
+pub mod states;
 pub mod stains;
 pub mod terrain;
+pub mod tweens;
 pub mod models;
 pub mod view;
 mod window;
@@ -27,6 +30,7 @@ pub use particles::{ParticleEmitter, ParticleState};
 pub use prefabs::Prefab;
 pub use stains::Stain;
 pub use terrain::Terrain;
+pub use tweens::{Ease, Tween, Tweens};
 pub use walker::{FirstPerson, Walker};
 pub use models::{load_model, resolve, spawn_model, BasicShape, Built, FromModel, ModelCache, ModelNodes, ModelRef, Primitive, Skinned};
 pub use input::{AxisSource, Control, Input, PadAxis, PadButton};
@@ -63,11 +67,14 @@ impl Game {
         world.insert_resource(ui::Pointer::default());
         world.insert_resource(debug::DebugDraw::default());
         world.insert_resource(console::Console::default());
+        world.insert_resource(states::GameStates::default());
+        world.insert_resource(popups::Popups::default());
         let mut update = Schedule::default();
         update.add("animation", Animator::system);
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
-        Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("console".to_string(), Box::new(console::layer) as ui::Layer)] }
+        update.add("tweens", tweens::system);
+        Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
     }
 
     /// Adds an interface layer (drawn every frame, over the 3D view and the layers added before it).
@@ -88,7 +95,11 @@ impl Game {
     pub fn tick(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, 0.25);
         let step = 1.0 / FIXED_RATE;
-        self.behind += dt;
+        // A pausing state (a pause menu) stops gameplay; the frame's systems and the interface still run.
+        let paused = self.world.resource::<states::GameStates>().is_some_and(|s| s.paused());
+        if !paused {
+            self.behind += dt;
+        }
         let mut steps = 0;
         while self.behind >= step && steps < 8 {
             self.fixed.run(&mut self.world, step);
@@ -99,8 +110,10 @@ impl Game {
         if steps == 8 {
             self.behind = 0.0;
         }
-        let problems = self.physics.step(&mut self.world, dt);
-        self.note(problems);
+        if !paused {
+            let problems = self.physics.step(&mut self.world, dt);
+            self.note(problems);
+        }
         self.world.update_transforms();
         self.update.run(&mut self.world, dt);
         self.world.update_transforms();

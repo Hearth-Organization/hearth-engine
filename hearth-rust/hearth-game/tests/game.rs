@@ -620,3 +620,58 @@ fn prefabs_place_copies_that_follow_the_file_change_parts_nest_and_unpack() {
     let text = levels::save(&l.world, &reg).to_string();
     assert!(text.contains("\"Bulb\""), "unpacked parts are saved with the level");
 }
+
+#[test]
+fn tweens_states_and_popups() {
+    use hearth_game::popups::Popups;
+    use hearth_game::states::GameStates;
+    use hearth_game::tweens::{Change, Repeat};
+    use hearth_game::{Ease, Tween, Tweens};
+    let mut g = Game::new("tweens");
+    // A door swinging open (90 degrees in a second, ending slow) and a pickup bobbing forever.
+    let door = g.world.spawn_named("Door", Transform::default());
+    g.world.insert(door, Tweens(vec![Tween { ease: Ease::Out, ..Tween::new(Change::Turn { from: Vec3::ZERO, to: Vec3::new(0.0, 0.0, 90.0) }, 1.0) }]));
+    let pickup = g.world.spawn_named("Pickup", Transform::default());
+    g.world.insert(pickup, Tweens(vec![Tween { repeat: Repeat::PingPong, ease: Ease::InOut, ..Tween::new(Change::Move { from: Vec3::ZERO, to: Vec3::Z * 0.3 }, 0.5) }]));
+    for _ in 0..30 {
+        g.tick(1.0 / 60.0);
+    }
+    let half = g.world.get::<Transform>(door).unwrap().rotation.to_euler(glam::EulerRot::XYZ).2.to_degrees();
+    assert!(half > 70.0 && half < 90.0, "ending slow: well past halfway at half time ({half})");
+    for _ in 0..40 {
+        g.tick(1.0 / 60.0);
+    }
+    let open = g.world.get::<Transform>(door).unwrap().rotation.to_euler(glam::EulerRot::XYZ).2.to_degrees();
+    assert!((open - 90.0).abs() < 0.1, "open: {open}");
+    assert!(g.world.get::<Tweens>(door).unwrap().0[0].finished());
+    let z = g.world.get::<Transform>(pickup).unwrap().translation.z;
+    assert!((0.0..=0.3).contains(&z), "bobbing between 0 and 30 cm: {z}");
+    assert!((hearth_game::Ease::Bounce.apply(1.0) - 1.0).abs() < 1e-4 && hearth_game::Ease::Back.apply(0.8) > 1.0);
+
+    // States: playing, then paused (gameplay stops, the frame's systems still run), then back.
+    g.world.insert_resource(0u32);
+    g.fixed.add("count", |w| *w.resource_mut::<u32>().unwrap() += 1);
+    g.world.resource_mut::<GameStates>().unwrap().switch("playing", false);
+    g.tick(0.1);
+    let before = *g.world.resource::<u32>().unwrap();
+    g.world.resource_mut::<GameStates>().unwrap().push("paused", true);
+    let z0 = g.world.get::<Transform>(pickup).unwrap().translation.z;
+    for _ in 0..10 {
+        g.tick(0.1);
+    }
+    assert_eq!(*g.world.resource::<u32>().unwrap(), before, "no gameplay while paused");
+    assert_ne!(g.world.get::<Transform>(pickup).unwrap().translation.z, z0, "but the frame's things still move (menus animate)");
+    let states = g.world.resource_mut::<GameStates>().unwrap();
+    assert!(states.paused() && states.has("playing") && states.current() == Some("paused"));
+    states.pop();
+    g.tick(0.1);
+    assert!(*g.world.resource::<u32>().unwrap() > before);
+
+    // A popup: asked, answered by its id once.
+    let p = g.world.resource_mut::<Popups>().unwrap();
+    p.ask("quit", "Quit?", "Save before quitting?", &["Save", "Don't save", "Cancel"]);
+    assert_eq!(p.showing().unwrap().buttons.len(), 3);
+    p.press("Save");
+    assert_eq!(p.answer("quit").as_deref(), Some("Save"));
+    assert_eq!(p.answer("quit"), None);
+}
