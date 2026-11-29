@@ -4,6 +4,7 @@
 /// Everything the editor's menus can do.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
+    Hub,
     Projects,
     NewLevel,
     Open,
@@ -50,6 +51,7 @@ pub enum Command {
 
 /// Every command with its name in the palette, the menu it lives in and its keys.
 pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
+    (Command::Hub, "The Hub (start page)", "File", ""),
     (Command::Projects, "Projects (Project Manager)", "File", ""),
     (Command::NewLevel, "New level", "File", ""),
     (Command::Open, "Open a level…", "File", ""),

@@ -54,6 +54,8 @@ impl ApplicationHandler for App {
         editor.crash_report = hearth_editor::crash::unseen(&hearth_editor::crash::default_dir());
         editor.show_welcome = !editor.settings.values.welcomed;
         let last = editor.settings.values.recent.first().filter(|_| editor.settings.values.open_last_level).map(std::path::PathBuf::from).filter(|p| p.exists());
+        // The Hub first, unless a level was named when the editor was started.
+        editor.show_hub = self.open.is_none();
         if let Some(path) = self.open.take().or(last) {
             if let Err(e) = editor.open(&path, &mut renderer) {
                 editor.note(e);

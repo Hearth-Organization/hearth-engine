@@ -9,6 +9,7 @@
 pub mod paint;
 pub mod crash;
 pub mod files;
+pub mod hub;
 pub mod palette;
 pub mod projects;
 pub mod settings;
@@ -114,6 +115,8 @@ pub struct Editor {
     pub settings: settings::Settings,
     pub show_settings: bool,
     pub show_about: bool,
+    /// The Hub (the start page) fills the window instead of the level.
+    pub show_hub: bool,
     /// The Project Manager, while it's open.
     pub projects: Option<projects::Projects>,
     /// Where the Project Manager looks (None: `~/.o3de`).
@@ -175,6 +178,7 @@ impl Editor {
             settings: settings::Settings::load(&settings::default_path()),
             show_settings: false,
             show_about: false,
+            show_hub: false,
             projects: None,
             projects_home: None,
             show_welcome: false,
@@ -658,6 +662,14 @@ impl Editor {
     pub fn ui(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         self.shortcuts(ui, renderer);
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui, renderer));
+        if self.show_hub {
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| self.hub(ui, renderer));
+            self.palette_box(ui, renderer);
+            self.projects_box(ui);
+            self.settings_box(ui, renderer);
+            self.about_box(ui, renderer);
+            return;
+        }
         egui::Panel::bottom("notes").resizable(true).default_size(96.0).show(ui, |ui| self.notes_panel(ui, renderer));
         egui::Panel::left("level").resizable(true).default_size(230.0).show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -1009,6 +1021,7 @@ impl Editor {
             Command::ShowLevel => self.show_files = false,
             Command::Settings => self.show_settings = true,
             Command::About => self.show_about = true,
+            Command::Hub => self.show_hub = !self.show_hub,
             Command::Projects => self.projects = Some(projects::Projects::open(self.projects_home.clone())),
             Command::Welcome => self.show_welcome = true,
             Command::RayTracing => {
@@ -1034,6 +1047,7 @@ impl Editor {
     fn menu(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
+                self.item(ui, Command::Hub, "The Hub (start page)", renderer);
                 self.item(ui, Command::Projects, "Projects…", renderer);
                 ui.separator();
                 for (c, n) in [(Command::NewLevel, "New level"), (Command::Open, "Open…"), (Command::Save, "Save"), (Command::SaveAs, "Save as…")] {

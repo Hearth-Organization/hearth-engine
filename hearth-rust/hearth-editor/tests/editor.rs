@@ -358,3 +358,48 @@ fn the_project_manager_lists_projects_and_switches_gems_safely() {
     assert_eq!(hearth_project::Home::load(Some(root.join("o3de"))).unwrap().projects().len(), 2);
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn the_hub_shows_the_project_its_parts_and_last_crash() {
+    let Some(mut r) = renderer() else { return };
+    let root = std::env::temp_dir().join(format!("hearth-editor-hub-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let w = |p: std::path::PathBuf, v: serde_json::Value| {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, serde_json::to_string_pretty(&v).unwrap()).unwrap();
+    };
+    let engine = root.join("hearth-engine");
+    w(engine.join("engine.json"), serde_json::json!({"engine_name": "hearth-engine", "external_subdirectories": ["Gems/Atom", "Gems/PhysX5", "Gems/MiniAudio", "Gems/PrefabBuilder", "Gems/Multiplayer"]}));
+    for g in ["Atom", "PhysX5", "MiniAudio", "PrefabBuilder", "Multiplayer"] {
+        w(engine.join(format!("Gems/{g}/gem.json")), serde_json::json!({"gem_name": g}));
+    }
+    let noclip = root.join("NoclipProtocol");
+    w(noclip.join("project.json"), serde_json::json!({"project_name": "Noclip Protocol", "engine": "hearth-engine", "gem_names": ["Atom", "MiniAudio", "PhysX5", "PrefabBuilder"]}));
+    w(root.join("o3de/o3de_manifest.json"), serde_json::json!({"engines": [engine.to_str().unwrap()], "projects": [noclip.to_str().unwrap()]}));
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.projects_home = Some(root.join("o3de"));
+    std::fs::create_dir_all(noclip.join("Levels")).unwrap();
+    ed.folder = noclip.join("Levels");
+    for k in 0..3 {
+        let e = ed.add_primitive(BasicShape::Cube, &mut r);
+        let t = ed.game.world.get_mut::<Transform>(e).unwrap();
+        t.translation = Vec3::new(k as f32 * 2.0 - 2.0, 0.0, 0.5);
+    }
+    ed.save(&noclip.join("Levels/level-0.json")).unwrap();
+    let crashes = root.join("crashes");
+    hearth_editor::crash::write_report(&crashes, "a monster walked off the edge of the map", "hearth-game/src/walker.rs:40", "main", "   0: hearth_game::walker::step").unwrap();
+    ed.crash_report = hearth_editor::crash::unseen(&crashes);
+    ed.run(Command::Hub, &mut r);
+    assert!(ed.show_hub);
+    let size = [1280, 800];
+    let mut d = hearth_editor::Driver::new(&r, size);
+    let mut img = Vec::new();
+    for _ in 0..4 {
+        img = d.frame(&mut ed, &mut r, vec![]).unwrap();
+        ed.frame(&mut r, 1.0 / 60.0);
+    }
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/hub.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+}
