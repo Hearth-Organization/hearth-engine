@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 10 done, 58 started, 34 not started, of 102.
+Count (Nov 28): 10 done, 59 started, 33 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -177,7 +177,9 @@ Count (Nov 28): 10 done, 58 started, 34 not started, of 102.
 - [~] One window with tabs, tools pulled out into windows (HearthEditorShell, HearthWorkspace): `hearth-editor` is
   one window. Missing: the tool tabs, pulling a tab out, game tabs (many games in one window, paused when hidden).
 - [~] Hearth's look (Geist font, Hearth colours, cards, pill buttons, the flame): egui panels. Missing: the look.
-- [ ] Command palette (HearthCommandPalette).
+- [~] Command palette (HearthCommandPalette): `hearth-editor::palette`, Ctrl+P, Ctrl+Shift+P or F1; every menu item
+  is a command, found from a few letters, with its keys; ones that can't be used now are left out. Missing: the
+  approved look, recent commands first, levels, files and settings in it.
 - [ ] Asset browser and summary (HearthAssetBrowser, HearthAssetsSummary).
 - [~] Import (HearthImportPane): `hearth-import` checks. Missing: the screen.
 - [~] Asset processing (HearthProcessingPane): missing with the Asset Processor.

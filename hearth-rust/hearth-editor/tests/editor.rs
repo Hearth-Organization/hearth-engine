@@ -1,5 +1,5 @@
 use glam::Vec3;
-use hearth_editor::{names, screenshot, Editor};
+use hearth_editor::{names, screenshot, Command, Editor, Palette};
 use hearth_game::{BasicShape, Lamp, Primitive};
 use hearth_render::Renderer;
 use hearth_world::Transform;
@@ -190,4 +190,34 @@ fn dragging_the_handles_moves_turns_and_sizes() {
     assert!(turned.rotation.angle_between(sized.rotation) > 0.1, "dragging the z handle turns it");
     let shot = d.frame(&mut ed, &mut r, Vec::new()).unwrap();
     hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/editor-handles.png"), &shot, 1280, 800).unwrap();
+}
+
+#[test]
+fn the_command_palette_does_what_the_menus_do() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    let start = names(ed.world()).len();
+    ed.run(Command::AddSmoke, &mut r);
+    assert!(names(ed.world()).contains_key("Smoke"));
+    ed.run(Command::Undo, &mut r);
+    assert_eq!(names(ed.world()).len(), start);
+    // Things that can't be done now are left out: nothing is picked, so nothing to delete.
+    ed.selected = None;
+    assert!(!ed.can(Command::Delete));
+    ed.run(Command::AddSpot, &mut r);
+    assert!(names(ed.world()).contains_key("Spot light"));
+
+    // Open, type, Enter.
+    ed.palette = Some(Palette { text: "add cub".into(), picked: 0 });
+    let size = [1280, 800];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/command-palette.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    assert!(ed.palette.is_some(), "the palette stays open until something is chosen");
+    let mut d = hearth_editor::Driver::new(&r, size);
+    d.frame(&mut ed, &mut r, vec![]).unwrap();
+    let enter = egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
+    d.frame(&mut ed, &mut r, vec![enter]).unwrap();
+    assert!(ed.palette.is_none(), "Enter closes it");
+    assert!(names(ed.world()).contains_key("Cube"), "and adds the cube");
 }

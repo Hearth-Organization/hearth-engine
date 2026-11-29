@@ -7,6 +7,9 @@
 //! The editor is plain data plus `ui()`, so it runs without a window too (the tests draw it into a picture).
 
 pub mod paint;
+pub mod palette;
+
+pub use palette::{Command, Palette};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -95,6 +98,8 @@ pub struct Editor {
     pub show_profiler: bool,
     /// Where the handles were last drawn (the thing's middle, then the ends of x, y and z), in window points.
     pub handle_points: Option<[egui::Pos2; 4]>,
+    /// The command palette, while it's open.
+    pub palette: Option<Palette>,
 }
 
 const MAX_UNDO: usize = 200;
@@ -140,6 +145,7 @@ impl Editor {
             tool: Tool::Move,
             show_profiler: false,
             handle_points: None,
+            palette: None,
         };
         let notes = resolve(&mut e.game.world, renderer, &e.folder.clone());
         e.note_all(notes);
@@ -546,10 +552,17 @@ impl Editor {
         });
         egui::CentralPanel::default().show(ui, |ui| self.viewport(ui, renderer));
         self.asking_box(ui, renderer);
+        self.palette_box(ui, renderer);
     }
 
     fn shortcuts(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
-        if ui.ctx().egui_wants_keyboard_input() {
+        let open = ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::COMMAND, egui::Key::P) | i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::P) | i.consume_key(egui::Modifiers::NONE, egui::Key::F1)
+        });
+        if open {
+            self.palette = if self.palette.is_some() { None } else { Some(Palette::default()) };
+        }
+        if self.palette.is_some() || ui.ctx().egui_wants_keyboard_input() {
             return;
         }
         use egui::{Key, Modifiers};
@@ -605,129 +618,188 @@ impl Editor {
         }
     }
 
+    /// Whether a command can be used now (greyed out in the menus, left out of the palette when not).
+    pub fn can(&self, c: Command) -> bool {
+        let sel = self.selected.is_some();
+        match c {
+            Command::Undo => self.can_undo(),
+            Command::Redo => self.can_redo(),
+            Command::Duplicate | Command::Delete | Command::SavePrefab => sel,
+            Command::Unpack => self.selected.is_some_and(|e| self.game.world.has::<hearth_game::Prefab>(e)),
+            Command::Play => self.playing.is_none(),
+            Command::Stop => self.playing.is_some(),
+            _ => true,
+        }
+    }
+
+    fn rename(&mut self, e: Entity, name: &str) {
+        if let Some(n) = self.game.world.get_mut::<Name>(e) {
+            n.0 = name.to_string();
+        }
+    }
+
+    /// Does what a menu item or the palette asked for.
+    pub fn run(&mut self, c: Command, renderer: &mut Renderer) {
+        if !self.can(c) {
+            return;
+        }
+        match c {
+            Command::NewLevel => *self = Editor::new(renderer),
+            Command::Open => self.asking = Some((Asking::Open, self.folder.join("level.json").to_string_lossy().into_owned())),
+            Command::Save => self.save_or_ask(),
+            Command::SaveAs => {
+                let p = self.path.clone().unwrap_or_else(|| self.folder.join("level.json"));
+                self.asking = Some((Asking::SaveAs, p.to_string_lossy().into_owned()));
+            }
+            Command::Undo => self.undo(renderer),
+            Command::Redo => self.redo(renderer),
+            Command::Duplicate => self.duplicate_selected(renderer),
+            Command::Delete => self.delete_selected(),
+            Command::SavePrefab => {
+                let name = self.selected.and_then(|e| self.game.world.get::<Name>(e)).map(|n| n.0.to_lowercase().replace(' ', "-")).unwrap_or_else(|| "prefab".into());
+                self.asking = Some((Asking::SavePrefab, self.folder.join(format!("{name}.prefab.json")).to_string_lossy().into_owned()));
+            }
+            Command::Unpack => {
+                if let Some(e) = self.selected {
+                    hearth_game::prefabs::unpack(&mut self.game.world, e);
+                    self.changed();
+                }
+            }
+            Command::AddCube => {
+                self.add_primitive(BasicShape::Cube, renderer);
+            }
+            Command::AddBall => {
+                self.add_primitive(BasicShape::Sphere, renderer);
+            }
+            Command::AddPlane => {
+                self.add_primitive(BasicShape::Plane, renderer);
+            }
+            Command::AddLamp => {
+                self.add_lamp(renderer);
+            }
+            Command::AddSpot => {
+                let e = self.add_lamp(renderer);
+                if let Some(l) = self.game.world.get_mut::<Lamp>(e) {
+                    l.cone = Some([25.0, 35.0]);
+                }
+                self.rename(e, "Spot light");
+                self.changed();
+            }
+            Command::AddSun => {
+                self.add_sun(renderer);
+            }
+            Command::AddCamera => {
+                self.add_camera(renderer);
+            }
+            Command::AddEmpty => {
+                self.add_empty(renderer);
+            }
+            Command::AddTerrain => {
+                let e = self.add_empty(renderer);
+                if let Some(t) = self.game.world.get_mut::<Transform>(e) {
+                    t.translation = Vec3::ZERO;
+                }
+                self.game.world.insert(e, hearth_game::Terrain::default());
+                self.rename(e, "Terrain");
+                self.changed();
+            }
+            Command::AddBlood | Command::AddMould | Command::AddWetSpot => {
+                let (label, stain) = match c {
+                    Command::AddBlood => ("Blood", hearth_game::Stain::blood()),
+                    Command::AddMould => ("Mould", hearth_game::Stain::mould()),
+                    _ => ("Wet spot", hearth_game::Stain::wet()),
+                };
+                let e = self.add_empty(renderer);
+                if let Some(t) = self.game.world.get_mut::<Transform>(e) {
+                    t.translation.z = 0.0;
+                    t.scale = Vec3::new(1.5, 1.5, 0.6);
+                }
+                self.game.world.insert(e, stain);
+                self.rename(e, label);
+                self.changed();
+            }
+            Command::AddSparks | Command::AddDust | Command::AddSmoke => {
+                let (label, emitter) = match c {
+                    Command::AddSparks => ("Sparks", hearth_game::ParticleEmitter::sparks()),
+                    Command::AddDust => ("Dust in the air", hearth_game::ParticleEmitter::dust()),
+                    _ => ("Smoke", hearth_game::ParticleEmitter::smoke()),
+                };
+                let e = self.add_empty(renderer);
+                self.game.world.insert(e, emitter);
+                self.rename(e, label);
+                self.changed();
+            }
+            Command::AddModel => self.asking = Some((Asking::AddModel, String::new())),
+            Command::AddPrefab => self.asking = Some((Asking::AddPrefab, String::new())),
+            Command::ToolMove => self.tool = Tool::Move,
+            Command::ToolTurn => self.tool = Tool::Turn,
+            Command::ToolSize => self.tool = Tool::Size,
+            Command::Play => self.play(),
+            Command::Stop => self.stop(renderer),
+            Command::ShowNotes => self.show_profiler = false,
+            Command::ShowProfiler => self.show_profiler = true,
+            Command::RayTracing => {
+                if let Some(env) = self.game.world.resource_mut::<Environment>() {
+                    env.ray_tracing = !env.ray_tracing;
+                    let on = env.ray_tracing;
+                    self.changed();
+                    self.note(if on { "Ray tracing on (where the graphics card has it)." } else { "Ray tracing off." });
+                }
+            }
+        }
+    }
+
+    /// A menu item for a command: its name, its keys, greyed out when it can't be used.
+    fn item(&mut self, ui: &mut egui::Ui, c: Command, name: &str, renderer: &mut Renderer) {
+        let keys = palette::COMMANDS.iter().find(|x| x.0 == c).map(|x| x.3).unwrap_or("");
+        let text = if keys.is_empty() { name.to_string() } else { format!("{name}  ({keys})") };
+        if ui.add_enabled(self.can(c), egui::Button::new(text)).clicked() {
+            self.run(c, renderer);
+        }
+    }
+
     fn menu(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.menu_button("File", |ui| {
-                if ui.button("New level").clicked() {
-                    *self = Editor::new(renderer);
-                }
-                if ui.button("Open…").clicked() {
-                    self.asking = Some((Asking::Open, self.folder.join("level.json").to_string_lossy().into_owned()));
-                }
-                if ui.button("Save  (Ctrl+S)").clicked() {
-                    self.save_or_ask();
-                }
-                if ui.button("Save as…").clicked() {
-                    let p = self.path.clone().unwrap_or_else(|| self.folder.join("level.json"));
-                    self.asking = Some((Asking::SaveAs, p.to_string_lossy().into_owned()));
+                for (c, n) in [(Command::NewLevel, "New level"), (Command::Open, "Open…"), (Command::Save, "Save"), (Command::SaveAs, "Save as…")] {
+                    self.item(ui, c, n, renderer);
                 }
             });
             ui.menu_button("Edit", |ui| {
-                if ui.add_enabled(self.can_undo(), egui::Button::new("Undo  (Ctrl+Z)")).clicked() {
-                    self.undo(renderer);
-                }
-                if ui.add_enabled(self.can_redo(), egui::Button::new("Redo  (Ctrl+Y)")).clicked() {
-                    self.redo(renderer);
-                }
+                self.item(ui, Command::Undo, "Undo", renderer);
+                self.item(ui, Command::Redo, "Redo", renderer);
                 ui.separator();
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate  (Ctrl+D)")).clicked() {
-                    self.duplicate_selected(renderer);
-                }
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Delete  (Del)")).clicked() {
-                    self.delete_selected();
-                }
+                self.item(ui, Command::Duplicate, "Duplicate", renderer);
+                self.item(ui, Command::Delete, "Delete", renderer);
                 ui.separator();
-                if ui.add_enabled(self.selected.is_some(), egui::Button::new("Save as a prefab…")).clicked() {
-                    let name = self.selected.and_then(|e| self.game.world.get::<Name>(e)).map(|n| n.0.to_lowercase().replace(' ', "-")).unwrap_or_else(|| "prefab".into());
-                    self.asking = Some((Asking::SavePrefab, self.folder.join(format!("{name}.prefab.json")).to_string_lossy().into_owned()));
-                }
-                let is_copy = self.selected.is_some_and(|e| self.game.world.has::<hearth_game::Prefab>(e));
-                if ui.add_enabled(is_copy, egui::Button::new("Unpack the prefab")).clicked() {
-                    if let Some(e) = self.selected {
-                        hearth_game::prefabs::unpack(&mut self.game.world, e);
-                        self.changed();
-                    }
+                self.item(ui, Command::SavePrefab, "Save as a prefab…", renderer);
+                self.item(ui, Command::Unpack, "Unpack the prefab", renderer);
+                ui.separator();
+                if ui.button("Command palette  (Ctrl+P)").clicked() {
+                    self.palette = Some(Palette::default());
                 }
             });
             ui.menu_button("Add", |ui| {
-                if ui.button("Cube").clicked() {
-                    self.add_primitive(BasicShape::Cube, renderer);
-                }
-                if ui.button("Ball").clicked() {
-                    self.add_primitive(BasicShape::Sphere, renderer);
-                }
-                if ui.button("Plane").clicked() {
-                    self.add_primitive(BasicShape::Plane, renderer);
+                for (c, n) in [(Command::AddCube, "Cube"), (Command::AddBall, "Ball"), (Command::AddPlane, "Plane")] {
+                    self.item(ui, c, n, renderer);
                 }
                 ui.separator();
-                if ui.button("Lamp").clicked() {
-                    self.add_lamp(renderer);
-                }
-                if ui.button("Spot light").clicked() {
-                    let e = self.add_lamp(renderer);
-                    if let Some(l) = self.game.world.get_mut::<Lamp>(e) {
-                        l.cone = Some([25.0, 35.0]);
-                    }
-                    if let Some(n) = self.game.world.get_mut::<Name>(e) {
-                        n.0 = "Spot light".into();
-                    }
-                    self.changed();
-                }
-                if ui.button("Sun").clicked() {
-                    self.add_sun(renderer);
-                }
-                if ui.button("Camera (from this view)").clicked() {
-                    self.add_camera(renderer);
-                }
-                if ui.button("Empty").clicked() {
-                    self.add_empty(renderer);
-                }
-                if ui.button("Terrain (hills)").clicked() {
-                    let e = self.add_empty(renderer);
-                    if let Some(t) = self.game.world.get_mut::<Transform>(e) {
-                        t.translation = Vec3::ZERO;
-                    }
-                    self.game.world.insert(e, hearth_game::Terrain::default());
-                    if let Some(n) = self.game.world.get_mut::<Name>(e) {
-                        n.0 = "Terrain".into();
-                    }
-                    self.changed();
+                for (c, n) in [(Command::AddLamp, "Lamp"), (Command::AddSpot, "Spot light"), (Command::AddSun, "Sun"), (Command::AddCamera, "Camera (from this view)"), (Command::AddEmpty, "Empty"), (Command::AddTerrain, "Terrain (hills)")] {
+                    self.item(ui, c, n, renderer);
                 }
                 ui.menu_button("Stain", |ui| {
-                    for (label, make) in [("Blood", hearth_game::Stain::blood as fn() -> hearth_game::Stain), ("Mould", hearth_game::Stain::mould), ("Wet spot", hearth_game::Stain::wet)] {
-                        if ui.button(label).clicked() {
-                            let e = self.add_empty(renderer);
-                            if let Some(t) = self.game.world.get_mut::<Transform>(e) {
-                                t.translation.z = 0.0;
-                                t.scale = Vec3::new(1.5, 1.5, 0.6);
-                            }
-                            self.game.world.insert(e, make());
-                            if let Some(n) = self.game.world.get_mut::<Name>(e) {
-                                n.0 = label.to_string();
-                            }
-                            self.changed();
-                        }
+                    for (c, n) in [(Command::AddBlood, "Blood"), (Command::AddMould, "Mould"), (Command::AddWetSpot, "Wet spot")] {
+                        self.item(ui, c, n, renderer);
                     }
                 });
                 ui.menu_button("Particles", |ui| {
-                    for (label, make) in [("Sparks", hearth_game::ParticleEmitter::sparks as fn() -> hearth_game::ParticleEmitter), ("Dust in the air", hearth_game::ParticleEmitter::dust), ("Smoke", hearth_game::ParticleEmitter::smoke)] {
-                        if ui.button(label).clicked() {
-                            let e = self.add_empty(renderer);
-                            self.game.world.insert(e, make());
-                            if let Some(n) = self.game.world.get_mut::<Name>(e) {
-                                n.0 = label.to_string();
-                            }
-                            self.changed();
-                        }
+                    for (c, n) in [(Command::AddSparks, "Sparks"), (Command::AddDust, "Dust in the air"), (Command::AddSmoke, "Smoke")] {
+                        self.item(ui, c, n, renderer);
                     }
                 });
                 ui.separator();
-                if ui.button("Model file (.glb, .gltf)…").clicked() {
-                    self.asking = Some((Asking::AddModel, String::new()));
-                }
-                if ui.button("Prefab…").clicked() {
-                    self.asking = Some((Asking::AddPrefab, String::new()));
-                }
+                self.item(ui, Command::AddModel, "Model file (.glb, .gltf)…", renderer);
+                self.item(ui, Command::AddPrefab, "Prefab…", renderer);
             });
             ui.separator();
             for (t, label) in [(Tool::Move, "Move (1)"), (Tool::Turn, "Turn (2)"), (Tool::Size, "Size (3)")] {
@@ -748,6 +820,66 @@ impl Editor {
                 ui.label(format!("{name}{}", if self.unsaved { " (not saved)" } else { "" }));
             });
         });
+    }
+
+    /// The command palette: a box at the top of the window with the commands that fit what's typed.
+    fn palette_box(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
+        let Some(mut p) = self.palette.clone() else { return };
+        let hits: Vec<Command> = palette::find(&p.text).into_iter().filter(|c| self.can(*c)).take(12).collect();
+        let (up, down, enter, escape) = ui.input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+            )
+        });
+        if down && !hits.is_empty() {
+            p.picked = (p.picked + 1) % hits.len();
+        }
+        if up && !hits.is_empty() {
+            p.picked = (p.picked + hits.len() - 1) % hits.len();
+        }
+        p.picked = p.picked.min(hits.len().saturating_sub(1));
+        let mut chosen = if enter { hits.get(p.picked).copied() } else { None };
+        let screen = ui.ctx().content_rect();
+        let width = 520.0_f32.min(screen.width() - 32.0);
+        egui::Area::new(egui::Id::new("command palette"))
+            .fixed_pos(egui::pos2(screen.center().x - width / 2.0, screen.top() + 60.0))
+            .order(egui::Order::Foreground)
+            .fade_in(false)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(width);
+                    let before = p.text.clone();
+                    let r = ui.add(egui::TextEdit::singleline(&mut p.text).hint_text("Type a command…").desired_width(f32::INFINITY));
+                    r.request_focus();
+                    if p.text != before {
+                        p.picked = 0;
+                    }
+                    ui.separator();
+                    if hits.is_empty() {
+                        ui.weak("Nothing fits.");
+                    }
+                    for (k, c) in hits.iter().enumerate() {
+                        let (_, name, menu, keys) = palette::COMMANDS.iter().find(|x| x.0 == *c).copied().unwrap_or((*c, "", "", ""));
+                        let row = ui.horizontal(|ui| {
+                            let r = ui.selectable_label(k == p.picked, name);
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.weak(if keys.is_empty() { menu.to_string() } else { format!("{menu} · {keys}") });
+                            });
+                            r
+                        });
+                        if row.inner.clicked() {
+                            chosen = Some(*c);
+                        }
+                    }
+                });
+            });
+        self.palette = if escape || chosen.is_some() { None } else { Some(p) };
+        if let Some(c) = chosen {
+            self.run(c, renderer);
+        }
     }
 
     fn notes_panel(&mut self, ui: &mut egui::Ui, renderer: &Renderer) {
