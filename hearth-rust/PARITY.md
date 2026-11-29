@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 11 done, 64 started, 27 not started, of 102.
+Count (Nov 28): 11 done, 65 started, 26 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -175,7 +175,9 @@ Count (Nov 28): 11 done, 64 started, 27 not started, of 102.
 - [x] The system order viewer (TickBusOrderViewer): `Game::frame_order` and the editor's System order tab: every
   system in the order it runs (fixed steps, once a frame, interface layers) with last frame's time.
 - [ ] Tests runner (AzTestRunner, TestImpactFramework) as an editor tool.
-- [ ] The serialize tools (SerializeContextTools).
+- [~] The serialize tools (SerializeContextTools): `hearth-game::serialize` and `hearth-serialize types | check FOLDER |
+  dump FILE | resave FILE` (re-saving refuses anything that would lose a part), and the editor's "Check every level
+  and prefab file here". Missing: making a blank of any type (createtype), the types' fields.
 
 ## Hearth's own editor tools (`Code/Editor/Hearth*`)
 

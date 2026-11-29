@@ -7,6 +7,7 @@
 //! - [`levels`]: a whole place saved in one file and loaded back.
 //! - [`run`]: opens the window and plays (sound included).
 
+pub mod serialize;
 pub mod animation;
 pub mod console;
 pub mod debug;

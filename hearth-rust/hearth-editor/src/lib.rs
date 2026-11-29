@@ -1022,6 +1022,15 @@ impl Editor {
             Command::Settings => self.show_settings = true,
             Command::About => self.show_about = true,
             Command::Hub => self.show_hub = !self.show_hub,
+            Command::CheckFiles => {
+                let reports = hearth_game::serialize::check_folder(&self.folder);
+                let bad = reports.iter().filter(|r| !r.ok()).count();
+                let lines: Vec<String> = reports.iter().map(|r| r.line()).collect();
+                self.note_all(lines);
+                self.note(format!("checked {} level and prefab files in {}: {bad} broken", reports.len(), self.folder.display()));
+                self.show_profiler = false;
+                self.show_order = false;
+            }
             Command::Projects => self.projects = Some(projects::Projects::open(self.projects_home.clone())),
             Command::Welcome => self.show_welcome = true,
             Command::RayTracing => {

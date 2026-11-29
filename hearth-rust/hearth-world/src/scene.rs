@@ -39,6 +39,11 @@ impl Registry {
         ));
     }
 
+    /// The names components are saved under, in the order they were added.
+    pub fn names(&self) -> Vec<&str> {
+        self.kinds.iter().map(|(n, _, _)| n.as_str()).collect()
+    }
+
     /// The level as JSON: `{"format": 1, "entities": [{"id": 3, "parent": 1, "components": {...}}]}`.
     pub fn save(&self, world: &World) -> Value {
         self.save_where(world, |_| true)
