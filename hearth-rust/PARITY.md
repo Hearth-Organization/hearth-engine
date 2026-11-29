@@ -58,8 +58,9 @@ Count (Nov 28): 10 done, 59 started, 33 not started, of 102.
   triangles by distance).
 - [~] Ray tracing (the owner wants it on in every level): `hearth-render::rt` switches itself on on graphics cards
   with ray tracing (sun shadows traced through the real triangles; the shader checked on the build machines by
-  `the_ray_tracing_shader_is_valid...`), shadow maps elsewhere; the editor says which and has a switch (needs testing
-  on a device: the owner's RTX 5070). Missing: ray traced reflections, bounced light and lamp shadows, detail models
+  `the_ray_tracing_shader_is_valid...`), shadow maps elsewhere; the editor says which and has a switch. The build machines'
+  software graphics card has ray tracing too, so `ray_traced_sun_shadows_match_the_shadow_maps` draws them there
+  (needs testing on a device: the owner's RTX 5070). Missing: ray traced reflections, bounced light and lamp shadows, detail models
   and bending characters in the rays.
 - [~] Global illumination (DiffuseProbeGrid): `hearth-render` bounced light from what's on screen (a lit red wall
   tints the floor; test `bounce-light.png`). Missing: light probes that remember bounced light from off screen, ray
