@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 7 done, 48 started, 47 not started, of 102.
+Count (Nov 28): 7 done, 49 started, 46 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -64,7 +64,9 @@ Count (Nov 28): 7 done, 48 started, 47 not started, of 102.
 - [~] Materials: `hearth-render` normal, rough-and-metal and glow maps (from glTF too; render test `normal-map.png`).
   Missing: material files and Atom's material types (enhanced, skin, eye, glass), height and occlusion maps,
   transparency with sorting.
-- [ ] Decals.
+- [~] Decals: `hearth-render` decals (blot, splat and stain shapes, or a picture; tint or cover), `hearth-game::Stain`
+  (blood, mould, wet presets) in levels and the editor (test `decals.png`). Missing: decals that change bumps and
+  shine (wet floors that shine), and which surfaces a decal skips.
 - [~] Fog and god rays: `hearth-render` god rays (render test `god-rays.png`). Missing: height fog, smoothing the
   beams' grain.
 - [~] Sky (SkyAtmosphere, Stars): `hearth-render` physical sky (sunlight scattered by air and haze, from where the
