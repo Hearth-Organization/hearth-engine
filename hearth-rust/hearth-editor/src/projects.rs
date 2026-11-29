@@ -153,7 +153,15 @@ impl Projects {
         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
             for (name, g) in &gems {
                 let mut is_on = on.contains(name);
-                let label = if g.needs.is_empty() { name.clone() } else { format!("{name}   (needs {})", g.needs.join(", ")) };
+                // On because a gem that's on needs it.
+                let needed_by: Vec<&String> = on.iter().filter(|o| *o != name && hearth_project::needs_all(&gems, o).is_ok_and(|all| all.contains(name))).collect();
+                let mut label = if g.needs.is_empty() { name.clone() } else { format!("{name}   (needs {})", g.needs.join(", ")) };
+                if !is_on && !needed_by.is_empty() {
+                    let mut shown = true;
+                    label = format!("{label}   (on: {} needs it)", needed_by.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "));
+                    ui.add_enabled(false, egui::Checkbox::new(&mut shown, label));
+                    continue;
+                }
                 if ui.checkbox(&mut is_on, label).changed() {
                     flip = Some((name.clone(), is_on));
                 }
