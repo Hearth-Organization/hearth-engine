@@ -1,6 +1,7 @@
 //! hearth-pack --export DIR --target hearthos|steam|test --name NAME --display "Name" --version V --out DIR
 //!             [--icon icon.png] [--leave-out-editor] [--extra from=to ...]
 //! hearth-pack verify FILE SHA256SUMS.txt
+//! hearth-pack pak FOLDER OUT.pak   (the game's files in one archive, read at run time)
 
 use std::path::PathBuf;
 
@@ -19,6 +20,23 @@ fn main() {
             },
             _ => {
                 eprintln!("usage: hearth-pack verify FILE SHA256SUMS.txt");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
+    // hearth-pack pak FOLDER OUT.pak: the game's files in one archive it reads at run time (hearth-vfs)
+    if args.first().map(String::as_str) == Some("pak") {
+        match (args.get(1), args.get(2)) {
+            (Some(f), Some(o)) => match hearth_vfs::make_pak(&PathBuf::from(f), &PathBuf::from(o)) {
+                Ok(n) => println!("{o}: {n} files"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            },
+            _ => {
+                eprintln!("usage: hearth-pack pak FOLDER OUT.pak");
                 std::process::exit(2);
             }
         }

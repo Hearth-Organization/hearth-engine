@@ -1,0 +1,11 @@
+[package]
+name = "hearth-vfs"
+version = "0.0.0"  # the owner picks version numbers; this one isn't shipped on its own
+description = "Hearth Engine's game files: loose files and .pak archives read as one folder at run time (O3DE's Archive)"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# zip (MIT): .pak files are zip archives, as O3DE's are; deflate only.
+zip = { version = "2", default-features = false, features = ["deflate"] }

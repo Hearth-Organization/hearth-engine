@@ -61,6 +61,14 @@ struct App {
 /// Opens the window and plays the game until it's closed. `setup` runs once the window is open, to load
 /// meshes and textures into the renderer and sounds into the audio, and to fill the world.
 pub fn run(game: Game, settings: Settings, setup: impl FnOnce(&mut Game, &mut Renderer, Option<&mut Audio<CpalBackend>>) + 'static) -> Result<(), String> {
+    // A shipped game's files in .pak files next to it (O3DE's Archive): mounted before anything loads.
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        match hearth_vfs::mount_game_paks(&dir) {
+            Ok(p) if !p.is_empty() => eprintln!("game files from {} pak(s) in {}", p.len(), dir.display()),
+            Ok(_) => {}
+            Err(e) => eprintln!("the game's paks couldn't be read: {e}"),
+        }
+    }
     let event_loop = EventLoop::new().map_err(|e| format!("can't open windows here: {e}"))?;
     let pads = match gilrs::Gilrs::new() {
         Ok(g) => Some(g),

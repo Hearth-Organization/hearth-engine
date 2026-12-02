@@ -14,3 +14,4 @@ path = "src/main.rs"
 sha2 = "0.10"
 tar = "0.4"
 flate2 = "1"
+hearth-vfs = { path = "../hearth-vfs" }

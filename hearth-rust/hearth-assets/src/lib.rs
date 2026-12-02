@@ -151,6 +151,9 @@ impl ModelFile {
 
 /// Reads a .gltf (with its files next to it) or a .glb.
 pub fn load(path: &Path) -> Result<ModelFile, String> {
+    // on disk, or in one of the game's .pak files (hearth-vfs: copied out with the files beside it, once)
+    let real = hearth_vfs::local(path, None).map_err(|e| format!("can't read the model {}: {e}", path.display()))?;
+    let path = real.as_path();
     let bytes = std::fs::read(path).map_err(|e| format!("can't read the model {}: {e}", path.display()))?;
     let base = path.parent().unwrap_or(Path::new("."));
     import(&bytes, Some(base)).map_err(|e| format!("can't read the model {}: {e}", path.display()))

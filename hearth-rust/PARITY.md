@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Nov 28): 11 done, 75 started, 16 not started, of 102.
+Count (Dec 1): 13 done, 74 started, 15 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -26,8 +26,10 @@ Count (Nov 28): 11 done, 75 started, 16 not started, of 102.
   launcher as its own program, full-screen modes and resolution list, the game's settings file.
 - [~] File reading in the background and streaming (AZ::IO Streamer, Streamer gem): `ModelCache::preload` reads
   models in the background. Missing: textures and levels streamed in and out as you move, priorities.
-- [~] Archives and compression (Archive, Compression): `hearth-pack` makes packages. Missing: reading game files out
-  of an archive at run time.
+- [x] Archives and compression (Archive, Compression): `hearth-vfs` reads a game's files out of .pak archives (zip,
+  as O3DE's) at run time: every pak next to the game mounted in name order, later paks win, loose files win over paks,
+  models load from them (`hearth-assets::load`), `hearth-pack pak FOLDER OUT.pak` makes one (already-compressed files
+  stored, the rest deflated); test `paks_read_like_a_folder`.
 - [~] Jobs and task graph (many cores): `hearth-game::jobs::par_map` (navigation maps build on every core). Missing:
   systems running side by side, a task graph.
 - [~] Logs and crash reports (CrashReporting, CrashHandler): `hearth-logs` reads them. Missing: catching a crash in

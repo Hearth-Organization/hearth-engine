@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+hearth-vfs = { path = "../hearth-vfs" }
 # winit (Apache-2.0): windows and keyboard/mouse. gilrs (MIT OR Apache-2.0): game controllers.
 winit = "0.30"
 # egui (MIT OR Apache-2.0): the game's own interface (HUDs, menus).
