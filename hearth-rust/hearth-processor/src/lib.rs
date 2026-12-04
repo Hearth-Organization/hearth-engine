@@ -274,6 +274,14 @@ impl Processor {
         Some(self.run(&plan, threads, progress))
     }
 
+    /// Forgets the files that failed, so the next run tries them again even though they haven't changed (a builder
+    /// fixed, a missing file put back). Returns how many.
+    pub fn retry_failed(&mut self) -> usize {
+        let before = self.db.files.len();
+        self.db.files.retain(|_, r| r.error.is_none());
+        before - self.db.files.len()
+    }
+
     /// Files that failed last time, with why.
     pub fn failures(&self) -> Vec<(String, String)> {
         self.db.files.iter().filter_map(|(k, r)| r.error.clone().map(|e| (k.clone(), e))).collect()
@@ -283,6 +291,47 @@ impl Processor {
     pub fn product(&self, rel: &str) -> Option<PathBuf> {
         self.db.files.get(rel).filter(|r| r.error.is_none()).and_then(|r| r.products.first()).map(|p| self.cache.join(p))
     }
+}
+
+/// The project's levels and prefabs (any .json in it) that name a file, by its name from the project or its file
+/// name alone: what a failed file holds up.
+pub fn needed_by(source: &Path, rel: &str) -> Vec<String> {
+    fn names(v: &serde_json::Value, rel: &str, base: &str) -> bool {
+        match v {
+            serde_json::Value::String(s) => {
+                let s = s.replace('\\', "/");
+                s == rel || s.ends_with(&format!("/{rel}")) || (!base.is_empty() && s == base)
+            }
+            serde_json::Value::Array(a) => a.iter().any(|x| names(x, rel, base)),
+            serde_json::Value::Object(o) => o.values().any(|x| names(x, rel, base)),
+            _ => false,
+        }
+    }
+    let base = rel.rsplit('/').next().filter(|b| *b != rel).unwrap_or("");
+    let mut out = Vec::new();
+    let mut stack = vec![source.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(list) = std::fs::read_dir(&d) else { continue };
+        for e in list.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if p.is_dir() {
+                if !name.starts_with('.') && !matches!(name.as_str(), "Cache" | "target" | "build" | "user") {
+                    stack.push(p);
+                }
+            } else if name.ends_with(".json") && !name.starts_with('.') {
+                let Ok(text) = std::fs::read_to_string(&p) else { continue };
+                if !text.contains(if base.is_empty() { rel } else { base }) {
+                    continue;
+                }
+                if serde_json::from_str::<serde_json::Value>(&text).is_ok_and(|v| names(&v, rel, base)) {
+                    out.push(p.strip_prefix(source).unwrap_or(&p).to_string_lossy().replace('\\', "/"));
+                }
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Builds one file (on any thread).

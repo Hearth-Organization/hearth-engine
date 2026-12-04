@@ -136,3 +136,22 @@ fn masks_go_to_bc4_packed_maps_to_bc7_and_skies_to_bc6h_cube_maps() {
     assert_eq!(d.data.len(), 6 * (16 + 4 + 1) * 16, "six faces of blocks");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn failed_files_are_tried_again_and_say_what_they_hold_up() {
+    let dir = project("retry");
+    std::fs::write(dir.join("broken.glb"), b"not a model").unwrap();
+    std::fs::create_dir_all(dir.join("levels")).unwrap();
+    std::fs::write(dir.join("levels/first.json"), r#"{"entities": [{"components": {"Model": {"file": "broken.glb"}}}]}"#).unwrap();
+    std::fs::write(dir.join("levels/other.json"), r#"{"entities": [{"components": {"Name": "broken.glb is a word here"}}]}"#).unwrap();
+    let mut p = Processor::for_project(&dir);
+    p.update(2, &|_| {});
+    assert_eq!(p.failures().len(), 1);
+    assert!(p.update(2, &|_| {}).is_none(), "unchanged: not tried again by itself");
+    assert_eq!(p.retry_failed(), 1);
+    let again = p.update(2, &|_| {}).expect("tried again");
+    assert_eq!(again.failed.len(), 1);
+    assert_eq!(hearth_processor::needed_by(&dir, "broken.glb"), vec!["levels/first.json".to_string()], "whole names only");
+    assert!(hearth_processor::needed_by(&dir, "nothing.png").is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -350,7 +350,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [~] Import (HearthImportPane): `hearth-import` checks and the editor's Import window (File › Import a model…: the
   project's model files, each checked in plain words with what to fix, its import settings, place it; test
   `the_import_window_finds_and_checks_model_files`). Missing: the approved look.
-- [~] Asset processing (HearthProcessingPane): missing with the Asset Processor.
+- [~] Asset processing (HearthProcessingPane): the Asset Processor window's progress, how long is left, what
+  failed and why, what each failed file holds up (the levels and prefabs that name it), and trying the failed ones
+  again (tests `failed_files_are_tried_again_and_say_what_they_hold_up`, `time_left_is_said_once_there_is_enough_to_tell`).
+  Missing: pausing, the memory it uses, the approved look.
 - [~] Level dialogs (HearthLevelDialogs): editor Open and Save as boxes. Missing: the approved new/open/save screens.
 - [~] Level Generator (HearthLevelGenerator): `hearth-levelgen` and the editor's Level Generator window (its
   settings, a map from above, Build it into the level as one solid grey box; test
