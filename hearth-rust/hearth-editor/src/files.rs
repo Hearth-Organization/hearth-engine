@@ -115,6 +115,79 @@ pub fn filter<'a>(files: &'a [File], text: &str) -> Vec<&'a File> {
     files.iter().filter(|f| words.iter().all(|w| f.name.to_lowercase().contains(w))).collect()
 }
 
+/// Renames or moves a file inside the folder (`to` is its new name from the folder, with forward slashes; folders
+/// are made as needed), with its import settings beside it, and changes every level and prefab that names it to the
+/// new name (written safely; a file that can't be read is left alone). Returns the new path and how many level
+/// and prefab files were changed. Nothing is moved over another file.
+pub fn rename(folder: &Path, file: &File, to: &str) -> Result<(PathBuf, usize), String> {
+    let to = to.trim().replace('\\', "/");
+    let to = to.trim_start_matches("./");
+    if to.is_empty() || to.ends_with('/') {
+        return Err("give it a name".into());
+    }
+    if Path::new(to).is_absolute() || to.split('/').any(|p| p == ".." || p.is_empty()) {
+        return Err("it has to stay in the project's folder".into());
+    }
+    if to == file.name {
+        return Err("that's its name already".into());
+    }
+    let dest = folder.join(to);
+    if dest.exists() {
+        return Err(format!("there's already a file called {to}: nothing was moved"));
+    }
+    if Kind::of(&dest) != Some(file.kind) {
+        return Err(format!("{to} wouldn't be a {} any more: keep its ending", file.kind.label().trim_end_matches('s').to_lowercase()));
+    }
+    if let Some(d) = dest.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("can't make the folder: {e}"))?;
+    }
+    std::fs::rename(&file.path, &dest).map_err(|e| format!("can't move {}: {e}", file.name))?;
+    let side = |p: &Path| {
+        let mut s = p.as_os_str().to_owned();
+        s.push(".import.json");
+        PathBuf::from(s)
+    };
+    if side(&file.path).is_file() && !side(&dest).exists() {
+        let _ = std::fs::rename(side(&file.path), side(&dest));
+    }
+    // Levels and prefabs that name it, by its name from the folder or its full path.
+    let old_full = file.path.to_string_lossy().into_owned();
+    let new_full = dest.to_string_lossy().into_owned();
+    let mut changed = 0;
+    for f in scan(folder).into_iter().filter(|f| matches!(f.kind, Kind::Level | Kind::Prefab)) {
+        let Ok(text) = std::fs::read_to_string(&f.path) else { continue };
+        let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
+        if swap_names(&mut v, &[(&file.name, to), (&old_full, &new_full)]) {
+            let out = serde_json::to_string_pretty(&v).map_err(|e| e.to_string())? + "\n";
+            hearth_save::write_atomic(&f.path, out.as_bytes())?;
+            changed += 1;
+        }
+    }
+    Ok((dest, changed))
+}
+
+/// Swaps whole string values (never parts of one). True when anything changed.
+fn swap_names(v: &mut serde_json::Value, pairs: &[(&str, &str)]) -> bool {
+    match v {
+        serde_json::Value::String(s) => match pairs.iter().find(|(a, _)| s == a) {
+            Some((_, b)) => {
+                *s = b.to_string();
+                true
+            }
+            None => false,
+        },
+        serde_json::Value::Array(a) => a.iter_mut().fold(false, |c, x| swap_names(x, pairs) | c),
+        serde_json::Value::Object(o) => o.values_mut().fold(false, |c, x| swap_names(x, pairs) | c),
+        _ => false,
+    }
+}
+
+/// A small picture of a picture file (at most `size` pixels across), for the Files tab.
+pub fn thumbnail(path: &Path, size: u32) -> Option<egui::ColorImage> {
+    let img = image::open(path).ok()?.thumbnail(size, size).to_rgba8();
+    Some(egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +209,29 @@ mod tests {
         assert_eq!(filter(&files, "CHAIR").len(), 1);
         assert_eq!(filter(&files, "props glb").len(), 1);
         assert_eq!(filter(&files, "").len(), 5);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn renaming_a_file_moves_its_settings_and_changes_the_levels_that_use_it() {
+        let dir = std::env::temp_dir().join(format!("hearth-files-rename-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("models")).unwrap();
+        std::fs::write(dir.join("models/chair.glb"), b"glb").unwrap();
+        std::fs::write(dir.join("models/chair.glb.import.json"), b"{}").unwrap();
+        std::fs::write(dir.join("models/table.glb"), b"glb").unwrap();
+        std::fs::write(dir.join("level.json"), r#"{"entities": [{"components": {"ModelRef": {"file": "models/chair.glb"}, "Name": "models/chair.glb is here"}}]}"#).unwrap();
+        std::fs::write(dir.join("broken.json"), "{ models/chair.glb").unwrap();
+        let chair = scan(&dir).into_iter().find(|f| f.name == "models/chair.glb").unwrap();
+        assert!(rename(&dir, &chair, "models/table.glb").is_err(), "never over another file");
+        assert!(rename(&dir, &chair, "../chair.glb").is_err(), "stays in the folder");
+        assert!(rename(&dir, &chair, "props/chair.png").is_err(), "keeps its kind");
+        let (to, changed) = rename(&dir, &chair, "props/wooden chair.glb").unwrap();
+        assert_eq!((to.is_file(), changed), (true, 1));
+        assert!(dir.join("props/wooden chair.glb.import.json").is_file() && !dir.join("models/chair.glb").exists());
+        let level = std::fs::read_to_string(dir.join("level.json")).unwrap();
+        assert!(level.contains("\"props/wooden chair.glb\"") && level.contains("models/chair.glb is here"), "whole names only: {level}");
+        assert_eq!(std::fs::read_to_string(dir.join("broken.json")).unwrap(), "{ models/chair.glb", "a broken file is left alone");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

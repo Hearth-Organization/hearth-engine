@@ -212,6 +212,72 @@ pub fn used(recent: &mut Vec<Command>, c: Command) {
 pub struct Palette {
     pub text: String,
     pub picked: usize,
+    /// The project's files, read once when it opens.
+    pub files: Option<Vec<crate::files::File>>,
+}
+
+/// The editor's settings, found by name in the palette (each opens the Settings window).
+pub const SETTINGS: &[&str] = &[
+    "Flying speed (moving around the view)",
+    "Turning speed (moving around the view)",
+    "Text and control size",
+    "Wait for the screen (vsync)",
+    "Open the last level when the editor starts",
+    "Recent levels",
+];
+
+/// One line in the palette.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Hit {
+    Command(Command),
+    /// A level to open, or a prefab or model to add.
+    File(crate::files::File),
+    /// A setting: opens the Settings window.
+    Setting(&'static str),
+}
+
+impl Hit {
+    /// What the line says, and what's on its right.
+    pub fn words(&self) -> (String, String) {
+        use crate::files::Kind;
+        match self {
+            Hit::Command(c) => {
+                let (_, name, menu, keys) = COMMANDS.iter().find(|x| x.0 == *c).copied().unwrap_or((*c, "", "", ""));
+                (name.to_string(), if keys.is_empty() { menu.to_string() } else { format!("{menu} · {keys}") })
+            }
+            Hit::File(f) => (f.name.clone(), if f.kind == Kind::Level { "Open the level".into() } else { "Add it to the level".into() }),
+            Hit::Setting(s) => (s.to_string(), "Settings".into()),
+        }
+    }
+}
+
+/// Everything that fits: commands (recent ones first, as `find_recent`), and once something is typed, the
+/// project's levels, prefabs and models and the editor's settings, best fits first.
+pub fn find_all(query: &str, recent: &[Command], files: &[crate::files::File], can: impl Fn(Command) -> bool) -> Vec<Hit> {
+    use crate::files::Kind;
+    let commands: Vec<Command> = find_recent(query, recent).into_iter().filter(|c| can(*c)).collect();
+    if query.trim().is_empty() {
+        return commands.into_iter().map(Hit::Command).collect();
+    }
+    let mut hits: Vec<(i32, usize, Hit)> = Vec::new();
+    for (k, c) in commands.into_iter().enumerate() {
+        let s = score(query, label(c)).unwrap_or(-20) + if recent.contains(&c) { 12 } else { 0 };
+        hits.push((s, k, Hit::Command(c)));
+    }
+    for f in files.iter().filter(|f| matches!(f.kind, Kind::Level | Kind::Prefab | Kind::Model)) {
+        // The file's own name counts most; its folders only a little.
+        let base = f.name.rsplit('/').next().unwrap_or(&f.name);
+        if let Some(s) = score(query, base).or_else(|| score(query, &f.name).map(|s| s - 10)) {
+            hits.push((s, 1000 + hits.len(), Hit::File(f.clone())));
+        }
+    }
+    for s in SETTINGS {
+        if let Some(sc) = score(query, s) {
+            hits.push((sc - 4, 2000 + hits.len(), Hit::Setting(s)));
+        }
+    }
+    hits.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    hits.into_iter().map(|h| h.2).collect()
 }
 
 #[cfg(test)]
@@ -250,6 +316,22 @@ mod tests {
             used(&mut recent, Command::Settings);
         }
         assert!(recent.len() <= 10);
+    }
+
+    #[test]
+    fn levels_files_and_settings_are_found_too() {
+        use crate::files::{File, Kind};
+        let file = |name: &str, kind| File { name: name.into(), path: name.into(), kind, bytes: 1 };
+        let files = vec![file("levels/the-pools.json", Kind::Level), file("models/chair.glb", Kind::Model), file("wall.png", Kind::Picture), file("door.prefab.json", Kind::Prefab)];
+        let all = find_all("", &[], &files, |_| true);
+        assert!(all.iter().all(|h| matches!(h, Hit::Command(_))), "nothing typed: just the commands");
+        assert_eq!(find_all("pools", &[], &files, |_| true)[0], Hit::File(files[0].clone()));
+        assert_eq!(find_all("chair", &[], &files, |_| true)[0], Hit::File(files[1].clone()));
+        assert!(!find_all("wall", &[], &files, |_| true).contains(&Hit::File(files[2].clone())), "pictures aren't opened from here");
+        assert!(find_all("door", &[], &files, |_| true).contains(&Hit::File(files[3].clone())));
+        assert_eq!(find_all("vsync", &[], &files, |_| true)[0], Hit::Setting(SETTINGS[3]));
+        assert_eq!(find_all("add cube", &[], &files, |_| true)[0], Hit::Command(Command::AddCube));
+        assert!(!find_all("save", &[], &files, |c| c != Command::Save).contains(&Hit::Command(Command::Save)), "what can't be used now is left out");
     }
 
     #[test]

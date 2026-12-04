@@ -35,6 +35,8 @@ hearth-assets = { path = "../hearth-assets" }
 hearth-processor = { path = "../hearth-processor" }
 hearth-pack = { path = "../hearth-pack" }
 hearth-nav = { path = "../hearth-nav" }
+# image (MIT OR Apache-2.0): thumbnails of pictures in the Files tab.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
 png = "0.17"

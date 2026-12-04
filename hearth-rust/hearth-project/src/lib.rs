@@ -70,6 +70,19 @@ impl Home {
         self.manifest = hearth_save::save_changes(&self.dir.join("o3de_manifest.json"), &json!({ "projects": list }))?;
         Ok(())
     }
+
+    /// Takes a project off the list (its folder and files stay as they are). False when it wasn't on it.
+    pub fn unregister(&mut self, project: &Path) -> Result<bool, String> {
+        let p = project.to_string_lossy().into_owned();
+        let mut list: Vec<Value> = self.manifest["projects"].as_array().cloned().unwrap_or_default();
+        let before = list.len();
+        list.retain(|v| v.as_str().or_else(|| v["path"].as_str()).map(|s| s.trim_end_matches('/')) != Some(p.trim_end_matches('/')));
+        if list.len() == before {
+            return Ok(false);
+        }
+        self.manifest = hearth_save::save_changes(&self.dir.join("o3de_manifest.json"), &json!({ "projects": list }))?;
+        Ok(true)
+    }
 }
 
 /// A project's name (project.json "project_name", else its folder's name).

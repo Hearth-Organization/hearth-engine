@@ -1,6 +1,7 @@
 //! The Project Manager (ProjectManager): the projects the engine knows, each one's engine, gems and problems; new
 //! projects; switching gems on and off safely (`hearth-project`: never in a way that stops a project opening).
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use hearth_project::Home;
@@ -13,6 +14,10 @@ pub struct Projects {
     pub message: String,
     pub new_name: String,
     pub new_folder: String,
+    /// Asked once before a project comes off the list.
+    pub removing: Option<PathBuf>,
+    /// Each project's picture (project settings), read once.
+    pictures: HashMap<PathBuf, Option<egui::TextureHandle>>,
 }
 
 /// What the window asks the editor to do.
@@ -20,6 +25,8 @@ pub enum Asked {
     Nothing,
     /// Work on this project's levels (its Levels folder).
     OpenLevels(PathBuf),
+    /// Build this project's files for the game (the Asset Processor on it).
+    Build(PathBuf),
 }
 
 impl Projects {
@@ -27,7 +34,7 @@ impl Projects {
         let home = Home::load(home_dir.clone());
         let picked = home.as_ref().ok().and_then(|h| h.projects().into_iter().next());
         let folder = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Projects")).unwrap_or_else(|| PathBuf::from("."));
-        Projects { home_dir, home, picked, message: String::new(), new_name: "New game".into(), new_folder: folder.join("NewGame").to_string_lossy().into_owned() }
+        Projects { home_dir, home, picked, message: String::new(), new_name: "New game".into(), new_folder: folder.join("NewGame").to_string_lossy().into_owned(), removing: None, pictures: HashMap::new() }
     }
 
     fn reload(&mut self) {
@@ -39,6 +46,33 @@ impl Projects {
         let (Ok(home), Some(p)) = (&self.home, &self.picked) else { return };
         let r = if on { hearth_project::enable(home, p, gem) } else { hearth_project::disable(home, p, gem) };
         self.message = r.unwrap_or_else(|e| e);
+    }
+
+    /// Takes the project off the list (its folder stays), saying what happened.
+    pub fn remove(&mut self, project: &Path) {
+        let Ok(home) = &mut self.home else { return };
+        self.message = match home.unregister(project) {
+            Ok(true) => format!("{} is off the list. Its folder is still at {}.", hearth_project::project_name(project), project.display()),
+            Ok(false) => "It wasn't on the list.".into(),
+            Err(e) => e,
+        };
+        if self.picked.as_deref() == Some(project) {
+            self.picked = home.projects().into_iter().next();
+        }
+        self.removing = None;
+    }
+
+    /// A project's picture, as set in its project settings.
+    fn picture(&mut self, ctx: &egui::Context, p: &Path) -> Option<egui::TextureId> {
+        self.pictures
+            .entry(p.to_path_buf())
+            .or_insert_with(|| {
+                let icon = hearth_project::settings(p).ok().map(|s| s.icon).filter(|i| !i.is_empty())?;
+                let img = crate::files::thumbnail(&p.join(icon), 64)?;
+                Some(ctx.load_texture(format!("project {}", p.display()), img, egui::TextureOptions::LINEAR))
+            })
+            .as_ref()
+            .map(|t| t.id())
     }
 
     pub fn create(&mut self) {
@@ -78,8 +112,21 @@ impl Projects {
                 }
                 for p in &projects {
                     let on = self.picked.as_deref() == Some(p.as_path());
-                    let r = ui.selectable_label(on, hearth_project::project_name(p));
-                    ui.weak(p.display().to_string());
+                    let picture = self.picture(ui.ctx(), p);
+                    let r = ui
+                        .horizontal(|ui| {
+                            match picture {
+                                Some(t) => ui.add(egui::Image::new(egui::load::SizedTexture::new(t, egui::vec2(32.0, 32.0)))),
+                                None => ui.add_sized([32.0, 32.0], egui::Label::new(egui::RichText::new("🔥").size(20.0))),
+                            };
+                            ui.vertical(|ui| {
+                                let r = ui.selectable_label(on, hearth_project::project_name(p));
+                                ui.weak(p.display().to_string());
+                                r
+                            })
+                            .inner
+                        })
+                        .inner;
                     if r.clicked() {
                         pick = Some(p.clone());
                     }
@@ -142,8 +189,29 @@ impl Projects {
             }
         }
         let mut asked = None;
-        if ui.button("Work on its levels").clicked() {
-            asked = Some(Asked::OpenLevels(p.join("Levels")));
+        // 1: asked to take it off, 2: yes, 3: no (done after the gems, which read the list).
+        let mut removing = 0;
+        ui.horizontal(|ui| {
+            if ui.button("Work on its levels").clicked() {
+                asked = Some(Asked::OpenLevels(p.join("Levels")));
+            }
+            if ui.button("Build its files").on_hover_text("Builds the project's models, pictures and sounds for the game (the Asset Processor)").clicked() {
+                asked = Some(Asked::Build(p.to_path_buf()));
+            }
+            if ui.button("Take off the list").on_hover_text("Its folder and files stay where they are").clicked() {
+                removing = 1;
+            }
+        });
+        if self.removing.as_deref() == Some(p) {
+            ui.horizontal(|ui| {
+                ui.label("Take it off the list? Its folder stays.");
+                if ui.button("Yes, take it off").clicked() {
+                    removing = 2;
+                }
+                if ui.button("No").clicked() {
+                    removing = 3;
+                }
+            });
         }
         ui.separator();
         ui.strong("Gems (engine parts)");
@@ -169,6 +237,12 @@ impl Projects {
         });
         if let Some((g, want)) = flip {
             self.switch(&g, want);
+        }
+        match removing {
+            1 => self.removing = Some(p.to_path_buf()),
+            2 => self.remove(p),
+            3 => self.removing = None,
+            _ => {}
         }
         asked
     }

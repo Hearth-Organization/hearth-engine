@@ -116,3 +116,16 @@ fn project_settings_change_only_their_own_keys_and_never_a_broken_file() {
     assert!(set_settings(&project, &new).is_err());
     assert_eq!(fs::read_to_string(project.join("project.json")).unwrap(), "{ broken", "never saved over");
 }
+
+#[test]
+fn a_project_comes_off_the_list_and_its_folder_stays() {
+    let (mut home, project, _engine) = setup("unregister");
+    home.register(&project).unwrap();
+    assert!(home.projects().contains(&project));
+    assert!(home.unregister(&project).unwrap());
+    assert!(!home.unregister(&project).unwrap(), "already off");
+    let again = Home::load(Some(home.dir.clone())).unwrap();
+    assert!(!again.projects().contains(&project), "saved");
+    assert_eq!(again.engines().len(), 1, "the rest of the list is kept");
+    assert!(project.join("project.json").is_file(), "nothing deleted");
+}

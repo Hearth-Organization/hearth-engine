@@ -280,8 +280,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   pick, Move/Turn/Size handles, spot lights, the finish and god ray settings, save and open). Missing below.
 - [~] Project Manager (ProjectManager): `hearth-project` (projects, engines, gems, `create`, `register`) and the
   editor's File › Projects window: the projects, each one's engine and problems, gems switched on and off safely,
-  new projects, working on a project's levels. Missing: the approved look, project pictures, building a project,
-  removing one from the list.
+  new projects, working on a project's levels, each project's picture (from its project settings), building its
+  files (the Asset Processor on it), taking one off the list with its folder kept (test
+  `a_project_comes_off_the_list_and_its_folder_stays`). Missing: the approved look.
 - [~] Lua editor (LuaIDE): the editor's Scripts window for Hearth Script (Hearth's Lua): the folder's scripts,
   colours, checked as you type with the mistake's line underlined and how to fix it, saved atomically, new scripts.
   Missing: stepping through a script while the game runs (the debugger), finding where a name is used.
@@ -317,11 +318,14 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [~] Hearth's look (Geist font, Hearth colours, cards, pill buttons, the flame): egui panels. Missing: the look.
 - [~] Command palette (HearthCommandPalette): `hearth-editor::palette`, Ctrl+P, Ctrl+Shift+P or F1; every menu item
   is a command, found from a few letters, with its keys; ones that can't be used now are left out; recent commands
-  first (test `recent_commands_come_first`). Missing: the approved look, levels, files and settings in it.
+  first (test `recent_commands_come_first`); the project's levels (opened), prefabs and models (added) and the
+  editor's settings are found in it too (test `levels_files_and_settings_are_found_too`). Missing: the approved look.
 - [~] Asset browser and summary (HearthAssetBrowser, HearthAssetsSummary): `hearth-editor::files`, the left panel's
   Files tab: the level folder's levels, prefabs, models, pictures, sounds and scripts, a summary with sizes, search;
-  click a level to open it, a model or prefab to add it. Missing: the approved look, thumbnails, dragging into the
-  view, renaming and moving files.
+  click a level to open it, a model or prefab to add it; small pictures of the pictures; models and prefabs dragged
+  into the view land where they're dropped; renaming and moving files (right-click), with their import settings,
+  and the levels and prefabs that use them changed to the new name (test
+  `renaming_a_file_moves_its_settings_and_changes_the_levels_that_use_it`). Missing: the approved look.
 - [~] Import (HearthImportPane): `hearth-import` checks and the editor's Import window (File › Import a model…: the
   project's model files, each checked in plain words with what to fix, its import settings, place it; test
   `the_import_window_finds_and_checks_model_files`). Missing: the approved look.

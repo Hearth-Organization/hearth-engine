@@ -129,6 +129,10 @@ pub struct Editor {
     pub show_files: bool,
     files: Option<Vec<files::File>>,
     files_search: String,
+    /// A file being renamed or moved in the Files tab: the file and the name typed.
+    renaming: Option<(files::File, String)>,
+    /// Small pictures of the project's pictures (None: couldn't be read).
+    thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
     /// The editor's own settings (File › Settings).
     pub settings: settings::Settings,
     pub show_settings: bool,
@@ -233,6 +237,8 @@ impl Editor {
             show_files: false,
             files: None,
             files_search: String::new(),
+            renaming: None,
+            thumbs: HashMap::new(),
             settings: settings::Settings::load(&settings::default_path()),
             show_settings: false,
             show_about: false,
@@ -952,6 +958,11 @@ impl Editor {
         if !open {
             self.projects = None;
         }
+        if let projects::Asked::Build(project) = &asked {
+            self.processor = Some(processor_pane::ProcessorPane::new(project));
+            self.projects = None;
+            return;
+        }
         if let projects::Asked::OpenLevels(dir) = asked {
             if let Err(e) = std::fs::create_dir_all(&dir) {
                 self.note(format!("can't make {}: {e}", dir.display()));
@@ -1425,7 +1436,10 @@ impl Editor {
     /// The command palette: a box at the top of the window with the commands that fit what's typed.
     fn palette_box(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         let Some(mut p) = self.palette.clone() else { return };
-        let hits: Vec<Command> = palette::find_recent(&p.text, &self.recent_commands).into_iter().filter(|c| self.can(*c)).take(12).collect();
+        if p.files.is_none() {
+            p.files = Some(files::scan(&self.folder));
+        }
+        let hits: Vec<palette::Hit> = palette::find_all(&p.text, &self.recent_commands, p.files.as_deref().unwrap_or(&[]), |c| self.can(c)).into_iter().take(12).collect();
         let (up, down, enter, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
@@ -1441,7 +1455,7 @@ impl Editor {
             p.picked = (p.picked + hits.len() - 1) % hits.len();
         }
         p.picked = p.picked.min(hits.len().saturating_sub(1));
-        let mut chosen = if enter { hits.get(p.picked).copied() } else { None };
+        let mut chosen = if enter { hits.get(p.picked).cloned() } else { None };
         let screen = ui.ctx().content_rect();
         let width = 520.0_f32.min(screen.width() - 32.0);
         egui::Area::new(egui::Id::unique("command palette"))
@@ -1452,7 +1466,7 @@ impl Editor {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
                     ui.set_width(width);
                     let before = p.text.clone();
-                    let r = ui.add(egui::TextEdit::singleline(&mut p.text).hint_text("Type a command…").desired_width(f32::INFINITY));
+                    let r = ui.add(egui::TextEdit::singleline(&mut p.text).hint_text("Type a command, a level, a file or a setting…").desired_width(f32::INFINITY));
                     r.request_focus();
                     if p.text != before {
                         p.picked = 0;
@@ -1461,25 +1475,40 @@ impl Editor {
                     if hits.is_empty() {
                         ui.weak("Nothing fits.");
                     }
-                    for (k, c) in hits.iter().enumerate() {
-                        let (_, name, menu, keys) = palette::COMMANDS.iter().find(|x| x.0 == *c).copied().unwrap_or((*c, "", "", ""));
+                    for (k, hit) in hits.iter().enumerate() {
+                        let (name, side) = hit.words();
                         let row = ui.horizontal(|ui| {
                             let r = ui.selectable_label(k == p.picked, name);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.weak(if keys.is_empty() { menu.to_string() } else { format!("{menu} · {keys}") });
+                                ui.weak(side);
                             });
                             r
                         });
                         if row.inner.clicked() {
-                            chosen = Some(*c);
+                            chosen = Some(hit.clone());
                         }
                     }
                 });
             });
         self.palette = if escape || chosen.is_some() { None } else { Some(p) };
-        if let Some(c) = chosen {
-            palette::used(&mut self.recent_commands, c);
-            self.run(c, renderer);
+        match chosen {
+            Some(palette::Hit::Command(c)) => {
+                palette::used(&mut self.recent_commands, c);
+                self.run(c, renderer);
+            }
+            Some(palette::Hit::File(f)) => {
+                let name = f.path.to_string_lossy().into_owned();
+                let result = match f.kind {
+                    files::Kind::Level => self.open(&f.path, renderer),
+                    files::Kind::Prefab => self.add_prefab(&name, renderer).map(|_| ()),
+                    _ => self.add_model(&name, renderer).map(|_| ()),
+                };
+                if let Err(e) = result {
+                    self.note(e);
+                }
+            }
+            Some(palette::Hit::Setting(_)) => self.show_settings = true,
+            None => {}
         }
     }
 
@@ -1595,6 +1624,22 @@ impl Editor {
         ui.separator();
         let shown = files::filter(&all, &self.files_search);
         let mut chosen: Option<files::File> = None;
+        let mut rename: Option<(files::File, String)> = None;
+        let mut loaded = 0;
+        if let Some((f, to)) = &mut self.renaming {
+            ui.horizontal(|ui| {
+                ui.label("New name");
+                let r = ui.add(egui::TextEdit::singleline(to).desired_width(ui.available_width() - 120.0));
+                let go = ui.button("Rename").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                if go {
+                    rename = Some((f.clone(), to.clone()));
+                }
+                if ui.button("Cancel").clicked() {
+                    rename = Some((f.clone(), String::new()));
+                }
+            });
+            ui.weak("Folders are made as needed (props/chair.glb); levels and prefabs that use it are changed to the new name.");
+        }
         egui::ScrollArea::vertical().show(ui, |ui| {
             for k in files::Kind::ALL {
                 let these: Vec<&&files::File> = shown.iter().filter(|f| f.kind == k).collect();
@@ -1608,14 +1653,50 @@ impl Editor {
                             files::Kind::Prefab | files::Kind::Model => "Add it to the level",
                             _ => "",
                         };
-                        let r = ui.add(egui::Button::new(&f.name).frame(false)).on_hover_text(format!("{} · {}", files::size(f.bytes), hint));
+                        let r = ui
+                            .horizontal(|ui| {
+                                if k == files::Kind::Picture {
+                                    // Read a few a frame, so a big folder doesn't stall the editor.
+                                    if !self.thumbs.contains_key(&f.path) && loaded < 4 {
+                                        loaded += 1;
+                                        let t = files::thumbnail(&f.path, 48).map(|img| ui.ctx().load_texture(f.name.clone(), img, egui::TextureOptions::LINEAR));
+                                        self.thumbs.insert(f.path.clone(), t);
+                                    }
+                                    match self.thumbs.get(&f.path) {
+                                        Some(Some(t)) => {
+                                            ui.add(egui::Image::new(egui::load::SizedTexture::new(t.id(), egui::vec2(24.0, 24.0))));
+                                        }
+                                        _ => {
+                                            ui.add_space(28.0);
+                                        }
+                                    }
+                                }
+                                ui.add(egui::Button::new(&f.name).frame(false).sense(egui::Sense::click_and_drag()))
+                            })
+                            .inner
+                            .on_hover_text(format!("{} · {}{}", files::size(f.bytes), hint, if hint.is_empty() { "" } else { " (or drag it into the view)" }));
+                        if matches!(k, files::Kind::Prefab | files::Kind::Model) {
+                            r.dnd_set_drag_payload((*f).clone());
+                        }
                         if r.clicked() {
                             chosen = Some((*f).clone());
                         }
+                        r.context_menu(|ui| {
+                            if ui.button("Rename or move…").clicked() {
+                                self.renaming = Some(((*f).clone(), f.name.clone()));
+                                ui.close();
+                            }
+                        });
                     }
                 });
             }
         });
+        if let Some((f, to)) = rename {
+            self.renaming = None;
+            if !to.is_empty() {
+                self.rename_file(&f, &to, renderer);
+            }
+        }
         let Some(f) = chosen else { return };
         let name = f.path.to_string_lossy().into_owned();
         let result = match f.kind {
@@ -1629,6 +1710,48 @@ impl Editor {
             Ok(()) if f.kind == files::Kind::Level => self.files = None,
             Ok(()) => {}
         }
+    }
+
+    /// Renames or moves a project file (Files tab). Not while the open level has unsaved changes, since the level
+    /// in the editor names the file too; after it, the open level is read again so it has the new name.
+    pub fn rename_file(&mut self, f: &files::File, to: &str, renderer: &mut Renderer) {
+        if self.unsaved {
+            self.note("Save the level first: it may use this file, and it's read again with the new name.");
+            return;
+        }
+        match files::rename(&self.folder, f, to) {
+            Ok((dest, changed)) => {
+                self.thumbs.remove(&f.path);
+                if self.path.as_deref() == Some(f.path.as_path()) {
+                    self.path = Some(dest.clone());
+                }
+                if let Some(open) = self.path.clone() {
+                    if let Err(e) = self.open(&open, renderer) {
+                        self.note(e);
+                    }
+                }
+                self.note(format!("{} is now {to}{}", f.name, if changed > 0 { format!(" ({changed} levels and prefabs changed to it)") } else { String::new() }));
+            }
+            Err(e) => self.note(e),
+        }
+        self.files = None;
+    }
+
+    /// Where a point on the view meets the ground (z = 0), or the usual spot ahead when it looks up.
+    fn ground_at(&self, renderer: &Renderer, at: Vec2) -> Vec3 {
+        let aspect = renderer.width as f32 / renderer.height.max(1) as f32;
+        let inv = self.scene.camera.view_proj(aspect).inverse();
+        let ndc = Vec2::new(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
+        let near = inv.project_point3(ndc.extend(0.0));
+        let far = inv.project_point3(ndc.extend(1.0));
+        let dir = (far - near).normalize_or_zero();
+        if dir.z < -0.01 {
+            let t = -near.z / dir.z;
+            if t > 0.0 && t < 500.0 {
+                return near + dir * t;
+            }
+        }
+        self.spot()
     }
 
     fn tree(&mut self, ui: &mut egui::Ui) {
@@ -2351,6 +2474,23 @@ impl Editor {
         };
         let response = ui.add(egui::Image::new(egui::load::SizedTexture::new(id, avail)).sense(egui::Sense::click_and_drag()));
         self.view_rect = response.rect;
+        // A model or prefab dragged from the Files tab: added where it's dropped, on the ground.
+        if let Some(f) = response.dnd_release_payload::<files::File>() {
+            let at = ui.input(|i| i.pointer.interact_pos()).map(|p| (p - response.rect.min) / response.rect.size()).map(|v| Vec2::new(v.x, v.y));
+            let name = f.path.to_string_lossy().into_owned();
+            let added = if f.kind == files::Kind::Prefab { self.add_prefab(&name, renderer) } else { self.add_model(&name, renderer) };
+            match added {
+                Ok(e) => {
+                    if let Some(at) = at {
+                        let p = self.ground_at(renderer, at);
+                        if let Some(t) = self.game.world.get_mut::<Transform>(e) {
+                            t.translation = p;
+                        }
+                    }
+                }
+                Err(e) => self.note(e),
+            }
+        }
         self.handles(ui, response.rect, renderer);
         // Look around with the right mouse button, fly with WASD (Q and E down and up) while holding it.
         if response.dragged_by(egui::PointerButton::Secondary) {
