@@ -23,6 +23,8 @@ struct App {
     last: Instant,
     failed: Option<String>,
     vsync: Option<bool>,
+    /// Starting: the splash, drawn between each real step.
+    startup: Option<hearth_editor::splash::Startup>,
 }
 
 impl ApplicationHandler for App {
@@ -50,19 +52,9 @@ impl ApplicationHandler for App {
         let egui_renderer = egui_wgpu::Renderer::new(renderer.device(), format, egui_wgpu::RendererOptions::default());
         let state = egui_winit::State::new(self.ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(renderer.device().limits().max_texture_dimension_2d as usize));
         hearth_editor::crash::set_about(format!("Graphics: {} ({})", renderer.adapter_name, renderer.ray_tracing_note));
-        let mut editor = Editor::new(&mut renderer);
-        editor.crash_report = hearth_editor::crash::unseen(&hearth_editor::crash::default_dir());
-        editor.show_welcome = !editor.settings.values.welcomed;
-        let last = editor.settings.values.recent.first().filter(|_| editor.settings.values.open_last_level).map(std::path::PathBuf::from).filter(|p| p.exists());
-        // The Hub first, unless a level was named when the editor was started.
-        editor.show_hub = self.open.is_none();
-        if let Some(path) = self.open.take().or(last) {
-            if let Err(e) = editor.open(&path, &mut renderer) {
-                editor.note(e);
-            }
-        }
+        // The rest happens a step at a time, with the splash drawn between them (`startup_step`).
+        self.startup = Some(hearth_editor::splash::Startup::new(&hearth_editor::splash::project_of(self.open.as_deref())));
         self.renderer = Some(renderer);
-        self.editor = Some(editor);
         self.egui_state = Some(state);
         self.egui_renderer = Some(egui_renderer);
         self.last = Instant::now();
@@ -96,7 +88,55 @@ impl ApplicationHandler for App {
 }
 
 impl App {
+    /// One step of starting: draws the splash, then does the next real step.
+    fn startup_step(&mut self) {
+        let (Some(window), Some(state), Some(renderer), Some(egui_r), Some(s)) = (&self.window, &mut self.egui_state, &mut self.renderer, &mut self.egui_renderer, &mut self.startup) else { return };
+        let input = state.take_egui_input(window);
+        let shown = s.clone();
+        let mut full = self.ctx.run_ui(input, |ui| hearth_editor::splash::show(ui, &shown));
+        state.handle_platform_output(window, std::mem::take(&mut full.platform_output));
+        let size = window.inner_size();
+        let ctx = self.ctx.clone();
+        let _ = renderer.present_with(false, |device, queue, encoder, target| {
+            paint::paint(egui_r, &ctx, full, [size.width.max(1), size.height.max(1)], device, queue, encoder, target);
+        });
+        match s.done {
+            1 => {
+                let mut editor = Editor::new(renderer);
+                editor.crash_report = hearth_editor::crash::unseen(&hearth_editor::crash::default_dir());
+                editor.show_welcome = !editor.settings.values.welcomed;
+                // The Hub first, unless a level was named when the editor was started.
+                editor.show_hub = self.open.is_none();
+                if s.project.is_empty() {
+                    let last = editor.settings.values.recent.first().filter(|_| editor.settings.values.open_last_level).map(std::path::PathBuf::from);
+                    s.project = hearth_editor::splash::project_of(last.as_deref());
+                }
+                self.editor = Some(editor);
+            }
+            2 => {
+                if let Some(editor) = &mut self.editor {
+                    let last = editor.settings.values.recent.first().filter(|_| editor.settings.values.open_last_level).map(std::path::PathBuf::from).filter(|p| p.exists());
+                    if let Some(path) = self.open.take().or(last) {
+                        if let Err(e) = editor.open(&path, renderer) {
+                            editor.note(e);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        s.done += 1;
+        if s.done >= s.steps.len() {
+            self.startup = None;
+            self.last = Instant::now();
+        }
+        window.request_redraw();
+    }
+
     fn frame(&mut self) {
+        if self.startup.is_some() {
+            return self.startup_step();
+        }
         let (Some(window), Some(state), Some(renderer), Some(editor), Some(egui_r)) = (&self.window, &mut self.egui_state, &mut self.renderer, &mut self.editor, &mut self.egui_renderer) else { return };
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32().min(0.25);
@@ -149,6 +189,7 @@ fn main() {
         last: Instant::now(),
         failed: None,
         vsync: None,
+        startup: None,
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("the window stopped: {e}");

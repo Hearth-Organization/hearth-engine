@@ -426,8 +426,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   driving the Rust editor.
 - [~] Startup splash with real progress, About box, first-run setup, crash and error screen: `hearth-editor`'s About
   box, a welcome on the first run, and `crash` (a panic writes a report with the steps that led there; the next start
-  shows it once, with Copy). Missing: the splash with real progress, the approved looks, sending a report from the
-  crash screen.
+  shows it once, with Copy). The splash with real progress (`hearth-editor::splash`: drawn between each real step of starting, what it's
+  doing, how far along, which project; test `the_splash_moves_with_each_real_step`). Missing: the approved looks,
+  sending a report from the crash screen.
 - [~] The Hub (games, news, start page): `hearth-editor::hub`, the editor's start page (File › The Hub, shown when
   it starts): the project card with the level's picture, Play and Open editor; editor memory, levels and parts
   switched on; the engine parts with their switches; the crash card; a low-memory notice. Missing: games and news,

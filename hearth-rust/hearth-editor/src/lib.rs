@@ -19,6 +19,7 @@ pub mod project_pane;
 pub mod pathing_pane;
 pub mod particle_pane;
 pub mod anim_graph_pane;
+pub mod splash;
 pub mod blocks;
 pub mod graph;
 mod cine_pane;
