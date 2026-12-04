@@ -10,6 +10,9 @@ use hearth_pack::{make, Package, Target};
 
 use crate::Editor;
 
+/// What the packaging thread hands back: None while it's busy, then the files made or what went wrong.
+type Made = Arc<Mutex<Option<Result<Vec<PathBuf>, String>>>>;
+
 pub struct PackagePane {
     pub display: String,
     /// Typed by the owner; nothing is made without it.
@@ -20,7 +23,7 @@ pub struct PackagePane {
     pub out: String,
     pub icon: String,
     /// Running on its own thread: None while it's busy, then what it made or what went wrong.
-    result: Option<Arc<Mutex<Option<Result<Vec<PathBuf>, String>>>>>,
+    result: Option<Made>,
     pub last: Option<Result<Vec<PathBuf>, String>>,
 }
 

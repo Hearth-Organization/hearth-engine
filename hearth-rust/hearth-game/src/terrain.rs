@@ -145,6 +145,41 @@ impl Terrain {
         a + (b - a) * fy
     }
 
+    /// Where a ray first meets the ground (`origin` relative to the terrain's middle, along `dir`), within `far`
+    /// metres and inside the terrain's square; None when it misses (for the editor's paint brush).
+    pub fn hit(&self, picture: Option<&HeightPicture>, origin: Vec3, dir: Vec3, far: f32) -> Option<Vec3> {
+        let dir = dir.normalize_or_zero();
+        if dir == Vec3::ZERO {
+            return None;
+        }
+        let step = (self.spacing * 0.5).clamp(0.1, 2.0);
+        let half = self.size * 0.5;
+        let above = |p: Vec3| p.z - self.ground_at(picture, p.x, p.y);
+        let inside = |p: Vec3| p.x.abs() <= half && p.y.abs() <= half;
+        let mut prev = above(origin);
+        let mut t = 0.0;
+        while t < far {
+            t += step;
+            let p = origin + dir * t;
+            let d = above(p);
+            if prev > 0.0 && d <= 0.0 && inside(p) {
+                // Narrowed down between the last two steps.
+                let (mut a, mut b) = (t - step, t);
+                for _ in 0..16 {
+                    let m = (a + b) * 0.5;
+                    if above(origin + dir * m) > 0.0 {
+                        a = m;
+                    } else {
+                        b = m;
+                    }
+                }
+                return Some(origin + dir * b);
+            }
+            prev = d;
+        }
+        None
+    }
+
     /// Paints heights by hand: raises the ground (lowers it, with a negative `amount`) by up to `amount` metres
     /// around a place, fading to nothing at `radius`.
     pub fn paint(&mut self, x: f32, y: f32, radius: f32, amount: f32) {

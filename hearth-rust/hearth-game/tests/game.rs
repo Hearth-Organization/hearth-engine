@@ -952,6 +952,14 @@ fn terrain_comes_from_a_heightmap_and_can_be_painted_by_hand() {
     land.paint(10.0, 10.0, 4.0, 3.0);
     assert!((land.ground_at(Some(&pic), 10.0, 10.0) - (land.ground_at(Some(&pic), 10.0, 0.0) + 3.0)).abs() < 0.05, "a 3 m mound on the slope");
     assert!((land.ground_at(Some(&pic), -20.0, -20.0) - pic.at(12.0 / 64.0, 0.5 + 20.0 / 64.0) * 20.0).abs() < 1e-3);
+    // The editor's brush finds the ground under the pointer: straight down onto the mound, slanting onto the slope,
+    // nothing off the edge or looking up.
+    let top = land.hit(Some(&pic), glam::Vec3::new(10.0, 10.0, 60.0), glam::Vec3::NEG_Z, 500.0).unwrap();
+    assert!((top.z - land.ground_at(Some(&pic), 10.0, 10.0)).abs() < 0.01, "{top}");
+    let slant = land.hit(Some(&pic), glam::Vec3::new(-30.0, 0.0, 40.0), glam::Vec3::new(1.0, 0.0, -1.0), 500.0).unwrap();
+    assert!((slant.z - land.ground_at(Some(&pic), slant.x, slant.y)).abs() < 0.01 && slant.x > -30.0, "{slant}");
+    assert!(land.hit(Some(&pic), glam::Vec3::new(100.0, 0.0, 40.0), glam::Vec3::NEG_Z, 500.0).is_none(), "off the edge");
+    assert!(land.hit(Some(&pic), glam::Vec3::new(0.0, 0.0, 40.0), glam::Vec3::Z, 500.0).is_none(), "looking up");
     land.paint(10.0, 10.0, 4.0, -3.0);
     assert!(land.raised.iter().all(|r| r.abs() < 1e-4), "lowered back");
     // Saved with the level and read back the same.

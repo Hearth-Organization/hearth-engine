@@ -88,6 +88,27 @@ enum Asking {
     SavePrefab,
 }
 
+/// The terrain paint brush (Terrain › Paint the ground in the view): drag on the chosen terrain to raise it, with
+/// Ctrl (or "Dig down") to lower it.
+#[derive(Clone, Copy, Debug)]
+pub struct TerrainBrush {
+    /// How wide (metres from the middle).
+    pub radius: f32,
+    /// Metres a second at the middle.
+    pub strength: f32,
+    pub lower: bool,
+    /// Where it's over the ground now.
+    pub at: Option<Vec3>,
+    /// A stroke is going (one undo step when it ends).
+    pub stroking: bool,
+}
+
+impl Default for TerrainBrush {
+    fn default() -> TerrainBrush {
+        TerrainBrush { radius: 4.0, strength: 2.0, lower: false, at: None, stroking: false }
+    }
+}
+
 pub struct Editor {
     pub game: Game,
     pub registry: Registry,
@@ -131,6 +152,8 @@ pub struct Editor {
     files_search: String,
     /// A file being renamed or moved in the Files tab: the file and the name typed.
     renaming: Option<(files::File, String)>,
+    /// The terrain paint brush, while it's on.
+    pub brush: Option<TerrainBrush>,
     /// Small pictures of the project's pictures (None: couldn't be read).
     thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
     /// The editor's own settings (File › Settings).
@@ -238,6 +261,7 @@ impl Editor {
             files: None,
             files_search: String::new(),
             renaming: None,
+            brush: None,
             thumbs: HashMap::new(),
             settings: settings::Settings::load(&settings::default_path()),
             show_settings: false,
@@ -701,6 +725,8 @@ impl Editor {
         if let Some(p) = &self.pathing {
             self.scene.lines.extend(p.lines());
         }
+        let ring = self.brush_lines();
+        self.scene.lines.extend(ring);
         if self.playing.is_none() || !self.game.world.query::<View>().any(|_| true) {
             self.scene.camera = self.camera.camera();
         }
@@ -1737,6 +1763,62 @@ impl Editor {
         self.files = None;
     }
 
+    /// The terrain brush in the view: finds the ground under the pointer and paints while dragging.
+    fn terrain_brush(&mut self, ui: &egui::Ui, response: &egui::Response, renderer: &Renderer) {
+        let Some(mut b) = self.brush else { return };
+        let Some(e) = self.selected.filter(|&e| self.game.world.has::<hearth_game::Terrain>(e)) else {
+            // The brush is for the chosen terrain: picking something else puts it away.
+            self.brush = None;
+            return;
+        };
+        let middle = self.game.world.get::<GlobalTransform>(e).map(|g| g.0.transform_point3(Vec3::ZERO)).unwrap_or_default();
+        let picture = self.game.world.get::<hearth_game::terrain::TerrainPicture>(e).and_then(|p| p.picture.clone());
+        b.at = response.hover_pos().and_then(|p| {
+            let at = (p - response.rect.min) / response.rect.size();
+            let aspect = renderer.width as f32 / renderer.height.max(1) as f32;
+            let inv = self.scene.camera.view_proj(aspect).inverse();
+            let ndc = Vec2::new(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
+            let near = inv.project_point3(ndc.extend(0.0));
+            let far = inv.project_point3(ndc.extend(1.0));
+            let t = self.game.world.get::<hearth_game::Terrain>(e)?;
+            t.hit(picture.as_deref(), near - middle, far - near, 2000.0).map(|h| h + middle)
+        });
+        if response.dragged_by(egui::PointerButton::Primary) {
+            if let Some(at) = b.at {
+                let dt = ui.input(|i| i.stable_dt).min(0.1);
+                let down = b.lower != ui.input(|i| i.modifiers.ctrl);
+                if let Some(t) = self.game.world.get_mut::<hearth_game::Terrain>(e) {
+                    t.paint(at.x - middle.x, at.y - middle.y, b.radius, b.strength * dt * if down { -1.0 } else { 1.0 });
+                    b.stroking = true;
+                }
+            }
+            ui.ctx().request_repaint();
+        }
+        let ended = b.stroking && !response.dragged_by(egui::PointerButton::Primary);
+        if ended {
+            b.stroking = false;
+        }
+        self.brush = Some(b);
+        if ended {
+            self.changed();
+        }
+    }
+
+    /// The brush's ring on the ground (added to the scene's lines each frame).
+    fn brush_lines(&self) -> Vec<hearth_render::Line> {
+        let (Some(b), Some(e)) = (self.brush, self.selected) else { return Vec::new() };
+        let (Some(at), Some(t)) = (b.at, self.game.world.get::<hearth_game::Terrain>(e)) else { return Vec::new() };
+        let middle = self.game.world.get::<GlobalTransform>(e).map(|g| g.0.transform_point3(Vec3::ZERO)).unwrap_or_default();
+        let picture = self.game.world.get::<hearth_game::terrain::TerrainPicture>(e).and_then(|p| p.picture.clone());
+        let color = if b.lower { [0.55, 0.75, 1.0, 1.0] } else { [0.94, 0.55, 0.24, 1.0] };
+        let point = |k: usize| {
+            let a = k as f32 / 40.0 * std::f32::consts::TAU;
+            let (x, y) = (at.x + a.cos() * b.radius, at.y + a.sin() * b.radius);
+            Vec3::new(x, y, middle.z + t.ground_at(picture.as_deref(), x - middle.x, y - middle.y) + 0.08)
+        };
+        (0..40).map(|k| hearth_render::Line { a: point(k), b: point(k + 1), color, on_top: true }).collect()
+    }
+
     /// Where a point on the view meets the ground (z = 0), or the usual spot ahead when it looks up.
     fn ground_at(&self, renderer: &Renderer, at: Vec2) -> Vec3 {
         let aspect = renderer.width as f32 / renderer.height.max(1) as f32;
@@ -2048,6 +2130,17 @@ impl Editor {
                 if !t.raised.is_empty() && ui.button("Clear the painted heights").clicked() {
                     t.raised.clear();
                     done = true;
+                }
+                ui.separator();
+                let on = self.brush.is_some();
+                if ui.selectable_label(on, "Paint the ground in the view").clicked() {
+                    self.brush = if on { None } else { Some(TerrainBrush::default()) };
+                }
+                if let Some(b) = &mut self.brush {
+                    ui.add(egui::Slider::new(&mut b.radius, 0.5..=64.0).logarithmic(true).text("Brush size (m)"));
+                    ui.add(egui::Slider::new(&mut b.strength, 0.1..=20.0).logarithmic(true).text("Strength (m a second)"));
+                    ui.checkbox(&mut b.lower, "Dig down");
+                    ui.weak("Drag on the terrain to raise it (Ctrl: the other way). Each stroke is one Undo.");
                 }
             });
         }
@@ -2516,7 +2609,8 @@ impl Editor {
                 self.camera.eye += r * Vec3::Y * scroll * 0.02;
             }
         }
-        if response.clicked_by(egui::PointerButton::Primary) {
+        self.terrain_brush(ui, &response, renderer);
+        if self.brush.is_none() && response.clicked_by(egui::PointerButton::Primary) {
             if let Some(p) = response.interact_pointer_pos() {
                 let at = (p - response.rect.min) / response.rect.size();
                 let alt = ui.input(|i| i.modifiers.alt);
