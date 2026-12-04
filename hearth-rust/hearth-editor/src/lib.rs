@@ -1894,9 +1894,9 @@ impl Editor {
             ui.label(egui::RichText::new(built.line()).color(if built.stopped.is_some() { look::BAD } else { look::SOFT }));
             for (k, step) in hub::BUILD_STEPS.iter().enumerate() {
                 let (mark, colour) = match &built.stopped {
-                    Some((at, _)) if *at == k => ("✗", look::BAD),
-                    _ if k < built.done => ("✓", look::GOOD_TEXT),
-                    _ => ("·", look::FAINT),
+                    Some((at, _)) if *at == k => ("stopped ", look::BAD),
+                    _ if k < built.done => ("done    ", look::GOOD_TEXT),
+                    _ => ("to do   ", look::FAINT),
                 };
                 ui.label(egui::RichText::new(format!("{mark}  {step}")).color(colour).monospace());
             }
@@ -2240,23 +2240,23 @@ impl Editor {
         let name = w.get::<Name>(e).map(|n| n.0.clone()).unwrap_or_else(|| format!("#{}", e.index));
         // An icon for what it is (the approved outliner's icons).
         let kind = if w.has::<Lamp>(e) {
-            "💡"
+            look::Icon::Lamp
         } else if w.has::<SunLight>(e) {
-            "☀"
+            look::Icon::Sun
         } else if w.has::<View>(e) {
-            "📷"
+            look::Icon::Camera
         } else if w.has::<hearth_game::Terrain>(e) || w.has::<hearth_game::WhiteBox>(e) {
-            "▤"
+            look::Icon::Ground
         } else if w.has::<hearth_game::ParticleEmitter>(e) {
-            "✨"
+            look::Icon::Sparkle
         } else if w.has::<hearth_audio::Emitter>(e) {
-            "🔊"
+            look::Icon::Sound
         } else if w.has::<hearth_physics::Body>(e) && !w.has::<Model>(e) && !w.has::<Primitive>(e) {
-            "◇"
+            look::Icon::Solid
         } else if w.has::<ModelRef>(e) || w.has::<Primitive>(e) || w.has::<Model>(e) {
-            "◆"
+            look::Icon::Shape
         } else {
-            "○"
+            look::Icon::Empty
         };
         let from_model = w.has::<FromModel>(e);
         let children: Vec<Entity> = w.get::<Children>(e).map(|c| c.0.clone()).unwrap_or_default();
@@ -2270,7 +2270,7 @@ impl Editor {
         }
         let x = r.left() + 10.0 + depth as f32 * 18.0;
         let colour = if picked { look::EMBER_TEXT } else if from_model { look::DIM } else { look::TEXT };
-        ui.painter().text(egui::pos2(x, r.center().y), egui::Align2::LEFT_CENTER, kind, egui::FontId::proportional(12.0), if picked { look::EMBER_TEXT } else { look::SOFT });
+        look::icon(ui.painter(), egui::pos2(x + 6.0, r.center().y), 13.0, kind, if picked { look::EMBER_TEXT } else { look::SOFT });
         ui.painter().text(egui::pos2(x + 20.0, r.center().y), egui::Align2::LEFT_CENTER, &name, egui::FontId::proportional(13.0), colour);
         if resp.clicked() {
             self.selected = Some(e);

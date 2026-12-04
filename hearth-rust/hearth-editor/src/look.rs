@@ -163,6 +163,16 @@ pub enum Icon {
     Size,
     Search,
     Down,
+    /// The outliner's: what a thing is.
+    Lamp,
+    Sun,
+    Camera,
+    Shape,
+    Ground,
+    Sparkle,
+    Sound,
+    Solid,
+    Empty,
 }
 
 /// Draws an icon about `size` across, centred at `c`.
@@ -205,6 +215,49 @@ pub fn icon(p: &egui::Painter, c: egui::Pos2, size: f32, which: Icon, colour: Co
             p.line_segment([v(-4.5, -2.0), v(0.0, 2.5)], st);
             p.line_segment([v(0.0, 2.5), v(4.5, -2.0)], st);
         }
+        Icon::Lamp => {
+            p.circle_stroke(v(0.0, -1.5), 4.5 * k, st);
+            p.line_segment([v(-2.0, 5.0), v(2.0, 5.0)], st);
+        }
+        Icon::Sun => {
+            p.circle_stroke(c, 3.0 * k, st);
+            for i in 0..8 {
+                let a = i as f32 * std::f32::consts::FRAC_PI_4;
+                p.line_segment([v(a.cos() * 5.0, a.sin() * 5.0), v(a.cos() * 7.0, a.sin() * 7.0)], st);
+            }
+        }
+        Icon::Camera => {
+            p.rect_stroke(egui::Rect::from_min_max(v(-6.5, -3.5), v(2.5, 3.5)), CornerRadius::same(2), st, egui::StrokeKind::Middle);
+            p.add(egui::Shape::convex_polygon(vec![v(3.5, 0.0), v(7.0, -3.0), v(7.0, 3.0)], Color32::TRANSPARENT, st));
+        }
+        Icon::Shape => {
+            p.add(egui::Shape::convex_polygon(vec![v(0.0, -6.5), v(6.0, -3.0), v(6.0, 3.5), v(0.0, 7.0), v(-6.0, 3.5), v(-6.0, -3.0)], Color32::TRANSPARENT, st));
+            p.line_segment([v(-6.0, -3.0), v(0.0, 0.5)], st);
+            p.line_segment([v(6.0, -3.0), v(0.0, 0.5)], st);
+            p.line_segment([v(0.0, 0.5), v(0.0, 7.0)], st);
+        }
+        Icon::Ground => {
+            for y in [-3.0, 0.5, 4.0] {
+                p.line_segment([v(-6.5, y), v(6.5, y)], st);
+            }
+        }
+        Icon::Sparkle => {
+            p.line_segment([v(0.0, -6.5), v(0.0, 6.5)], st);
+            p.line_segment([v(-6.5, 0.0), v(6.5, 0.0)], st);
+            p.line_segment([v(-3.5, -3.5), v(3.5, 3.5)], st);
+            p.line_segment([v(3.5, -3.5), v(-3.5, 3.5)], st);
+        }
+        Icon::Sound => {
+            p.add(egui::Shape::convex_polygon(vec![v(-6.0, -2.0), v(-3.0, -2.0), v(1.0, -5.5), v(1.0, 5.5), v(-3.0, 2.0), v(-6.0, 2.0)], Color32::TRANSPARENT, st));
+            p.line_segment([v(3.5, -2.5), v(3.5, 2.5)], st);
+            p.line_segment([v(6.0, -4.5), v(6.0, 4.5)], st);
+        }
+        Icon::Solid => {
+            p.add(egui::Shape::convex_polygon(vec![v(0.0, -6.0), v(6.0, 0.0), v(0.0, 6.0), v(-6.0, 0.0)], Color32::TRANSPARENT, st));
+        }
+        Icon::Empty => {
+            p.circle_stroke(c, 4.5 * k, st);
+        }
     }
 }
 
@@ -230,7 +283,7 @@ mod tests {
             ui.add(ember_button("Open editor"));
             ui.add(pill_button("Build"));
             chip(ui, "Build OK", GOOD);
-            for i in [Icon::Move, Icon::Turn, Icon::Size, Icon::Search, Icon::Down] {
+            for i in [Icon::Move, Icon::Turn, Icon::Size, Icon::Search, Icon::Down, Icon::Lamp, Icon::Sun, Icon::Camera, Icon::Shape, Icon::Ground, Icon::Sparkle, Icon::Sound, Icon::Solid, Icon::Empty] {
                 icon(ui.painter(), egui::pos2(20.0, 20.0), 16.0, i, TEXT);
             }
             card().show(ui, |ui| ui.monospace("60 fps"));
