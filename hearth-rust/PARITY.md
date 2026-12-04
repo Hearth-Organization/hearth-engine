@@ -316,7 +316,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   Files tab: the level folder's levels, prefabs, models, pictures, sounds and scripts, a summary with sizes, search;
   click a level to open it, a model or prefab to add it. Missing: the approved look, thumbnails, dragging into the
   view, renaming and moving files.
-- [~] Import (HearthImportPane): `hearth-import` checks. Missing: the screen.
+- [~] Import (HearthImportPane): `hearth-import` checks and the editor's Import window (File › Import a model…: the
+  project's model files, each checked in plain words with what to fix, its import settings, place it; test
+  `the_import_window_finds_and_checks_model_files`). Missing: the approved look.
 - [~] Asset processing (HearthProcessingPane): missing with the Asset Processor.
 - [~] Level dialogs (HearthLevelDialogs): editor Open and Save as boxes. Missing: the approved new/open/save screens.
 - [~] Level Generator (HearthLevelGenerator): `hearth-levelgen`. Missing: the screen.
