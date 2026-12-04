@@ -177,6 +177,9 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let ctx = egui::Context::default();
+    // Hearth's look on everything (Geist, the warm panels, the ember).
+    hearth_editor::look::apply(&ctx);
     let mut app = App {
         display: event_loop.owned_display_handle(),
         open,
@@ -185,7 +188,7 @@ fn main() {
         editor: None,
         egui_state: None,
         egui_renderer: None,
-        ctx: egui::Context::default(),
+        ctx,
         last: Instant::now(),
         failed: None,
         vsync: None,

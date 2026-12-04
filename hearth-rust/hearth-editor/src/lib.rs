@@ -21,6 +21,7 @@ pub mod particle_pane;
 pub mod anim_graph_pane;
 pub mod splash;
 pub mod audio_pane;
+pub mod look;
 pub mod blocks;
 pub mod graph;
 mod cine_pane;
@@ -1256,7 +1257,7 @@ impl Editor {
 
     fn shortcuts(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         let open = ui.input_mut(|i| {
-            i.consume_key(egui::Modifiers::COMMAND, egui::Key::P) | i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::P) | i.consume_key(egui::Modifiers::NONE, egui::Key::F1)
+            i.consume_key(egui::Modifiers::COMMAND, egui::Key::K) | i.consume_key(egui::Modifiers::COMMAND, egui::Key::P) | i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::P) | i.consume_key(egui::Modifiers::NONE, egui::Key::F1)
         });
         if open {
             self.palette = if self.palette.is_some() { None } else { Some(Palette::default()) };
@@ -1264,8 +1265,17 @@ impl Editor {
         if self.palette.is_some() || ui.ctx().egui_wants_keyboard_input() {
             return;
         }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F11)) {
+            self.run(Command::PlayStandalone, renderer);
+        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
             self.run(Command::PlayFullScreen, renderer);
+        }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::G)) {
+            if self.playing.is_some() {
+                self.stop(renderer);
+            } else {
+                self.play();
+            }
         }
         use egui::{Key, Modifiers};
         let tool = ui.input(|i| {
@@ -1468,6 +1478,23 @@ impl Editor {
             Command::ToolTurn => self.tool = Tool::Turn,
             Command::ToolSize => self.tool = Tool::Size,
             Command::Play => self.play(),
+            Command::Build => {
+                if !self.hub_build.lock().map(|b| b.running).unwrap_or(false) {
+                    let (state, project) = (self.hub_build.clone(), hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone()));
+                    std::thread::spawn(move || hub::build_project(&project, &state));
+                    self.note("building: the project, its levels and prefabs, its files, the launcher");
+                }
+            }
+            Command::PlayStandalone => match self.path.clone() {
+                Some(level) => match std::process::Command::new(package_pane::launcher()).arg(&level).arg("--windowed").spawn() {
+                    Ok(child) => {
+                        self.standalone = Some(child);
+                        self.note("the saved level is playing in its own window");
+                    }
+                    Err(e) => self.note(format!("couldn't start the game launcher: {e}")),
+                },
+                None => self.note("Save the level first: the standalone window plays the saved one."),
+            },
             Command::PlayFullScreen => match self.play_full_screen() {
                 Ok(_) => self.note("playing full screen in its own window (Esc or Alt+F4 to come back)"),
                 Err(e) => self.note(e),
@@ -1558,44 +1585,108 @@ impl Editor {
     }
 
     fn menu(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                self.item(ui, Command::Hub, "The Hub (start page)", renderer);
-                self.item(ui, Command::Projects, "Projects…", renderer);
-                self.item(ui, Command::ProjectSettings, "Project settings…", renderer);
-                self.item(ui, Command::AssetProcessor, "Asset Processor…", renderer);
-                self.item(ui, Command::RunTests, "Tests…", renderer);
-                self.item(ui, Command::GameUi, "Game UI…", renderer);
-                self.item(ui, Command::Import, "Import a model…", renderer);
-                self.item(ui, Command::LevelGenerator, "Level Generator…", renderer);
-                self.item(ui, Command::Package, "Package the game…", renderer);
-                self.item(ui, Command::Pathing, "Monster pathing…", renderer);
-                self.item(ui, Command::ScriptGraph, "Script graph…", renderer);
-                self.item(ui, Command::AudioControls, "Audio controls…", renderer);
-                self.item(ui, Command::AnimGraph, "Animation graph…", renderer);
-                self.item(ui, Command::ParticleEditor, "Particle editor…", renderer);
-                ui.separator();
-                for (c, n) in [(Command::NewLevel, "New level"), (Command::Open, "Open…"), (Command::Save, "Save"), (Command::SaveAs, "Save as…")] {
-                    self.item(ui, c, n, renderer);
-                }
+        // The approved editor's header: the flame and what's open, the menus, then search, the build, Build and
+        // the Play split button on the right.
+        egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                look::flame_tile(ui, 30.0);
+                ui.vertical(|ui| {
+                    let project = hub::project_of(&self.folder).map(|p| hearth_project::project_name(&p)).unwrap_or_else(|| "Hearth Engine".into());
+                    ui.label(egui::RichText::new(project).color(look::TEXT).strong());
+                    let level = self.path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "new level".into());
+                    ui.label(egui::RichText::new(format!("{level}{} · Hearth Engine", if self.unsaved { " (not saved)" } else { "" })).color(look::DIM).small());
+                });
+                ui.add_space(12.0);
+                egui::MenuBar::new().ui(ui, |ui| self.menus(ui, renderer));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Play: the split button (Play full screen, and the other ways in its list).
+                    if self.playing.is_some() {
+                        if ui.add(look::ember_button("■  Stop")).clicked() {
+                            self.stop(renderer);
+                        }
+                    } else {
+                        ui.menu_button(egui::RichText::new("⌄").color(look::ON_EMBER), |ui| {
+                            ui.set_min_width(260.0);
+                            self.item(ui, Command::Play, "Play in viewport", renderer);
+                            self.item(ui, Command::PlayFullScreen, "Play full screen", renderer);
+                            self.item(ui, Command::PlayStandalone, "Standalone game window", renderer);
+                            self.item(ui, Command::CoopTest, "Co-op test…", renderer);
+                            ui.separator();
+                            let mut drive = false;
+                            ui.add_enabled(false, egui::Checkbox::new(&mut drive, "Let Claude drive")).on_disabled_hover_text("Needs Claude in the editor, which isn't in the Rust engine yet");
+                        });
+                        if ui.add(look::ember_button("▶  Play full screen")).on_hover_text("F11").clicked() {
+                            self.run(Command::PlayFullScreen, renderer);
+                        }
+                    }
+                    if ui.add(look::pill_button("Build")).on_hover_text("Checks the project, its levels and prefabs, builds its files and finds the launcher").clicked() {
+                        self.run(Command::Build, renderer);
+                    }
+                    let built = self.hub_build.lock().map(|b| b.clone()).unwrap_or_default();
+                    let (chip, colour) = if built.stopped.is_some() {
+                        ("Build stopped", look::BAD)
+                    } else if built.running {
+                        ("Building…", look::DIM)
+                    } else if built.done == hub::BUILD_STEPS.len() {
+                        ("● Build OK", look::GOOD_TEXT)
+                    } else {
+                        ("Not built", look::DIM)
+                    };
+                    look::chip(ui, chip, colour).on_hover_text(built.line());
+                    // Search or run a command (the palette).
+                    let search = egui::Button::new(egui::RichText::new("⌕  Search or run a command      Ctrl K").color(look::DIM)).fill(look::PANEL).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(egui::CornerRadius::same(10)).min_size(egui::vec2(260.0, 30.0));
+                    if ui.add(search).clicked() {
+                        self.palette = Some(Palette::default());
+                    }
+                });
             });
-            ui.menu_button("Edit", |ui| {
-                self.item(ui, Command::Settings, "Settings…", renderer);
-                self.item(ui, Command::About, "About the editor", renderer);
-                ui.separator();
-                self.item(ui, Command::Undo, "Undo", renderer);
-                self.item(ui, Command::Redo, "Redo", renderer);
-                ui.separator();
-                self.item(ui, Command::Duplicate, "Duplicate", renderer);
-                self.item(ui, Command::Delete, "Delete", renderer);
-                ui.separator();
-                self.item(ui, Command::SavePrefab, "Save as a prefab…", renderer);
-                self.item(ui, Command::Unpack, "Unpack the prefab", renderer);
-                ui.separator();
-                if ui.button("Command palette  (Ctrl+P)").clicked() {
-                    self.palette = Some(Palette::default());
-                }
-            });
+        });
+    }
+
+    /// The menus: File, Edit, View, Level (with Add), Build.
+    fn menus(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
+        ui.menu_button("File", |ui| {
+            self.item(ui, Command::Hub, "The Hub (start page)", renderer);
+            self.item(ui, Command::Projects, "Projects…", renderer);
+            self.item(ui, Command::ProjectSettings, "Project settings…", renderer);
+            ui.separator();
+            for (c, n) in [(Command::NewLevel, "New level"), (Command::Open, "Open…"), (Command::Save, "Save"), (Command::SaveAs, "Save as…")] {
+                self.item(ui, c, n, renderer);
+            }
+            ui.separator();
+            self.item(ui, Command::Import, "Import a model…", renderer);
+            self.item(ui, Command::CheckFiles, "Check every level and prefab file", renderer);
+        });
+        ui.menu_button("Edit", |ui| {
+            self.item(ui, Command::Undo, "Undo", renderer);
+            self.item(ui, Command::Redo, "Redo", renderer);
+            ui.separator();
+            self.item(ui, Command::Duplicate, "Duplicate", renderer);
+            self.item(ui, Command::Delete, "Delete", renderer);
+            ui.separator();
+            self.item(ui, Command::SavePrefab, "Save as a prefab…", renderer);
+            self.item(ui, Command::Unpack, "Unpack the prefab", renderer);
+            ui.separator();
+            self.item(ui, Command::Materials, "Materials…", renderer);
+            self.item(ui, Command::MaterialLibrary, "Add the default material library", renderer);
+            ui.separator();
+            self.item(ui, Command::Settings, "Settings…", renderer);
+            if ui.button("Command palette  (Ctrl K)").clicked() {
+                self.palette = Some(Palette::default());
+            }
+        });
+        ui.menu_button("View", |ui| {
+            for (c, n) in [(Command::ShowLevel, "What's in the level"), (Command::ShowFiles, "Files"), (Command::ShowNotes, "Console"), (Command::ShowProfiler, "Profiler"), (Command::ShowOrder, "The system order")] {
+                self.item(ui, c, n, renderer);
+            }
+            ui.separator();
+            self.item(ui, Command::RayTracing, "Ray tracing on or off", renderer);
+            self.item(ui, Command::RemoteConsole, "Remote console (a running game)…", renderer);
+            ui.separator();
+            self.item(ui, Command::Welcome, "Show the welcome again", renderer);
+            self.item(ui, Command::About, "About Hearth Engine", renderer);
+        });
+        ui.menu_button("Level", |ui| {
             ui.menu_button("Add", |ui| {
                 for (c, n) in [(Command::AddCube, "Cube"), (Command::AddBall, "Ball"), (Command::AddPlane, "Plane")] {
                     self.item(ui, c, n, renderer);
@@ -1627,25 +1718,29 @@ impl Editor {
                 self.item(ui, Command::AddPrefab, "Prefab…", renderer);
             });
             ui.separator();
-            for (t, label) in [(Tool::Move, "Move (1)"), (Tool::Turn, "Turn (2)"), (Tool::Size, "Size (3)")] {
-                if ui.selectable_label(self.tool == t, label).clicked() {
-                    self.tool = t;
-                }
-            }
+            self.item(ui, Command::LevelGenerator, "Level Generator…", renderer);
+            self.item(ui, Command::Pathing, "Monster pathing…", renderer);
+            self.item(ui, Command::Cinematics, "Cinematics…", renderer);
+            self.item(ui, Command::GameUi, "Game UI…", renderer);
             ui.separator();
-            if self.playing.is_none() {
-                if ui.button("Play").clicked() {
-                    self.play();
-                }
-            } else if ui.button("Stop").clicked() {
-                self.stop(renderer);
-            }
-            self.item(ui, Command::PlayFullScreen, "Full screen (F11)", renderer);
-            self.item(ui, Command::CoopTest, "Co-op…", renderer);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let name = self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "new level".into());
-                ui.label(format!("{name}{}", if self.unsaved { " (not saved)" } else { "" }));
-            });
+            self.item(ui, Command::Scripts, "Scripts…", renderer);
+            self.item(ui, Command::ScriptBlocks, "Script blocks…", renderer);
+            self.item(ui, Command::ScriptGraph, "Script graph…", renderer);
+            ui.separator();
+            self.item(ui, Command::Animation, "Animation…", renderer);
+            self.item(ui, Command::AnimGraph, "Animation graph…", renderer);
+            self.item(ui, Command::ParticleEditor, "Particle editor…", renderer);
+            self.item(ui, Command::AudioControls, "Audio controls…", renderer);
+        });
+        ui.menu_button("Build", |ui| {
+            self.item(ui, Command::Build, "Build", renderer);
+            self.item(ui, Command::AssetProcessor, "Asset Processor…", renderer);
+            self.item(ui, Command::RunTests, "Tests…", renderer);
+            self.item(ui, Command::Package, "Package the game…", renderer);
+            ui.separator();
+            self.item(ui, Command::PlayFullScreen, "Play full screen", renderer);
+            self.item(ui, Command::PlayStandalone, "Standalone game window", renderer);
+            self.item(ui, Command::CoopTest, "Co-op test…", renderer);
         });
     }
 
@@ -2917,6 +3012,24 @@ impl Editor {
             }
         }
         self.draw_picked_face(ui, response.rect, renderer);
+        // The view's tool bar, top middle (the approved editor): move, turn, size (1, 2, 3).
+        let bar = egui::Rect::from_center_size(egui::pos2(response.rect.center().x, response.rect.top() + 34.0), egui::vec2(132.0, 40.0));
+        ui.painter().rect_filled(bar, egui::CornerRadius::same(20), egui::Color32::from_rgba_unmultiplied(0x17, 0x15, 0x13, 235));
+        ui.painter().rect_stroke(bar, egui::CornerRadius::same(20), egui::Stroke::new(1.0, look::LINE), egui::StrokeKind::Inside);
+        for (k, (t, icon, tip)) in [(Tool::Move, "✥", "Move (1)"), (Tool::Turn, "⟳", "Turn (2)"), (Tool::Size, "⤢", "Size (3)")].into_iter().enumerate() {
+            let c = egui::pos2(bar.left() + 26.0 + k as f32 * 40.0, bar.center().y);
+            let r = ui.interact(egui::Rect::from_center_size(c, egui::vec2(32.0, 32.0)), ui.scope_id().with(("view tool", k)), egui::Sense::click());
+            let on = self.tool == t;
+            if on {
+                ui.painter().circle_filled(c, 15.0, look::EMBER);
+            } else if r.hovered() {
+                ui.painter().circle_filled(c, 15.0, look::RAISED);
+            }
+            ui.painter().text(c, egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(15.0), if on { look::ON_EMBER } else { look::TEXT });
+            if r.on_hover_text(tip).clicked() {
+                self.tool = t;
+            }
+        }
         self.face_handle(ui, response.rect, renderer);
         // A box around the chosen thing.
         if let Some(e) = self.selected {

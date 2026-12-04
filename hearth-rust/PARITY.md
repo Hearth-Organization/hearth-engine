@@ -339,7 +339,14 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 
 - [~] One window with tabs, tools pulled out into windows (HearthEditorShell, HearthWorkspace): `hearth-editor` is
   one window. Missing: the tool tabs, pulling a tab out, game tabs (many games in one window, paused when hidden).
-- [~] Hearth's look (Geist font, Hearth colours, cards, pill buttons, the flame): egui panels. Missing: the look.
+- [~] Hearth's look (Geist font, Hearth colours, cards, pill buttons, the flame): `hearth-editor::look` puts the
+  approved screens' look on every window and panel (Geist and Geist Mono from the engine's own copies, the warm
+  panels, the ember with dark words, rounded corners; ember and pill buttons, cards, chips, the flame tile; test
+  `hearths_look_loads_its_fonts_and_colours`); the editor's header as approved (the flame and what's open; File,
+  Edit, View, Level, Build; Search or run a command (Ctrl K); the build chip; Build; the Play full screen split
+  button with Play in viewport (Ctrl G), Standalone game window (Ctrl F11) and Co-op test; Let Claude drive shown
+  greyed until Claude is in the editor) and the view's round tool bar; the Hub's cover, buttons and cards as
+  approved. Missing: each screen checked against its mockup, the right-hand Claude panel.
 - [~] Command palette (HearthCommandPalette): `hearth-editor::palette`, Ctrl+P, Ctrl+Shift+P or F1; every menu item
   is a command, found from a few letters, with its keys; ones that can't be used now are left out; recent commands
   first (test `recent_commands_come_first`); the project's levels (opened), prefabs and models (added) and the

@@ -6,16 +6,17 @@ use std::path::{Path, PathBuf};
 use crate::{crash, projects, Editor};
 
 /// Hearth's colours (the Qt Hub's stylesheet).
+/// The Hub's colours: Hearth's look (`crate::look`).
 pub mod colour {
     use egui::Color32;
-    pub const BACK: Color32 = Color32::from_rgb(0x10, 0x0F, 0x0E);
-    pub const CARD: Color32 = Color32::from_rgb(0x1D, 0x1A, 0x17);
-    pub const LINE: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
-    pub const TEXT: Color32 = Color32::from_rgb(0xEC, 0xE6, 0xDE);
-    pub const DIM: Color32 = Color32::from_rgb(0x9C, 0x93, 0x88);
-    pub const FLAME: Color32 = Color32::from_rgb(0xF0, 0x8C, 0x3C);
-    pub const GOOD: Color32 = Color32::from_rgb(0x6E, 0xBE, 0x78);
-    pub const BAD: Color32 = Color32::from_rgb(0xFF, 0x9F, 0x8F);
+    pub const BACK: Color32 = crate::look::BACK;
+    pub const CARD: Color32 = crate::look::PANEL;
+    pub const LINE: Color32 = Color32::from_rgb(0x26, 0x22, 0x1F);
+    pub const TEXT: Color32 = crate::look::TEXT;
+    pub const DIM: Color32 = crate::look::DIM;
+    pub const FLAME: Color32 = crate::look::EMBER;
+    pub const GOOD: Color32 = crate::look::GOOD;
+    pub const BAD: Color32 = crate::look::BAD;
 }
 
 /// The parts the Hub lists, in the Hub's order, with the gems each switches (the same list as the helper's).
@@ -128,8 +129,7 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 }
 
 fn pill(ui: &mut egui::Ui, text: &str, main: bool) -> egui::Response {
-    let b = egui::Button::new(egui::RichText::new(text).color(if main { egui::Color32::from_rgb(0x1A, 0x10, 0x08) } else { colour::TEXT }).strong()).corner_radius(20.0).min_size(egui::vec2(0.0, 32.0));
-    ui.add(if main { b.fill(colour::FLAME) } else { b.fill(egui::Color32::from_rgb(0x2A, 0x26, 0x22)) })
+    ui.add(if main { crate::look::ember_button(text) } else { crate::look::pill_button(text) })
 }
 
 /// The project a folder belongs to (the folder itself, or one above it with a project.json).
@@ -148,13 +148,9 @@ impl Editor {
             // The header.
             ui.horizontal(|ui| {
                 // The flame.
-                let (r, _) = ui.allocate_exact_size(egui::vec2(28.0, 34.0), egui::Sense::hover());
-                let c = r.center();
-                let pts = |s: f32| vec![c + egui::vec2(0.0, -15.0) * s, c + egui::vec2(9.0, 0.0) * s, c + egui::vec2(8.0, 9.0) * s, c + egui::vec2(0.0, 15.0) * s, c + egui::vec2(-8.0, 9.0) * s, c + egui::vec2(-9.0, 0.0) * s];
-                ui.painter().add(egui::Shape::convex_polygon(pts(1.0), colour::FLAME, egui::Stroke::NONE));
-                ui.painter().add(egui::Shape::convex_polygon(pts(0.5).into_iter().map(|p| p + egui::vec2(0.0, 6.0)).collect(), egui::Color32::from_rgb(0xFF, 0xD0, 0x80), egui::Stroke::NONE));
+                crate::look::flame_tile(ui, 40.0);
                 ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Hearth Engine").color(colour::TEXT).size(22.0).strong());
+                    ui.label(crate::look::heading("Hearth Engine", 22.0));
                     ui.label(egui::RichText::new(format!("{} · all in Rust (Apache 2.0 or MIT)", env!("CARGO_PKG_VERSION"))).color(colour::DIM).small());
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -199,26 +195,30 @@ impl Editor {
                 p.image(id, rect, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
                 p.rect_filled(egui::Rect::from_min_max(rect.left_bottom() - egui::vec2(0.0, 90.0), rect.right_bottom()), 0.0, egui::Color32::from_black_alpha(110));
             }
-            let chip = if self.unsaved { "Changes not saved" } else if self.path.is_some() { "Saved" } else { "New level" };
-            let chip_at = rect.left_bottom() + egui::vec2(16.0, -70.0);
-            let galley = p.layout_no_wrap(chip.to_string(), egui::FontId::proportional(12.0), colour::TEXT);
-            p.rect_filled(egui::Rect::from_min_size(chip_at - egui::vec2(8.0, 3.0), galley.size() + egui::vec2(16.0, 6.0)), 10.0, egui::Color32::from_rgba_unmultiplied(40, 36, 32, 220));
-            p.galley(chip_at, galley, colour::TEXT);
-            p.text(rect.left_bottom() + egui::vec2(16.0, -16.0), egui::Align2::LEFT_BOTTOM, name, egui::FontId::proportional(28.0), egui::Color32::WHITE);
+            // The build's state on the cover (as the approved Hub: "Build OK · 4/4 steps"), green when it's good.
+            let built = self.hub_build.lock().map(|b| b.clone()).unwrap_or_default();
+            let (chip, chip_colour) = match (&built.stopped, built.running, built.done == BUILD_STEPS.len()) {
+                (Some(_), _, _) => (format!("Build stopped at step {}", built.stopped.as_ref().map(|s| s.0 + 1).unwrap_or(0)), colour::BAD),
+                (None, true, _) => (format!("Building · {}/{} steps", built.done, BUILD_STEPS.len()), colour::DIM),
+                (None, false, true) => (built.line(), crate::look::GOOD_TEXT),
+                _ => ("Not built yet".to_string(), colour::DIM),
+            };
+            let chip_at = rect.left_bottom() + egui::vec2(20.0, -78.0);
+            let galley = p.layout_no_wrap(chip, egui::FontId::proportional(11.0), chip_colour);
+            p.rect_filled(egui::Rect::from_min_size(chip_at - egui::vec2(9.0, 4.0), galley.size() + egui::vec2(18.0, 8.0)), 12.0, egui::Color32::from_rgba_unmultiplied(chip_colour.r(), chip_colour.g(), chip_colour.b(), 34));
+            p.galley(chip_at, galley, chip_colour);
+            p.text(rect.left_bottom() + egui::vec2(20.0, -20.0), egui::Align2::LEFT_BOTTOM, name, egui::FontId::new(30.0, egui::FontFamily::Name("Geist Medium".into())), egui::Color32::from_rgb(0xFF, 0xF4, 0xE6));
             ui.add_space(6.0);
             ui.horizontal(|ui| {
+                let saved = if self.unsaved { " · changes not saved" } else { "" };
                 let line = match last {
-                    Some(l) => format!("{} · {}", Path::new(l).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), self.folder.display()),
+                    Some(l) => format!("{} · last opened{saved}", Path::new(l).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                     None => "No level opened yet".into(),
                 };
                 ui.label(egui::RichText::new(line).color(colour::DIM));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if pill(ui, "Open editor", true).clicked() {
                         self.show_hub = false;
-                    }
-                    if pill(ui, "Play", false).clicked() {
-                        self.show_hub = false;
-                        self.play();
                     }
                     if pill(ui, "Play standalone", false).on_hover_text("The saved level in the game launcher, as the finished game runs").clicked() {
                         match self.path.clone() {
@@ -230,7 +230,7 @@ impl Editor {
                         }
                     }
                     let busy = self.hub_build.lock().map(|b| b.running).unwrap_or(false);
-                    if ui.add_enabled(!busy, egui::Button::new("Build")).on_hover_text("Checks the project, its levels and prefabs, builds its files and finds the launcher").clicked() {
+                    if ui.add_enabled(!busy, crate::look::pill_button("Build")).on_hover_text("Checks the project, its levels and prefabs, builds its files and finds the launcher").clicked() {
                         let (state, project) = (self.hub_build.clone(), project_of(&self.folder).unwrap_or_else(|| self.folder.clone()));
                         std::thread::spawn(move || build_project(&project, &state));
                     }
@@ -247,9 +247,8 @@ impl Editor {
     }
 
     fn hub_stats(&mut self, ui: &mut egui::Ui, project: Option<&Path>, width: f32) {
-        let levels = std::fs::read_dir(&self.folder).map(|d| d.flatten().filter(|e| crate::files::Kind::of(&e.path()) == Some(crate::files::Kind::Level)).count()).unwrap_or(0);
         let (on, total) = self.parts_on(project);
-        let w = (width - 30.0) / 4.0;
+        let w = (width - 20.0) / 3.0;
         // The standalone game's memory, measured while it runs (the last measure is kept after it closes).
         if let Some(child) = &mut self.standalone {
             match child.try_wait() {
@@ -263,7 +262,10 @@ impl Editor {
             }
         }
         let built = self.hub_build.lock().map(|b| b.clone()).unwrap_or_default();
-        ui.label(egui::RichText::new(built.line()).color(if built.stopped.is_some() { egui::Color32::from_rgb(0xFF, 0x8F, 0x7F) } else { colour::DIM }));
+        if built.stopped.is_some() {
+            // Why it stopped, in full (the cover's chip only says where).
+            ui.label(egui::RichText::new(built.line()).color(colour::BAD));
+        }
         if built.running {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
         }
@@ -271,7 +273,6 @@ impl Editor {
             for (title, big, small) in [
                 ("Game memory", self.game_mb.map(|m| format!("≈ {m} MB")).unwrap_or_else(|| "Not measured".into()), if self.game_mb.is_some() { "standalone launcher".to_string() } else { "Play standalone to measure it".to_string() }),
                 ("Editor memory", memory_mb().map(|m| format!("≈ {m} MB")).unwrap_or_else(|| "Not measured".into()), "open now".to_string()),
-                ("Levels here", levels.to_string(), self.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                 ("Parts switched on", format!("{on} of {total}"), "others ready to turn on".to_string()),
             ] {
                 ui.allocate_ui_with_layout(egui::vec2(w, 90.0), egui::Layout::top_down(egui::Align::Min), |ui| {

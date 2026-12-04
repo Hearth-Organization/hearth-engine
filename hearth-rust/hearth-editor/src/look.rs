@@ -1,0 +1,184 @@
+//! Hearth's look for the whole editor (the approved Hearth Engine screens, `noclip-protocol/mockups/
+//! ui-and-hearth-engine` in hearth-workspace): Geist and Geist Mono, the warm near-black panels and cards, the ember
+//! accent with dark text on it, soft rounded corners, quiet lines. Every window and panel gets it at once
+//! (`apply`); screens use the colours here for anything they draw themselves.
+
+use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke};
+
+/// The window's background.
+pub const BACK: Color32 = Color32::from_rgb(0x0D, 0x0C, 0x0B);
+/// Panels and windows.
+pub const PANEL: Color32 = Color32::from_rgb(0x17, 0x15, 0x13);
+/// Cards and rows inside a panel.
+pub const CARD: Color32 = Color32::from_rgb(0x1F, 0x1C, 0x19);
+/// Raised: buttons, fields.
+pub const RAISED: Color32 = Color32::from_rgb(0x24, 0x21, 0x1E);
+/// Lines between things.
+pub const LINE: Color32 = Color32::from_rgb(0x3A, 0x35, 0x30);
+pub const TEXT: Color32 = Color32::from_rgb(0xEC, 0xE6, 0xDE);
+/// Less important words.
+pub const SOFT: Color32 = Color32::from_rgb(0xB8, 0xAF, 0xA4);
+pub const DIM: Color32 = Color32::from_rgb(0x8D, 0x85, 0x7B);
+pub const FAINT: Color32 = Color32::from_rgb(0x6F, 0x68, 0x5F);
+/// The ember: the main button, what's picked, switches that are on.
+pub const EMBER: Color32 = Color32::from_rgb(0xE8, 0x74, 0x3B);
+/// Words on the ember.
+pub const ON_EMBER: Color32 = Color32::from_rgb(0x1A, 0x0F, 0x08);
+/// Words on a picked (ember-tinted) row.
+pub const EMBER_TEXT: Color32 = Color32::from_rgb(0xFF, 0xCF, 0xB4);
+/// A picked row's background.
+pub const PICKED: Color32 = Color32::from_rgb(0x3A, 0x24, 0x18);
+pub const GOOD: Color32 = Color32::from_rgb(0x7F, 0xCF, 0x6A);
+pub const GOOD_TEXT: Color32 = Color32::from_rgb(0xA6, 0xDD, 0x97);
+pub const BAD: Color32 = Color32::from_rgb(0xFF, 0x8F, 0x7F);
+
+const GEIST: &[u8] = include_bytes!("../../../Code/Framework/AzQtComponents/AzQtComponents/Components/Fonts/Geist/Geist-Regular.ttf");
+const GEIST_MEDIUM: &[u8] = include_bytes!("../../../Code/Framework/AzQtComponents/AzQtComponents/Components/Fonts/Geist/Geist-Medium.ttf");
+const GEIST_MONO: &[u8] = include_bytes!("../../../Code/Framework/AzQtComponents/AzQtComponents/Components/Fonts/Geist/GeistMono-Regular.ttf");
+
+/// Geist for words, Geist Mono for code and numbers, egui's own fonts after them for anything Geist doesn't have
+/// (arrows, symbols). "Geist Medium" is there for headings.
+pub fn fonts() -> FontDefinitions {
+    let mut f = FontDefinitions::default();
+    f.font_data.insert("Geist".into(), std::sync::Arc::new(FontData::from_static(GEIST)));
+    f.font_data.insert("Geist Medium".into(), std::sync::Arc::new(FontData::from_static(GEIST_MEDIUM)));
+    f.font_data.insert("Geist Mono".into(), std::sync::Arc::new(FontData::from_static(GEIST_MONO)));
+    f.families.entry(FontFamily::Proportional).or_default().insert(0, "Geist".into());
+    f.families.entry(FontFamily::Monospace).or_default().insert(0, "Geist Mono".into());
+    let mut medium = vec!["Geist Medium".to_string()];
+    medium.extend(f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default());
+    f.families.insert(FontFamily::Name("Geist Medium".into()), medium);
+    f
+}
+
+/// The colours and shapes of every widget.
+pub fn visuals() -> egui::Visuals {
+    let mut v = egui::Visuals::dark();
+    v.panel_fill = BACK;
+    v.window_fill = PANEL;
+    v.window_stroke = Stroke::new(1.0, LINE);
+    v.window_corner_radius = CornerRadius::same(14);
+    v.menu_corner_radius = CornerRadius::same(10);
+    v.extreme_bg_color = Color32::from_rgb(0x12, 0x10, 0x0F);
+    v.faint_bg_color = CARD;
+    v.code_bg_color = CARD;
+    v.hyperlink_color = EMBER;
+    v.warn_fg_color = Color32::from_rgb(0xF0, 0xC0, 0x6A);
+    v.error_fg_color = BAD;
+    v.selection.bg_fill = PICKED;
+    v.selection.stroke = Stroke::new(1.0, EMBER_TEXT);
+    v.override_text_color = None;
+    let round = CornerRadius::same(8);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = PANEL;
+    w.noninteractive.weak_bg_fill = PANEL;
+    w.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+    w.noninteractive.fg_stroke = Stroke::new(1.0, SOFT);
+    w.noninteractive.corner_radius = round;
+    w.inactive.bg_fill = RAISED;
+    w.inactive.weak_bg_fill = RAISED;
+    w.inactive.bg_stroke = Stroke::NONE;
+    w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+    w.inactive.corner_radius = round;
+    w.hovered.bg_fill = Color32::from_rgb(0x2E, 0x2A, 0x26);
+    w.hovered.weak_bg_fill = Color32::from_rgb(0x2E, 0x2A, 0x26);
+    w.hovered.bg_stroke = Stroke::new(1.0, LINE);
+    w.hovered.fg_stroke = Stroke::new(1.5, TEXT);
+    w.hovered.corner_radius = round;
+    w.active.bg_fill = EMBER;
+    w.active.weak_bg_fill = PICKED;
+    w.active.bg_stroke = Stroke::new(1.0, EMBER);
+    w.active.fg_stroke = Stroke::new(1.5, ON_EMBER);
+    w.active.corner_radius = round;
+    w.open.bg_fill = CARD;
+    w.open.weak_bg_fill = CARD;
+    w.open.bg_stroke = Stroke::new(1.0, LINE);
+    w.open.fg_stroke = Stroke::new(1.0, TEXT);
+    w.open.corner_radius = round;
+    v
+}
+
+/// Puts Hearth's look on everything (call once, when the editor's window opens).
+pub fn apply(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
+    ctx.all_styles_mut(|s| {
+        s.visuals = visuals();
+        s.spacing.item_spacing = egui::vec2(8.0, 6.0);
+        s.spacing.button_padding = egui::vec2(12.0, 5.0);
+        s.spacing.window_margin = egui::Margin::same(14);
+        s.spacing.menu_margin = egui::Margin::same(8);
+        s.spacing.interact_size.y = 26.0;
+        use egui::{FontId, TextStyle};
+        s.text_styles.insert(TextStyle::Body, FontId::proportional(13.5));
+        s.text_styles.insert(TextStyle::Button, FontId::proportional(13.5));
+        s.text_styles.insert(TextStyle::Small, FontId::proportional(11.0));
+        s.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
+        s.text_styles.insert(TextStyle::Heading, FontId::new(17.0, FontFamily::Name("Geist Medium".into())));
+    });
+}
+
+/// A heading in Geist Medium.
+pub fn heading(text: impl Into<String>, size: f32) -> egui::RichText {
+    egui::RichText::new(text).family(FontFamily::Name("Geist Medium".into())).size(size).color(TEXT)
+}
+
+/// The main button: ember with dark words, round ends.
+pub fn ember_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(text.to_string()).color(ON_EMBER).family(FontFamily::Name("Geist Medium".into()))).fill(EMBER).corner_radius(CornerRadius::same(20)).min_size(egui::vec2(0.0, 32.0))
+}
+
+/// A quiet button with a thin edge and round ends.
+pub fn pill_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(egui::RichText::new(text.to_string()).color(TEXT)).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, LINE)).corner_radius(CornerRadius::same(20)).min_size(egui::vec2(0.0, 32.0))
+}
+
+/// A card: a rounded box on a panel.
+pub fn card() -> egui::Frame {
+    egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, Color32::from_rgb(0x26, 0x22, 0x1F))).corner_radius(CornerRadius::same(14)).inner_margin(egui::Margin::same(14))
+}
+
+/// A small chip: a word on a tinted, rounded background ("Build OK", "connected").
+pub fn chip(ui: &mut egui::Ui, text: &str, colour: Color32) -> egui::Response {
+    let fill = Color32::from_rgba_unmultiplied(colour.r(), colour.g(), colour.b(), 34);
+    egui::Frame::new().fill(fill).corner_radius(CornerRadius::same(12)).inner_margin(egui::Margin::symmetric(9, 3)).show(ui, |ui| ui.label(egui::RichText::new(text).color(colour).small())).response
+}
+
+/// The flame tile: the ember square with the dark flame in it (the editor's and the Hub's corner).
+pub fn flame_tile(ui: &mut egui::Ui, size: f32) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(r, CornerRadius::same((size * 0.3) as u8), EMBER);
+    let c = r.center();
+    let k = size / 30.0;
+    let pts: Vec<egui::Pos2> = [(0.0, -8.0), (5.0, -2.0), (5.5, 3.0), (3.0, 7.0), (0.0, 8.0), (-3.0, 7.0), (-5.5, 3.0), (-4.5, -1.0), (-2.0, -3.5)].iter().map(|(x, y)| c + egui::vec2(*x, *y) * k).collect();
+    p.add(egui::Shape::convex_polygon(pts, ON_EMBER, Stroke::NONE));
+    resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hearths_look_loads_its_fonts_and_colours() {
+        let f = fonts();
+        assert!(f.font_data.contains_key("Geist") && f.font_data.contains_key("Geist Mono"));
+        assert_eq!(f.families[&FontFamily::Proportional][0], "Geist");
+        assert_eq!(f.families[&FontFamily::Monospace][0], "Geist Mono");
+        assert!(GEIST.len() > 10_000 && &GEIST[..4] == [0, 1, 0, 0], "a real font, not a placeholder");
+        let v = visuals();
+        assert_eq!((v.panel_fill, v.window_fill, v.widgets.active.bg_fill), (BACK, PANEL, EMBER));
+        // Everything draws with it.
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            flame_tile(ui, 30.0);
+            ui.label(heading("Hearth Engine", 22.0));
+            ui.add(ember_button("Open editor"));
+            ui.add(pill_button("Build"));
+            chip(ui, "Build OK", GOOD);
+            card().show(ui, |ui| ui.monospace("60 fps"));
+        });
+        out.textures_delta.clear();
+    }
+}
