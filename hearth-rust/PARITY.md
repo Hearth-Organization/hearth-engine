@@ -432,8 +432,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   the approved looks.
 - [~] The Hub (games, news, start page): `hearth-editor::hub`, the editor's start page (File › The Hub, shown when
   it starts): the project card with the level's picture, Play and Open editor; editor memory, levels and parts
-  switched on; the engine parts with their switches; the crash card; a low-memory notice. Missing: games and news,
-  game memory and Build (the standalone game), Let Claude fix it, the exact approved look.
+  switched on; the engine parts with their switches; the crash card; a low-memory notice. Build (the project read, every level
+  and prefab checked, its files built, the launcher found: "Build OK · 4/4 steps" or where it stopped and why;
+  test `the_hub_build_checks_each_step_and_says_where_it_stopped`), Play standalone, and the game's memory measured
+  while it runs. Missing: games and news, Let Claude fix it, the exact approved look.
 - [x] Hearth Script and Detail in the editor (the HearthRust gem): in Rust from the start (`hearth-script`,
   `hearth-detail`).
 

@@ -35,9 +35,74 @@ pub const PARTS: &[(&str, &str, &[&str], bool)] = &[
 
 /// This program's memory in MB (Linux), or None.
 pub fn memory_mb() -> Option<u64> {
-    let s = std::fs::read_to_string("/proc/self/status").ok()?;
+    memory_of("self")
+}
+
+/// A running program's memory in MB (Linux: its pid, or "self"), or None.
+pub fn memory_of(pid: &str) -> Option<u64> {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let kb: u64 = s.lines().find(|l| l.starts_with("VmRSS:"))?.split_whitespace().nth(1)?.parse().ok()?;
     Some(kb / 1024)
+}
+
+/// The Hub's Build: the steps that make the project ready to play on its own, each checked.
+pub const BUILD_STEPS: [&str; 4] = ["Reading the project", "Checking every level and prefab", "Building its files (the Asset Processor)", "Finding the game launcher"];
+
+/// How a Build went: steps done, and what stopped it (which step, why).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BuildState {
+    pub done: usize,
+    pub running: bool,
+    pub stopped: Option<(usize, String)>,
+}
+
+impl BuildState {
+    /// "Build OK · 4/4 steps", "Building · 2/4 steps", "Build stopped at step 3 · …".
+    pub fn line(&self) -> String {
+        let n = BUILD_STEPS.len();
+        match &self.stopped {
+            Some((k, why)) => format!("Build stopped at step {} of {n} ({}): {why}", k + 1, BUILD_STEPS[*k].to_lowercase()),
+            None if self.running => format!("Building · {}/{n} steps · {}", self.done, BUILD_STEPS.get(self.done).copied().unwrap_or("")),
+            None if self.done == n => format!("Build OK · {n}/{n} steps"),
+            None => "Not built yet".into(),
+        }
+    }
+}
+
+/// Runs the Build steps for a project (on the caller's thread), telling `state` as it goes.
+pub fn build_project(project: &Path, state: &std::sync::Mutex<BuildState>) {
+    let set = |f: &dyn Fn(&mut BuildState)| {
+        if let Ok(mut s) = state.lock() {
+            f(&mut s);
+        }
+    };
+    set(&|s| *s = BuildState { running: true, ..BuildState::default() });
+    let steps: [&dyn Fn() -> Result<(), String>; 4] = [
+        &|| hearth_project::settings(project).map(|_| ()).or_else(|e| if project.join("project.json").exists() { Err(e) } else { Ok(()) }),
+        &|| {
+            let broken: Vec<String> = hearth_game::serialize::check_folder(project).into_iter().filter(|r| !r.ok()).map(|r| r.line()).collect();
+            if broken.is_empty() { Ok(()) } else { Err(format!("{} broken: {}", broken.len(), broken.join("; "))) }
+        },
+        &|| {
+            let mut p = hearth_processor::Processor::for_project(project);
+            let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(1).max(1);
+            p.update(threads, &|_| {});
+            let failed = p.failures();
+            if failed.is_empty() { Ok(()) } else { Err(format!("{} files failed: {}", failed.len(), failed.iter().map(|f| f.0.as_str()).collect::<Vec<_>>().join(", "))) }
+        },
+        &|| if crate::package_pane::launcher().is_file() { Ok(()) } else { Err("the game launcher isn't next to the editor".into()) },
+    ];
+    for (k, step) in steps.iter().enumerate() {
+        if let Err(why) = step() {
+            set(&|s| {
+                s.running = false;
+                s.stopped = Some((k, why.clone()));
+            });
+            return;
+        }
+        set(&|s| s.done = k + 1);
+    }
+    set(&|s| s.running = false);
 }
 
 /// Memory still free on this machine in MB (Linux), or None.
@@ -155,6 +220,20 @@ impl Editor {
                         self.show_hub = false;
                         self.play();
                     }
+                    if pill(ui, "Play standalone", false).on_hover_text("The saved level in the game launcher, as the finished game runs").clicked() {
+                        match self.path.clone() {
+                            Some(level) => match std::process::Command::new(crate::package_pane::launcher()).arg(&level).arg("--windowed").spawn() {
+                                Ok(child) => self.standalone = Some(child),
+                                Err(e) => self.note(format!("couldn't start the game launcher: {e}")),
+                            },
+                            None => self.note("Save the level first: the game launcher plays the saved one."),
+                        }
+                    }
+                    let busy = self.hub_build.lock().map(|b| b.running).unwrap_or(false);
+                    if ui.add_enabled(!busy, egui::Button::new("Build")).on_hover_text("Checks the project, its levels and prefabs, builds its files and finds the launcher").clicked() {
+                        let (state, project) = (self.hub_build.clone(), project_of(&self.folder).unwrap_or_else(|| self.folder.clone()));
+                        std::thread::spawn(move || build_project(&project, &state));
+                    }
                     if let Some(l) = last.filter(|_| self.path.is_none()) {
                         if pill(ui, "Open the last level", false).clicked() {
                             if let Err(e) = self.open(Path::new(l), renderer) {
@@ -170,9 +249,27 @@ impl Editor {
     fn hub_stats(&mut self, ui: &mut egui::Ui, project: Option<&Path>, width: f32) {
         let levels = std::fs::read_dir(&self.folder).map(|d| d.flatten().filter(|e| crate::files::Kind::of(&e.path()) == Some(crate::files::Kind::Level)).count()).unwrap_or(0);
         let (on, total) = self.parts_on(project);
-        let w = (width - 20.0) / 3.0;
+        let w = (width - 30.0) / 4.0;
+        // The standalone game's memory, measured while it runs (the last measure is kept after it closes).
+        if let Some(child) = &mut self.standalone {
+            match child.try_wait() {
+                Ok(None) => {
+                    if let Some(m) = memory_of(&child.id().to_string()) {
+                        self.game_mb = Some(m);
+                    }
+                    ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+                }
+                _ => self.standalone = None,
+            }
+        }
+        let built = self.hub_build.lock().map(|b| b.clone()).unwrap_or_default();
+        ui.label(egui::RichText::new(built.line()).color(if built.stopped.is_some() { egui::Color32::from_rgb(0xFF, 0x8F, 0x7F) } else { colour::DIM }));
+        if built.running {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        }
         ui.horizontal(|ui| {
             for (title, big, small) in [
+                ("Game memory", self.game_mb.map(|m| format!("≈ {m} MB")).unwrap_or_else(|| "Not measured".into()), if self.game_mb.is_some() { "standalone launcher".to_string() } else { "Play standalone to measure it".to_string() }),
                 ("Editor memory", memory_mb().map(|m| format!("≈ {m} MB")).unwrap_or_else(|| "Not measured".into()), "open now".to_string()),
                 ("Levels here", levels.to_string(), self.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                 ("Parts switched on", format!("{on} of {total}"), "others ready to turn on".to_string()),
@@ -277,6 +374,36 @@ impl Editor {
                 ui.label(egui::RichText::new(format!("{:.1} GB left. Close something before playing.", free as f32 / 1024.0)).color(colour::DIM));
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod build_tests {
+    use super::*;
+
+    #[test]
+    fn the_hub_build_checks_each_step_and_says_where_it_stopped() {
+        let dir = std::env::temp_dir().join(format!("hearth-hub-build-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Levels")).unwrap();
+        std::fs::write(dir.join("project.json"), r#"{"project_name": "Pools"}"#).unwrap();
+        std::fs::write(dir.join("Levels/first.json"), r#"{"format": 1, "entities": []}"#).unwrap();
+        let state = std::sync::Mutex::new(BuildState::default());
+        build_project(&dir, &state);
+        let s = state.lock().unwrap().clone();
+        // In tests the launcher isn't beside the test program: it stops at the last step, saying so.
+        assert!(s.done >= 3, "{s:?}");
+        assert!(!s.running);
+        if s.stopped.is_none() {
+            assert_eq!(s.line(), "Build OK · 4/4 steps");
+        } else {
+            assert!(s.line().contains("step 4 of 4"), "{}", s.line());
+        }
+        std::fs::write(dir.join("project.json"), "{ broken").unwrap();
+        build_project(&dir, &state);
+        assert!(state.lock().unwrap().line().contains("step 1 of 4"));
+        assert_eq!(BuildState::default().line(), "Not built yet");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

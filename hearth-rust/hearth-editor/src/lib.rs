@@ -225,6 +225,10 @@ pub struct Editor {
     pub crash_report: Option<(PathBuf, String)>,
     /// The crash screen's note ("What were you doing?") and what sending said (sent on its own thread).
     crash_note: String,
+    /// The Hub's Build, and the standalone game it started (its memory measured while it runs).
+    pub hub_build: std::sync::Arc<std::sync::Mutex<hub::BuildState>>,
+    pub standalone: Option<std::process::Child>,
+    pub game_mb: Option<u64>,
     crash_sent: Option<Sending>,
 }
 
@@ -311,6 +315,9 @@ impl Editor {
             show_welcome: false,
             crash_report: None,
             crash_note: String::new(),
+            hub_build: Default::default(),
+            standalone: None,
+            game_mb: None,
             crash_sent: None,
         };
         if let Some(n) = e.settings.note.take() {
