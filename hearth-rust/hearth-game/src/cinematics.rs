@@ -178,3 +178,42 @@ mod tests {
         assert_eq!(back, c);
     }
 }
+
+/// Renders a cinematic to a film (H.264, `fps` pictures a second, `width` by `height`, both even) at `path`, from its
+/// start to its end, through its shots' cameras. The renderer's picture size is put back after. Gives back how many
+/// pictures it made.
+pub fn render_movie(w: &mut World, renderer: &mut hearth_render::Renderer, cinematic: Entity, fps: f32, size: (u32, u32), path: &std::path::Path) -> Result<u64, String> {
+    let c = w.get::<Cinematic>(cinematic).cloned().ok_or("that isn't a cinematic")?;
+    let (width, height) = (size.0 & !1, size.1 & !1);
+    let mut rec = hearth_video::Recorder::new(width as usize, height as usize)?;
+    let before = (renderer.width, renderer.height);
+    renderer.resize_picture(width, height);
+    let mut scene = hearth_render::Scene::default();
+    let frames = ((c.length * fps.max(1.0)).ceil() as u64).max(1);
+    let mut result = Ok(());
+    for k in 0..frames {
+        let t = (k as f32 / fps.max(1.0)).min(c.length);
+        let cam = apply(w, &c, t);
+        w.insert_resource(ActiveCamera(cam));
+        w.update_transforms();
+        crate::extract(w, &mut scene);
+        scene.time = t;
+        match renderer.render(&scene) {
+            Ok(rgba) => {
+                if let Err(e) = rec.add(&rgba) {
+                    result = Err(e);
+                    break;
+                }
+            }
+            Err(e) => {
+                result = Err(e);
+                break;
+            }
+        }
+    }
+    w.insert_resource(ActiveCamera(None));
+    renderer.resize_picture(before.0, before.1);
+    result?;
+    rec.save(path)?;
+    Ok(rec.frames)
+}

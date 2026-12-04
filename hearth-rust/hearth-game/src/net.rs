@@ -422,3 +422,41 @@ impl Join {
         events
     }
 }
+
+/// What the network did this frame (a world resource the host and join systems fill; the game reads it).
+#[derive(Clone, Debug, Default)]
+pub struct NetEvents(pub Vec<NetEvent>);
+
+/// Marks everything a level holds for sharing (not a model's insides: those come from its file on each computer).
+pub fn share_level(w: &mut World) {
+    let all: Vec<Entity> = w.entities().into_iter().filter(|&e| !w.has::<crate::models::FromModel>(e) && !w.has::<NetId>(e)).collect();
+    for e in all {
+        w.insert(e, Replicate);
+    }
+}
+
+/// The `hosting` system: lets players in and sends them the world (when a `Host` resource is there).
+pub fn host_system(w: &mut World) {
+    let Some(mut host) = w.remove_resource::<Host>() else { return };
+    let dt = w.resource::<hearth_world::Time>().map(|t| t.delta).unwrap_or(0.0);
+    let events = host.update(w, dt);
+    w.insert_resource(host);
+    if let Some(n) = w.resource_mut::<NetEvents>() {
+        n.0.extend(events);
+    } else {
+        w.insert_resource(NetEvents(events));
+    }
+}
+
+/// The `joined` system: takes in the host's world and sends this player's input (when a `Join` resource is there).
+pub fn join_system(w: &mut World) {
+    let Some(mut join) = w.remove_resource::<Join>() else { return };
+    let dt = w.resource::<hearth_world::Time>().map(|t| t.delta).unwrap_or(0.0);
+    let events = join.update(w, dt);
+    w.insert_resource(join);
+    if let Some(n) = w.resource_mut::<NetEvents>() {
+        n.0.extend(events);
+    } else {
+        w.insert_resource(NetEvents(events));
+    }
+}

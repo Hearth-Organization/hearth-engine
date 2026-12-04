@@ -33,4 +33,5 @@ hearth-processor = { path = "../hearth-processor" }
 
 [dev-dependencies]
 png = "0.17"
+hearth-video = { path = "../hearth-video" }
 egui = { version = "0.37", features = ["default_fonts"] }

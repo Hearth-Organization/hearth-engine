@@ -8,7 +8,7 @@ use hearth_world::Transform;
 
 const DOOR: &str = r#"
 keep let opened = 0
-when start {
+when start() {
     say("ready")
 }
 when touched(other) {
@@ -19,7 +19,7 @@ when touched(other) {
         after(0.5, "close")
     }
 }
-when close {
+when close() {
     move_by(me(), 0, 0, -3)
 }
 when pressed(action) {
@@ -95,4 +95,35 @@ fn sums_are_worked_out_with_their_names() {
     assert_eq!(evaluate("speed / 2 + 0.5", &[("speed", 5.0)]).unwrap(), 3.0);
     assert!(evaluate("1 +", &[]).is_err());
     assert!(evaluate("\"text\"", &[]).unwrap_err().contains("not a number"));
+}
+
+#[test]
+fn the_projects_tests_run_and_say_what_failed() {
+    let dir = std::env::temp_dir().join(format!("hearth-tests-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Levels")).unwrap();
+    std::fs::create_dir_all(dir.join("Cache")).unwrap();
+    std::fs::write(
+        dir.join("maths.test.hs"),
+        r#"
+fn double(x) { return x * 2 }
+fn test_doubles() { expect(double(2) == 4, "2 doubled is 4") }
+fn test_wrong() { expect(double(2) == 5, "2 doubled is 5") }
+fn helper() { return 1 }
+"#,
+    )
+    .unwrap();
+    std::fs::write(dir.join("Cache/ignored.test.hs"), "fn test_x() { expect(false, \"never run\") }").unwrap();
+    let mut good = hearth_world::World::new();
+    good.spawn_named("Crate", Transform::default());
+    hearth_game::levels::save_file(&good, &hearth_game::levels::registry(), &dir.join("Levels/room.json")).unwrap();
+    std::fs::write(dir.join("Levels/broken.json"), r#"{"format": 1, "entities": [{"id": 1, "components": {"Teleporter": {}}}]}"#).unwrap();
+    std::fs::write(dir.join("settings.json"), r#"{"volume": 1}"#).unwrap();
+    let r = hearth_game::testing::run_all(&dir);
+    let names: Vec<&str> = r.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, vec!["maths.test.hs: test_doubles", "maths.test.hs: test_wrong", "Levels/broken.json", "Levels/room.json"], "helpers, built files and non-levels left out");
+    assert!(r[0].passed && !r[1].passed && r[1].message.contains("2 doubled is 5"));
+    assert!(!r[2].passed && r[2].message.contains("Teleporter"), "{}", r[2].message);
+    assert!(r[3].passed);
+    let _ = std::fs::remove_dir_all(&dir);
 }

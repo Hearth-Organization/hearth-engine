@@ -104,3 +104,21 @@ fn a_level_is_made_playable_with_a_camera() {
     assert!(prepare(&mut g, &mut r, &dir.join("nope.json")).unwrap_err().contains("couldn't be opened"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_launcher_hosts_and_joins_co_op() {
+    let o = Options::parse(&args(&["l.json", "--host", "0", "--password", "back rooms"])).unwrap();
+    assert_eq!((o.host, o.password.as_str()), (Some(0), "back rooms"));
+    let j = Options::parse(&args(&["l.json", "--join", "pc:47900", "--password", "back rooms", "--name", "Ally"])).unwrap();
+    assert_eq!((j.join.as_deref(), j.name.as_str()), (Some("pc:47900"), "Ally"));
+    assert!(Options::parse(&args(&["l.json", "--host", "1", "--join", "x:1", "--password", "abcd"])).unwrap_err().contains("not both"));
+    assert!(Options::parse(&args(&["l.json", "--host", "1", "--password", "ab"])).unwrap_err().contains("at least 4"));
+    // Hosting shares the level's things (not a model's insides).
+    let mut g = Game::new("host");
+    let a = g.world.spawn_named("Crate", Transform::default());
+    let said = hearth_game::launch::start_coop(&mut g, &o).unwrap().unwrap();
+    assert!(said.starts_with("hosting on port"), "{said}");
+    assert!(g.world.has::<hearth_game::net::Replicate>(a));
+    assert!(g.world.resource::<hearth_game::net::Host>().is_some());
+    assert!(hearth_game::launch::start_coop(&mut Game::new("solo"), &Options::parse(&args(&["l.json"])).unwrap()).unwrap().is_none());
+}

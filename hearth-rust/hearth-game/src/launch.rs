@@ -20,15 +20,20 @@ pub struct Options {
     pub fullscreen: Option<bool>,
     pub size: Option<(u32, u32)>,
     pub sound: Option<bool>,
+    /// Co-op: host on this port, or join this address ("pc-name:47900"), with this password and player name.
+    pub host: Option<u16>,
+    pub join: Option<String>,
+    pub password: String,
+    pub name: String,
 }
 
-pub const USAGE: &str = "hearth-launcher LEVEL.json [--title NAME] [--fullscreen | --windowed] [--size 1920x1080] [--no-sound]";
+pub const USAGE: &str = "hearth-launcher LEVEL.json [--title NAME] [--fullscreen | --windowed] [--size 1920x1080] [--no-sound] [--host PORT | --join ADDRESS] [--password WORDS] [--name PLAYER]";
 
 impl Options {
     /// Reads the command line (without the program's own name).
     pub fn parse(args: &[String]) -> Result<Options, String> {
         let mut level = None;
-        let mut o = Options { level: PathBuf::new(), title: String::new(), fullscreen: None, size: None, sound: None };
+        let mut o = Options { level: PathBuf::new(), title: String::new(), fullscreen: None, size: None, sound: None, host: None, join: None, password: String::new(), name: String::new() };
         let mut it = args.iter();
         while let Some(a) = it.next() {
             match a.as_str() {
@@ -45,6 +50,13 @@ impl Options {
                     }
                     o.size = Some((w, h));
                 }
+                "--host" => {
+                    let v = it.next().ok_or("--host needs a port, like 47900")?;
+                    o.host = Some(v.parse().map_err(|_| format!("--host {v}: a port is a number, like 47900"))?);
+                }
+                "--join" => o.join = Some(it.next().ok_or("--join needs the host's address, like pc-name:47900")?.clone()),
+                "--password" => o.password = it.next().ok_or("--password needs the words")?.clone(),
+                "--name" => o.name = it.next().ok_or("--name needs the player's name")?.clone(),
                 "-h" | "--help" => return Err(USAGE.into()),
                 flag if flag.starts_with("--") => return Err(format!("{flag} isn't something the launcher knows\n{USAGE}")),
                 path if level.is_none() => level = Some(PathBuf::from(path)),
@@ -52,6 +64,12 @@ impl Options {
             }
         }
         o.level = level.ok_or_else(|| format!("which level? {USAGE}"))?;
+        if o.host.is_some() && o.join.is_some() {
+            return Err("host or join, not both".into());
+        }
+        if (o.host.is_some() || o.join.is_some()) && o.password.trim().len() < 4 {
+            return Err("co-op needs --password with at least 4 letters (the same on every computer)".into());
+        }
         if o.title.is_empty() {
             o.title = default_title(&o.level);
         }
@@ -107,4 +125,22 @@ pub fn prepare(game: &mut Game, renderer: &mut Renderer, level: &Path) -> Result
     }
     game.world.update_transforms();
     Ok(notes)
+}
+
+/// Starts co-op as the options say: hosting (everything in the level shared) or joining. Gives back what happened.
+pub fn start_coop(game: &mut Game, options: &Options) -> Result<Option<String>, String> {
+    if let Some(port) = options.host {
+        let host = crate::net::Host::listen(port, &options.password, levels::registry())?;
+        let port = host.port();
+        crate::net::share_level(&mut game.world);
+        game.world.insert_resource(host);
+        return Ok(Some(format!("hosting on port {port}: others join with --join this-pc:{port} and the password")));
+    }
+    if let Some(addr) = &options.join {
+        let name = if options.name.trim().is_empty() { std::env::var("USER").unwrap_or_else(|_| "Player".into()) } else { options.name.clone() };
+        let join = crate::net::Join::connect(addr, &name, &options.password, levels::registry())?;
+        game.world.insert_resource(join);
+        return Ok(Some(format!("joining {addr}")));
+    }
+    Ok(None)
 }

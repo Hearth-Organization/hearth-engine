@@ -146,6 +146,13 @@ impl Engine {
         it.call(&f, args, Where::default(), &format!("`{name}`"), false).map_err(|e| e.in_script(&self.name))
     }
 
+    /// Every name the script made at its top level (its functions and values), in order.
+    pub fn names(&self) -> Vec<String> {
+        let mut n: Vec<String> = self.globals.as_ref().map(|g| g.borrow().vars.keys().cloned().collect()).unwrap_or_default();
+        n.sort();
+        n
+    }
+
     /// A value the script made at its top level.
     pub fn get(&self, name: &str) -> Option<Value> {
         self.globals.as_ref().and_then(|g| g.borrow().vars.get(name).cloned())

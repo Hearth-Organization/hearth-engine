@@ -308,9 +308,10 @@ impl App {
         self.read_pads();
         self.apply_screen();
         self.game.tick(dt);
-        // Cloth's new shapes onto the graphics card.
+        // Cloth's new shapes and films' new pictures onto the graphics card.
         if let Some(r) = &mut self.renderer {
-            let notes = crate::cloth::upload(&mut self.game.world, r);
+            let mut notes = crate::cloth::upload(&mut self.game.world, r);
+            notes.extend(crate::video::upload(&mut self.game.world, r));
             self.game.note(notes);
         }
         // Parts of the world that streamed in: their models onto the graphics card.

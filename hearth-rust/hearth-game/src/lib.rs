@@ -35,10 +35,13 @@ pub mod states;
 pub mod streaming;
 pub mod stains;
 pub mod terrain;
+pub mod testing;
 pub mod whitebox;
 pub mod tweens;
 pub mod touch;
 pub mod models;
+pub mod motion_matching;
+pub mod video;
 pub mod view;
 mod window;
 
@@ -105,7 +108,9 @@ impl Game {
         world.insert_resource(streaming::Streaming::default());
         world.insert_resource(scripting::Scripts::default());
         world.insert_resource(scripting::FrameTouches::default());
+        world.insert_resource(net::NetEvents::default());
         let mut update = Schedule::default();
+        update.add("motion matching", motion_matching::system);
         update.add("animation", Animator::system);
         update.add("ragdolls", ragdoll::system);
         update.add("cloth", cloth::system);
@@ -117,6 +122,8 @@ impl Game {
         update.add("cameras", cameras::system);
         update.add("key binds", console::binds_system);
         update.add("streaming", streaming::system);
+        update.add("hosting", net::host_system);
+        update.add("joined", net::join_system);
         Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
     }
 
@@ -222,6 +229,25 @@ impl Game {
         self.update.run(&mut self.world, dt);
         parts.extend(self.update.timings().iter().cloned());
         self.world.update_transforms();
+        // What the network did (joins, leaves, refusals) is told as notes; the list starts fresh each frame.
+        let net_events = self.world.resource_mut::<net::NetEvents>().map(|n| std::mem::take(&mut n.0)).unwrap_or_default();
+        // Things that came over from the host: their models load on the window's next frame.
+        if net_events.iter().any(|e| matches!(e, net::NetEvent::Spawned(_))) {
+            let folder = self.world.resource::<streaming::Streaming>().map(|s| s.folder.clone()).unwrap_or_else(|| ".".into());
+            self.world.insert_resource(streaming::Pending(Some(folder)));
+        }
+        let net_notes: Vec<String> = net_events
+            .into_iter()
+            .filter_map(|e| match e {
+                net::NetEvent::Joined(_, who) => Some(format!("{who} joined")),
+                net::NetEvent::Left(_, who) => Some(format!("{who} left")),
+                net::NetEvent::Refused(why) => Some(format!("the host said no: {why}")),
+                net::NetEvent::Disconnected(why) => Some(format!("lost the host: {why}")),
+                net::NetEvent::Problem(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        self.note(net_notes);
         // What scripts said and got wrong.
         let script_notes = self.world.resource_mut::<scripting::Scripts>().map(|s| std::mem::take(&mut s.notes)).unwrap_or_default();
         self.note(script_notes);

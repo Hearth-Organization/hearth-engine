@@ -26,6 +26,7 @@ hearth-assets = { path = "../hearth-assets" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 hearth-save = { path = "../hearth-save" }
 hearth-script = { path = "../hearth-script" }
+hearth-video = { path = "../hearth-video" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 kira = { version = "0.12", default-features = false, features = ["cpal"] }

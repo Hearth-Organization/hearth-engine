@@ -709,3 +709,49 @@ fn the_asset_processor_builds_the_projects_files_and_shows_what_failed() {
     hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn the_co_op_lobby_hosts_the_playtest_for_others_to_join() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.add_primitive(BasicShape::Cube, &mut r);
+    assert!(ed.host_coop(0, "ab").unwrap_err().contains("at least 4"));
+    let port = ed.host_coop(0, "back rooms").unwrap();
+    assert!(ed.is_playing(), "hosting plays the level");
+    // Someone joins (here, from this computer) and gets the level's things.
+    let mut jw = hearth_world::World::new();
+    let mut join = hearth_game::net::Join::connect(&format!("127.0.0.1:{port}"), "Ally", "back rooms", hearth_game::levels::registry()).unwrap();
+    for _ in 0..40 {
+        ed.frame(&mut r, 1.0 / 30.0);
+        join.update(&mut jw, 1.0 / 30.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(jw.query::<hearth_world::Name>().any(|(_, n)| n.0 == "Cube"), "the cube came over");
+    assert!(jw.query::<hearth_world::Name>().any(|(_, n)| n.0 == "Floor"));
+    ed.stop(&mut r);
+    assert!(ed.world().resource::<hearth_game::net::Host>().is_none(), "stopping the playtest stops hosting");
+}
+
+#[test]
+fn a_cinematic_renders_to_a_film_that_plays_back() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    let dir = std::env::temp_dir().join(format!("hearth-movie-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    ed.folder = dir.clone();
+    let cam = ed.game.world.spawn_named("Shot camera", Transform::at(Vec3::new(0.0, -6.0, 2.0)));
+    ed.game.world.insert(cam, hearth_game::View::default());
+    let c = ed.game.world.spawn_named("Opening", Transform::default());
+    let mut cine = hearth_game::Cinematic { length: 0.5, ..Default::default() };
+    cine.add_shot(0.0, "Shot camera");
+    ed.game.world.insert(c, cine);
+    let file = ed.render_movie(c, &mut r).unwrap();
+    assert_eq!(file, dir.join("opening.h264"));
+    let mut film = hearth_video::Video::open(&file, 30.0).unwrap();
+    assert_eq!((film.width, film.height), (1280, 720));
+    film.advance(10.0).unwrap();
+    assert!((14..=15).contains(&film.frames), "half a second at 30 a second: {}", film.frames);
+    assert_eq!((r.width, r.height), (640, 400), "the editor's picture size is put back");
+    let _ = std::fs::remove_dir_all(&dir);
+}

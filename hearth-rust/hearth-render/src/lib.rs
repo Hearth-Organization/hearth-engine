@@ -448,6 +448,8 @@ pub struct Renderer {
     shadow_map: wgpu::Texture,
     meshes: HashMap<MeshId, GpuMesh>,
     textures: HashMap<TextureId, wgpu::TextureView>,
+    /// Textures replaced every frame (video), with their size.
+    video_textures: HashMap<TextureId, (wgpu::Texture, u32, u32)>,
     details: HashMap<DetailId, GpuDetail>,
     /// Triangles drawn in the last frame (all objects and the detail models' chosen pieces).
     pub last_triangles: u64,
@@ -863,6 +865,7 @@ impl Renderer {
             shadow_map,
             meshes: HashMap::new(),
             textures: HashMap::new(),
+            video_textures: HashMap::new(),
             details: HashMap::new(),
             last_triangles: 0,
             white,
@@ -965,6 +968,43 @@ impl Renderer {
         self.next_mesh += 1;
         self.textures.insert(id, view);
         Ok(id)
+    }
+
+    /// A colour texture made to be replaced every frame (a video playing on a screen): one level, no mipmaps.
+    pub fn add_video_texture(&mut self, width: u32, height: u32) -> Result<TextureId, String> {
+        if width == 0 || height == 0 || width > 8192 || height > 8192 {
+            return Err(format!("a video can't be {width} x {height}"));
+        }
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("video"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let id = TextureId(self.next_mesh);
+        self.next_mesh += 1;
+        self.textures.insert(id, texture.create_view(&wgpu::TextureViewDescriptor::default()));
+        self.video_textures.insert(id, (texture, width, height));
+        Ok(id)
+    }
+
+    /// Replaces a video texture's picture (RGBA, 8 bits a channel, sRGB, top row first, its own size).
+    pub fn update_video_texture(&mut self, id: TextureId, rgba: &[u8]) -> Result<(), String> {
+        let (texture, w, h) = self.video_textures.get(&id).ok_or("that isn't a video texture")?;
+        if rgba.len() != (*w * *h * 4) as usize {
+            return Err(format!("the picture isn't {w} x {h}"));
+        }
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            rgba,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(*w * 4), rows_per_image: Some(*h) },
+            wgpu::Extent3d { width: *w, height: *h, depth_or_array_layers: 1 },
+        );
+        Ok(())
     }
 
     /// Moves a mesh's corners (cloth, water, anything that changes shape each frame): the same number of corners

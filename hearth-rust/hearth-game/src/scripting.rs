@@ -1,5 +1,5 @@
 //! Hearth Script in the running game (O3DE's Lua scripts on entities, ScriptEvents): put a `Script` on an entity and
-//! its file runs with the game. It hears what happens (`when start`, `when tick(dt)`, `when touched(other)`,
+//! its file runs with the game. It hears what happens (`when start()`, `when tick(dt)`, `when touched(other)`,
 //! `when pressed(action)`, events other scripts `send`), and changes the world through game functions (move, hide,
 //! play a console line, send an event, wait and then do something). Saving the file reloads it while the game
 //! runs; a script with a mistake keeps its last good version, and the mistake is a note, never a crash.

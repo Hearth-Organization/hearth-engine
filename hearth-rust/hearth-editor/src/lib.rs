@@ -9,6 +9,8 @@
 pub mod paint;
 mod anim_pane;
 pub mod processor_pane;
+pub mod coop_pane;
+pub mod tests_pane;
 pub mod blocks;
 mod cine_pane;
 pub mod material_pane;
@@ -136,6 +138,10 @@ pub struct Editor {
     pub show_animation: bool,
     /// The Asset Processor window, while it's open.
     pub processor: Option<processor_pane::ProcessorPane>,
+    /// The co-op test lobby, when open.
+    pub coop: Option<coop_pane::CoopPane>,
+    /// The Tests window, when open.
+    pub tests: Option<tests_pane::TestsPane>,
     /// The cinematics tool, while it's open.
     pub cine: Option<cine_pane::CinePane>,
     /// The script blocks window, while it's open.
@@ -214,6 +220,8 @@ impl Editor {
             scripts: None,
             show_animation: false,
             processor: None,
+            coop: None,
+            tests: None,
             cine: None,
             blocks: None,
             materials: None,
@@ -612,6 +620,8 @@ impl Editor {
     }
 
     pub fn stop(&mut self, renderer: &mut Renderer) {
+        // Hosting ends with the playtest.
+        self.stop_coop();
         if let Some(before) = self.playing.take() {
             if let Err(e) = self.restore(&before, renderer) {
                 self.note(format!("couldn't put the level back: {e}"));
@@ -645,7 +655,8 @@ impl Editor {
             // Cloth hangs in the editor too.
             hearth_game::cloth::system(&mut self.game.world);
         }
-        let notes = hearth_game::cloth::upload(&mut self.game.world, renderer);
+        let mut notes = hearth_game::cloth::upload(&mut self.game.world, renderer);
+        notes.extend(hearth_game::video::upload(&mut self.game.world, renderer));
         self.note_all(notes);
         let _ = extract(&self.game.world, &mut self.scene);
         if self.playing.is_none() || !self.game.world.query::<View>().any(|_| true) {
@@ -809,7 +820,9 @@ impl Editor {
         self.scripts_box(ui);
         self.animation_box(ui);
         self.processor_box(ui);
-        self.cinematics_box(ui);
+        self.coop_box(ui);
+        self.tests_box(ui);
+        self.cinematics_box(ui, renderer);
         self.blocks_box(ui);
         self.material_box(ui);
         self.projects_box(ui);
@@ -1213,6 +1226,8 @@ impl Editor {
             Command::Hub => self.show_hub = !self.show_hub,
             Command::Animation => self.show_animation = true,
             Command::AssetProcessor => self.processor = Some(processor_pane::ProcessorPane::new(&self.folder)),
+            Command::CoopTest => self.coop = Some(coop_pane::CoopPane::default()),
+            Command::RunTests => self.tests = Some(tests_pane::TestsPane::default()),
             Command::Materials => self.materials = Some(material_pane::MaterialPane::new(&self.folder)),
             Command::ScriptBlocks => self.blocks = Some(blocks::Pane::new(&self.folder)),
             Command::Cinematics => self.cine = Some(cine_pane::CinePane::default()),
@@ -1255,6 +1270,7 @@ impl Editor {
                 self.item(ui, Command::Hub, "The Hub (start page)", renderer);
                 self.item(ui, Command::Projects, "Projects…", renderer);
                 self.item(ui, Command::AssetProcessor, "Asset Processor…", renderer);
+                self.item(ui, Command::RunTests, "Tests…", renderer);
                 ui.separator();
                 for (c, n) in [(Command::NewLevel, "New level"), (Command::Open, "Open…"), (Command::Save, "Save"), (Command::SaveAs, "Save as…")] {
                     self.item(ui, c, n, renderer);
@@ -1321,6 +1337,7 @@ impl Editor {
             } else if ui.button("Stop").clicked() {
                 self.stop(renderer);
             }
+            self.item(ui, Command::CoopTest, "Co-op…", renderer);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let name = self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "new level".into());
                 ui.label(format!("{name}{}", if self.unsaved { " (not saved)" } else { "" }));

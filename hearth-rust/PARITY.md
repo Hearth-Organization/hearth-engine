@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 24 done, 65 started, 13 not started, of 102.
+Count (Dec 4): 26 done, 68 started, 8 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -128,7 +128,10 @@ Count (Dec 4): 24 done, 65 started, 13 not started, of 102.
   built in chunks, drawn and solid, saved as settings, rebuilt when they change; test `terrain.png`). Missing:
   painting heights by hand, heightmaps from pictures, texture layers (grass, rock, mud by slope and paint), distant
   detail for huge terrains; vegetation (Vegetation, LandscapeCanvas).
-- [ ] Video playback (VideoPlaybackFramework).
+- [x] Video playback (VideoPlaybackFramework): `hearth-video` (H.264 films, raw or in .mp4, played at their own
+  speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
+  and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test
+  `a_film_plays_on_a_screen`).
 - [~] Debug drawing in the world (DebugDraw): `hearth-game::debug::DebugDraw` (lines, boxes, spheres, capsules,
   arrows, for a frame or for a while, through walls or not). Missing: text in the world.
 - [ ] Rendering on two graphics cards (AFR).
@@ -165,10 +168,13 @@ Count (Dec 4): 24 done, 65 started, 13 not started, of 102.
   value, kept in step), root motion (the clip walks the model, feet planted), two-bone IK (`TwoBoneIk`: a foot or
   hand reaching a point, bending towards a pole), the ragdoll link (`hearth-game::ragdoll`); tests in
   `hearth-game/tests/animation.rs`. Missing: look-at and longer IK chains, the animation editor's graphs.
-- [ ] Motion matching (MotionMatching).
+- [x] Motion matching (MotionMatching): `hearth-game::motion_matching` (every moment of every clip described by the
+  root's speed and where it's heading; a few times a second the best match for how the game wants the body to move
+  is blended to; test `the_moment_that_matches_how_the_player_moves_is_played`).
 - [~] Cinematics (Maestro): `hearth-anim` timeline and `hearth-game::cinematics` (saved in levels: camera cuts,
   things moved and turned between eased keys, console lines at moments; the game sees through the shot's camera).
-  Missing: tracks for every component, rendering a movie.
+  Rendering a movie (`cinematics::render_movie`, the editor's Render a movie: an H.264 film through the shots'
+  cameras; test `a_cinematic_renders_to_a_film_that_plays_back`). Missing: tracks for every component.
 - [x] Tweens (ScriptedEntityTweener): `hearth-game::Tweens` (move, turn, size; six easings; once, loop, there and
   back; delays; saved in levels; test `tweens_states_and_popups`).
 
@@ -237,7 +243,10 @@ Count (Dec 4): 24 done, 65 started, 13 not started, of 102.
   Missing: views of the world's entities and settings while playing.
 - [x] The system order viewer (TickBusOrderViewer): `Game::frame_order` and the editor's System order tab: every
   system in the order it runs (fixed steps, once a frame, interface layers) with last frame's time.
-- [ ] Tests runner (AzTestRunner, TestImpactFramework) as an editor tool.
+- [~] Tests runner (AzTestRunner, TestImpactFramework) as an editor tool: `hearth-game::testing` (the project's
+  `*.test.hs` scripts' `test_…` functions with `expect`, and every level checked to load cleanly) and the editor's
+  Tests window (File › Tests: Run all, what failed and why); test `the_projects_tests_run_and_say_what_failed`.
+  Missing: running only the tests a change touches (TestImpactFramework).
 - [~] The serialize tools (SerializeContextTools): `hearth-game::serialize` and `hearth-serialize types | check FOLDER |
   dump FILE | resave FILE` (re-saving refuses anything that would lose a part), and the editor's "Check every level
   and prefab file here". Missing: making a blank of any type (createtype), the types' fields.
@@ -275,7 +284,7 @@ Count (Dec 4): 24 done, 65 started, 13 not started, of 102.
   Missing: editing keys, making clips, blend trees and state machines on the screen.
 - [~] Cinematics (HearthCinematicsPane): the editor's Cinematics window: camera shots, a row of keys for each thing,
   moments (console lines), drag through it, look through the shot's camera, cut here, key the picked thing here.
-  Missing: dragging keys, more than places (lights, colours, sounds as tracks), rendering a movie.
+  Render a movie. Missing: dragging keys, more than places (lights, colours, sounds as tracks).
 - [~] Script blocks (HearthScriptBlocksPane): `hearth-editor::blocks`: When stacks of say, set, change, if/else,
   repeat and do blocks, turned into Hearth Script as you go (checked, tried, saved as name.blocks.json and name.hs).
   Missing: dragging blocks, the approved look, blocks for every game action with their choices listed.
@@ -290,10 +299,12 @@ Count (Dec 4): 24 done, 65 started, 13 not started, of 102.
 - [~] Package the game (HearthPackagePane): `hearth-pack`. Missing: the screen.
 - [~] Monster pathing (HearthPathingPane): `hearth-rts` flow fields. Missing: nav meshes and the screen.
 - [~] Profiler (HearthProfilerPane): the editor's Profiler tab. Missing: the approved Profiler screen.
-- [~] Tests (HearthTestsPane): missing the screen.
+- [~] Tests (HearthTestsPane): the editor's Tests window. Missing: the approved look.
 - [~] Full-screen playtest and its overlay (HearthPlaytestOverlay): `hearth-playtest` reports, `hearth-game::run`.
   Missing: Play full screen from the editor, the overlay.
-- [ ] Co-op test lobby (HearthCoopPane).
+- [~] Co-op test lobby (HearthCoopPane): the editor's Co-op window (host the playtest with a port and password, who's
+  in, open a joined window on this computer; test `the_co_op_lobby_hosts_the_playtest...`), and the launcher's
+  `--host` / `--join`. Missing: the approved look.
 - [ ] Game UI editor (HearthUiEditor).
 - [~] Voice Studio (HearthVoiceStudio): `hearth-helper` has the Voice Studio link. Missing: the screen.
 - [ ] Claude in the editor (HearthClaudePane).
@@ -317,6 +328,9 @@ exactly as shown, before this list can be finished.
 
 ## Shipping
 
-- [ ] The .deb (`hearth-engine`, `hearth-engine-editor`, `hearth-engine-assets` commands), built on GitHub, with the
-  run logs in `~/O3DE/HearthEngine/logs` (or the Rust engine's own folder, the owner to say).
+- [~] The .deb (`hearth-engine`, `hearth-engine-editor`, `hearth-engine-assets` commands), built on GitHub:
+  `packaging/make-deb.sh` and Actions › Hearth Engine Rust .deb (run with the owner's version; the .deb as the run's
+  artifact): every program in /opt/hearth-engine-rust, a desktop entry, crash reports in
+  ~/.local/state/hearth-engine. Missing: the owner's version and go-ahead; the commands carry "-rust" beside the C++
+  engine's until Noclip Protocol moves over (then the names switch, his call).
 - [ ] Noclip Protocol runs on the Rust engine, with everything it uses today.

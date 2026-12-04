@@ -1,0 +1,13 @@
+[package]
+name = "hearth-video"
+version = "0.0.0"  # the owner picks version numbers; this one isn't shipped on its own
+description = "Hearth Engine's video in Rust: H.264 films (raw or in .mp4) played onto screens in the game, and pictures made into films"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# OpenH264 (BSD-2-Clause, Cisco's H.264, built from its source here): decoding and encoding.
+openh264 = "0.9"
+# mp4 (MIT): reading .mp4 files' video track.
+mp4 = "0.14"

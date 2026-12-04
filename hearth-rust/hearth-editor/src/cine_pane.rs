@@ -18,17 +18,39 @@ pub struct CinePane {
     pub moment_text: String,
     /// The editor's view looks through the shot's camera.
     pub look_through: bool,
+    /// Render a movie of it after this frame's window.
+    pub movie: bool,
 }
 
 impl Editor {
-    pub(crate) fn cinematics_box(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn cinematics_box(&mut self, ui: &mut egui::Ui, renderer: &mut hearth_render::Renderer) {
         if self.cine.is_none() {
             return;
         }
         let mut open = true;
         egui::Window::new("Cinematics").open(&mut open).default_width(820.0).fade_in(false).show(ui.ctx(), |ui| self.cinematics_ui(ui));
+        let movie = self.cine.as_mut().and_then(|p| std::mem::take(&mut p.movie).then_some(p.cinematic)).flatten();
+        if let Some(ce) = movie {
+            let _ = self.render_movie(ce, renderer);
+        }
         if !open {
             self.cine = None;
+        }
+    }
+
+    /// Renders a cinematic to a film next to the level (name.h264, 1280 x 720, 30 a second).
+    pub fn render_movie(&mut self, cinematic: Entity, renderer: &mut hearth_render::Renderer) -> Result<std::path::PathBuf, String> {
+        let name = self.game.world.get::<Name>(cinematic).map(|n| n.0.to_lowercase().replace(' ', "-")).unwrap_or_else(|| "cinematic".into());
+        let path = self.folder.join(format!("{name}.h264"));
+        match hearth_game::cinematics::render_movie(&mut self.game.world, renderer, cinematic, 30.0, (1280, 720), &path) {
+            Ok(frames) => {
+                self.note(format!("rendered {frames} pictures to {}", path.display()));
+                Ok(path)
+            }
+            Err(e) => {
+                self.note(format!("the movie couldn't be made: {e}"));
+                Err(e)
+            }
         }
     }
 
@@ -74,6 +96,9 @@ impl Editor {
             edited |= ui.add(egui::DragValue::new(&mut c.length).range(0.5..=600.0).speed(0.1).prefix("Length ").suffix(" s")).changed();
             ui.label(format!("{:.2} s", c.time));
             ui.checkbox(&mut pane.look_through, "Look through the shot's camera");
+            if ui.button("Render a movie").on_hover_text("Every moment of it, through its shots' cameras, as a film next to the level").clicked() {
+                pane.movie = true;
+            }
         });
         ui.separator();
         // The timeline.

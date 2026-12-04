@@ -17,11 +17,13 @@ pub fn registry() -> Registry {
     r.add::<ModelRef>("Model");
     r.add::<Primitive>("Primitive");
     r.add::<crate::Animator>("Animator");
+    r.add::<crate::motion_matching::MotionMatching>("MotionMatching");
     r.add::<crate::ragdoll::Ragdoll>("Ragdoll");
     r.add::<crate::Walker>("Walker");
     r.add::<crate::ParticleEmitter>("Particles");
     r.add::<crate::Terrain>("Terrain");
     r.add::<crate::cloth::Cloth>("Cloth");
+    r.add::<crate::video::VideoScreen>("VideoScreen");
     r.add::<crate::streaming::StreamedLevel>("StreamedLevel");
     r.add::<crate::WhiteBox>("WhiteBox");
     r.add::<crate::materials::UseMaterial>("UseMaterial");

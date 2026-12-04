@@ -1,7 +1,7 @@
 //! hearth-launcher: plays a level on its own, the way the finished game runs (no editor).
 //! `hearth-launcher LEVEL.json [--title NAME] [--fullscreen | --windowed] [--size 1920x1080] [--no-sound]`
 
-use hearth_game::launch::{prepare, Options};
+use hearth_game::launch::{prepare, start_coop, Options};
 use hearth_game::{run, Game, Settings};
 
 fn main() {
@@ -27,16 +27,31 @@ fn main() {
         game.note(vec![e]);
     }
     let level = options.level.clone();
-    let result = run(game, settings, move |g, r, _audio| match prepare(g, r, &level) {
-        Ok(notes) => {
-            for n in &notes {
-                eprintln!("{n}");
+    // Joining: the host's world comes over the network, so the level file isn't loaded here.
+    let joining = options.join.is_some();
+    let coop = options.clone();
+    let result = run(game, settings, move |g, r, _audio| {
+        if !joining {
+            match prepare(g, r, &level) {
+                Ok(notes) => {
+                    for n in &notes {
+                        eprintln!("{n}");
+                    }
+                    g.note(notes);
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    g.note(vec![e]);
+                }
             }
-            g.note(notes);
         }
-        Err(e) => {
-            eprintln!("{e}");
-            g.note(vec![e]);
+        match start_coop(g, &coop) {
+            Ok(Some(said)) => eprintln!("{said}"),
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("{e}");
+                g.note(vec![e]);
+            }
         }
     });
     if let Err(e) = result {
