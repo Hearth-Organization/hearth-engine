@@ -33,6 +33,7 @@ pub mod popups;
 pub mod prefabs;
 pub mod ragdoll;
 pub mod profile;
+pub mod playtest;
 pub mod scripting;
 pub mod states;
 pub mod streaming;

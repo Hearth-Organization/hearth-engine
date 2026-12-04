@@ -27,6 +27,11 @@ fn main() {
         game.note(vec![e]);
     }
     let level = options.level.clone();
+    if options.playtest {
+        game.world.insert_resource(hearth_game::playtest::Playtest::new(&level));
+        game.add_ui("playtest", hearth_game::playtest::layer);
+        game.update.add("free camera", hearth_game::view::Fly::system);
+    }
     // Joining: the host's world comes over the network, so the level file isn't loaded here.
     let joining = options.join.is_some();
     let coop = options.clone();

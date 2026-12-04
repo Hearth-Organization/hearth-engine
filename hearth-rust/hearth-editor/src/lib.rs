@@ -598,7 +598,7 @@ impl Editor {
         let file = folder.join(".playtest-level.json");
         levels::save_file(&self.game.world, &self.registry, &file)?;
         let title = self.path.as_ref().and_then(|p| p.file_stem()).map(|n| format!("{} (playtest)", n.to_string_lossy())).unwrap_or_else(|| "Playtest".into());
-        std::process::Command::new(&launcher).arg(&file).args(["--fullscreen", "--title", &title]).spawn().map_err(|e| format!("couldn't start the game launcher: {e}"))
+        std::process::Command::new(&launcher).arg(&file).args(["--fullscreen", "--playtest", "--title", &title]).spawn().map_err(|e| format!("couldn't start the game launcher: {e}"))
     }
 
     pub fn open(&mut self, path: &Path, renderer: &mut Renderer) -> Result<(), String> {

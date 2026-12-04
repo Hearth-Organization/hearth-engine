@@ -409,7 +409,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [~] Tests (HearthTestsPane): the editor's Tests window. Missing: the approved look.
 - [~] Full-screen playtest and its overlay (HearthPlaytestOverlay): `hearth-playtest` reports, `hearth-game::run`.
   Play full screen from the editor (F11 or Game › Full screen: the level as it is, in the game launcher's own
-  window, nothing in the editor changed). Missing: the overlay.
+  window, nothing in the editor changed) with the playtest overlay (`hearth-game::playtest`: "Testing · level", fps,
+  frame time, the game's memory, Back to editor (Esc); the keys; F8 pause, F9 screenshot into user/shots, F10 free
+  camera, F11 windowed; test `the_playtest_knows_its_level_and_where_shots_go`). Missing: "Claude is driving" (the
+  Claude bridge) and the approved look.
 - [~] Co-op test lobby (HearthCoopPane): the editor's Co-op window (host the playtest with a port and password, who's
   in, open a joined window on this computer; test `the_co_op_lobby_hosts_the_playtest...`), and the launcher's
   `--host` / `--join`. Missing: the approved look.

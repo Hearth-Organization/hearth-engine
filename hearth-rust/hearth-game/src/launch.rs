@@ -25,21 +25,24 @@ pub struct Options {
     pub join: Option<String>,
     pub password: String,
     pub name: String,
+    /// Played from the editor: the playtest overlay (keys for pause, screenshots, a free camera; Esc goes back).
+    pub playtest: bool,
 }
 
-pub const USAGE: &str = "hearth-launcher LEVEL.json [--title NAME] [--fullscreen | --windowed] [--size 1920x1080] [--no-sound] [--host PORT | --join ADDRESS] [--password WORDS] [--name PLAYER]";
+pub const USAGE: &str = "hearth-launcher LEVEL.json [--title NAME] [--fullscreen | --windowed] [--size 1920x1080] [--no-sound] [--host PORT | --join ADDRESS] [--password WORDS] [--name PLAYER] [--playtest]";
 
 impl Options {
     /// Reads the command line (without the program's own name).
     pub fn parse(args: &[String]) -> Result<Options, String> {
         let mut level = None;
-        let mut o = Options { level: PathBuf::new(), title: String::new(), fullscreen: None, size: None, sound: None, host: None, join: None, password: String::new(), name: String::new() };
+        let mut o = Options { level: PathBuf::new(), title: String::new(), fullscreen: None, size: None, sound: None, host: None, join: None, password: String::new(), name: String::new(), playtest: false };
         let mut it = args.iter();
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--fullscreen" => o.fullscreen = Some(true),
                 "--windowed" => o.fullscreen = Some(false),
                 "--no-sound" => o.sound = Some(false),
+                "--playtest" => o.playtest = true,
                 "--title" => o.title = it.next().ok_or("--title needs a name")?.clone(),
                 "--size" => {
                     let v = it.next().ok_or("--size needs WIDTHxHEIGHT, like 1920x1080")?;

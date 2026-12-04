@@ -307,7 +307,9 @@ impl App {
         self.last = now;
         self.read_pads();
         self.apply_screen();
-        self.game.tick(dt);
+        // A paused playtest (F8): time stands still, the overlay and the free camera's view still draw.
+        let paused = self.game.world.resource::<crate::playtest::Playtest>().is_some_and(|p| p.paused);
+        self.game.tick(if paused { 0.0 } else { dt });
         // Cloth's new shapes and films' new pictures onto the graphics card.
         if let Some(r) = &mut self.renderer {
             let mut notes = crate::cloth::upload(&mut self.game.world, r);
@@ -368,6 +370,33 @@ impl App {
         let ctx = self.egui.clone();
         if let Err(e) = r.present_with(true, |device, queue, encoder, target| crate::ui::paint(egui_r, &ctx, full, [size.width.max(1), size.height.max(1)], device, queue, encoder, target)) {
             self.game.note(vec![e]);
+        }
+    }
+
+    /// The playtest's keys that need the window: a screenshot of the picture, windowed or full screen.
+    fn playtest_requests(&mut self) {
+        let Some(p) = self.game.world.resource_mut::<crate::playtest::Playtest>() else { return };
+        let (shot, toggle, folder) = (std::mem::take(&mut p.screenshot), std::mem::take(&mut p.toggle_window), p.shots.clone());
+        if shot {
+            let said = match &self.renderer {
+                Some(r) => {
+                    let t = r.picture();
+                    let (w, h) = (t.width(), t.height());
+                    r.read_rgba(t).and_then(|rgba| crate::playtest::save_shot(&folder, w, h, rgba)).map(|p| format!("Saved {}", p.display())).unwrap_or_else(|e| e)
+                }
+                None => "no picture to save yet".into(),
+            };
+            if let Some(p) = self.game.world.resource_mut::<crate::playtest::Playtest>() {
+                p.said = Some((said, 4.0));
+            }
+        }
+        if toggle {
+            let mut want = self.settings.clone();
+            want.fullscreen = !want.fullscreen;
+            match self.game.world.resource_mut::<Screen>() {
+                Some(s) => s.request = Some(want),
+                None => self.game.world.insert_resource(Screen { monitors: Vec::new(), current: self.settings.clone(), request: Some(want) }),
+            }
         }
     }
 
@@ -497,6 +526,11 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 self.frame();
+                self.playtest_requests();
+                if self.game.world.resource::<crate::playtest::Playtest>().is_some_and(|p| p.quit) {
+                    event_loop.exit();
+                    return;
+                }
                 if let Some(w) = &self.window {
                     w.request_redraw();
                 }
