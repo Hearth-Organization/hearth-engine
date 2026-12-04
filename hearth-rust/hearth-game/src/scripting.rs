@@ -574,7 +574,9 @@ pub fn system(w: &mut World) {
         }
     }
     // What scripts said: shown as subtitles for a moment.
-    if let Some(text) = s.said.drain(..).last() {
+    let last = s.said.pop();
+    s.said.clear();
+    if let Some(text) = last {
         let until = now + 2.5 + text.chars().count() as f64 * 0.05;
         w.insert_resource(Spoken { text, until });
     }
