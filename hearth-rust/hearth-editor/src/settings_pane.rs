@@ -88,7 +88,7 @@ impl Editor {
             ui.add_space(8.0);
             ui.horizontal_top(|ui| {
                 // The pages.
-                look::card().show(ui, |ui| {
+                look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(210.0);
                     ui.set_min_height(500.0);
                     for (k, p) in PAGES.iter().enumerate() {
@@ -104,7 +104,7 @@ impl Editor {
                             self.settings_page = k;
                         }
                     }
-                });
+                }));
                 // The page.
                 let middle = (ui.available_width() - 310.0).max(420.0);
                 ui.vertical(|ui| {
@@ -113,7 +113,7 @@ impl Editor {
                         let s = &mut self.settings.values;
                         match self.settings_page {
                             0 => {
-                                look::card().show(ui, |ui| {
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     let (cpu, cores, gpu, mem) = this_computer(&graphics);
                                     ui.label(look::heading("This computer", 15.0));
@@ -134,9 +134,9 @@ impl Editor {
                                             }
                                         }
                                     });
-                                });
+                                }));
                                 ui.add_space(10.0);
-                                look::card().show(ui, |ui| {
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Memory safety", 15.0));
                                     done |= row(ui, "Never let builds freeze the computer", "Builds slow down instead of using all memory", &mut |ui| crate::package_pane::toggle(ui, &mut s.never_freeze).changed());
@@ -155,19 +155,19 @@ impl Editor {
                                         ui.add_enabled_ui(false, |ui| crate::package_pane::toggle(ui, &mut off));
                                         false
                                     });
-                                });
+                                }));
                                 ui.add_space(10.0);
-                                look::card().show(ui, |ui| {
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Viewport", 15.0));
                                     done |= row(ui, "Render scale in the editor", "Lower is smoother on built-in graphics", &mut |ui| segmented(ui, &mut s.render_scale, &[(50, "50%"), (75, "75%"), (100, "100%")]));
                                     done |= row(ui, "Pause the viewport when the editor isn't in front", "Saves power while you're in another window", &mut |ui| crate::package_pane::toggle(ui, &mut s.pause_unfocused).changed());
                                     done |= row(ui, "Pause asset processing while a game runs", "So playing stays smooth", &mut |ui| crate::package_pane::toggle(ui, &mut s.pause_processing_while_playing).changed());
                                     done |= row(ui, "Most frames a second", "0: as many as the screen shows", &mut |ui| ui.add(egui::DragValue::new(&mut s.fps_cap).range(0..=360).suffix(" fps")).changed());
-                                });
+                                }));
                             }
                             1 => {
-                                look::card().show(ui, |ui| {
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Editor", 15.0));
                                     done |= row(ui, "Text and control size", "", &mut |ui| crate::finished(&ui.add(egui::Slider::new(&mut s.ui_scale, 0.75..=2.0).step_by(0.05))));
@@ -192,10 +192,10 @@ impl Editor {
                                             done = true;
                                         }
                                     });
-                                });
+                                }));
                             }
                             2 => {
-                                look::card().show(ui, |ui| {
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Moving around the view", 15.0));
                                     done |= row(ui, "Flying speed", "metres a second", &mut |ui| crate::finished(&ui.add(egui::Slider::new(&mut s.fly_speed, 0.5..=40.0))));
@@ -204,10 +204,10 @@ impl Editor {
                                     done |= row(ui, "Wait for the screen (vsync)", "No tearing, less power", &mut |ui| crate::package_pane::toggle(ui, &mut s.vsync).changed());
                                     ui.add_space(4.0);
                                     ui.label(egui::RichText::new("Playing: F11 full screen with the playtest keys (F8 pause, F9 screenshot, F10 free camera), Ctrl G in the view, Ctrl F11 a standalone window.").color(look::DIM));
-                                });
+                                }));
                             }
                             3 => {
-                                look::card().show(ui, |ui| {
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Controls and keys", 15.0));
                                     for (_, name, menu, keys) in crate::palette::COMMANDS.iter().filter(|c| !c.3.is_empty()) {
@@ -222,17 +222,17 @@ impl Editor {
                                             false
                                         });
                                     }
-                                });
+                                }));
                             }
                             4 => {
-                                look::card().show(ui, |ui| {
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Claude", 15.0));
                                     ui.label(egui::RichText::new("Claude isn't in the Rust editor yet (the C++ editor's Claude panel and bridge). These turn on when it is.").color(look::DIM));
-                                });
+                                }));
                             }
                             5 => {
-                                look::card().show(ui, |ui| {
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     let dir = crate::crash::default_dir();
                                     ui.label(look::heading("Logs", 15.0));
@@ -253,10 +253,10 @@ impl Editor {
                                     for r in reports.iter().take(12) {
                                         ui.label(egui::RichText::new(r).monospace().color(look::SOFT));
                                     }
-                                });
+                                }));
                             }
                             6 => {
-                                look::card().show(ui, |ui| {
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Engine parts", 15.0));
                                     match &project {
@@ -265,24 +265,24 @@ impl Editor {
                                             ui.weak("Open a project to choose its parts.");
                                         }
                                     }
-                                });
+                                }));
                             }
                             7 => {
-                                look::card().show(ui, |ui| {
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Updates", 15.0));
                                     self.updates_line(ui);
-                                });
+                                }));
                             }
                             _ => {
-                                look::card().show(ui, |ui| {
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("About Hearth Engine", 15.0));
                                     ui.label(egui::RichText::new(format!("Hearth Engine {}, all in Rust (Apache 2.0 or MIT). Geist and Geist Mono (SIL Open Font License).", env!("CARGO_PKG_VERSION"))).color(look::SOFT));
                                     if ui.add(look::pill_button("More about it")).clicked() {
                                         self.show_about = true;
                                     }
-                                });
+                                }));
                             }
                         }
                         if let Some(p) = &self.settings.problem {
@@ -293,7 +293,7 @@ impl Editor {
                 });
                 // The Engine and Claude cards.
                 ui.vertical(|ui| {
-                    look::card().show(ui, |ui| {
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
                         ui.set_width(240.0);
                         ui.label(look::heading("Engine", 14.0));
                         let pair = |ui: &mut egui::Ui, a: &str, b: &str, mono: bool| {
@@ -310,9 +310,9 @@ impl Editor {
                         pair(ui, "Installed in", &at, true);
                         pair(ui, "Built", &option_env!("GITHUB_RUN_NUMBER").map(|n| format!("GitHub · build {n}")).unwrap_or_else(|| "on this computer".into()), false);
                         self.updates_line(ui);
-                    });
+                    }));
                     ui.add_space(10.0);
-                    look::card().show(ui, |ui| {
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
                         ui.set_width(240.0);
                         ui.label(look::heading("Claude", 14.0));
                         for what in ["Can read logs", "Can build and play", "Can edit levels", "Ask before big builds"] {
@@ -324,7 +324,7 @@ impl Editor {
                                 });
                             });
                         }
-                    });
+                    }));
                 });
             });
         });

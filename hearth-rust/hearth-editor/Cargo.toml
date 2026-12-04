@@ -33,6 +33,7 @@ hearth-project = { path = "../hearth-project" }
 hearth-script = { path = "../hearth-script" }
 hearth-assets = { path = "../hearth-assets" }
 hearth-processor = { path = "../hearth-processor" }
+hearth-texture = { path = "../hearth-texture" }
 hearth-pack = { path = "../hearth-pack" }
 hearth-nav = { path = "../hearth-nav" }
 # kira (MIT OR Apache-2.0): the sound device, for trying sound events in the Audio controls window.

@@ -131,6 +131,7 @@ impl Game {
         update.add("scripts", scripting::system);
         update.add("cinematics", cinematics::system);
         update.add("debug fly", debug_overlay::fly_system);
+        update.add("flickering lights", view::flicker_system);
         update.add("cameras", cameras::system);
         update.add("key binds", console::binds_system);
         update.add("streaming", streaming::system);

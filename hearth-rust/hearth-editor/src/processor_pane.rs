@@ -222,12 +222,12 @@ impl ProcessorPane {
         let mem = memory_used();
         ui.columns(4, |c| {
             let tile = |ui: &mut egui::Ui, label: &str, big: String, big_colour: egui::Color32, small: String, small_colour: egui::Color32| {
-                look::card().show(ui, |ui| {
+                look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(ui.available_width().max(1.0));
                     ui.label(egui::RichText::new(label).color(look::DIM).small());
                     ui.label(egui::RichText::new(big).color(big_colour).size(20.0).strong());
                     ui.label(egui::RichText::new(if small.is_empty() { " ".to_string() } else { small }).color(small_colour).small());
-                });
+                }));
             };
             tile(&mut c[0], "Done", thousands(done), look::TEXT, String::new(), look::DIM);
             let when = progress.as_ref().and_then(|p| started.and_then(|t| time_left(t.elapsed().as_secs_f32(), p.done, p.total))).map(|t| t.trim_end_matches(" left").to_string()).unwrap_or_default();
@@ -246,7 +246,7 @@ impl ProcessorPane {
         ui.horizontal_top(|ui| {
             // The queue.
             let wide = (ui.available_width() - 330.0).max(400.0);
-            look::card().show(ui, |ui| {
+            look::card().show(ui, |ui| ui.vertical(|ui| {
                 ui.set_width(wide);
                 ui.set_min_height(560.0);
                 ui.horizontal(|ui| {
@@ -325,9 +325,9 @@ impl ProcessorPane {
                         }
                     }
                 });
-            });
+            }));
             // The failed file.
-            look::card().show(ui, |ui| {
+            look::card().show(ui, |ui| ui.vertical(|ui| {
                 ui.set_width(300.0);
                 ui.set_min_height(560.0);
                 match picked.as_ref().and_then(|p| failures.iter().find(|(f, _)| f == p)) {
@@ -365,7 +365,7 @@ impl ProcessorPane {
                         }
                     }
                 }
-            });
+            }));
         });
         if busy || self.watch {
             ui.ctx().request_repaint_after(Duration::from_millis(200));

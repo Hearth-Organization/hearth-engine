@@ -162,7 +162,7 @@ impl Editor {
         }
         let hosting = self.game.world.resource::<hearth_game::net::Host>().map(|h| h.port());
         let level = self.path.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "This level".into());
-        let title = crate::splash::project_of(self.path.as_deref());
+        let title = Some(crate::splash::project_of(self.path.as_deref())).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| "the game".into());
         let mut copy = false;
         let mut start = false;
         let mut window_change: Option<bool> = None;
@@ -189,7 +189,7 @@ impl Editor {
             ui.add_space(8.0);
             ui.horizontal_top(|ui| {
                 let wide = (ui.available_width() - 480.0).max(480.0);
-                look::card().show(ui, |ui| {
+                look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(wide);
                     ui.set_min_height(760.0);
                     ui.horizontal(|ui| {
@@ -241,8 +241,8 @@ impl Editor {
                             }
                         });
                     });
-                });
-                look::card().show(ui, |ui| {
+                }));
+                look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(440.0);
                     ui.set_min_height(760.0);
                     ui.label(egui::RichText::new("Test settings").color(look::TEXT).strong());
@@ -291,7 +291,7 @@ impl Editor {
                         ui.set_width(ui.available_width().max(1.0));
                         ui.label(egui::RichText::new("The join log and every player's messages are kept in Console and logs with this test, so Claude can read them.").color(look::EMBER_TEXT));
                     });
-                });
+                }));
             });
         });
         if changed {
@@ -342,7 +342,7 @@ impl Editor {
         }
         // The log goes in Console and logs too.
         let logged = self.coop_logged.min(pane.log.len());
-        for (_, what, _) in pane.log[logged..].to_vec() {
+        for (_, what, _) in &pane.log[logged..] {
             self.log.push("Game", &format!("co-op: {what}"));
         }
         self.coop_logged = pane.log.len();

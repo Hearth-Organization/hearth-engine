@@ -42,6 +42,7 @@ pub fn registry() -> Registry {
     r.add::<Fly>("Fly");
     r.add::<SunLight>("Sun");
     r.add::<Lamp>("Lamp");
+    r.add::<crate::view::Flicker>("Flicker");
     r.add::<Hidden>("Hidden");
     r.add::<hearth_physics::Body>("Body");
     r.add::<hearth_physics::Shape>("Shape");

@@ -306,7 +306,7 @@ impl Editor {
             ui.add_space(8.0);
             ui.horizontal_top(|ui| {
                 // Sources and earlier runs.
-                look::card().show(ui, |ui| {
+                look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(220.0);
                     ui.set_min_height(720.0);
                     ui.label(egui::RichText::new("Sources").color(look::TEXT).strong());
@@ -369,7 +369,7 @@ impl Editor {
                         new_view = Some(Some((run, l)));
                         pane.picked = None;
                     }
-                });
+                }));
                 // The messages.
                 let middle = (ui.available_width() - 390.0).max(420.0);
                 ui.vertical(|ui| {
@@ -405,7 +405,7 @@ impl Editor {
                     });
                     ui.add_space(6.0);
                     let list = shown(lines, pane.level, pane.source.as_deref(), &pane.search);
-                    look::card().show(ui, |ui| {
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
                         ui.set_width(ui.available_width().max(1.0));
                         ui.set_min_height(640.0);
                         if list.is_empty() {
@@ -428,7 +428,7 @@ impl Editor {
                                 }
                             }
                         });
-                    });
+                    }));
                     ui.add_space(6.0);
                     // The console's commands (the same console as the game's ` key).
                     egui::Frame::new().fill(look::PANEL).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
@@ -443,7 +443,7 @@ impl Editor {
                     });
                 });
                 // The picked message.
-                look::card().show(ui, |ui| {
+                look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(320.0);
                     ui.set_min_height(720.0);
                     match &picked_line {
@@ -470,7 +470,7 @@ impl Editor {
                             }
                         }
                     }
-                });
+                }));
             });
         });
         pane.viewing = match new_view {

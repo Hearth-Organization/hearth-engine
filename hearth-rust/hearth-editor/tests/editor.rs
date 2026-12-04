@@ -771,14 +771,21 @@ fn the_approved_screens_draw() {
     let mut ed = Editor::new(&mut r);
     ed.folder = dir.join("Levels");
     let size = [1600, 1000];
-    for (name, c) in [("package", Command::Package), ("project", Command::ProjectSettings), ("hub", Command::Hub), ("settings", Command::Settings), ("console", Command::ConsoleAndLogs), ("profiler", Command::ShowProfiler), ("coop", Command::CoopTest)] {
+    for (name, c) in [("package", Command::Package), ("project", Command::ProjectSettings), ("hub", Command::Hub), ("settings", Command::Settings), ("console", Command::ConsoleAndLogs), ("profiler", Command::ShowProfiler), ("lighting", Command::Lighting), ("physics", Command::PhysicsSettings), ("coop", Command::CoopTest)] {
         ed.package = None;
         ed.project_settings = None;
         ed.show_hub = false;
         ed.show_settings = false;
         ed.console_pane = None;
         ed.profiler = None;
+        ed.lighting = None;
+        ed.physics_pane = None;
         ed.run(c, &mut r);
+        if let Some(l) = &mut ed.lighting {
+            l.compare = true;
+            l.want_before = true;
+            l.look = hearth_editor::lighting_pane::built_in()[0].clone();
+        }
         let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/renders/screen-{name}.png"));
         hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();

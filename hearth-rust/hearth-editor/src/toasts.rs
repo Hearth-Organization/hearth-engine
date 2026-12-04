@@ -112,7 +112,7 @@ impl Editor {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         let mut gone: Option<usize> = None;
         let mut act: Option<Action> = None;
-        egui::Area::new(ui.scope_id().with("toasts")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 72.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+        egui::Area::new(ui.scope_id().with("toasts")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 72.0)).order(egui::Order::Foreground).fade_in(false).show(ui.ctx(), |ui| {
             ui.set_width(420.0);
             for (k, t) in self.toasts.iter().enumerate().rev() {
                 let (edge, title) = match t.kind {

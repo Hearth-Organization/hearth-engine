@@ -235,7 +235,7 @@ impl Editor {
             ui.horizontal_top(|ui| {
                 // The top view.
                 let wide = (ui.available_width() - 410.0).max(400.0);
-                look::card().show(ui, |ui| {
+                look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(wide);
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Top view").color(look::TEXT).strong());
@@ -330,9 +330,9 @@ impl Editor {
                             ui.add_space(10.0);
                         }
                     });
-                });
+                }));
                 // The monsters and the settings.
-                look::card().show(ui, |ui| {
+                look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(370.0);
                     ui.set_min_height(760.0);
                     ui.label(egui::RichText::new("Monsters in the test").color(look::TEXT).strong());
@@ -403,7 +403,7 @@ impl Editor {
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new(&pane.said).color(look::DIM).small());
                     }
-                });
+                }));
             });
         });
         if let Some((e, h)) = changed_hunter {

@@ -178,3 +178,22 @@ fn a_paused_run_leaves_the_rest_for_next_time() {
     assert_eq!(s.built, 6);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_pictures_import_settings_keep_it_smaller_or_sharper() {
+    let dir = project("texture-settings");
+    png(&dir.join("textures/carpet.png"), 64, 64, false);
+    png(&dir.join("textures/plain.png"), 64, 64, false);
+    std::fs::write(dir.join("textures/carpet.png.import.json"), r#"{"compress": false, "max_size": 16}"#).unwrap();
+    let mut p = Processor::for_project(&dir);
+    p.update(2, &|_| {});
+    assert!(p.failures().is_empty(), "{:?}", p.failures());
+    let carpet = std::fs::read(dir.join("Cache/linux/textures/carpet.png.dds")).unwrap();
+    let d = hearth_processor::dds::read(&carpet).unwrap();
+    assert_eq!((d.width, d.height), (16, 16), "the largest kept is 16");
+    assert!(d.dxgi.is_some_and(|f| f == 98 || f == 99), "not compressed the usual way: BC7");
+    let plain = std::fs::read(dir.join("Cache/linux/textures/plain.png.dds")).unwrap();
+    let d = hearth_processor::dds::read(&plain).unwrap();
+    assert_eq!(d.width, 64, "no settings: as big as it is");
+    let _ = std::fs::remove_dir_all(&dir);
+}

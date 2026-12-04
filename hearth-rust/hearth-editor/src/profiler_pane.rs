@@ -270,7 +270,7 @@ impl Editor {
             ui.add_space(8.0);
             ui.horizontal_top(|ui| {
                 let wide = (ui.available_width() - 420.0).max(500.0);
-                look::card().show(ui, |ui| {
+                look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(wide);
                     ui.set_min_height(760.0);
                     // The tiles.
@@ -365,9 +365,9 @@ impl Editor {
                             p.galley(rect.left_center() + egui::vec2(6.0, -g.size().y / 2.0), g, text_colour);
                         }
                     }
-                });
+                }));
                 // What to fix, and Show.
-                look::card().show(ui, |ui| {
+                look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(380.0);
                     ui.set_min_height(760.0);
                     ui.label(egui::RichText::new("What to fix").color(look::TEXT).strong());
@@ -413,7 +413,7 @@ impl Editor {
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new(s).color(look::DIM).small());
                     }
-                });
+                }));
             });
         });
         if let Some(on) = record {

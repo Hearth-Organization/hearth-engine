@@ -235,7 +235,7 @@ pub fn layer(ui: &mut egui::Ui, w: &mut World) {
         });
     };
     // Top left: how it runs.
-    egui::Area::new(ui.scope_id().with("debug overlay runs")).fixed_pos(screen.left_top() + egui::vec2(20.0, 20.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+    egui::Area::new(ui.scope_id().with("debug overlay runs")).fixed_pos(screen.left_top() + egui::vec2(20.0, 20.0)).order(egui::Order::Foreground).fade_in(false).show(ui.ctx(), |ui| {
         frame().show(ui, |ui| {
             ui.set_width(280.0);
             let how = feel(fps, worst);
@@ -271,7 +271,7 @@ pub fn layer(ui: &mut egui::Ui, w: &mut World) {
     // Top right: the game's values and switches.
     let mut flip: Option<String> = None;
     let mut fly = false;
-    egui::Area::new(ui.scope_id().with("debug overlay game")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-20.0, 20.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+    egui::Area::new(ui.scope_id().with("debug overlay game")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-20.0, 20.0)).order(egui::Order::Foreground).fade_in(false).show(ui.ctx(), |ui| {
         frame().show(ui, |ui| {
             ui.set_width(300.0);
             ui.label(egui::RichText::new(if d.title.is_empty() { "This game" } else { d.title.as_str() }).color(text).strong());
@@ -312,7 +312,7 @@ pub fn layer(ui: &mut egui::Ui, w: &mut World) {
         });
     });
     // The keys.
-    egui::Area::new(ui.scope_id().with("debug overlay keys")).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -20.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+    egui::Area::new(ui.scope_id().with("debug overlay keys")).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -20.0)).order(egui::Order::Foreground).fade_in(false).show(ui.ctx(), |ui| {
         egui::Frame::new().fill(card).corner_radius(16.0).inner_margin(egui::Margin::symmetric(16, 6)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 for (k, what) in [("F3", "Hide"), ("F4", if flying { "Stop flying" } else { "Fly" }), ("F8", "Bug report")] {

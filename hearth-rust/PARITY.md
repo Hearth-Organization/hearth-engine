@@ -368,25 +368,41 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   into the view land where they're dropped; renaming and moving files (right-click), with their import settings,
   and the levels and prefabs that use them changed to the new name (test
   `renaming_a_file_moves_its_settings_and_changes_the_levels_that_use_it`). Missing: the approved look.
-- [~] Import (HearthImportPane): `hearth-import` checks and the editor's Import window (File › Import a model…: the
-  project's model files, each checked in plain words with what to fix, its import settings, place it; test
-  `the_import_window_finds_and_checks_model_files`). Missing: the approved look.
-- [~] Asset processing (HearthProcessingPane): the Asset Processor window's progress, how long is left, what
+- [x] Import (HearthImportPane): `hearth-import` checks and the editor's Import window as approved (File › Import:
+  files dropped on the window or picked with Add more files, folders too; each looked at: a texture's size and the
+  material it makes, a model's meshes, materials, rig and animations, a sound's rate and length; Ready, Check scale
+  or Won't import with why; where they go; the scale for models that need it, materials from textures by their
+  names, a prefab per model, compressing textures and the largest size (`hearth_processor::TextureSettings`, kept
+  beside each picture and used when it's built), converting DDS to PNG; Import copies them in, never over a file
+  that's there, a glTF with its own files, and builds them; tests `the_import_window_finds_and_checks_model_files`,
+  `files_are_looked_at_and_brought_in_with_materials_and_prefabs`,
+  `a_pictures_import_settings_keep_it_smaller_or_sharper`).
+- [x] Asset processing (HearthProcessingPane): the Asset Processor window's progress, how long is left, what
   failed and why, what each failed file holds up (the levels and prefabs that name it), and trying the failed ones
   again (tests `failed_files_are_tried_again_and_say_what_they_hold_up`, `time_left_is_said_once_there_is_enough_to_tell`).
   Pausing (files being built finish, the rest wait; test `a_paused_run_leaves_the_rest_for_next_time`) and the
-  memory used against the computer's. Missing: the approved look.
+  memory used against the computer's. Laid out as approved (see the Asset Processor above).
 - [~] Level dialogs (HearthLevelDialogs): editor Open and Save as boxes. Missing: the approved new/open/save screens.
 - [~] Level Generator (HearthLevelGenerator): `hearth-levelgen` and the editor's Level Generator window (its
   settings, a map from above, Build it into the level as one solid grey box; test
   `the_generated_place_is_built_as_one_solid_grey_box`). Missing: the approved look.
-- [~] Lighting and look (HearthLookPane): editor's "Sky and light" and "God rays". Missing: the approved screen and
-  everything it sets that the renderer doesn't have yet.
+- [~] Lighting and look (HearthLookPane): editor's "Sky and light" and "God rays", and the approved Lighting and
+  look window (View › Lighting and look: changed live in the view, a before and after split with a handle; exposure,
+  colour temperature, fog by how far you can see, film grain, vignette, bloom, ambient occlusion, shadows; the
+  lights in the level, working, flickering (`view::Flicker`, the `flickering lights` system) and dead; four looks
+  to start from and the project's own (Save as preset, `looks/*.look.json`); Apply, or Close puts it back; test
+  `a_look_goes_on_the_level_and_comes_back_the_same`). Missing: the Level Generator placing dead and flickering
+  lights (its settings).
 - [~] Material editor and material canvas (HearthMaterialPane, HearthMaterialCanvasPane): `hearth-game::materials`
   (material files with colour, metal, rough, glow and four pictures; things use one with UseMaterial and follow it
   when it changes) and the editor's Materials window with a preview ball. Missing: the material canvas (node
   graphs), a preview drawn by the real renderer, dragging pictures in.
-- [~] Physics settings (HearthPhysicsPane): editor's Physics and Collision shape. Missing: the approved screen.
+- [x] Physics settings (HearthPhysicsPane): editor's Physics and Collision shape, and the approved Physics window
+  (Level › Physics: what collides with what, the project's collision matrix (`hearth_physics::Settings`, used with
+  each shape's own layers); gravity and physics steps a second; kept in the project's physics.json as they change,
+  the rest of the file kept, never over one it can't read, and used by the editor and the launcher; the player's body
+  read from the level's player; Show colliders in the viewport; tests
+  `the_projects_collision_matrix_and_gravity_are_used_and_kept`, `the_player_body_is_read_from_the_level`).
 - [~] Audio and mixing (HearthAudioPane): the editor's Mixing and Music settings (buses, ducking, songs) and the
   Audio controls window (banks and events, Try it). Missing: the approved screen.
 - [~] Prefab editing (HearthPrefabPane): `hearth-editor::prefab_pane`: Edit the prefab opens it on its own (the

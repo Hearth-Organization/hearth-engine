@@ -41,6 +41,8 @@ pub mod toasts;
 pub mod crash_pane;
 pub mod firstrun;
 pub mod profiler_pane;
+pub mod lighting_pane;
+pub mod physics_pane;
 
 pub use palette::{Command, Palette};
 
@@ -259,6 +261,12 @@ pub struct Editor {
     watch: toasts::Watch,
     /// The co-op test's join log lines already in Console and logs.
     coop_logged: usize,
+    /// Physics settings, when open.
+    pub physics_pane: Option<physics_pane::PhysicsPane>,
+    /// Every collision shape drawn in the view (Physics › Show colliders in the viewport).
+    pub show_colliders: bool,
+    /// Lighting and look, when open.
+    pub lighting: Option<lighting_pane::LightingPane>,
     /// The Profiler window, when open.
     pub profiler: Option<profiler_pane::ProfilerPane>,
     /// First-run setup's step (firstrun::STEPS).
@@ -371,6 +379,9 @@ impl Editor {
             watch: toasts::Watch::default(),
             setup_step: 0,
             profiler: None,
+            lighting: None,
+            physics_pane: None,
+            show_colliders: false,
             coop_logged: 0,
             full_screen: None,
             paused_for_game: false,
@@ -696,6 +707,13 @@ impl Editor {
         self.folder = path.parent().map(Path::to_path_buf).unwrap_or_else(|| self.folder.clone());
         self.selected = None;
         self.restore(&level, renderer)?;
+        // The project's physics (gravity, steps a second, what collides with what).
+        let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+        let (physics, problem) = hearth_physics::Settings::load(&project);
+        self.game.physics.use_settings(&physics);
+        if let Some(p) = problem {
+            self.note(format!("the project's physics settings couldn't be read: {p}"));
+        }
         self.undo.clear();
         self.redo.clear();
         self.stable = self.snapshot();
@@ -775,6 +793,8 @@ impl Editor {
         }
         let notes = resolve(&mut self.game.world, renderer, &self.folder.clone());
         self.note_all(notes);
+        // Lighting and look's before picture (the look it opened with), when it's wanted.
+        self.lighting_before(renderer);
         if self.playing.is_some() {
             self.game.tick(dt);
             let n = std::mem::take(&mut self.game.notes);
@@ -794,6 +814,12 @@ impl Editor {
         notes.extend(hearth_game::video::upload(&mut self.game.world, renderer));
         self.note_all(notes);
         let _ = extract(&self.game.world, &mut self.scene);
+        // Physics › Show colliders: every collision shape.
+        if self.show_colliders {
+            let mut d = hearth_game::debug::DebugDraw::default();
+            d.draw_physics(&self.game.world);
+            self.scene.lines.extend(d.lines());
+        }
         if let Some(p) = &self.pathing {
             self.scene.lines.extend(p.lines());
         }
@@ -1109,6 +1135,8 @@ impl Editor {
         self.crash_screen(ui, renderer);
         self.pause_processing_for_games();
         self.profiler_window(ui, renderer);
+        self.lighting_box(ui);
+        self.physics_box(ui);
     }
 
     /// Settings › Pause asset processing while a game runs: paused while the level plays (in the view, full screen
@@ -1533,6 +1561,12 @@ impl Editor {
             }
             Command::ShowLevel => self.show_files = false,
             Command::Settings => self.show_settings = true,
+            Command::PhysicsSettings => {
+                let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                let (settings, problem) = hearth_physics::Settings::load(&project);
+                self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
+            }
+            Command::Lighting => self.lighting = Some(lighting_pane::LightingPane::new(&self.game.world.resource::<Environment>().copied().unwrap_or_default())),
             Command::ConsoleAndLogs => self.console_pane = Some(console_pane::ConsolePane::default()),
             Command::About => self.show_about = true,
             Command::Hub => self.show_hub = !self.show_hub,
@@ -1709,6 +1743,8 @@ impl Editor {
             ui.separator();
             self.item(ui, Command::RayTracing, "Ray tracing on or off", renderer);
             self.item(ui, Command::ConsoleAndLogs, "Console and logs…", renderer);
+            self.item(ui, Command::Lighting, "Lighting and look…", renderer);
+            self.item(ui, Command::PhysicsSettings, "Physics…", renderer);
             self.item(ui, Command::RemoteConsole, "Remote console (a running game)…", renderer);
             ui.separator();
             self.item(ui, Command::Welcome, "Show the welcome again", renderer);

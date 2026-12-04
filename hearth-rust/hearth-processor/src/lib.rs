@@ -371,7 +371,7 @@ pub fn build(source: &Path, cache: &Path, rel: &str, kind: Kind) -> Record {
     }
     rec.hash = fingerprint(&bytes);
     let made = match kind {
-        Kind::Texture => build_texture(&bytes, rel),
+        Kind::Texture => build_texture_with(&bytes, rel, &TextureSettings::for_file(&path)),
         Kind::Model => build_model(&path, &bytes, rel),
         Kind::Copy => Ok(vec![(rel.to_string(), bytes)]),
     };
@@ -404,7 +404,32 @@ pub fn texture_kind(rel: &str) -> (bool, bool) {
     (normal, !linear)
 }
 
-fn build_texture(bytes: &[u8], rel: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// How a picture is built, kept beside it in `<file>.import.json` (the Import window writes it).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextureSettings {
+    /// Compressed the usual way (smaller, a little softer); off: the sharpest kind (BC7, twice the size of BC1).
+    pub compress: bool,
+    /// The largest it's kept (bigger pictures lose their top sizes); 0: as big as it is.
+    pub max_size: u32,
+}
+
+impl Default for TextureSettings {
+    fn default() -> TextureSettings {
+        TextureSettings { compress: true, max_size: 0 }
+    }
+}
+
+impl TextureSettings {
+    /// A picture's settings (the defaults when there are none or they can't be read).
+    pub fn for_file(picture: &Path) -> TextureSettings {
+        let mut name = picture.as_os_str().to_owned();
+        name.push(".import.json");
+        std::fs::read(PathBuf::from(name)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+}
+
+fn build_texture_with(bytes: &[u8], rel: &str, settings: &TextureSettings) -> Result<Vec<(String, Vec<u8>)>, String> {
     let preset = hearth_texture::Preset::for_file(rel);
     if preset == hearth_texture::Preset::Skybox {
         return build_sky(bytes, rel);
@@ -416,11 +441,15 @@ fn build_texture(bytes: &[u8], rel: &str) -> Result<Vec<(String, Vec<u8>)>, Stri
     }
     let (normal, srgb) = (preset == hearth_texture::Preset::Normals, preset.srgb());
     let has_alpha = !normal && img.pixels().any(|p| p[3] < 250);
-    let bc = preset.bc(has_alpha);
+    let bc = if !settings.compress && !normal { hearth_texture::Bc::Bc7 } else { preset.bc(has_alpha) };
     let top = hearth_texture::mips::Image { width: w, height: h, pixels: img.pixels().map(|p| [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, p[3] as f32 / 255.0]).collect() };
     let options = hearth_texture::mips::Options { srgb, normal_map: normal, smallest: 4, ..Default::default() };
     let chain = hearth_texture::mips::chain(&top, &options);
     let mut levels = Vec::new();
+    // Sizes over the largest kept are left out (the next one down is the top).
+    let max = if settings.max_size >= 4 { settings.max_size as usize } else { usize::MAX };
+    let chain: Vec<_> = chain.into_iter().skip_while(|m| m.width.max(m.height) > max).collect();
+    let (w, h) = chain.first().map(|m| (m.width, m.height)).unwrap_or((w, h));
     for m in &chain {
         if m.width < 4 || m.height < 4 {
             break;

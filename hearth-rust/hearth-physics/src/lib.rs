@@ -158,8 +158,9 @@ impl Shape {
         self
     }
 
-    fn groups(&self) -> InteractionGroups {
-        InteractionGroups::new(Group::from_bits_truncate(layers::bit(self.layer)), Group::from_bits_truncate(self.bumps), InteractionTestMode::And)
+    fn groups(&self, matrix: &[u32; 32]) -> InteractionGroups {
+        let bumps = self.bumps & matrix[(self.layer & 31) as usize];
+        InteractionGroups::new(Group::from_bits_truncate(layers::bit(self.layer)), Group::from_bits_truncate(bumps), InteractionTestMode::And)
     }
 }
 
@@ -326,6 +327,79 @@ pub struct Physics {
     joints: HashMap<Entity, Made>,
     /// Joints that broke (the entity they were on), since `take_broken`.
     pub broken: Vec<Entity>,
+    /// The project's collision matrix: the layers each layer bumps into (both must, for two things to collide).
+    pub matrix: [u32; 32],
+}
+
+/// A project's physics settings (Physics settings: gravity, steps a second, what collides with what), kept in its
+/// `physics.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Metres a second, each second, downward.
+    pub gravity: f32,
+    /// Physics steps a second.
+    pub rate: f32,
+    /// The layers each layer bumps into (one bit each, `layers::bit`).
+    pub matrix: [u32; 32],
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { gravity: 9.81, rate: 60.0, matrix: [layers::ALL; 32] }
+    }
+}
+
+impl Settings {
+    pub fn file(project: &std::path::Path) -> std::path::PathBuf {
+        project.join("physics.json")
+    }
+
+    /// A project's settings, and why they couldn't be read (then the defaults, and nothing is written over it).
+    pub fn load(project: &std::path::Path) -> (Settings, Option<String>) {
+        match hearth_save::load(&Settings::file(project)) {
+            hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => match serde_json::from_value(v) {
+                Ok(s) => (s, None),
+                Err(e) => (Settings::default(), Some(format!("physics.json couldn't be read ({e}); it's left as it is"))),
+            },
+            hearth_save::Loaded::Missing => (Settings::default(), None),
+            hearth_save::Loaded::Broken(why) => (Settings::default(), Some(why)),
+        }
+    }
+
+    /// Saves them into the project's physics.json, keeping anything else in it (never over a file that can't be read).
+    pub fn save(&self, project: &std::path::Path) -> Result<(), String> {
+        let path = Settings::file(project);
+        let mut v = match hearth_save::load(&path) {
+            hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => v,
+            hearth_save::Loaded::Missing => serde_json::json!({}),
+            hearth_save::Loaded::Broken(why) => return Err(format!("{why}: not saved over it")),
+        };
+        let mine = serde_json::to_value(self).map_err(|e| e.to_string())?;
+        if let (Some(o), Some(m)) = (v.as_object_mut(), mine.as_object()) {
+            for (k, x) in m {
+                o.insert(k.clone(), x.clone());
+            }
+        }
+        hearth_save::write_atomic(&path, serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?.as_bytes())
+    }
+
+    /// Whether two layers bump into each other.
+    pub fn bumps(&self, a: u8, b: u8) -> bool {
+        self.matrix[(a & 31) as usize] & layers::bit(b) != 0 && self.matrix[(b & 31) as usize] & layers::bit(a) != 0
+    }
+
+    /// Makes two layers bump into each other, or pass through (both ways).
+    pub fn set(&mut self, a: u8, b: u8, on: bool) {
+        for (x, y) in [(a, b), (b, a)] {
+            let m = &mut self.matrix[(x & 31) as usize];
+            if on {
+                *m |= layers::bit(y);
+            } else {
+                *m &= !layers::bit(y);
+            }
+        }
+    }
 }
 
 impl Default for Physics {
@@ -346,7 +420,14 @@ impl Physics {
     pub fn new() -> Physics {
         let mut world = PhysicsWorld::new();
         world.gravity = RVec::new(0.0, 0.0, -9.81);
-        Physics { world, bodies: HashMap::new(), by_handle: HashMap::new(), touching: HashSet::new(), rate: 60.0, leftover: 0.0, touches: Vec::new(), joints: HashMap::new(), broken: Vec::new() }
+        Physics { world, bodies: HashMap::new(), by_handle: HashMap::new(), touching: HashSet::new(), rate: 60.0, leftover: 0.0, touches: Vec::new(), joints: HashMap::new(), broken: Vec::new(), matrix: [layers::ALL; 32] }
+    }
+
+    /// Uses a project's settings: its gravity, steps a second and collision matrix.
+    pub fn use_settings(&mut self, s: &Settings) {
+        self.set_gravity(Vec3::new(0.0, 0.0, -s.gravity));
+        self.rate = s.rate.clamp(10.0, 1000.0);
+        self.matrix = s.matrix;
     }
 
     pub fn set_gravity(&mut self, g: Vec3) {
@@ -377,7 +458,7 @@ impl Physics {
                 return Err(p);
             }
         };
-        let mut collider = ColliderBuilder::new(geometry).friction(shape.friction).restitution(shape.bounciness).sensor(shape.sensor).collision_groups(shape.groups()).user_data(shape.layer as u128);
+        let mut collider = ColliderBuilder::new(geometry).friction(shape.friction).restitution(shape.bounciness).sensor(shape.sensor).collision_groups(shape.groups(&self.matrix)).user_data(shape.layer as u128);
         if let Some(o) = offset {
             collider = collider.position(o);
         }
@@ -412,8 +493,8 @@ impl Physics {
             let Some(shape) = w.get::<Shape>(*e) else { continue };
             let Some(c) = self.world.bodies.get(*h).and_then(|b| b.colliders().first().copied()) else { continue };
             if let Some(col) = self.world.colliders.get_mut(c) {
-                if col.collision_groups() != shape.groups() {
-                    col.set_collision_groups(shape.groups());
+                if col.collision_groups() != shape.groups(&self.matrix) {
+                    col.set_collision_groups(shape.groups(&self.matrix));
                     col.user_data = shape.layer as u128;
                     // A resting thing wakes up, so it falls through what it no longer bumps into.
                     if let Some(b) = self.world.bodies.get_mut(*h) {

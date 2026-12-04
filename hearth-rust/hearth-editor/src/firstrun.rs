@@ -58,7 +58,7 @@ impl Editor {
         egui::Window::new("Setting up Hearth Engine").title_bar(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).frame(egui::Frame::new()).fade_in(false).show(ui.ctx(), |ui| {
             ui.horizontal_top(|ui| {
                 // The steps.
-                look::card().show(ui, |ui| {
+                look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(240.0);
                     ui.set_min_height(570.0);
                     ui.horizontal(|ui| {
@@ -89,9 +89,9 @@ impl Editor {
                             self.setup_step = k;
                         }
                     }
-                });
+                }));
                 // The step.
-                look::card().show(ui, |ui| {
+                look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(700.0);
                     ui.set_min_height(570.0);
                     let top = ui.cursor().top();
@@ -270,7 +270,7 @@ impl Editor {
                             }
                         });
                     });
-                });
+                }));
             });
         });
         if changed {

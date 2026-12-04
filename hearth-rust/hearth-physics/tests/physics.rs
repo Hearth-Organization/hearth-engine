@@ -325,3 +325,46 @@ fn projects_name_their_own_collision_layers() {
     assert_eq!(n.layer("Lava"), None);
     assert_eq!(Names::default().named().len(), 7);
 }
+
+#[test]
+fn the_projects_collision_matrix_and_gravity_are_used_and_kept() {
+    use hearth_physics::{layers, Settings};
+    let dir = std::env::temp_dir().join(format!("hearth-physics-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("physics.json"), r#"{"note": "kept"}"#).unwrap();
+    let mut s = Settings::load(&dir).0;
+    assert!(s.bumps(layers::WORLD, layers::PLAYER));
+    s.set(layers::PROP, layers::PROP, false);
+    s.gravity = 3.7;
+    s.save(&dir).unwrap();
+    let text = std::fs::read_to_string(dir.join("physics.json")).unwrap();
+    assert!(text.contains("\"note\": \"kept\""), "the rest of the file stays: {text}");
+    let back = Settings::load(&dir).0;
+    assert_eq!(back, s);
+    assert!(!back.bumps(layers::PROP, layers::PROP) && back.bumps(layers::PROP, layers::WORLD));
+    // Two props: with props passing through each other, the top one falls through the bottom one onto the floor.
+    let mut w = World::new();
+    floor(&mut w);
+    let low = w.spawn_named("Low crate", Transform::at(Vec3::new(0.0, 0.0, 0.5)));
+    w.insert(low, Body::Fixed);
+    w.insert(low, Shape { layer: layers::PROP, ..Shape::new(ShapeKind::Box { half: Vec3::splat(0.5) }) });
+    let high = w.spawn_named("High crate", Transform::at(Vec3::new(0.0, 0.0, 2.0)));
+    w.insert(high, Body::Dynamic);
+    w.insert(high, Shape { layer: layers::PROP, ..Shape::new(ShapeKind::Box { half: Vec3::splat(0.4) }) });
+    let mut p = Physics::new();
+    p.use_settings(&back);
+    for _ in 0..240 {
+        p.step(&mut w, 1.0 / 60.0);
+    }
+    let z = w.get::<Transform>(high).unwrap().translation.z;
+    assert!(z < 0.6, "fell through the other crate to the floor: {z}");
+    let (broken, problem) = {
+        std::fs::write(dir.join("physics.json"), b"{ broken").unwrap();
+        let _ = std::fs::remove_file(hearth_save::backup_path(&dir.join("physics.json")));
+        Settings::load(&dir)
+    };
+    assert!(problem.is_some() && broken == Settings::default());
+    assert!(Settings::default().save(&dir).is_err(), "never written over a file it can't read");
+    let _ = std::fs::remove_dir_all(&dir);
+}

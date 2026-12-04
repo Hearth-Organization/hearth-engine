@@ -75,6 +75,51 @@ pub struct Lamp {
     pub size: f32,
 }
 
+/// A lamp that flickers (a dying tube): every so often its light dips, `speed` dips a second on average, down to
+/// `depth` of its brightness (1: right out). Saved in levels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Flicker {
+    pub speed: f32,
+    pub depth: f32,
+    /// The lamp's own brightness (taken the first time).
+    #[serde(skip)]
+    pub base: Option<f32>,
+}
+
+impl Default for Flicker {
+    fn default() -> Flicker {
+        Flicker { speed: 2.0, depth: 0.8, base: None }
+    }
+}
+
+/// How bright a flickering lamp is at a moment (0 to 1): steady, with short dips that come at random but the same
+/// way every time for the same lamp.
+pub fn flicker_at(seed: u32, speed: f32, depth: f32, t: f64) -> f32 {
+    let slot = (t * speed.max(0.01) as f64 * 4.0).floor() as u64;
+    let mut x = slot.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (seed as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+    x ^= x >> 31;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 29;
+    let r = (x >> 40) as f32 / (1u64 << 24) as f32;
+    if r < 0.25 { 1.0 - depth.clamp(0.0, 1.0) * (0.5 + r * 2.0) } else { 1.0 }
+}
+
+/// The `flickering lights` system.
+pub fn flicker_system(w: &mut World) {
+    let t = w.resource::<hearth_world::Time>().map(|t| t.elapsed).unwrap_or(0.0);
+    let lamps: Vec<hearth_world::Entity> = w.query::<Flicker>().map(|(e, _)| e).collect();
+    for e in lamps {
+        let Some(base) = w.get::<Lamp>(e).map(|l| l.intensity) else { continue };
+        let Some(f) = w.get_mut::<Flicker>(e) else { continue };
+        let base = *f.base.get_or_insert(base);
+        let k = flicker_at(e.index, f.speed, f.depth, t);
+        if let Some(l) = w.get_mut::<Lamp>(e) {
+            l.intensity = base * k;
+        }
+    }
+}
+
 /// How the whole place looks (a world resource).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Environment {
