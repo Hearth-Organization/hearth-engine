@@ -129,7 +129,7 @@ pub fn scan(root: &Path) -> (Vec<Asset>, HashMap<PathBuf, Vec<usize>>) {
             Asset { file: f, modified, problem, processed }
         })
         .collect();
-    assets.sort_by(|a, b| a.file.name.to_lowercase().cmp(&b.file.name.to_lowercase()));
+    assets.sort_by_cached_key(|a| a.file.name.to_lowercase());
     let by_path: HashMap<PathBuf, usize> = assets.iter().enumerate().map(|(k, a)| (clean(&a.file.path), k)).collect();
     let mut users: HashMap<PathBuf, Vec<usize>> = HashMap::new();
     for (k, a) in assets.iter().enumerate() {

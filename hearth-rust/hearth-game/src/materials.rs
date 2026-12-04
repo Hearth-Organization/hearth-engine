@@ -25,11 +25,19 @@ pub struct MaterialFile {
     pub emissive_map: Option<String>,
     /// The rough-and-metal map's red holds ambient occlusion (packed occlusion-rough-metal pictures).
     pub occlusion_in_red: bool,
+    /// How deep the bumps look (1 as drawn).
+    pub normal_strength: f32,
+    /// The pictures repeat every this many metres, laid on in the world (0: the model's own coordinates).
+    pub texture_scale: f32,
+    /// Wear: yellowed with age and damp patches (0 to 1), and paler round stains.
+    pub yellowing: f32,
+    pub damp: f32,
+    pub fade_under_stains: bool,
 }
 
 impl Default for MaterialFile {
     fn default() -> MaterialFile {
-        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false }
+        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false }
     }
 }
 
@@ -104,6 +112,10 @@ pub fn write_library(folder: &Path) -> Result<Vec<PathBuf>, String> {
 pub struct MaterialCache {
     files: HashMap<PathBuf, (Option<SystemTime>, Result<Material, String>)>,
     pictures: HashMap<(PathBuf, u8), Option<TextureId>>,
+    /// A material being edited, used in the level instead of its file until it's saved (the material editor's
+    /// "Live in the level"): the file, and what it is now.
+    pub live: Option<(PathBuf, MaterialFile)>,
+    live_built: Option<(PathBuf, MaterialFile, Material)>,
 }
 
 fn modified(p: &Path) -> Option<SystemTime> {
@@ -135,32 +147,49 @@ fn picture(renderer: &mut Renderer, cache: &mut HashMap<(PathBuf, u8), Option<Te
 }
 
 impl MaterialCache {
+    /// The material a material file makes, its pictures (named from `dir`) loaded once.
+    pub fn build(&mut self, renderer: &mut Renderer, dir: &Path, f: &MaterialFile, notes: &mut Vec<String>) -> Material {
+        let mut pic = |p: &Option<String>, kind: u8| p.as_ref().filter(|s| !s.is_empty()).and_then(|s| picture(renderer, &mut self.pictures, dir.join(s), kind, notes));
+        Material {
+            color: f.color,
+            metallic: f.metallic,
+            roughness: f.roughness,
+            emissive: f.emissive,
+            texture: pic(&f.texture, 0),
+            normal_map: pic(&f.normal_map, 1),
+            metal_rough_map: pic(&f.metal_rough_map, 2),
+            emissive_map: pic(&f.emissive_map, 0),
+            occlusion_in_red: f.occlusion_in_red,
+            uv_scale: f.texture_scale,
+            normal_strength: f.normal_strength,
+            yellowing: f.yellowing,
+            damp: f.damp,
+            fade_under_stains: f.fade_under_stains,
+        }
+    }
+
     /// The material a file makes (its pictures loaded), from the cache when the file hasn't changed.
     pub fn get(&mut self, renderer: &mut Renderer, path: &Path, notes: &mut Vec<String>) -> Result<Material, String> {
+        // Being edited: what it is now, not what's saved.
+        if let Some((p, f)) = self.live.clone() {
+            if p == path {
+                if let Some((bp, bf, m)) = &self.live_built {
+                    if *bp == p && *bf == f {
+                        return Ok(*m);
+                    }
+                }
+                let m = self.build(renderer, path.parent().unwrap_or(Path::new(".")), &f, notes);
+                self.live_built = Some((p, f, m));
+                return Ok(m);
+            }
+        }
         let when = modified(path);
         if let Some((w, m)) = self.files.get(path) {
             if *w == when {
                 return m.clone();
             }
         }
-        let made = MaterialFile::load(path).map(|f| {
-            let dir = path.parent().unwrap_or(Path::new("."));
-            let mut pic = |p: &Option<String>, kind: u8| p.as_ref().filter(|s| !s.is_empty()).and_then(|s| picture(renderer, &mut self.pictures, dir.join(s), kind, notes));
-            Material {
-                color: f.color,
-                metallic: f.metallic,
-                roughness: f.roughness,
-                emissive: f.emissive,
-                texture: pic(&f.texture, 0),
-                normal_map: pic(&f.normal_map, 1),
-                metal_rough_map: pic(&f.metal_rough_map, 2),
-                emissive_map: pic(&f.emissive_map, 0),
-                occlusion_in_red: f.occlusion_in_red,
-            }
-        });
-        if let Err(e) = &made {
-            notes.push(e.clone());
-        }
+        let made = MaterialFile::load(path).map(|f| self.build(renderer, path.parent().unwrap_or(Path::new(".")), &f, notes));
         self.files.insert(path.to_path_buf(), (when, made.clone()));
         made
     }
@@ -208,7 +237,7 @@ pub fn preview(m: &MaterialFile, size: usize) -> Vec<u8> {
     let light = glam::Vec3::new(-0.5, 0.6, 0.65).normalize();
     let view = glam::Vec3::Z;
     let half = (light + view).normalize();
-    let base = glam::Vec3::new(m.color[0], m.color[1], m.color[2]);
+    let base = glam::Vec3::new(m.color[0], m.color[1], m.color[2]) * glam::Vec3::ONE.lerp(glam::Vec3::new(1.0, 0.84, 0.52), m.yellowing.clamp(0.0, 1.0) * 0.85);
     let rough = m.roughness.clamp(0.04, 1.0);
     let shine = 2.0 / (rough * rough).max(1e-3) - 2.0;
     for y in 0..size {

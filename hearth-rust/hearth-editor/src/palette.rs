@@ -306,13 +306,13 @@ pub fn find_mode(query: &str, recent: &[Command], files: &[crate::files::File], 
                 score(rest, base).or_else(|| score(rest, &f.name).map(|s| s - 10)).map(|s| (s, Hit::File(f.clone())))
             }
         }).collect();
-        hits.sort_by(|a, b| b.0.cmp(&a.0));
+        hits.sort_by_key(|h| std::cmp::Reverse(h.0));
         return hits.into_iter().map(|h| h.1).collect();
     }
     if let Some(rest) = q.strip_prefix('#') {
         let rest = rest.trim();
         let mut hits: Vec<(i32, Hit)> = things.iter().filter_map(|t| if rest.is_empty() { Some((0, Hit::Thing(t.clone()))) } else { score(rest, t).map(|s| (s, Hit::Thing(t.clone()))) }).collect();
-        hits.sort_by(|a, b| b.0.cmp(&a.0));
+        hits.sort_by_key(|h| std::cmp::Reverse(h.0));
         return hits.into_iter().map(|h| h.1).collect();
     }
     if q.starts_with('?') {

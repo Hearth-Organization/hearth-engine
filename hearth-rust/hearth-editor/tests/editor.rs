@@ -661,6 +661,25 @@ fn a_material_file_is_shared_and_previewed() {
     for e in [a, b] {
         assert!(ed.game.world.get::<hearth_game::Model>(e).unwrap().material.color[1] > 0.6, "follows the file");
     }
+    // The approved Material screen: Live in the level shows a change before it's saved; Revert puts it back.
+    assert!((ed.materials.as_ref().unwrap().material.color[1] - 0.7).abs() < 1e-4, "the open material follows its file too");
+    let pane = ed.materials.as_mut().unwrap();
+    pane.material.roughness = 0.95;
+    pane.material.yellowing = 0.45;
+    pane.material.damp = 0.2;
+    pane.material.texture_scale = 1.5;
+    pane.shape = hearth_editor::material_pane::Shape::Wall;
+    ed.frame(&mut r, 1.0 / 60.0);
+    for e in [a, b] {
+        let m = ed.game.world.get::<hearth_game::Model>(e).unwrap().material;
+        assert!((m.roughness - 0.95).abs() < 1e-4 && (m.yellowing - 0.45).abs() < 1e-4 && m.uv_scale == 1.5, "live in the level: {m:?}");
+    }
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 4).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-material.png"), &img, 1600, 1000).unwrap();
+    assert!(ed.materials.as_ref().unwrap().picture.is_some(), "the preview is drawn by the engine");
+    ed.materials.as_mut().unwrap().revert();
+    ed.frame(&mut r, 1.0 / 60.0);
+    assert!((ed.game.world.get::<hearth_game::Model>(a).unwrap().material.roughness - 0.25).abs() < 1e-4, "Revert: the level shows the saved one again");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

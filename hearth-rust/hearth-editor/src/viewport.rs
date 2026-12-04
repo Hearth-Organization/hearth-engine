@@ -274,9 +274,9 @@ impl Editor {
             return;
         }
         let main = self.scene.camera;
-        for k in 0..self.splits.len() {
-            let Some(target) = self.splits[k].texture.as_ref().map(|t| t.0.clone()) else { continue };
-            self.scene.camera = self.splits[k].camera();
+        let views: Vec<(Camera, wgpu::Texture)> = self.splits.iter().filter_map(|s| s.texture.as_ref().map(|t| (s.camera(), t.0.clone()))).collect();
+        for (camera, target) in views {
+            self.scene.camera = camera;
             if let Err(e) = renderer.draw_offscreen(&self.scene) {
                 self.note(e);
                 break;
@@ -763,10 +763,10 @@ mod tests {
         assert!(two[0].right() < two[1].left() && (two[0].width() - two[1].width()).abs() < 0.01);
         let four = split_rects(full, 4, 4.0);
         assert_eq!(four.len(), 4);
-        for a in 0..4 {
-            assert!(full.contains_rect(four[a]));
-            for b in a + 1..4 {
-                assert!(!four[a].intersects(four[b].shrink(0.5)), "views don't overlap");
+        for (a, ra) in four.iter().enumerate() {
+            assert!(full.contains_rect(*ra));
+            for rb in four.iter().skip(a + 1) {
+                assert!(!ra.intersects(rb.shrink(0.5)), "views don't overlap");
             }
         }
         assert_eq!(split_kinds(2), &[ViewKind::Top]);

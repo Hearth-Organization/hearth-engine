@@ -1032,3 +1032,47 @@ fn the_picture_is_copied_for_split_views_only_at_its_size() {
     let wrong = r.picture_copy_target(w / 2, h);
     assert!(!r.copy_picture_to(&wrong), "a copy target of another size is left alone (no graphics error)");
 }
+
+#[test]
+fn wear_yellows_dampens_and_fades_round_stains() {
+    let (w, h) = (96, 96);
+    let Ok(mut r) = Renderer::headless(w, h) else { return };
+    let floor = r.add_mesh(&shapes::plane(10.0)).unwrap();
+    let base = Material { color: [0.8, 0.3, 0.3, 1.0], roughness: 0.9, ..Material::default() };
+    let mut draw = |m: Material, stain: bool| {
+        let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -0.01, 8.0), target: Vec3::ZERO, fov: 60.0, ..Camera::default() }, ambient: [0.9; 3], ..Scene::default() };
+        scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: m });
+        if stain {
+            // An invisible stain in the middle: only the fading shows.
+            scene.decals.push(Decal { transform: Mat4::from_scale(Vec3::splat(2.0)), color: [0.0, 0.0, 0.0, 0.0], texture: None, shape: DecalShape::Stain, seed: 1.0, paint: false, shine: 0.0, max_angle: 180.0 });
+        }
+        r.render(&scene).unwrap()
+    };
+    let mean = |img: &[u8], x0: usize, x1: usize| {
+        let mut s = [0.0f32; 3];
+        let mut n = 0.0;
+        for y in x0..x1 {
+            for x in x0..x1 {
+                let k = (y * 96 + x) * 4;
+                for c in 0..3 {
+                    s[c] += img[k + c] as f32;
+                }
+                n += 1.0;
+            }
+        }
+        s.map(|v| v / n)
+    };
+    let plain = draw(base, false);
+    let yellow = draw(Material { yellowing: 1.0, ..base }, false);
+    let (p, y) = (mean(&plain, 20, 76), mean(&yellow, 20, 76));
+    assert!(y[2] < p[2] * 0.75 && y[0] > p[0] * 0.9, "yellowing takes blue out: {p:?} to {y:?}");
+    let damp = draw(Material { damp: 0.6, ..base }, false);
+    let d = mean(&damp, 20, 76);
+    assert!(d[0] < p[0] - 3.0, "damp patches darken: {p:?} to {d:?}");
+    let faded = draw(Material { fade_under_stains: true, ..base }, true);
+    let kept = draw(base, true);
+    let (f, k) = (mean(&faded, 42, 54), mean(&kept, 42, 54));
+    let sat = |c: [f32; 3]| c[0] - c[2];
+    assert!(sat(f) < sat(k) - 5.0, "paler round the stain: {k:?} to {f:?}");
+    save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/wear.png"), &damp, w, h).unwrap();
+}

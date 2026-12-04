@@ -184,6 +184,7 @@ pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String
             metal_rough_map: texture(m.metal_rough_map, 2, &mut notes),
             emissive_map: texture(m.emissive_map, 0, &mut notes),
             occlusion_in_red: m.occlusion_in_red,
+            ..Material::default()
         });
     }
     drop(texture);

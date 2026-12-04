@@ -26,6 +26,8 @@ struct Frame {
     spot_view_proj: array<mat4x4<f32>, 4>,
     point_view_proj: array<mat4x4<f32>, 12>,
     lights: array<Light, 16>,
+    stains: array<vec4<f32>, 16>,  // where stains are: centre, reach
+    stain_count: vec4<f32>,
 };
 struct Object {
     model: mat4x4<f32>,
@@ -33,7 +35,44 @@ struct Object {
     color: vec4<f32>,
     params: vec4<f32>,   // metallic, roughness
     emissive: vec4<f32>,
+    wear: vec4<f32>,     // texture scale in metres (0: the model's), bump strength, yellowing, damp
+    more: vec4<f32>,     // fade under stains
 };
+
+// Picture coordinates: the model's, or laid on in the world's metres along the way the surface faces.
+fn surface_uv(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
+    let scale = object.wear.x;
+    let a = abs(normal);
+    let p = world / max(scale, 0.001);
+    let along = select(select(p.xz, p.yz, a.x >= a.y), p.xy, a.z >= a.x && a.z >= a.y);
+    return select(uv, vec2<f32>(along.x, -along.y), scale > 0.0);
+}
+
+fn hash3(p: vec3<f32>) -> f32 {
+    let q = fract(p * 0.1031);
+    let r = q + dot(q, q.yzx + 33.33);
+    return fract((r.x + r.y) * r.z);
+}
+
+// Smooth noise in the world (0 to 1), a few sizes on top of each other: where damp patches are.
+fn damp_noise(p: vec3<f32>) -> f32 {
+    var total = 0.0;
+    var amp = 0.55;
+    var q = p;
+    for (var o = 0; o < 3; o++) {
+        let i = floor(q);
+        let f = fract(q);
+        let u = f * f * (3.0 - 2.0 * f);
+        let x00 = mix(hash3(i), hash3(i + vec3<f32>(1.0, 0.0, 0.0)), u.x);
+        let x10 = mix(hash3(i + vec3<f32>(0.0, 1.0, 0.0)), hash3(i + vec3<f32>(1.0, 1.0, 0.0)), u.x);
+        let x01 = mix(hash3(i + vec3<f32>(0.0, 0.0, 1.0)), hash3(i + vec3<f32>(1.0, 0.0, 1.0)), u.x);
+        let x11 = mix(hash3(i + vec3<f32>(0.0, 1.0, 1.0)), hash3(i + vec3<f32>(1.0, 1.0, 1.0)), u.x);
+        total += amp * mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
+        q = q * 2.03 + vec3<f32>(5.1, 1.7, 3.3);
+        amp *= 0.5;
+    }
+    return total / 0.9625;
+}
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(0) @binding(1) var shadow_map: texture_depth_2d_array;  // 0: the whole place, 1: near the camera
@@ -150,8 +189,9 @@ struct Prepass { @location(0) surface: vec4<f32>, @location(1) tint: vec4<f32> }
 
 @fragment
 fn fs_prepass(i: VOut) -> Prepass {
-    let mr = textureSample(metal_rough_tex, base_sampler, i.uv);
-    let tex = textureSample(base_tex, base_sampler, i.uv);
+    let suv = surface_uv(i.uv, i.world, normalize(i.normal));
+    let mr = textureSample(metal_rough_tex, base_sampler, suv);
+    let tex = textureSample(base_tex, base_sampler, suv);
     let metallic = clamp(object.params.x * mr.b, 0.0, 1.0);
     let rough = clamp(object.params.y * mr.g, 0.0, 1.0);
     let shine = mix(0.04, 1.0, metallic) * pow(1.0 - rough, 3.0);
@@ -321,22 +361,40 @@ fn height_fog(dir: vec3<f32>, dist: f32) -> vec4<f32> {
 
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
-    let tex = textureSample(base_tex, base_sampler, i.uv);
-    let mr = textureSample(metal_rough_tex, base_sampler, i.uv);
-    let glow = textureSample(glow_tex, base_sampler, i.uv).rgb;
-    let nm = textureSample(normal_tex, base_sampler, i.uv).xyz * 2.0 - vec3<f32>(1.0);
+    let suv = surface_uv(i.uv, i.world, normalize(i.normal));
+    let tex = textureSample(base_tex, base_sampler, suv);
+    let mr = textureSample(metal_rough_tex, base_sampler, suv);
+    let glow = textureSample(glow_tex, base_sampler, suv).rgb;
+    var nm = textureSample(normal_tex, base_sampler, suv).xyz * 2.0 - vec3<f32>(1.0);
+    nm = vec3<f32>(nm.xy * object.wear.y, nm.z);
     let dp1 = dpdx(i.world);
     let dp2 = dpdy(i.world);
-    let duv1 = dpdx(i.uv);
-    let duv2 = dpdy(i.uv);
+    let duv1 = dpdx(suv);
+    let duv2 = dpdy(suv);
     var n = normalize(i.normal);
     if (object.params.z > 0.5) {
-        n = bumped(n, i.world, i.uv, dp1, dp2, duv1, duv2, nm);
+        n = bumped(n, i.world, suv, dp1, dp2, duv1, duv2, nm);
     }
     let v = normalize(frame.camera.xyz - i.world);
-    let albedo = object.color.rgb * tex.rgb;
+    var albedo = object.color.rgb * tex.rgb;
     let metallic = clamp(object.params.x * mr.b, 0.0, 1.0);
-    let rough = clamp(object.params.y * mr.g, 0.04, 1.0);
+    var rough = clamp(object.params.y * mr.g, 0.04, 1.0);
+    // Wear: yellowed with age, damp patches (darker and wetter), paler round stains.
+    albedo *= mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.84, 0.52), object.wear.z * 0.85);
+    if (object.wear.w > 0.0) {
+        let wet = smoothstep(1.0 - object.wear.w, 1.0 - object.wear.w + 0.12, damp_noise(i.world * 0.8));
+        albedo *= 1.0 - 0.4 * wet;
+        rough = max(rough * (1.0 - 0.45 * wet), 0.04);
+    }
+    if (object.more.x > 0.5) {
+        var faded = 0.0;
+        for (var k = 0u; k < u32(frame.stain_count.x); k++) {
+            let s = frame.stains[k];
+            faded = max(faded, 1.0 - smoothstep(s.w * 0.5, s.w * 1.6, distance(i.world, s.xyz)));
+        }
+        let grey = vec3<f32>(dot(albedo, vec3<f32>(0.3, 0.59, 0.11)));
+        albedo = mix(albedo, min(mix(albedo, grey, 0.55) * 1.2, vec3<f32>(1.0)), faded * 0.7);
+    }
     var c = object.emissive.rgb * glow;
     // How open this point is to light from all round (ambient occlusion).
     var open = 1.0;

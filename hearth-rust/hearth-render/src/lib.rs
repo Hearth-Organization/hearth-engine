@@ -65,13 +65,27 @@ pub struct Material {
     /// The rough-and-metal map's red holds ambient occlusion (glTF's packed occlusion-rough-metal pictures):
     /// creases and corners darkened in the light from all round.
     pub occlusion_in_red: bool,
+    /// Pictures laid on in the world's metres (one repeat every this many metres, along whichever way the surface
+    /// faces), so walls of any size show the same pattern; 0 uses the model's own picture coordinates.
+    pub uv_scale: f32,
+    /// How deep the bumps look (the normal map's strength: 0 flat, 1 as drawn, 2 twice as deep).
+    pub normal_strength: f32,
+    /// Wear: old paper or paint turned yellow (0 to 1), and damp patches (0 to 1 of the surface, darker and less
+    /// rough), placed by the world position so neighbouring walls continue.
+    pub yellowing: f32,
+    pub damp: f32,
+    /// Paler where stains (the scene's decals) are, as paper faded round a mark.
+    pub fade_under_stains: bool,
 }
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false }
     }
 }
+
+/// Stains the shader knows about (for `Material::fade_under_stains`): the first ones in the scene's decals.
+pub const MAX_STAIN_SPOTS: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextureId(u32);
@@ -393,6 +407,9 @@ struct GpuFrame {
     spot_view_proj: [[[f32; 4]; 4]; SPOT_SHADOWS],
     point_view_proj: [[[f32; 4]; 4]; POINT_SHADOWS * 6],
     lights: [GpuLight; MAX_LIGHTS],
+    /// Where the stains are (centre and reach), and how many.
+    stains: [[f32; 4]; MAX_STAIN_SPOTS],
+    stain_count: [f32; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -418,6 +435,10 @@ struct GpuObject {
     color: [f32; 4],
     params: [f32; 4],
     emissive: [f32; 4],
+    /// Texture scale (metres, 0: the model's), bump strength, yellowing, damp.
+    wear: [f32; 4],
+    /// Fade under stains (1 or 0).
+    more: [f32; 4],
 }
 
 struct GpuDetail {
@@ -1247,6 +1268,14 @@ impl Renderer {
     }
 
     fn frame_data(&self, scene: &Scene) -> GpuFrame {
+        // The stains' spots: each decal box's middle, and half its widest side.
+        let mut stains = [[0.0f32; 4]; MAX_STAIN_SPOTS];
+        let mut stain_count = 0;
+        for d in scene.decals.iter().take(MAX_STAIN_SPOTS) {
+            let (scale, _, at) = d.transform.to_scale_rotation_translation();
+            stains[stain_count] = [at.x, at.y, at.z, scale.abs().max_element() * 0.5];
+            stain_count += 1;
+        }
         let mut lights = [GpuLight { pos_range: [0.0; 4], color: [0.0; 4], spot: [0.0; 4], spot_more: [0.0; 4] }; MAX_LIGHTS];
         let spot_shadow_layers = spot_shadow_list(scene);
         let point_shadow_slots = point_shadow_list(scene);
@@ -1341,6 +1370,8 @@ impl Renderer {
             spot_view_proj,
             point_view_proj,
             lights,
+            stains,
+            stain_count: [stain_count as f32, 0.0, 0.0, 0.0],
         }
     }
 
@@ -1351,6 +1382,8 @@ impl Renderer {
             color: m.color,
             params: [m.metallic, m.roughness, if m.normal_map.is_some() { 1.0 } else { 0.0 }, if bones.is_some() { 1.0 } else { 0.0 }],
             emissive: [m.emissive[0], m.emissive[1], m.emissive[2], if m.occlusion_in_red && m.metal_rough_map.is_some() { 1.0 } else { 0.0 }],
+            wear: [m.uv_scale.max(0.0), m.normal_strength, m.yellowing.clamp(0.0, 1.0), m.damp.clamp(0.0, 1.0)],
+            more: [if m.fade_under_stains { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
         };
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("object"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
         let get = |t: Option<TextureId>, missing: &'static str| -> Result<&wgpu::TextureView, String> {

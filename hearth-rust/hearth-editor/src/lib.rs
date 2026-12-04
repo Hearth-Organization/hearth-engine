@@ -843,6 +843,8 @@ impl Editor {
         }
         let notes = resolve(&mut self.game.world, renderer, &self.folder.clone());
         self.note_all(notes);
+        // The material editor: the level shows its changes (Live), and its preview is drawn.
+        self.material_frame(renderer);
         // Lighting and look's before picture (the look it opened with), when it's wanted.
         self.lighting_before(renderer);
         if self.playing.is_some() {
@@ -908,7 +910,7 @@ impl Editor {
     }
 
     /// Keeps egui's copy of the renderer's picture up to date (call before `ui` each frame).
-    pub fn sync_view_texture(&mut self, egui_renderer: &mut egui_wgpu::Renderer, renderer: &Renderer) {
+    pub fn sync_view_texture(&mut self, egui_renderer: &mut egui_wgpu::Renderer, renderer: &mut Renderer) {
         let size = [renderer.width, renderer.height];
         let view = renderer.picture().create_view(&wgpu::TextureViewDescriptor::default());
         match self.view_texture {
@@ -923,6 +925,7 @@ impl Editor {
             Some(_) => {}
         }
         self.sync_split_textures(egui_renderer, renderer);
+        self.sync_material_preview(egui_renderer, renderer);
     }
 
     fn top_of_model(&self, mut e: Entity) -> Entity {
@@ -3669,8 +3672,14 @@ fn ray_box(o: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<f32> {
 /// Draws the editor into a picture without a window (for tests and screenshots): `frames` frames at `size`.
 pub fn screenshot(editor: &mut Editor, renderer: &mut Renderer, size: [u32; 2], frames: u32) -> Result<Vec<u8>, String> {
     let mut d = Driver::new(renderer, size);
-    // A new painter: the view's picture is handed to it afresh.
+    // A new painter: the view's pictures (the view, split views, the material preview) are handed to it afresh.
     editor.view_texture = None;
+    for s in &mut editor.splits {
+        s.texture = None;
+    }
+    if let Some(m) = &mut editor.materials {
+        m.picture = None;
+    }
     let mut last = Vec::new();
     for _ in 0..frames.max(1) {
         last = d.frame(editor, renderer, Vec::new())?;

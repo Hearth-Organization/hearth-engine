@@ -413,8 +413,17 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   lights (its settings).
 - [~] Material editor and material canvas (HearthMaterialPane, HearthMaterialCanvasPane): `hearth-game::materials`
   (material files with colour, metal, rough, glow and four pictures; things use one with UseMaterial and follow it
-  when it changes) and the editor's Materials window with a preview ball. Missing: the material canvas (node
-  graphs), a preview drawn by the real renderer, dragging pictures in.
+  when it changes) and the approved Material screen (`hearth-editor::material_pane`): its name (a menu: other
+  materials, a new one, use it on the chosen thing), saved or not, Live in the level (the level shows changes before
+  they're saved: `MaterialCache::live`), Revert, Save; the preview drawn by the engine itself on a sphere, wall or
+  cube in the level's light, a studio's or a dark zone's (drag to turn, scroll to zoom); Surface (tint, roughness,
+  metallic, normal strength, texture scale in metres: pictures laid on in the world), Wear (yellowing, damp patches,
+  fade where stains are: in the renderer's shader, `Material::{uv_scale, normal_strength, yellowing, damp,
+  fade_under_stains}`), Cost on this laptop or computer (shader weight, texture memory, things using it), the
+  texture cards with Add a texture (a file picker, or drop pictures on a card). Tests
+  `a_material_file_is_shared_and_previewed`, `what_the_material_costs_and_its_colour_and_pictures`,
+  `wear_yellows_dampens_and_fades_round_stains`, picture `screen-material.png`. Missing: the material canvas (node
+  graphs).
 - [x] Physics settings (HearthPhysicsPane): editor's Physics and Collision shape, and the approved Physics window
   (Level › Physics: what collides with what, the project's collision matrix (`hearth_physics::Settings`, used with
   each shape's own layers); gravity and physics steps a second; kept in the project's physics.json as they change,
