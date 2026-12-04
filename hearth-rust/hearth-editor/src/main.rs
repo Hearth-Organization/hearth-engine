@@ -41,7 +41,7 @@ impl ApplicationHandler for App {
             }
         };
         let size = window.inner_size();
-        let mut renderer = match Renderer::for_window(self.display.clone(), window.clone(), size.width.max(1), size.height.max(1)) {
+        let renderer = match Renderer::for_window(self.display.clone(), window.clone(), size.width.max(1), size.height.max(1)) {
             Ok(r) => r,
             Err(e) => {
                 self.failed = Some(e);
