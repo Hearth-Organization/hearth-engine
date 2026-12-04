@@ -18,6 +18,7 @@ pub mod package_pane;
 pub mod project_pane;
 pub mod pathing_pane;
 pub mod particle_pane;
+pub mod anim_graph_pane;
 pub mod blocks;
 pub mod graph;
 mod cine_pane;
@@ -160,6 +161,8 @@ pub struct Editor {
     pub brush: Option<TerrainBrush>,
     /// The particle editor, open on this emitter.
     pub particle_editor: Option<Entity>,
+    /// The Animation graph window, when open.
+    pub anim_graph: Option<anim_graph_pane::AnimGraphPane>,
     /// Small pictures of the project's pictures (None: couldn't be read).
     thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
     /// The editor's own settings (File › Settings).
@@ -269,6 +272,7 @@ impl Editor {
             renaming: None,
             brush: None,
             particle_editor: None,
+            anim_graph: None,
             thumbs: HashMap::new(),
             settings: settings::Settings::load(&settings::default_path()),
             show_settings: false,
@@ -744,9 +748,14 @@ impl Editor {
         let drawing = draw_start.elapsed().as_secs_f32() * 1000.0;
         let editor = started.elapsed().as_secs_f32() * 1000.0 - drawing;
         let triangles = renderer.last_triangles;
+        let gpu = renderer.gpu_times();
         if let Some(p) = self.game.world.resource_mut::<hearth_game::profile::Profile>() {
             p.add("editor", editor.max(0.0));
             p.add("drawing", drawing);
+            // The graphics card's own time for each part (a frame or two behind), kept in recordings too.
+            for (name, ms) in gpu {
+                p.add(&format!("graphics card: {name}"), ms);
+            }
             p.triangles = triangles;
             p.end_frame(dt * 1000.0);
         }
@@ -985,6 +994,7 @@ impl Editor {
         self.project_box(ui);
         self.pathing_box(ui);
         self.particle_box(ui);
+        self.anim_graph_box(ui);
         if let Some(mut g) = self.graph.take() {
             let mut open = true;
             let folder = self.folder.clone();
@@ -1414,6 +1424,10 @@ impl Editor {
             Command::LevelGenerator => self.levelgen = Some(levelgen_pane::LevelGenPane::default()),
             Command::Package => self.package = Some(package_pane::PackagePane::new(&self.folder)),
             Command::Pathing => self.pathing = Some(pathing_pane::PathingPane::default()),
+            Command::AnimGraph => match self.selected.filter(|&e| self.game.world.has::<hearth_game::Animator>(e) || self.game.world.has::<hearth_game::ModelNodes>(e)) {
+                Some(e) => self.anim_graph = Some(anim_graph_pane::AnimGraphPane { entity: e, picked: anim_graph_pane::Picked::Nothing, new_value: String::new() }),
+                None => self.note("Pick an animated model first (one with clips, or an Animator)."),
+            },
             Command::ParticleEditor => match self.selected.filter(|&e| self.game.world.has::<hearth_game::ParticleEmitter>(e)) {
                 Some(e) => self.particle_editor = Some(e),
                 None => self.note("Pick something with particles first (Add › Particles makes some)."),

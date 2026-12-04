@@ -208,8 +208,12 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   value, kept in step), root motion (the clip walks the model, feet planted), two-bone IK (`TwoBoneIk`: a foot or
   hand reaching a point, bending towards a pole), the ragdoll link (`hearth-game::ragdoll`); tests in
   `hearth-game/tests/animation.rs`; longer IK chains (`ChainIk`, FABRIK: spines, tails, cables) and look-at
-  (`LookAt`, turning a head at most so far), saved in levels (test `chains_reach_and_heads_look_within_their_limit`).
-  Missing: the animation editor's graphs.
+  (`LookAt`, turning a head at most so far), saved in levels (test `chains_reach_and_heads_look_within_their_limit`);
+  animation graphs (`hearth-game::AnimGraph`: states with a clip each, rules tested on values the game sets, "*"
+  from any state, only at a clip's end, blended with the crossfade; console `anim_value`; saved in levels; tests
+  `the_graph_follows_its_rules_and_tells_the_animator`, `a_broken_graph_says_what_is_wrong`) and the editor's
+  Animation graph window (boxes and arrows, dragged and picked, values tried while playing; test
+  `states_are_made_renamed_and_taken_away_with_their_rules`). Missing: blend trees inside a state.
 - [x] Motion matching (MotionMatching): `hearth-game::motion_matching` (every moment of every clip described by the
   root's speed and where it's heading; a few times a second the best match for how the game wants the body to move
   is blended to; test `the_moment_that_matches_how_the_player_moves_is_played`).
@@ -307,8 +311,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `a_profiler_recording_is_kept_saved_and_looked_through`); graphics card timings of each part of the frame
   (`hearth-render::gpu_times`: shadows, depth, solid things, decals and reflections, particles and lines, the
   finishing pass; read back without waiting; the Profiler tab's Graphics card; test
-  `parts_are_the_time_between_marks`, and `the_graphics_card_times_its_frame` where the card can). Missing: the
-  graphics card's parts in recordings.
+  `parts_are_the_time_between_marks`, and `the_graphics_card_times_its_frame` where the card can), kept as
+  "graphics card: …" parts in the profile and its recordings (the editor and games). Missing: the ImGui profiler's
+  timeline of each thread's work.
 - [x] In-game debug views (ImGui): console `stats 1` (frames a second and the frame's parts over the game), console
   `world_view 1` (every thing in the world with its parts, and the picked one's settings, while playing; test
   `the_world_view_lists_things_with_their_parts`).
@@ -362,7 +367,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   changed in place kept as its own. Missing: the approved look.
 - [~] Animation editor (HearthAnimationPane): the editor's Animation window: the picked model's clips, a timeline with
   every animated part's keys, play, pause, frame steps, dragging through it, speed and loop (saved in the level).
-  Missing: editing keys, making clips, blend trees and state machines on the screen.
+  State machines on the screen (the Animation graph window). Missing: editing keys, making clips, blend trees.
 - [~] Cinematics (HearthCinematicsPane): the editor's Cinematics window: camera shots, a row of keys for each thing,
   moments (console lines), drag through it, look through the shot's camera, cut here, key the picked thing here.
   Render a movie; any number of any thing as a track (lights, colours; "Key … here"). Missing: dragging keys.

@@ -13,6 +13,7 @@ pub mod achievements;
 pub mod cameras;
 pub mod crash;
 pub mod animation;
+pub mod anim_graph;
 pub mod canvas;
 pub mod cinematics;
 pub mod cloth;
@@ -48,6 +49,7 @@ pub mod view;
 mod window;
 
 pub use animation::Animator;
+pub use anim_graph::AnimGraph;
 pub use cinematics::Cinematic;
 pub use particles::{ParticleEmitter, ParticlePicture, ParticleState};
 pub use prefabs::Prefab;
@@ -115,6 +117,7 @@ impl Game {
         world.insert_resource(net::NetEvents::default());
         let mut update = Schedule::default();
         update.add("motion matching", motion_matching::system);
+        update.add("animation graphs", anim_graph::system);
         update.add("animation", Animator::system);
         update.add("ragdolls", ragdoll::system);
         update.add("cloth", cloth::system);

@@ -55,6 +55,13 @@ impl Editor {
             }
             return;
         }
+        let graphed = self.game.world.has::<hearth_game::AnimGraph>(e);
+        if ui.button(if graphed { "Animation graph…" } else { "Make an animation graph (states and rules)…" }).clicked() {
+            self.anim_graph = Some(crate::anim_graph_pane::AnimGraphPane { entity: e, picked: crate::anim_graph_pane::Picked::Nothing, new_value: String::new() });
+        }
+        if graphed {
+            ui.weak("Its animation graph picks the clip while playing.");
+        }
         let mut a = self.game.world.get::<Animator>(e).cloned().unwrap_or_default();
         let before = a.clone();
         let clip_i = if a.clip.is_empty() { 0 } else { nodes.clips.iter().position(|c| c.name == a.clip).unwrap_or(0) };

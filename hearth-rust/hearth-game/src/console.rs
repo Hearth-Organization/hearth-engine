@@ -100,6 +100,7 @@ impl Default for Console {
             }
             c.binds.iter().map(|(k, l)| format!("{k}: {l}")).collect::<Vec<_>>().join("\n")
         });
+        c.command("anim_value", "anim_value THING NAME VALUE: sets a value a thing's animation graph tests (a number, or on / off)", crate::anim_graph::console_value);
         c
     }
 }

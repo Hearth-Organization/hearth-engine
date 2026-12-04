@@ -336,8 +336,13 @@ impl App {
         self.draw();
         let drawing = draw_start.elapsed().as_secs_f32() * 1000.0;
         let triangles = self.renderer.as_ref().map(|r| r.last_triangles).unwrap_or(0);
+        let gpu = self.renderer.as_ref().map(|r| r.gpu_times()).unwrap_or_default();
         if let Some(p) = self.game.world.resource_mut::<crate::profile::Profile>() {
             p.add("drawing", drawing);
+            // The graphics card's own time for each part (a frame or two behind), kept in recordings too.
+            for (name, ms) in gpu {
+                p.add(&format!("graphics card: {name}"), ms);
+            }
             p.triangles = triangles;
             p.end_frame(frame_ms);
         }
