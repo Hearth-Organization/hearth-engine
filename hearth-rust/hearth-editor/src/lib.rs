@@ -44,6 +44,8 @@ pub mod profiler_pane;
 pub mod lighting_pane;
 pub mod physics_pane;
 pub mod mixer_pane;
+pub mod level_dialogs;
+pub mod script_console;
 
 pub use palette::{Command, Palette};
 
@@ -96,7 +98,6 @@ pub enum Tool {
 /// What the "Open", "Save as" and "Add a model" boxes are asking for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Asking {
-    Open,
     SaveAs,
     AddModel,
     AddPrefab,
@@ -262,6 +263,14 @@ pub struct Editor {
     watch: toasts::Watch,
     /// The co-op test's join log lines already in Console and logs.
     coop_logged: usize,
+    /// The script console, when open.
+    pub script_console: Option<script_console::ScriptConsole>,
+    /// New, open and save level dialogs, when one is up.
+    pub level_dialog: Option<level_dialogs::LevelDialog>,
+    /// The level as last saved or opened (what Save first measures changes against).
+    pub last_saved: Value,
+    /// Closing was asked for and the changes dealt with: the window closes.
+    pub wants_quit: bool,
     /// Audio and mixing, when open.
     pub mixer_pane: Option<mixer_pane::MixerPane>,
     /// The level's sound while it plays in the view (or why there's none).
@@ -387,6 +396,10 @@ impl Editor {
             lighting: None,
             physics_pane: None,
             mixer_pane: None,
+            level_dialog: None,
+            script_console: None,
+            last_saved: Value::Null,
+            wants_quit: false,
             sound: None,
             show_colliders: false,
             coop_logged: 0,
@@ -676,6 +689,7 @@ impl Editor {
         crash::doing("saving the level");
         levels::save_file(&self.game.world, &self.registry, path)?;
         backup::drop_for(&self.backup_dir, path);
+        self.last_saved = self.snapshot();
         self.path = Some(path.to_path_buf());
         self.unsaved = false;
         crash::doing("editing");
@@ -727,6 +741,7 @@ impl Editor {
         self.path = Some(path.to_path_buf());
         self.unsaved = false;
         self.note(format!("opened {}", path.display()));
+        self.last_saved = self.snapshot();
         self.remember_level(path);
         crash::doing("editing");
         Ok(())
@@ -1062,6 +1077,7 @@ impl Editor {
             self.toasts_area(ui);
             self.crash_screen(ui, renderer);
             self.pause_processing_for_games();
+            self.level_dialog_box(ui, renderer);
             self.about_box(ui, renderer);
             return;
         }
@@ -1151,10 +1167,12 @@ impl Editor {
         self.toasts_area(ui);
         self.crash_screen(ui, renderer);
         self.pause_processing_for_games();
+        self.level_dialog_box(ui, renderer);
         self.profiler_window(ui, renderer);
         self.lighting_box(ui);
         self.physics_box(ui);
         self.mixer_box(ui);
+        self.script_console_box(ui);
     }
 
     /// Settings › Pause asset processing while a game runs: paused while the level plays (in the view, full screen
@@ -1432,12 +1450,11 @@ impl Editor {
     fn run_steps(&mut self, c: Command, renderer: &mut Renderer) {
         match c {
             Command::NewLevel => {
-                let settings = self.settings.clone();
-                *self = Editor::new(renderer);
-                self.settings = settings;
-                self.notes.truncate(1);
+                let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                let n = files::scan(&project).iter().filter(|f| f.kind == files::Kind::Level).count();
+                self.level_dialog = Some(level_dialogs::LevelDialog::New { name: format!("Level{n}"), start: level_dialogs::Start::Empty });
             }
-            Command::Open => self.asking = Some((Asking::Open, self.folder.join("level.json").to_string_lossy().into_owned())),
+            Command::Open => self.level_dialog = Some(level_dialogs::LevelDialog::Open { search: String::new(), picked: None }),
             Command::Save => self.save_or_ask(),
             Command::SaveAs => {
                 let p = self.path.clone().unwrap_or_else(|| self.folder.join("level.json"));
@@ -1584,6 +1601,7 @@ impl Editor {
                 let (settings, problem) = hearth_physics::Settings::load(&project);
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
+            Command::ScriptConsole => self.script_console = Some(script_console::ScriptConsole::default()),
             Command::AudioMixing => self.mixer_pane = Some(mixer_pane::MixerPane::default()),
             Command::Lighting => self.lighting = Some(lighting_pane::LightingPane::new(&self.game.world.resource::<Environment>().copied().unwrap_or_default())),
             Command::ConsoleAndLogs => self.console_pane = Some(console_pane::ConsolePane::default()),
@@ -1765,6 +1783,7 @@ impl Editor {
             self.item(ui, Command::Lighting, "Lighting and look…", renderer);
             self.item(ui, Command::PhysicsSettings, "Physics…", renderer);
             self.item(ui, Command::AudioMixing, "Audio and mixing…", renderer);
+            self.item(ui, Command::ScriptConsole, "Script console…", renderer);
             self.item(ui, Command::RemoteConsole, "Remote console (a running game)…", renderer);
             ui.separator();
             self.item(ui, Command::Welcome, "Show the welcome again", renderer);
@@ -3332,7 +3351,6 @@ impl Editor {
     fn asking_box(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         let Some((what, mut text)) = self.asking.clone() else { return };
         let title = match what {
-            Asking::Open => "Open a level",
             Asking::SaveAs => "Save the level as",
             Asking::AddModel => "Add a model file",
             Asking::AddPrefab => "Add a prefab",
@@ -3351,7 +3369,6 @@ impl Editor {
             }
             ui.horizontal(|ui| {
                 go |= ui.button(match what {
-                    Asking::Open => "Open",
                     Asking::SaveAs => "Save",
                     Asking::AddModel | Asking::AddPrefab => "Add",
                     Asking::SavePrefab => "Save",
@@ -3363,7 +3380,6 @@ impl Editor {
         self.asking = Some((what, text.clone()));
         if go {
             let result = match what {
-                Asking::Open => self.open(Path::new(&text), renderer),
                 Asking::SaveAs => self.save(Path::new(&text)),
                 Asking::AddModel => self.add_model(&text, renderer).map(|_| ()),
                 Asking::AddPrefab => self.add_prefab(&text, renderer).map(|_| ()),

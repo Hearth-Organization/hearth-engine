@@ -70,10 +70,11 @@ impl ApplicationHandler for App {
         }
         match event {
             WindowEvent::CloseRequested => {
-                if self.editor.as_ref().is_some_and(|e| e.unsaved) {
-                    eprintln!("closing with changes that weren't saved");
+                // Changes that aren't saved: Save first (Save, Don't save or Cancel) before it closes.
+                match (&mut self.editor, &mut self.renderer) {
+                    (Some(e), Some(r)) if e.unsaved && !e.is_playing() => e.after_saving(hearth_editor::level_dialogs::Then::Quit, r),
+                    _ => event_loop.exit(),
                 }
-                event_loop.exit();
             }
             WindowEvent::Resized(size) => {
                 // The window's size; the 3D view follows its panel.
@@ -81,7 +82,12 @@ impl ApplicationHandler for App {
                     r.resize_window(size.width.max(1), size.height.max(1));
                 }
             }
-            WindowEvent::RedrawRequested => self.frame(),
+            WindowEvent::RedrawRequested => {
+                self.frame();
+                if self.editor.as_ref().is_some_and(|e| e.wants_quit) {
+                    event_loop.exit();
+                }
+            }
             WindowEvent::Focused(true) => window.request_redraw(),
             _ => {}
         }

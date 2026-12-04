@@ -445,7 +445,7 @@ impl Editor {
             }
         }
         // Files dropped on the window.
-        let dropped: Vec<PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path().map(PathBuf::from)).collect());
+        let dropped: Vec<PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
         if !dropped.is_empty() {
             pane.add(dropped);
         }

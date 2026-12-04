@@ -382,7 +382,12 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   again (tests `failed_files_are_tried_again_and_say_what_they_hold_up`, `time_left_is_said_once_there_is_enough_to_tell`).
   Pausing (files being built finish, the rest wait; test `a_paused_run_leaves_the_rest_for_next_time`) and the
   memory used against the computer's. Laid out as approved (see the Asset Processor above).
-- [~] Level dialogs (HearthLevelDialogs): editor Open and Save as boxes. Missing: the approved new/open/save screens.
+- [x] Level dialogs (HearthLevelDialogs): `hearth-editor::level_dialogs`, as approved: New level (its name; start
+  from Empty, a Backrooms level (the generator, a player that hears and is hunted, the room's sound and look), a
+  Foundation site (an indoor room with ceiling lights) or a copy of this level; saved straight into the project's
+  Levels); Open level (the project's levels found by a few letters, each with its look and when it changed); Save
+  first (what changed since saving, in words; Don't save, Cancel, Save) before a new level, another one, or closing
+  the editor; Save as stays a box. Test `what_changed_since_saving_is_said_and_templates_make_levels`.
 - [~] Level Generator (HearthLevelGenerator): `hearth-levelgen` and the editor's Level Generator window (its
   settings, a map from above, Build it into the level as one solid grey box; test
   `the_generated_place_is_built_as_one_solid_grey_box`). Missing: the approved look.
@@ -433,9 +438,13 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   Blocks dragged by their grip to another place in their list (test `a_dragged_block_lands_where_it_is_let_go`).
   Missing: dragging a block into another list, the approved look. The do block lists every game action with what
   it's given (`hearth_game::scripting::ACTIONS`); any other name can be typed.
-- [~] Script console (HearthScriptConsole): `hearth-script` CLI and the Scripts window's "Try it" (fire an event with
+- [x] Script console (HearthScriptConsole): `hearth-script` CLI and the Scripts window's "Try it" (fire an event with
   a value, see what the script says), and Send to the level (every script on the open level's things hears it and
-  does what it does; test `a_console_line_reaches_the_scripts_in_the_open_level`). Missing: the approved screen.
+  does what it does; test `a_console_line_reaches_the_scripts_in_the_open_level`). And the approved Script console
+  (View › Script console: Hearth Script on the open level a line at a time, things, find, where, count, move, turn,
+  hide, show, destroy, light, volume, console, say; each line and what came of it; one Undo per line; Saved scripts
+  with how often they're used; what Claude may do, greyed until Claude is in the editor; test
+  `a_line_looks_at_the_level_and_asks_for_changes`). Python itself isn't in the Rust engine: Hearth Script is.
 - [~] Console and logs (HearthConsolePane): `hearth-editor::console_pane`, View › Console and logs, as approved:
   every message kept in this run's log file as it comes (`~/.local/state/hearth-engine/logs`), by source (Editor,
   Game, Asset processing, Build, Hub and setup) and level (errors, warnings, info), filtered, earlier runs with their
