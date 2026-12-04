@@ -18,6 +18,9 @@ struct Frame {
     shadow: vec4<f32>,      // on, bias, texel size
     rays: vec4<f32>,        // god rays: density, steps (0 = off), toward the sun, strength
     rays_more: vec4<f32>,   // farthest reach
+    fog: vec4<f32>,         // height fog: density, how fast it thins going up, base height, most it hides
+    fog_color: vec4<f32>,   // colour, sun glow
+    sky_more: vec4<f32>,    // cloud cover, time, moon brightness
     spot_view_proj: array<mat4x4<f32>, 4>,
     point_view_proj: array<mat4x4<f32>, 12>,
     lights: array<Light, 16>,
@@ -268,6 +271,30 @@ fn air(to: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
 }
 
 
+// Height fog between the camera and `to` (`dist` long, along `dir`): the light it adds (rgb) and how much of what's
+// behind still shows (a). The fog's thickness falls off exponentially with height, worked out exactly along the
+// ray.
+fn height_fog(dir: vec3<f32>, dist: f32) -> vec4<f32> {
+    let density = frame.fog.x;
+    if (density <= 0.0) {
+        return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    }
+    let k = frame.fog.y;
+    let start = frame.camera.z - frame.fog.z;
+    let rise = dir.z * k * dist;
+    var amount = density * dist * exp(-k * start);
+    if (abs(rise) > 0.0001) {
+        amount = amount * (1.0 - exp(-rise)) / rise;
+    }
+    let seen = max(exp(-amount), 1.0 - frame.fog.w);
+    var colour = frame.fog_color.rgb;
+    if (frame.sun_color.a > 0.0) {
+        let toward = max(dot(dir, -normalize(frame.sun_dir.xyz)), 0.0);
+        colour += frame.sun_color.rgb * frame.fog_color.w * pow(toward, 8.0) * 0.25;
+    }
+    return vec4<f32>(colour * (1.0 - seen), seen);
+}
+
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let tex = textureSample(base_tex, base_sampler, i.uv);
@@ -325,6 +352,9 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         }
         c += shade(n, v, d / max(dist, 0.0001), lt.color.rgb * fall, albedo, metallic, rough);
     }
+    let to_point = i.world - frame.camera.xyz;
+    let fogged = height_fog(to_point / max(length(to_point), 0.0001), length(to_point));
+    c = c * fogged.a + fogged.rgb;
     let haze = air(i.world, i.clip.xy);
     c = c * haze.a + haze.rgb;
     // High range, before exposure: the finishing pass tone maps it.
@@ -399,6 +429,30 @@ fn hash3(p: vec3<f32>) -> f32 {
     return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
 }
 
+// Smooth 2D noise and layers of it, for clouds.
+fn hash2(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+fn noise2(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x), mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x), u.y);
+}
+
+fn fbm2(p0: vec2<f32>) -> f32 {
+    var p = p0;
+    var total = 0.0;
+    var amp = 0.5;
+    for (var k = 0; k < 5; k++) {
+        total += noise2(p) * amp;
+        p = p * 2.03 + vec2<f32>(17.0, 9.0);
+        amp *= 0.5;
+    }
+    return total / 0.97;
+}
+
 // The sky behind everything: one triangle over the whole screen.
 struct SkyOut { @builtin(position) clip: vec4<f32>, @location(0) ndc: vec2<f32> };
 
@@ -433,10 +487,33 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
             let cell = floor(d * 280.0);
             let star = step(0.9965, hash3(cell)) * hash3(cell + vec3<f32>(7.0)) * frame.rays_more.y * dark;
             c += vec3<f32>(star);
+            // The moon, opposite the sun, when it's up.
+            let to_moon = -to_sun;
+            if (frame.sky_more.z > 0.0 && to_moon.z > -0.05) {
+                let m = dot(d, to_moon);
+                let disc = smoothstep(0.99955, 0.99970, m);
+                // A little darker in places, like the moon's seas.
+                let seas = 0.8 + 0.2 * hash3(floor(d * 4000.0));
+                c += vec3<f32>(0.92, 0.94, 1.0) * disc * seas * frame.sky_more.z * (0.4 + 0.6 * dark);
+                c += vec3<f32>(0.5, 0.55, 0.7) * pow(max(m, 0.0), 400.0) * frame.sky_more.z * 0.05 * dark;
+            }
+            // Clouds: a layer 2 km up, drifting, lit by the sun and the sky.
+            let cover = frame.sky_more.x;
+            if (cover > 0.0 && d.z > 0.01) {
+                let at = d.xy / d.z * 2000.0 + vec2<f32>(frame.sky_more.y * 6.0, frame.sky_more.y * 2.0);
+                let n = fbm2(at * 0.0006);
+                let thick = smoothstep(1.0 - cover, 1.0 - cover + 0.35, n);
+                let lit = atmosphere(vec3<f32>(0.0, 0.0, 1.0), to_sun) * 1.6 + frame.sun_color.rgb * 0.05 * max(to_sun.z, 0.0);
+                let shade = mix(1.0, 0.55, smoothstep(0.0, 1.0, (n - (1.0 - cover)) * 2.0));
+                let fade = smoothstep(0.01, 0.15, d.z);
+                c = mix(c, lit * shade + vec3<f32>(0.01), thick * fade);
+            }
         } else {
             // Below the horizon: the ground, lit a little by the sky.
             c = frame.sky_ground.rgb * (dot(frame.sky_zenith.rgb, vec3<f32>(0.333)) + 0.02);
         }
     }
+    let fogged = height_fog(d, 2000.0);
+    c = c * fogged.a + fogged.rgb;
     return vec4<f32>(c * haze.a + haze.rgb, 1.0);
 }

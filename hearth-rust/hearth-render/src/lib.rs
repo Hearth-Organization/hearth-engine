@@ -86,11 +86,41 @@ pub struct Sky {
     /// How bright the stars are when the sun is down (0 = none).
     #[serde(default)]
     pub stars: f32,
+    /// How much of the physical sky is covered by cloud (0 = clear, 1 = overcast); they drift with time.
+    #[serde(default)]
+    pub clouds: f32,
+    /// How bright the moon is (0 = none). It rises opposite the sun.
+    #[serde(default)]
+    pub moon: f32,
+}
+
+/// Fog that's thickest low down and thins with height (O3DE's height fog): mist in a valley, a flooded basement's
+/// haze. Distant things fade into its colour.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fog {
+    /// Linear colour.
+    pub color: [f32; 3],
+    /// How thick it is at `base_height` (0.01 light, 0.05 thick, 0.2 can't see far).
+    pub density: f32,
+    /// How fast it thins going up (0 = the same at every height).
+    pub height_falloff: f32,
+    pub base_height: f32,
+    /// The most it can hide (1 = everything far enough away).
+    pub max: f32,
+    /// Sunlight glowing through it when looking toward the sun.
+    pub sun_glow: f32,
+}
+
+impl Default for Fog {
+    fn default() -> Fog {
+        Fog { color: [0.6, 0.65, 0.7], density: 0.03, height_falloff: 0.2, base_height: 0.0, max: 1.0, sun_glow: 0.5 }
+    }
 }
 
 impl Default for Sky {
     fn default() -> Sky {
-        Sky { zenith: [0.15, 0.3, 0.7], horizon: [0.7, 0.75, 0.8], ground: [0.15, 0.13, 0.12], physical: false, stars: 0.0 }
+        Sky { zenith: [0.15, 0.3, 0.7], horizon: [0.7, 0.75, 0.8], ground: [0.15, 0.13, 0.12], physical: false, stars: 0.0, clouds: 0.0, moon: 0.0 }
     }
 }
 
@@ -234,6 +264,10 @@ pub struct Scene {
     pub lines: Vec<Line>,
     /// Stains, splats and marks painted onto surfaces.
     pub decals: Vec<Decal>,
+    /// Height fog (off when `None`).
+    pub fog: Option<Fog>,
+    /// Seconds the game has run (clouds drift with it).
+    pub time: f32,
 }
 
 /// A decal: the unit box placed by `transform` paints the surfaces inside it (projected along the box's -Z).
@@ -301,7 +335,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new() }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0 }
     }
 }
 
@@ -333,6 +367,9 @@ struct GpuFrame {
     shadow: [f32; 4],
     rays: [f32; 4],
     rays_more: [f32; 4],
+    fog: [f32; 4],
+    fog_color: [f32; 4],
+    sky_more: [f32; 4],
     spot_view_proj: [[[f32; 4]; 4]; SPOT_SHADOWS],
     point_view_proj: [[[f32; 4]; 4]; POINT_SHADOWS * 6],
     lights: [GpuLight; MAX_LIGHTS],
@@ -1155,6 +1192,9 @@ impl Renderer {
                 _ => [0.0; 4],
             },
             rays_more: [scene.god_rays.map(|g| g.distance.max(0.1)).unwrap_or(0.0), sky.map(|s| s.stars).unwrap_or(0.0), to_sun.x, if self.rt.is_some() && scene.ray_tracing && scene.shadows && scene.sun.is_some() { 1.0 } else { 0.0 }],
+            fog: scene.fog.map(|f| [f.density.max(0.0), f.height_falloff.max(0.0), f.base_height, f.max.clamp(0.0, 1.0)]).unwrap_or([0.0; 4]),
+            fog_color: scene.fog.map(|f| [f.color[0], f.color[1], f.color[2], f.sun_glow.max(0.0)]).unwrap_or([0.0; 4]),
+            sky_more: [sky.map(|s| s.clouds.clamp(0.0, 1.0)).unwrap_or(0.0), scene.time, sky.map(|s| s.moon.max(0.0)).unwrap_or(0.0), 0.0],
             spot_view_proj,
             point_view_proj,
             lights,
@@ -1413,7 +1453,8 @@ impl Renderer {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hearth over"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &color_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Discard }), stencil_ops: None }),
+            // Kept: the lens (depth of field, motion blur) reads it after.
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }), stencil_ops: None }),
             occlusion_query_set: None,
             timestamp_writes: None,
             multiview_mask: None,
@@ -1438,7 +1479,8 @@ impl Renderer {
         drop(pass);
         // The finishing pass: from high range to the picture.
         let out = self.color.create_view(&wgpu::TextureViewDescriptor::default());
-        self.post.run(&self.device, &self.queue, encoder, &scene.post, scene.exposure, &out);
+        let lens = post::LensView { view_proj: vp, eye: cam.eye, time: scene.time };
+        self.post.run(&self.device, &self.queue, encoder, &scene.post, scene.exposure, &out, &self.depth, lens);
         Ok(())
     }
 

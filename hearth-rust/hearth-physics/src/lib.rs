@@ -87,6 +87,10 @@ pub enum ShapeKind {
     Box { half: Vec3 },
     /// Upright (along Z): the usual shape for a character.
     Capsule { half_height: f32, radius: f32 },
+    /// Upright (along Z).
+    Cylinder { half_height: f32, radius: f32 },
+    /// Upright (along Z), point up.
+    Cone { half_height: f32, radius: f32 },
     /// A triangle mesh (for level geometry; fixed bodies only).
     Mesh { vertices: Vec<Vec3>, triangles: Vec<[u32; 3]> },
     /// Ground from a grid of heights (terrain; fixed bodies only): `columns` points across x and `rows` along y,
@@ -139,6 +143,9 @@ fn shared(kind: &ShapeKind, s: Vec3) -> Result<(SharedShape, Option<rapier3d::ma
         ShapeKind::Ball { radius } => (SharedShape::ball(radius * s.max_element()), None),
         ShapeKind::Box { half } => (SharedShape::cuboid(half.x * s.x, half.y * s.y, half.z * s.z), None),
         ShapeKind::Capsule { half_height, radius } => (SharedShape::capsule_z(half_height * s.z, radius * s.x.max(s.y)), None),
+        // Rapier's cylinders and cones stand along Y: turned a quarter about X to stand along Z.
+        ShapeKind::Cylinder { half_height, radius } => (SharedShape::cylinder(half_height * s.z, radius * s.x.max(s.y)), Some(pose_r(Vec3::ZERO, upright(kind)))),
+        ShapeKind::Cone { half_height, radius } => (SharedShape::cone(half_height * s.z, radius * s.x.max(s.y)), Some(pose_r(Vec3::ZERO, upright(kind)))),
         ShapeKind::Mesh { vertices, triangles } => {
             if triangles.is_empty() || triangles.iter().flatten().any(|&i| i as usize >= vertices.len()) {
                 return Err("the mesh shape is broken: it has no triangles, or a triangle points past its corners".into());
@@ -166,6 +173,14 @@ fn shared(kind: &ShapeKind, s: Vec3) -> Result<(SharedShape, Option<rapier3d::ma
             (SharedShape::heightfield(grid, RVec::new(size.x * s.x, s.z, size.y * s.y)), Some(pose_r(Vec3::ZERO, turn)))
         }
     })
+}
+
+/// The turn that stands Rapier's Y-up cylinders and cones along Z.
+fn upright(kind: &ShapeKind) -> Quat {
+    match kind {
+        ShapeKind::Cylinder { .. } | ShapeKind::Cone { .. } => Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+        _ => Quat::IDENTITY,
+    }
 }
 
 /// What a ray or a sweep hit.
@@ -639,7 +654,7 @@ impl Physics {
         let q = self.world.query_pipeline_with_filter(QueryFilter::default().exclude_sensors().predicate(&pred));
         let d = dir.normalize_or_zero();
         let options = rapier3d::parry::query::ShapeCastOptions { max_time_of_impact: max, stop_at_penetration: true, ..Default::default() };
-        let (c, hit) = q.cast_shape(&pose_r(from, rotation), to_r(d), geometry.as_ref(), options)?;
+        let (c, hit) = q.cast_shape(&pose_r(from, rotation * upright(shape)), to_r(d), geometry.as_ref(), options)?;
         Some(Hit { entity: self.entity_of(c)?, distance: hit.time_of_impact, point: from_r(hit.witness1), normal: from_r(hit.normal1) })
     }
 

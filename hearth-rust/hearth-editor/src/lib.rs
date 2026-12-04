@@ -345,6 +345,11 @@ impl Editor {
             BasicShape::Cube => "Cube",
             BasicShape::Sphere => "Ball",
             BasicShape::Plane => "Plane",
+            BasicShape::Cylinder => "Cylinder",
+            BasicShape::Cone => "Cone",
+            BasicShape::Capsule => "Capsule",
+            BasicShape::Torus => "Ring",
+            BasicShape::Wedge => "Ramp",
         };
         let at = self.spot();
         let e = self.game.world.spawn_named(name, Transform::at(at));
@@ -353,9 +358,19 @@ impl Editor {
             BasicShape::Cube => ShapeKind::Box { half: Vec3::splat(0.5) },
             BasicShape::Sphere => ShapeKind::Ball { radius: 0.5 },
             BasicShape::Plane => ShapeKind::Box { half: Vec3::new(0.5, 0.5, 0.01) },
+            BasicShape::Cylinder => ShapeKind::Cylinder { half_height: 0.5, radius: 0.5 },
+            BasicShape::Cone => ShapeKind::Cone { half_height: 0.5, radius: 0.5 },
+            BasicShape::Capsule => ShapeKind::Capsule { half_height: 0.25, radius: 0.25 },
+            // A ring rolls like a flat cylinder; a ramp is solid as its own shape.
+            BasicShape::Torus => ShapeKind::Cylinder { half_height: 0.125, radius: 0.5 },
+            BasicShape::Wedge => {
+                let m = hearth_render::shapes::wedge();
+                ShapeKind::Mesh { vertices: m.vertices.iter().map(|v| Vec3::from(v.pos)).collect(), triangles: m.indices.chunks(3).map(|t| [t[0], t[1], t[2]]).collect() }
+            }
         };
         self.game.world.insert(e, Shape::new(kind));
-        self.game.world.insert(e, if shape == BasicShape::Plane { Body::Fixed } else { Body::Dynamic });
+        // Planes and ramps stay put (a ramp is a mesh shape, which only fixed things can have).
+        self.game.world.insert(e, if matches!(shape, BasicShape::Plane | BasicShape::Wedge) { Body::Fixed } else { Body::Dynamic });
         self.after_add(e, renderer)
     }
 
@@ -1262,6 +1277,13 @@ impl Editor {
                 for (c, n) in [(Command::AddCube, "Cube"), (Command::AddBall, "Ball"), (Command::AddPlane, "Plane")] {
                     self.item(ui, c, n, renderer);
                 }
+                ui.menu_button("More shapes", |ui| {
+                    for (shape, n) in [(BasicShape::Cylinder, "Cylinder"), (BasicShape::Cone, "Cone"), (BasicShape::Capsule, "Capsule"), (BasicShape::Torus, "Ring"), (BasicShape::Wedge, "Ramp")] {
+                        if ui.button(n).clicked() {
+                            self.add_primitive(shape, renderer);
+                        }
+                    }
+                });
                 ui.separator();
                 for (c, n) in [(Command::AddLamp, "Lamp"), (Command::AddSpot, "Spot light"), (Command::AddSun, "Sun"), (Command::AddCamera, "Camera (from this view)"), (Command::AddEmpty, "Empty"), (Command::AddTerrain, "Terrain (hills)")] {
                     self.item(ui, c, n, renderer);
@@ -1562,7 +1584,7 @@ impl Editor {
         if let Some(p) = w.get_mut::<Primitive>(e) {
             egui::CollapsingHeader::new("Shape and colour").default_open(true).show(ui, |ui| {
                 egui::ComboBox::from_id_salt("basic shape").selected_text(format!("{:?}", p.shape)).show_ui(ui, |ui| {
-                    for s in [BasicShape::Cube, BasicShape::Sphere, BasicShape::Plane] {
+                    for s in BasicShape::ALL {
                         done |= ui.selectable_value(&mut p.shape, s, format!("{s:?}")).clicked();
                     }
                 });
@@ -1747,6 +1769,10 @@ impl Editor {
                     }
                     ShapeKind::Capsule { half_height, radius } => {
                         done |= finished(&ui.add(egui::DragValue::new(half_height).speed(0.02).prefix("Capsule, half height ")));
+                        done |= finished(&ui.add(egui::DragValue::new(radius).speed(0.02).prefix("radius ")));
+                    }
+                    ShapeKind::Cylinder { half_height, radius } | ShapeKind::Cone { half_height, radius } => {
+                        done |= finished(&ui.add(egui::DragValue::new(half_height).speed(0.02).prefix("Half height ")));
                         done |= finished(&ui.add(egui::DragValue::new(radius).speed(0.02).prefix("radius ")));
                     }
                     ShapeKind::Mesh { triangles, .. } => {
@@ -1939,6 +1965,8 @@ impl Editor {
                 done |= ui.checkbox(&mut s.physical, "Real sky (from where the sun is: turn the sun for sunset or night)").changed();
                 if s.physical {
                     done |= finished(&ui.add(egui::Slider::new(&mut s.stars, 0.0..=5.0).text("Stars at night")));
+                    done |= finished(&ui.add(egui::Slider::new(&mut s.clouds, 0.0..=1.0).text("Clouds")));
+                    done |= finished(&ui.add(egui::Slider::new(&mut s.moon, 0.0..=4.0).text("Moon (opposite the sun)")));
                 }
                 for (label, c) in [("Overhead", &mut s.zenith), ("Horizon", &mut s.horizon), ("Ground", &mut s.ground)] {
                     ui.horizontal(|ui| {
@@ -1970,6 +1998,37 @@ impl Editor {
             done |= ui.checkbox(&mut p.smooth_edges, "Smooth jagged edges").changed();
             done |= finished(&ui.add(egui::Slider::new(&mut p.reflections, 0.0..=2.0).text("Reflections")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.bounce, 0.0..=3.0).text("Bounced light")));
+            ui.separator();
+            done |= finished(&ui.add(egui::Slider::new(&mut p.focus_distance, 0.0..=100.0).logarithmic(true).text("Focus at (m, 0 = everything sharp)")));
+            if p.focus_distance > 0.0 {
+                done |= finished(&ui.add(egui::Slider::new(&mut p.focus_range, 0.1..=20.0).logarithmic(true).text("Sharp either side (m)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut p.focus_blur, 0.0..=0.05).text("Most blur")));
+            }
+            done |= finished(&ui.add(egui::Slider::new(&mut p.motion_blur, 0.0..=2.0).text("Motion blur")));
+            done |= ui.checkbox(&mut p.eye_adaptation, "The eye gets used to dark and bright").changed();
+            if p.eye_adaptation {
+                done |= finished(&ui.add(egui::Slider::new(&mut p.adapt_speed, 0.1..=5.0).text("How quickly")));
+                done |= finished(&ui.add(egui::Slider::new(&mut p.adapt_max, 1.0..=16.0).text("Brightens up to (times)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut p.adapt_min, 0.05..=1.0).text("Darkens down to (times)")));
+            }
+        });
+        egui::CollapsingHeader::new("Fog").default_open(false).show(ui, |ui| {
+            let mut on = env.fog.is_some();
+            if ui.checkbox(&mut on, "Fog, thickest low down").changed() {
+                env.fog = if on { Some(hearth_render::Fog::default()) } else { None };
+                done = true;
+            }
+            if let Some(f) = &mut env.fog {
+                ui.horizontal(|ui| {
+                    ui.label("Colour");
+                    done |= ui.color_edit_button_rgb(&mut f.color).changed();
+                });
+                done |= finished(&ui.add(egui::Slider::new(&mut f.density, 0.0..=0.3).logarithmic(true).text("Thickness")));
+                done |= finished(&ui.add(egui::Slider::new(&mut f.height_falloff, 0.0..=2.0).text("Thins going up")));
+                done |= finished(&ui.add(egui::DragValue::new(&mut f.base_height).speed(0.1).prefix("Thickest at ").suffix(" m")));
+                done |= finished(&ui.add(egui::Slider::new(&mut f.max, 0.0..=1.0).text("Hides at most")));
+                done |= finished(&ui.add(egui::Slider::new(&mut f.sun_glow, 0.0..=2.0).text("Sun glow")));
+            }
         });
         egui::CollapsingHeader::new("God rays").default_open(true).show(ui, |ui| {
             let mut on = env.god_rays.is_some();

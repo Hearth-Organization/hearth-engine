@@ -1,5 +1,5 @@
 use glam::{Mat4, Vec3};
-use hearth_render::{save_png, shapes, Camera, DataKind, Decal, DecalShape, GodRays, Material, Object, PointLight, Renderer, Scene, Sky, Spot, Sun};
+use hearth_render::{save_png, shapes, Camera, DataKind, Decal, DecalShape, Fog, GodRays, Material, Object, PointLight, Renderer, Scene, Sky, Spot, Sun};
 
 fn pixel(img: &[u8], w: u32, x: u32, y: u32) -> [u8; 4] {
     let i = ((y * w + x) * 4) as usize;
@@ -627,4 +627,164 @@ fn ray_traced_sun_shadows_match_the_shadow_maps() {
     let (lx, ly) = on_screen(&scene, w, h, Vec3::new(-2.5, -3.0, 0.0));
     let (t, n) = (bright(pixel(&traced, w, lx, ly)), bright(pixel(&none, w, lx, ly)));
     assert!(t * 10 > n * 9, "open floor stays lit with ray tracing at {lx},{ly}: {t} traced, {n} without");
+}
+
+#[test]
+fn clouds_the_moon_and_height_fog() {
+    let (w, h) = (256, 160);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    let ground = r.add_mesh(&shapes::plane(400.0)).unwrap();
+    let sun = |to_sun: Vec3, i: f32| Some(Sun { direction: -to_sun.normalize(), color: [1.0, 0.95, 0.9], intensity: i });
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, 0.0, 1.7), target: Vec3::new(0.0, 10.0, 6.0), fov: 75.0, ..Camera::default() }, sky: Some(Sky { physical: true, ..Sky::default() }), ..Scene::default() };
+    scene.objects.push(Object { mesh: ground, transform: Mat4::IDENTITY, material: Material { color: [0.3, 0.3, 0.28, 1.0], roughness: 1.0, ..Material::default() } });
+    scene.sun = sun(Vec3::new(0.2, -0.3, 1.0), 3.0);
+    // Clouds: the blue sky goes white-grey in places.
+    let clear = r.render(&scene).unwrap();
+    scene.sky.as_mut().unwrap().clouds = 0.7;
+    let cloudy = r.render(&scene).unwrap();
+    save_png(&dir.join("sky-clouds.png"), &cloudy, w, h).unwrap();
+    let blueness = |img: &[u8]| (0..h / 3).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| pixel(img, w, x, y)).map(|p| p[2] as f32 - p[0] as f32).sum::<f32>() / (w * h / 3) as f32;
+    assert!(blueness(&cloudy) < blueness(&clear) - 10.0, "clouds take blue out of the sky: {} to {}", blueness(&clear), blueness(&cloudy));
+    // Drifting: later, a different picture.
+    scene.time = 200.0;
+    assert_ne!(r.render(&scene).unwrap(), cloudy, "they move with time");
+    // The moon, opposite the sun, at night.
+    scene.sky.as_mut().unwrap().clouds = 0.0;
+    scene.sky.as_mut().unwrap().moon = 2.0;
+    let to_moon = Vec3::new(0.0, 1.0, 0.45).normalize();
+    scene.sun = sun(-to_moon, 0.0);
+    let night = r.render(&scene).unwrap();
+    save_png(&dir.join("sky-moon.png"), &night, w, h).unwrap();
+    let (mx, my) = on_screen(&scene, w, h, scene.camera.eye + to_moon * 1000.0);
+    assert!(bright(pixel(&night, w, mx, my)) > 150, "the moon is bright: {:?} at {mx},{my}", pixel(&night, w, mx, my));
+    assert!(bright(pixel(&night, w, mx.saturating_sub(40), my)) < 60, "the sky around it is dark");
+    // Height fog: red, thick low down. The far ground turns red; near it, less so.
+    scene.sky = None;
+    scene.sun = sun(Vec3::new(0.2, -0.3, 1.0), 3.0);
+    scene.camera = Camera { eye: Vec3::new(0.0, 0.0, 1.7), target: Vec3::new(0.0, 10.0, 0.5), fov: 60.0, ..Camera::default() };
+    scene.fog = Some(Fog { color: [1.0, 0.05, 0.05], density: 0.08, height_falloff: 0.3, base_height: 0.0, max: 1.0, sun_glow: 0.0 });
+    let foggy = r.render(&scene).unwrap();
+    save_png(&dir.join("fog.png"), &foggy, w, h).unwrap();
+    let (fx, fy) = on_screen(&scene, w, h, Vec3::new(0.0, 60.0, 0.0));
+    let (nx, ny) = on_screen(&scene, w, h, Vec3::new(0.0, 3.0, 0.0));
+    let (far, near) = (pixel(&foggy, w, fx, fy), pixel(&foggy, w, nx, ny));
+    assert!(far[0] as i32 > far[1] as i32 + 60, "far away is lost in the red fog: {far:?}");
+    assert!((near[0] as i32 - near[1] as i32) < (far[0] as i32 - far[1] as i32), "nearer is clearer: {near:?} vs {far:?}");
+}
+
+/// How much the picture changes from pixel to pixel along a row (sharp stripes: a lot; blurred: little).
+fn row_contrast(img: &[u8], w: u32, y: u32, from: u32, to: u32) -> u32 {
+    (from..to).map(|x| bright(pixel(img, w, x, y)).abs_diff(bright(pixel(img, w, x + 1, y)))).sum()
+}
+
+#[test]
+fn depth_of_field_motion_blur_and_the_eye_getting_used_to_the_dark() {
+    let (w, h) = (256, 160);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    let block = r.add_mesh(&shapes::cube()).unwrap();
+    let ball = r.add_mesh(&shapes::sphere(24, 32)).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::ZERO, target: Vec3::new(0.0, 1.0, 0.0), fov: 60.0, ..Camera::default() }, ambient: [0.0; 3], clear: [0.0, 0.0, 0.0, 1.0], ..Scene::default() };
+    scene.post.bloom = 0.0;
+    scene.post.smooth_edges = false;
+    scene.post.ao = 0.0;
+    scene.post.reflections = 0.0;
+    scene.post.bounce = 0.0;
+    // Far away: glowing white stripes a metre wide, 30 m off. Near: a glowing red ball, 3 m off, low down.
+    for k in -12..=12 {
+        if k % 2 == 0 {
+            scene.objects.push(Object { mesh: block, transform: Mat4::from_scale_rotation_translation(Vec3::new(1.0, 0.2, 12.0), glam::Quat::IDENTITY, Vec3::new(k as f32, 30.0, 0.0)), material: Material { color: [0.0, 0.0, 0.0, 1.0], emissive: [1.5, 1.5, 1.5], ..Material::default() } });
+        }
+    }
+    scene.objects.push(Object { mesh: ball, transform: Mat4::from_scale_rotation_translation(Vec3::splat(0.6), glam::Quat::IDENTITY, Vec3::new(0.6, 3.0, -0.9)), material: Material { color: [0.0, 0.0, 0.0, 1.0], emissive: [2.0, 0.2, 0.1], ..Material::default() } });
+    let mid = h / 2;
+    let sharp = r.render(&scene).unwrap();
+    // Focused on the ball: the far stripes blur, the ball's edge stays sharp.
+    scene.post.focus_distance = 3.0;
+    scene.post.focus_range = 0.5;
+    scene.post.focus_blur = 0.03;
+    let focused = r.render(&scene).unwrap();
+    save_png(&dir.join("depth-of-field.png"), &focused, w, h).unwrap();
+    let (a, b) = (row_contrast(&sharp, w, mid - 20, 20, w - 20), row_contrast(&focused, w, mid - 20, 20, w - 20));
+    assert!(b * 10 < a * 6, "the far stripes are blurred: {a} to {b}");
+    let (bx, by) = on_screen(&scene, w, h, Vec3::new(0.6, 3.0, -0.9));
+    let edge = |img: &[u8]| row_contrast(img, w, by, bx.saturating_sub(40), bx + 40);
+    assert!(edge(&focused) * 10 > edge(&sharp) * 7, "the ball in focus keeps its edges: {} vs {}", edge(&sharp), edge(&focused));
+    scene.post.focus_distance = 0.0;
+    // Motion blur: the camera turns a little between two frames; the stripes smear sideways.
+    scene.post.motion_blur = 1.0;
+    let _ = r.render(&scene).unwrap();
+    scene.camera.target = Vec3::new(0.05, 1.0, 0.0);
+    let moving = r.render(&scene).unwrap();
+    save_png(&dir.join("motion-blur.png"), &moving, w, h).unwrap();
+    let still = row_contrast(&sharp, w, mid - 20, 20, w - 20);
+    let smeared = row_contrast(&moving, w, mid - 20, 20, w - 20);
+    assert!(smeared * 10 < still * 7, "turning smears the picture: {still} to {smeared}");
+    // Standing still again: no smear.
+    let settled = r.render(&scene).unwrap();
+    assert!(row_contrast(&settled, w, mid - 20, 20, w - 20) * 10 > still * 9);
+    scene.post.motion_blur = 0.0;
+    // The eye: a dim room gets brighter as the eye gets used to it, a little at a time.
+    scene.camera.target = Vec3::new(0.0, 1.0, 0.0);
+    for o in &mut scene.objects {
+        o.material.emissive = o.material.emissive.map(|c| c * 0.05);
+    }
+    let dim = r.render(&scene).unwrap();
+    let total = |img: &[u8]| img.as_chunks::<4>().0.iter().map(|p| bright(*p) as u64).sum::<u64>();
+    scene.post.eye_adaptation = true;
+    scene.post.adapt_speed = 1.0;
+    scene.post.adapt_max = 16.0;
+    scene.time = 0.0;
+    let first = r.render(&scene).unwrap();
+    let mut later = first.clone();
+    for k in 1..=10 {
+        scene.time = k as f32 * 0.5;
+        later = r.render(&scene).unwrap();
+    }
+    save_png(&dir.join("eye-adapted.png"), &later, w, h).unwrap();
+    assert!(total(&later) > total(&dim) * 3 / 2, "used to the dark, it's brighter: {} to {}", total(&dim), total(&later));
+    assert!(total(&first) >= total(&dim), "and never darker");
+}
+
+#[test]
+fn the_built_in_shapes_are_closed_face_outward_and_fit_a_metre() {
+    for (name, m) in [("cylinder", shapes::cylinder(24)), ("cone", shapes::cone(24)), ("capsule", shapes::capsule(24, 12)), ("torus", shapes::torus(32, 12, 0.25)), ("wedge", shapes::wedge()), ("cube", shapes::cube())] {
+        assert!(!m.indices.is_empty() && m.indices.len() % 3 == 0, "{name}");
+        assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()), "{name}: indices in range");
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        let mut volume = 0.0f32;
+        let (mut outward, mut tris) = (0, 0);
+        for t in m.indices.chunks(3) {
+            let p = |i: u32| Vec3::from(m.vertices[i as usize].pos);
+            let (a, b, c) = (p(t[0]), p(t[1]), p(t[2]));
+            for v in [a, b, c] {
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+            // The signed volume of the closed shape (positive when every face points out).
+            volume += a.dot(b.cross(c)) / 6.0;
+            let face = (b - a).cross(c - a);
+            let n = Vec3::from(m.vertices[t[0] as usize].normal) + Vec3::from(m.vertices[t[1] as usize].normal) + Vec3::from(m.vertices[t[2] as usize].normal);
+            // (A pole's triangles have no area: they don't count either way.)
+            if face.length() > 1e-9 {
+                tris += 1;
+                if face.dot(n) > 0.0 {
+                    outward += 1;
+                }
+            }
+        }
+        assert!(outward * 100 >= tris * 95, "{name}: triangles wound the way their normals face ({outward} of {tris})");
+        assert!(volume > 0.0, "{name}: closed and facing out (volume {volume})");
+        assert!((hi - lo).max_element() <= 1.001 && (hi - lo).max_element() >= 0.99, "{name}: a metre across ({lo} to {hi})");
+    }
+    let grid = shapes::dev_grid(64);
+    assert_eq!(grid.len(), 64 * 64 * 4);
+    assert!(grid[0] < grid[(10 * 64 + 10) * 4], "the metre line is darker than the tile");
 }

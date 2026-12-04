@@ -88,5 +88,6 @@ fn the_wrong_password_is_turned_away() {
     let (h, j) = frames(&mut host, &hw, &mut join, &mut jw, 20);
     assert!(j.iter().any(|e| matches!(e, NetEvent::Refused(why) if why.contains("password"))), "{j:?}");
     assert!(join.me.is_none() && host.players().is_empty() && !h.iter().any(|e| matches!(e, NetEvent::Joined(..))));
-    assert!(Join::connect("127.0.0.1:1", "x", "y", levels::registry()).unwrap_err().contains("can't reach"));
+    let Err(why) = Join::connect("127.0.0.1:1", "x", "y", levels::registry()) else { panic!("nothing is hosting there") };
+    assert!(why.contains("can't reach"), "{why}");
 }

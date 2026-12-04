@@ -1,0 +1,98 @@
+// The lens: depth of field (what's nearer or further than the focus blurs, without sharp things in front smearing
+// over it) and motion blur (from how the camera moved since the last frame), from the depth picture.
+
+struct Post {
+    bloom: vec4<f32>,
+    grade: vec4<f32>,
+    fx: vec4<f32>,
+    lens: vec4<f32>,    // focus distance (0 = no depth of field), focus range, most blur (pixels), motion blur
+    adapt: vec4<f32>,
+    camera: vec4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    prev_view_proj: mat4x4<f32>,
+};
+
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var depth_tex: texture_depth_2d;
+@group(0) @binding(2) var samp: sampler;
+@group(0) @binding(3) var<uniform> post: Post;
+
+struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> };
+
+@vertex
+fn vs_full(@builtin(vertex_index) i: u32) -> Out {
+    var o: Out;
+    let xy = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+    o.clip = vec4<f32>(xy, 0.0, 1.0);
+    o.uv = vec2<f32>(xy.x * 0.5 + 0.5, 0.5 - xy.y * 0.5);
+    return o;
+}
+
+fn world_at(uv: vec2<f32>, d: f32) -> vec3<f32> {
+    let w = post.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    return w.xyz / w.w;
+}
+
+// How far from the camera the thing at a pixel is (the sky: very far).
+fn dist_at(px: vec2<i32>) -> f32 {
+    let size = vec2<i32>(textureDimensions(depth_tex));
+    let q = clamp(px, vec2<i32>(0), size - vec2<i32>(1));
+    let d = textureLoad(depth_tex, q, 0);
+    if (d >= 1.0) {
+        return 1.0e6;
+    }
+    let uv = (vec2<f32>(q) + vec2<f32>(0.5)) / vec2<f32>(size);
+    return length(world_at(uv, d) - post.camera.xyz);
+}
+
+// How blurred (pixels across the blur's radius) something that far away is.
+fn blur_at(dist: f32) -> f32 {
+    if (post.lens.x <= 0.0) {
+        return 0.0;
+    }
+    let off = max(abs(dist - post.lens.x) - post.lens.y, 0.0);
+    return clamp(off / max(post.lens.y, 0.5), 0.0, 1.0) * post.lens.z;
+}
+
+@fragment
+fn fs_lens(i: Out) -> @location(0) vec4<f32> {
+    let size = vec2<f32>(textureDimensions(src));
+    let px = vec2<i32>(i.clip.xy);
+    var col = textureSampleLevel(src, samp, i.uv, 0.0).rgb;
+    // Depth of field: a disc of samples (spread by the golden angle), each counted only if its own blur reaches
+    // this far, so a sharp thing in front stays sharp-edged.
+    let r0 = blur_at(dist_at(px));
+    if (r0 > 0.5) {
+        var sum = col;
+        var weight = 1.0;
+        for (var k = 0; k < 32; k++) {
+            let a = f32(k) * 2.39996;
+            let rad = sqrt((f32(k) + 0.5) / 32.0) * r0;
+            let off = vec2<f32>(cos(a), sin(a)) * rad;
+            let rs = blur_at(dist_at(px + vec2<i32>(off)));
+            let w = clamp(rs - rad + 1.0, 0.0, 1.0);
+            sum += textureSampleLevel(src, samp, i.uv + off / size, 0.0).rgb * w;
+            weight += w;
+        }
+        col = sum / weight;
+    }
+    // Motion blur: where this point was on screen last frame; smeared along the way it moved.
+    if (post.lens.w > 0.0) {
+        let d = textureLoad(depth_tex, px, 0);
+        let before = post.prev_view_proj * vec4<f32>(world_at(i.uv, d), 1.0);
+        if (before.w > 0.0) {
+            let was = vec2<f32>(before.x / before.w * 0.5 + 0.5, 0.5 - before.y / before.w * 0.5);
+            let most = vec2<f32>(40.0) / size;
+            let moved = clamp((i.uv - was) * post.lens.w, -most, most);
+            if (length(moved * size) > 0.5) {
+                var sum = col;
+                for (var k = 1; k < 8; k++) {
+                    let t = f32(k) / 7.0 - 0.5;
+                    sum += textureSampleLevel(src, samp, i.uv + moved * t, 0.0).rgb;
+                }
+                col = sum / 8.0;
+            }
+        }
+    }
+    return vec4<f32>(col, 1.0);
+}

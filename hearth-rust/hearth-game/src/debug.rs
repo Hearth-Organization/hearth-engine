@@ -104,6 +104,8 @@ impl DebugDraw {
                 ShapeKind::Box { half } => self.cube(m, *half, color, true),
                 ShapeKind::Ball { radius } => self.sphere(m, *radius, color, true),
                 ShapeKind::Capsule { half_height, radius } => self.capsule(m, *half_height, *radius, color, true),
+                // Near enough to see: a capsule's outline.
+                ShapeKind::Cylinder { half_height, radius } | ShapeKind::Cone { half_height, radius } => self.capsule(m, *half_height, *radius, color, true),
                 ShapeKind::Mesh { vertices, triangles } => {
                     for t in triangles.iter().take(20_000) {
                         let p = |i: u32| m.transform_point3(vertices.get(i as usize).copied().unwrap_or_default());

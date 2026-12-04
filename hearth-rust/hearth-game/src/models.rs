@@ -47,6 +47,18 @@ pub enum BasicShape {
     Cube,
     Sphere,
     Plane,
+    Cylinder,
+    Cone,
+    /// 1 high and half as wide (a body's shape).
+    Capsule,
+    Torus,
+    /// A ramp, rising toward -Y.
+    Wedge,
+}
+
+impl BasicShape {
+    /// Every shape, in the order the editor lists them.
+    pub const ALL: [BasicShape; 8] = [BasicShape::Cube, BasicShape::Sphere, BasicShape::Plane, BasicShape::Cylinder, BasicShape::Cone, BasicShape::Capsule, BasicShape::Torus, BasicShape::Wedge];
 }
 
 /// Which model file an entity's insides were last made from (so they're made once, and again if it changes).
@@ -214,6 +226,11 @@ impl ModelCache {
                 s
             }
             BasicShape::Plane => hearth_render::shapes::plane(1.0),
+            BasicShape::Cylinder => hearth_render::shapes::cylinder(32),
+            BasicShape::Cone => hearth_render::shapes::cone(32),
+            BasicShape::Capsule => hearth_render::shapes::capsule(24, 16),
+            BasicShape::Torus => hearth_render::shapes::torus(40, 16, 0.25),
+            BasicShape::Wedge => hearth_render::shapes::wedge(),
         };
         let m = renderer.add_mesh(&data)?;
         self.basic.insert(shape, m);

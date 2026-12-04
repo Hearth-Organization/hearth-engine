@@ -88,6 +88,9 @@ pub struct Environment {
     /// Ray tracing where the graphics card has it.
     #[serde(default = "on")]
     pub ray_tracing: bool,
+    /// Height fog (none when off).
+    #[serde(default)]
+    pub fog: Option<hearth_render::Fog>,
 }
 
 fn on() -> bool {
@@ -96,7 +99,7 @@ fn on() -> bool {
 
 impl Default for Environment {
     fn default() -> Environment {
-        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true }
+        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None }
     }
 }
 
@@ -117,6 +120,8 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.god_rays = env.god_rays;
     scene.post = env.post;
     scene.ray_tracing = env.ray_tracing;
+    scene.fog = env.fog;
+    scene.time = w.resource::<hearth_world::Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     // A cinematic's shot, else the camera picked, else the first camera; blended and shaken (cameras.rs).
     match crate::cameras::final_camera(w) {
         Some(c) => scene.camera = c,

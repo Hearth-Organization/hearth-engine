@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 20 done, 67 started, 15 not started, of 102.
+Count (Dec 4): 22 done, 65 started, 15 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -94,7 +94,10 @@ Count (Dec 4): 20 done, 67 started, 15 not started, of 102.
   metal tinted by its colour; test `reflections.png`). Missing: reflection probes (for what's off screen).
 - [~] Post effects: `hearth-render` finishing pass (bloom, ACES tone mapping, saturation, contrast, warmth, vignette,
   film grain; render test `bloom.png`), ambient occlusion (`ambient-occlusion.png`), FXAA edge smoothing
-  (`edges-smooth.png`). Missing: depth of field, motion blur, eye adaptation, TAA.
+  (`edges-smooth.png`), the lens (`lens.wgsl`: depth of field that keeps sharp things in front sharp-edged, motion
+  blur from the camera's movement; `depth-of-field.png`, `motion-blur.png`), eye adaptation (exposure following the
+  picture's brightness over time, within limits; `eye-adapted.png`); in the editor's Finish. Missing: TAA, motion
+  blur from things moving on their own.
 - [~] Lights: `hearth-render` spot lights with shadows (up to 4 at once; render test `spot-shadow.png`), shadows from
   all-round lamps (up to 2 at once; `lamp-shadows.png`). Missing: area lights, cascaded sun shadows for big outdoor
   levels.
@@ -104,11 +107,13 @@ Count (Dec 4): 20 done, 67 started, 15 not started, of 102.
 - [~] Decals: `hearth-render` decals (blot, splat and stain shapes, or a picture; tint or cover), `hearth-game::Stain`
   (blood, mould, wet presets) in levels and the editor (test `decals.png`). Missing: decals that change bumps and
   shine (wet floors that shine), and which surfaces a decal skips.
-- [~] Fog and god rays: `hearth-render` god rays (render test `god-rays.png`). Missing: height fog, smoothing the
-  beams' grain.
-- [~] Sky (SkyAtmosphere, Stars): `hearth-render` physical sky (sunlight scattered by air and haze, from where the
-  sun is; sun disc; stars at night; it lights the scene; tests `sky-noon.png`, `sky-sunset.png`, `sky-night.png`), or
-  a colour gradient. Missing: clouds, the moon.
+- [x] Fog and god rays: `hearth-render` god rays (render test `god-rays.png`), height fog (thickest low down,
+  worked out exactly along each ray, sun glow through it; `Environment::fog`, the editor's Fog settings; render test
+  `fog.png`); the beams' grain is spread into fine noise per pixel.
+- [x] Sky (SkyAtmosphere, Stars): `hearth-render` physical sky (sunlight scattered by air and haze, from where the
+  sun is; sun disc; stars at night; it lights the scene; tests `sky-noon.png`, `sky-sunset.png`, `sky-night.png`),
+  drifting clouds lit by the sun and sky (`Sky::clouds`, `sky-clouds.png`), the moon opposite the sun
+  (`Sky::moon`, `sky-moon.png`), or a colour gradient; set in the editor's Sky and light.
 - [x] Skinned meshes (animated characters drawn): `hearth-render` bends meshes by up to 128 bones on the graphics
   card, shadows included (`hearth-game` test `skinned-bent.png`).
 - [ ] Hair (AtomTressFX).
@@ -125,8 +130,10 @@ Count (Dec 4): 20 done, 67 started, 15 not started, of 102.
 - [~] Debug drawing in the world (DebugDraw): `hearth-game::debug::DebugDraw` (lines, boxes, spheres, capsules,
   arrows, for a frame or for a while, through walls or not). Missing: text in the world.
 - [ ] Rendering on two graphics cards (AFR).
-- [~] Built-in shapes and textures (PrimitiveAssets, DevTextures, AtomContent): `hearth-render::shapes`, the
-  editor's Cube, Ball, Plane. Missing: the rest of the primitive set, the dev textures, the default materials.
+- [~] Built-in shapes and textures (PrimitiveAssets, DevTextures, AtomContent): `hearth-render::shapes` (cube, ball,
+  plane, cylinder, cone, capsule, ring, ramp; test `the_built_in_shapes_are_closed_face_outward...`), the editor's Add
+  menu with each (solid with matching physics shapes: cylinders and cones in `hearth-physics` too), the dev grid
+  texture (`shapes::dev_grid`). Missing: the default material library.
 
 ## Physics (PhysX)
 

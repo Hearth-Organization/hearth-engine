@@ -5,12 +5,19 @@ struct Post {
     bloom: vec4<f32>,   // strength, threshold, softness, on
     grade: vec4<f32>,   // exposure, saturation, contrast, warmth
     fx: vec4<f32>,      // vignette, grain, time
+    lens: vec4<f32>,    // focus distance, focus range, most blur (pixels), motion blur (lens.wgsl)
+    adapt: vec4<f32>,   // eye adaptation on, how much this frame moves it, lowest, highest
+    camera: vec4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    prev_view_proj: mat4x4<f32>,
 };
 
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var extra: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var<uniform> post: Post;
+// The brightness the eye has got used to (log), one pixel.
+@group(0) @binding(4) var eye_tex: texture_2d<f32>;
 
 struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> };
 
@@ -70,9 +77,32 @@ fn hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
 }
 
+// The eye getting used to the light: the picture's average brightness (log, over a grid of points), mixed into
+// what it had got used to by how much time passed.
+@fragment
+fn fs_lum(i: Out) -> @location(0) vec4<f32> {
+    var total = 0.0;
+    for (var y = 0; y < 16; y++) {
+        for (var x = 0; x < 16; x++) {
+            let uv = (vec2<f32>(f32(x), f32(y)) + vec2<f32>(0.5)) / 16.0;
+            let c = textureSampleLevel(src, samp, uv, 0.0).rgb;
+            total += log(max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0001));
+        }
+    }
+    let now = total / 256.0;
+    let before = textureLoad(eye_tex, vec2<i32>(0, 0), 0).r;
+    return vec4<f32>(mix(before, now, post.adapt.y), 0.0, 0.0, 1.0);
+}
+
 @fragment
 fn fs_compose(i: Out) -> @location(0) vec4<f32> {
-    var hdr = textureSampleLevel(src, samp, i.uv, 0.0).rgb * post.grade.x;
+    var exposure = post.grade.x;
+    if (post.adapt.x > 0.5) {
+        // Middle grey for what the eye is used to, within its limits.
+        let used_to = exp(textureLoad(eye_tex, vec2<i32>(0, 0), 0).r) * post.grade.x;
+        exposure *= clamp(0.18 / max(used_to, 0.0001), post.adapt.z, post.adapt.w);
+    }
+    var hdr = textureSampleLevel(src, samp, i.uv, 0.0).rgb * exposure;
     if (post.bloom.w > 0.5) {
         hdr += textureSampleLevel(extra, samp, i.uv, 0.0).rgb * post.bloom.x;
     }
