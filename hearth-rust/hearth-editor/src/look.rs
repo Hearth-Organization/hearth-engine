@@ -146,13 +146,45 @@ pub fn chip(ui: &mut egui::Ui, text: &str, colour: Color32) -> egui::Response {
 /// The flame tile: the ember square with the dark flame in it (the editor's and the Hub's corner).
 pub fn flame_tile(ui: &mut egui::Ui, size: f32) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
-    let p = ui.painter();
-    p.rect_filled(r, CornerRadius::same((size * 0.3) as u8), EMBER);
+    flame_at(ui.painter(), r);
+    resp
+}
+
+/// The flame tile drawn in a square (the splash's).
+pub fn flame_at(p: &egui::Painter, r: egui::Rect) {
+    let size = r.width();
+    p.rect_filled(r, CornerRadius::same((size * 0.3).min(255.0) as u8), EMBER);
     let c = r.center();
     let k = size / 30.0;
     let pts: Vec<egui::Pos2> = [(0.0, -8.0), (5.0, -2.0), (5.5, 3.0), (3.0, 7.0), (0.0, 8.0), (-3.0, 7.0), (-5.5, 3.0), (-4.5, -1.0), (-2.0, -3.5)].iter().map(|(x, y)| c + egui::vec2(*x, *y) * k).collect();
     p.add(egui::Shape::convex_polygon(pts, ON_EMBER, Stroke::NONE));
-    resp
+}
+
+/// A soft round glow (`colour` in the middle, fading to nothing at `radius`): the splash's ember light.
+pub fn glow(p: &egui::Painter, c: egui::Pos2, radius: f32, colour: Color32) {
+    // Rings fading as (1 - t)², so the light falls off softly.
+    let (rings, n) = (10u32, 64u32);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(c, colour);
+    for ring in 1..=rings {
+        let t = ring as f32 / rings as f32;
+        let fade = (1.0 - t) * (1.0 - t);
+        for i in 0..n {
+            let a = i as f32 / n as f32 * std::f32::consts::TAU;
+            mesh.colored_vertex(c + egui::vec2(a.cos(), a.sin()) * radius * t, colour.gamma_multiply(fade));
+        }
+    }
+    let at = |ring: u32, i: u32| 1 + (ring - 1) * n + i % n;
+    for i in 0..n {
+        mesh.add_triangle(0, at(1, i), at(1, i + 1));
+    }
+    for ring in 1..rings {
+        for i in 0..n {
+            mesh.add_triangle(at(ring, i), at(ring + 1, i), at(ring + 1, i + 1));
+            mesh.add_triangle(at(ring, i), at(ring + 1, i + 1), at(ring, i + 1));
+        }
+    }
+    p.add(egui::Shape::mesh(mesh));
 }
 
 /// The little drawn icons (drawn, not letters, so they never show as empty boxes in any font).

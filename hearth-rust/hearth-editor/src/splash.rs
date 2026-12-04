@@ -44,33 +44,33 @@ pub fn project_of(level: Option<&std::path::Path>) -> String {
 
 /// Draws the splash, filling the window.
 pub fn show(ui: &mut egui::Ui, s: &Startup) {
-    let back = egui::Color32::from_rgb(0x12, 0x0E, 0x0B);
-    let ember = egui::Color32::from_rgb(0xF0, 0x8C, 0x3C);
-    let text = egui::Color32::from_rgb(0xEC, 0xE6, 0xDE);
-    let dim = egui::Color32::from_gray(140);
-    egui::Frame::new().fill(back).show(ui, |ui| {
+    use crate::look;
+    egui::Frame::new().fill(look::BACK).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
         let full = ui.max_rect();
         let p = ui.painter();
-        // The flame.
-        let c = full.center() - egui::vec2(0.0, 90.0);
-        let pts = |k: f32| vec![c + egui::vec2(0.0, -34.0) * k, c + egui::vec2(20.0, 0.0) * k, c + egui::vec2(18.0, 20.0) * k, c + egui::vec2(0.0, 34.0) * k, c + egui::vec2(-18.0, 20.0) * k, c + egui::vec2(-20.0, 0.0) * k];
-        p.add(egui::Shape::convex_polygon(pts(1.0), ember, egui::Stroke::NONE));
-        p.add(egui::Shape::convex_polygon(pts(0.5).into_iter().map(|q| q + egui::vec2(0.0, 13.0)).collect(), egui::Color32::from_rgb(0xFF, 0xD0, 0x80), egui::Stroke::NONE));
-        p.text(full.center() - egui::vec2(0.0, 20.0), egui::Align2::CENTER_CENTER, "Hearth Engine", egui::FontId::proportional(34.0), text);
-        p.text(full.center() + egui::vec2(0.0, 14.0), egui::Align2::CENTER_CENTER, env!("CARGO_PKG_VERSION"), egui::FontId::proportional(13.0), dim);
-        // What it's doing, and how far along.
-        let bar = egui::Rect::from_center_size(full.center() + egui::vec2(0.0, 60.0), egui::vec2(320.0, 6.0));
-        p.rect_filled(bar, 3.0, egui::Color32::from_gray(40));
+        let c = full.center();
+        // The ember's light behind the flame (as approved).
+        look::glow(p, c - egui::vec2(0.0, 120.0), 560.0, egui::Color32::from_rgba_unmultiplied(0xE8, 0x74, 0x3B, 34));
+        look::glow(p, c - egui::vec2(0.0, 190.0), 150.0, egui::Color32::from_rgba_unmultiplied(0xE8, 0x74, 0x3B, 60));
+        // The flame tile, the name and the version.
+        look::flame_at(p, egui::Rect::from_center_size(c - egui::vec2(0.0, 190.0), egui::vec2(112.0, 112.0)));
+        p.text(c - egui::vec2(0.0, 78.0), egui::Align2::CENTER_CENTER, "Hearth Engine", egui::FontId::new(46.0, egui::FontFamily::Name("Geist Medium".into())), look::TEXT);
+        p.text(c - egui::vec2(0.0, 34.0), egui::Align2::CENTER_CENTER, env!("CARGO_PKG_VERSION"), egui::FontId::proportional(14.0), look::DIM);
+        // How far along, and what it's doing.
+        let bar = egui::Rect::from_center_size(c + egui::vec2(0.0, 27.0), egui::vec2(420.0, 5.0));
+        p.rect_filled(bar, 3.0, egui::Color32::from_rgb(0x2A, 0x25, 0x21));
         let mut fill = bar;
         fill.set_width(bar.width() * s.percent() as f32 / 100.0);
-        p.rect_filled(fill, 3.0, ember);
-        p.text(bar.left_top() - egui::vec2(0.0, 8.0), egui::Align2::LEFT_BOTTOM, s.step(), egui::FontId::proportional(13.0), text);
-        p.text(bar.right_top() - egui::vec2(0.0, 8.0), egui::Align2::RIGHT_BOTTOM, format!("{}%", s.percent()), egui::FontId::proportional(13.0), dim);
-        if !s.project.is_empty() {
-            p.text(bar.center_bottom() + egui::vec2(0.0, 22.0), egui::Align2::CENTER_TOP, format!("Opening {}", s.project), egui::FontId::proportional(13.0), dim);
-        }
-        p.text(full.center_bottom() - egui::vec2(0.0, 24.0), egui::Align2::CENTER_BOTTOM, "All in Rust (Apache 2.0 or MIT)", egui::FontId::proportional(11.0), dim);
+        p.rect_filled(fill, 3.0, look::EMBER);
+        p.text(bar.left_bottom() + egui::vec2(0.0, 12.0), egui::Align2::LEFT_TOP, s.step(), egui::FontId::proportional(13.0), look::SOFT);
+        p.text(bar.right_bottom() + egui::vec2(0.0, 12.0), egui::Align2::RIGHT_TOP, format!("{}%", s.percent()), egui::FontId::monospace(12.5), look::DIM);
+        // Bottom left: which project; bottom right: what it's built on.
+        let y = full.bottom() - 32.0;
+        let words = if s.project.is_empty() { "Starting the editor".to_string() } else { format!("Opening {}", s.project) };
+        p.circle_filled(egui::pos2(full.left() + 36.0, y), 4.0, look::GOOD);
+        p.text(egui::pos2(full.left() + 50.0, y), egui::Align2::LEFT_CENTER, words, egui::FontId::proportional(13.0), look::SOFT);
+        p.text(egui::pos2(full.right() - 32.0, y), egui::Align2::RIGHT_CENTER, "All in Rust (Apache 2.0 or MIT)", egui::FontId::proportional(12.0), look::FAINT);
     });
 }
 
@@ -92,6 +92,7 @@ mod tests {
         assert_eq!(project_of(Some(std::path::Path::new("/nowhere/Pools/level.json"))), "Pools");
         // Drawn without trouble.
         let ctx = egui::Context::default();
+        crate::look::apply(&ctx);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| show(ui, &Startup::new("Pools")));
         out.textures_delta.clear();
     }

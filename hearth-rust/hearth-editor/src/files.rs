@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 pub enum Kind {
     Level,
     Prefab,
+    /// `.material.json` (the material editor's).
+    Material,
     Model,
     Picture,
     Sound,
@@ -17,8 +19,15 @@ impl Kind {
     pub fn of(path: &Path) -> Option<Kind> {
         let name = path.file_name()?.to_string_lossy().to_lowercase();
         let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+        // Settings files beside the game's files aren't levels (a model's import settings, sound banks, canvases,
+        // the project's own settings).
+        let not_levels = [".import.json", ".bank.json", ".uicanvas.json", "project.json", "physics.json", "uses.json", "assets.json", "settings.json"];
         Some(if name.ends_with(".prefab.json") {
             Kind::Prefab
+        } else if name.ends_with(".material.json") {
+            Kind::Material
+        } else if not_levels.iter().any(|n| name.ends_with(n)) {
+            return None;
         } else {
             match ext.as_str() {
                 "json" | "level" => Kind::Level,
@@ -35,6 +44,7 @@ impl Kind {
         match self {
             Kind::Level => "Levels",
             Kind::Prefab => "Prefabs",
+            Kind::Material => "Materials",
             Kind::Model => "Models",
             Kind::Picture => "Pictures",
             Kind::Sound => "Sounds",
@@ -42,7 +52,7 @@ impl Kind {
         }
     }
 
-    pub const ALL: [Kind; 6] = [Kind::Level, Kind::Prefab, Kind::Model, Kind::Picture, Kind::Sound, Kind::Script];
+    pub const ALL: [Kind; 7] = [Kind::Level, Kind::Prefab, Kind::Material, Kind::Model, Kind::Picture, Kind::Sound, Kind::Script];
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,7 +80,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<File>) {
     for e in entries.flatten() {
         let path = e.path();
         let name = e.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || name == "target" || name == "node_modules" || name == "build" {
+        if name.starts_with('.') || name == "target" || name == "node_modules" || name == "build" || (depth == 0 && (name == "Cache" || name == "user")) {
             continue;
         }
         let Ok(meta) = e.metadata() else { continue };
@@ -154,7 +164,7 @@ pub fn rename(folder: &Path, file: &File, to: &str) -> Result<(PathBuf, usize), 
     let old_full = file.path.to_string_lossy().into_owned();
     let new_full = dest.to_string_lossy().into_owned();
     let mut changed = 0;
-    for f in scan(folder).into_iter().filter(|f| matches!(f.kind, Kind::Level | Kind::Prefab)) {
+    for f in scan(folder).into_iter().filter(|f| matches!(f.kind, Kind::Level | Kind::Prefab | Kind::Material)) {
         let Ok(text) = std::fs::read_to_string(&f.path) else { continue };
         let Ok(mut v) = serde_json::from_str::<serde_json::Value>(&text) else { continue };
         if swap_names(&mut v, &[(&file.name, to), (&old_full, &new_full)]) {

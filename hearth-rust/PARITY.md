@@ -365,12 +365,22 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   an icon, the name and its menu, the keys; > commands, @ assets, # things in the level (picked and looked at), ?
   help; test `a_starting_letter_finds_one_kind`) and the approved menus' keys and Level menu (Ctrl+N new level,
   Ctrl+O open, Ctrl+Shift+L Level Generator, Ctrl+B build; keys shown on the right).
-- [~] Asset browser and summary (HearthAssetBrowser, HearthAssetsSummary): `hearth-editor::files`, the left panel's
+- [x] Asset browser and summary (HearthAssetBrowser, HearthAssetsSummary): `hearth-editor::files`, the left panel's
   Files tab: the level folder's levels, prefabs, models, pictures, sounds and scripts, a summary with sizes, search;
   click a level to open it, a model or prefab to add it; small pictures of the pictures; models and prefabs dragged
   into the view land where they're dropped; renaming and moving files (right-click), with their import settings,
   and the levels and prefabs that use them changed to the new name (test
-  `renaming_a_file_moves_its_settings_and_changes_the_levels_that_use_it`). Missing: the approved look.
+  `renaming_a_file_moves_its_settings_and_changes_the_levels_that_use_it`). And the approved Assets window
+  (`hearth-editor::assets_pane`, View › Assets, and the asset tiles): the project's folders with each one's
+  materials, textures, models, sounds and prefabs, Recently changed, Problems (the Asset Processor's failures and
+  materials that can't be read); All / Materials / Textures / Models / Sounds / Prefabs, search, tiles or a list; the
+  chosen file's picture, where it is, Used in, Status (the Asset Processor's), its textures or size, when it
+  changed, Used by (levels, prefabs and materials that name it, from their own folder or the project's); Open in
+  material editor (or open the prefab or level, add the model, a material from a picture, Audio and mixing,
+  Scripts), Show in level (greyed when the open level doesn't use it), Import and New asset (a material, a level, a
+  prefab from the chosen thing). Materials are their own kind now, and settings files (import settings, banks,
+  project.json) and the Cache are no longer listed as levels. Test `assets_know_their_folders_users_problems_and_kinds`,
+  picture `screen-assets.png`.
 - [x] Import (HearthImportPane): `hearth-import` checks and the editor's Import window as approved (File › Import:
   files dropped on the window or picked with Add more files, folders too; each looked at: a texture's size and the
   material it makes, a model's meshes, materials, rig and animations, a sound's rate and length; Ready, Check scale
@@ -536,8 +546,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   driving the Rust editor.
 - [~] Startup splash with real progress, About box, first-run setup, crash and error screen: `hearth-editor`'s About
   box, a welcome on the first run, and `crash` (a panic writes a report with the steps that led there; the next start
-  shows it once, with Copy). The splash with real progress (`hearth-editor::splash`: drawn between each real step of starting, what it's
-  doing, how far along, which project; test `the_splash_moves_with_each_real_step`). Sending the report from the crash
+  shows it once, with Copy). The splash with real progress, as approved (`hearth-editor::splash`: drawn between each real step of starting:
+  the ember's light, the flame tile, the name and version, what it's doing and how far along, Opening the project
+  bottom left, "All in Rust (Apache 2.0 or MIT)" bottom right where the mockup says it's built on O3DE, since this
+  one isn't; tests `the_splash_moves_with_each_real_step`, `the_splash_draws_as_approved`, picture `screen-splash.png`). Sending the report from the crash
   screen with a note (to Hearth's log service, as Hearth OS's Send logs; test `a_note_fits_in_a_header`). The About
   box and the crash screen as approved: when it closed and what it was doing (`crash::doing`), the level's backup
   (`hearth-editor::backup`: a level with changes is backed up every two minutes, apart from the level; Just reopen

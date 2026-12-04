@@ -797,8 +797,31 @@ fn the_approved_screens_draw() {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/renders/screen-{name}.png"));
         hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     }
-    // Add component on the Sun.
+    // Assets, on a material (as approved).
     ed.script_console = None;
+    for d in ["Levels/textures", "Levels/materials", "Levels/prefabs", "Player"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    let mut wall = image::RgbaImage::new(64, 64);
+    for p in wall.pixels_mut() {
+        *p = image::Rgba([200, 170, 90, 255]);
+    }
+    wall.save(dir.join("Levels/textures/wall.png")).unwrap();
+    std::fs::write(dir.join("Levels/materials/level0_wallpaper.material.json"), r#"{"color": [0.6, 0.45, 0.15, 1.0], "texture": "../textures/wall.png"}"#).unwrap();
+    for n in ["L0_Wall", "L0_Pillar", "L0_Ceiling"] {
+        std::fs::write(dir.join(format!("Levels/prefabs/{n}.prefab.json")), format!(r#"{{"entities": [{{"components": {{"Name": "{n}", "MaterialRef": {{"file": "../materials/level0_wallpaper.material.json"}}}}}}]}}"#)).unwrap();
+    }
+    std::fs::write(dir.join("Player/step.ogg"), b"ogg").unwrap();
+    ed.run(Command::Assets, &mut r);
+    let pane = ed.assets.as_mut().expect("Assets opens");
+    pane.picked = Some(dir.join("Levels/materials/level0_wallpaper.material.json"));
+    pane.place = hearth_editor::assets_pane::Place::Folder("Levels".into());
+    let img = screenshot(&mut ed, &mut r, size, 4).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-assets.png"), &img, size[0], size[1]).unwrap();
+    let pane = ed.assets.as_ref().unwrap();
+    assert_eq!(hearth_editor::assets_pane::used_in(&pane.assets, &pane.users[&dir.join("Levels/materials/level0_wallpaper.material.json")]), "3 prefabs");
+    ed.assets = None;
+    // Add component on the Sun.
     let sun = ed.world().query::<hearth_world::Name>().find(|(_, n)| n.0 == "Sun").map(|(e, _)| e);
     ed.selected = sun;
     ed.run(Command::AddComponent, &mut r);
@@ -932,4 +955,23 @@ fn the_viewport_has_its_tools_split_views_and_options() {
     ed.play_here();
     assert!(ed.is_playing());
     ed.stop(&mut r);
+}
+
+/// The splash as approved: the ember's light, the flame tile, the name and version, the real step and how far
+/// along, which project, what it's built on.
+#[test]
+fn the_splash_draws_as_approved() {
+    use hearth_editor::{splash, Driver};
+    let Some(r) = renderer() else { return };
+    let mut d = Driver::new(&r, [1600, 1000]);
+    let mut s = splash::Startup::new("Noclip Protocol");
+    s.done = 1;
+    let img = d.draw(&r, |ui| splash::show(ui, &s)).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-splash.png"), &img, 1600, 1000).unwrap();
+    // The middle (the flame tile) is ember; a corner is the dark back.
+    let at = |x: usize, y: usize| { let k = (y * 1600 + x) * 4; [img[k], img[k + 1], img[k + 2]] };
+    let tile = at(760, 290);
+    assert!(tile[0] > 180 && tile[1] > 80 && tile[2] < 120, "the flame tile: {tile:?}");
+    let corner = at(5, 5);
+    assert!(corner.iter().all(|c| *c < 30), "the back: {corner:?}");
 }

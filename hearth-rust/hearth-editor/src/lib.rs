@@ -48,6 +48,7 @@ pub mod level_dialogs;
 pub mod script_console;
 pub mod add_component;
 pub mod viewport;
+pub mod assets_pane;
 
 pub use palette::{Command, Palette};
 
@@ -306,6 +307,8 @@ pub struct Editor {
     pub wireframe: bool,
     pub can_wireframe: bool,
     pub viewport_pane: bool,
+    /// The Assets window (View › Assets), when open.
+    pub assets: Option<assets_pane::AssetsPane>,
 }
 
 const MAX_UNDO: usize = 200;
@@ -425,6 +428,7 @@ impl Editor {
             wireframe: false,
             can_wireframe: false,
             viewport_pane: false,
+            assets: None,
             coop_logged: 0,
             full_screen: None,
             paused_for_game: false,
@@ -1211,6 +1215,7 @@ impl Editor {
         self.script_console_box(ui);
         self.add_component_box(ui);
         self.viewport_options(ui);
+        self.assets_box(ui, renderer);
     }
 
     /// Settings › Pause asset processing while a game runs: paused while the level plays (in the view, full screen
@@ -1637,6 +1642,7 @@ impl Editor {
             Command::SplitTwo => self.set_split(2),
             Command::SplitFour => self.set_split(4),
             Command::ViewportOptions => self.viewport_pane = true,
+            Command::Assets => self.assets = Some(assets_pane::AssetsPane::new(&self.folder)),
             Command::ToolMove => self.tool = Tool::Move,
             Command::ToolTurn => self.tool = Tool::Turn,
             Command::ToolSize => self.tool = Tool::Size,
@@ -1887,6 +1893,7 @@ impl Editor {
                 self.item(ui, c, n, renderer);
             }
             ui.separator();
+            self.item(ui, Command::Assets, "Assets…", renderer);
             self.item(ui, Command::ViewportOptions, "Viewport options…", renderer);
             ui.menu_button("Split the view", |ui| {
                 for (c, n) in [(Command::SplitOne, "One view"), (Command::SplitTwo, "Split 2 (a top view beside it)"), (Command::SplitFour, "Split 4 (top, front and side)")] {
@@ -2362,6 +2369,12 @@ impl Editor {
             files::Kind::Level => self.open(&f.path, renderer),
             files::Kind::Prefab => self.add_prefab(&name, renderer).map(|_| ()),
             files::Kind::Model => self.add_model(&name, renderer).map(|_| ()),
+            files::Kind::Material => {
+                let mut m = material_pane::MaterialPane::new(f.path.parent().unwrap_or(&self.folder));
+                m.load(&f.path);
+                self.materials = Some(m);
+                Ok(())
+            }
             _ => Err(format!("{} can be used from a thing's settings (a material, a sound), not added by itself.", f.name)),
         };
         match result {
@@ -2477,18 +2490,20 @@ impl Editor {
         let all = self.files.get_or_insert_with(|| files::scan(&self.folder)).clone();
         let count = |k: files::Kind| all.iter().filter(|f| f.kind == k).count();
         let materials = all.iter().filter(|f| f.name.ends_with(".material.json")).count();
-        let tiles = [(materials, "Materials", "material"), (count(files::Kind::Picture), "Textures", ""), (count(files::Kind::Prefab), "Prefabs", ""), (count(files::Kind::Sound), "Sounds", "")];
+        let tiles = [(materials, "Materials", files::Kind::Material), (count(files::Kind::Picture), "Textures", files::Kind::Picture), (count(files::Kind::Prefab), "Prefabs", files::Kind::Prefab), (count(files::Kind::Sound), "Sounds", files::Kind::Sound)];
         let w = (ui.available_width() - 8.0) / 2.0;
         egui::Grid::new(ui.scope_id().with("asset tiles")).num_columns(2).spacing([8.0, 8.0]).show(ui, |ui| {
-            for (k, (n, label, search)) in tiles.into_iter().enumerate() {
+            for (k, (n, label, kind)) in tiles.into_iter().enumerate() {
                 let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 54.0), egui::Sense::click());
                 let fill = if resp.hovered() { look::RAISED } else { look::CARD };
                 ui.painter().rect_filled(r, egui::CornerRadius::same(10), fill);
                 ui.painter().text(r.left_top() + egui::vec2(10.0, 8.0), egui::Align2::LEFT_TOP, n.to_string(), egui::FontId::new(18.0, egui::FontFamily::Name("Geist Medium".into())), look::TEXT);
                 ui.painter().text(r.left_bottom() + egui::vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(11.5), look::DIM);
-                if resp.on_hover_text(format!("Show the {}", label.to_lowercase())).clicked() {
-                    self.show_files = true;
-                    self.files_search = if search.is_empty() { String::new() } else { search.to_string() };
+                // Opens Assets on that kind (the approved Assets window).
+                if resp.on_hover_text(format!("Show the {} in Assets", label.to_lowercase())).clicked() {
+                    let mut pane = assets_pane::AssetsPane::new(&self.folder);
+                    pane.kind = Some(kind);
+                    self.assets = Some(pane);
                 }
                 if k % 2 == 1 {
                     ui.end_row();
@@ -3447,11 +3462,17 @@ impl Editor {
             let stroke = egui::Stroke::new(if hot { 4.0 } else { 2.5 }, colours[k]);
             painter.line_segment([p0, ends[k]], stroke);
             match self.tool {
-                Tool::Move => painter.circle_filled(ends[k], if hot { 7.0 } else { 5.5 }, colours[k]),
-                Tool::Turn => painter.circle_stroke(ends[k], if hot { 8.0 } else { 6.5 }, stroke),
-                Tool::Size => painter.rect_filled(egui::Rect::from_center_size(ends[k], egui::vec2(10.0, 10.0)), 1.0, colours[k]),
+                Tool::Move => {
+                    painter.circle_filled(ends[k], if hot { 7.0 } else { 5.5 }, colours[k]);
+                }
+                Tool::Turn => {
+                    painter.circle_stroke(ends[k], if hot { 8.0 } else { 6.5 }, stroke);
+                }
+                Tool::Size => {
+                    painter.rect_filled(egui::Rect::from_center_size(ends[k], egui::vec2(10.0, 10.0)), 1.0, colours[k]);
+                }
                 Tool::Select => {}
-            };
+            }
             // A drag starts from the thing as it was, and adds up (so it can snap).
             if r.drag_started_by(egui::PointerButton::Primary) {
                 self.drag = Some(viewport::HandleDrag { axis: k, start: t, amount: 0.0 });
@@ -3688,11 +3709,24 @@ impl Driver {
     /// One frame with these events; gives back the picture.
     pub fn frame(&mut self, editor: &mut Editor, renderer: &mut Renderer, events: Vec<egui::Event>) -> Result<Vec<u8>, String> {
         let size = self.size;
-        let view = self.target.create_view(&wgpu::TextureViewDescriptor::default());
         editor.sync_view_texture(&mut self.egui_r, renderer);
         let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32))), events, ..Default::default() };
         let full = self.ctx.run_ui(input, |ui| editor.ui(ui, renderer));
         editor.frame(renderer, 1.0 / 60.0);
+        self.paint_out(full, renderer)
+    }
+
+    /// One frame of something other than the editor (the splash): gives back the picture.
+    pub fn draw(&mut self, renderer: &Renderer, mut f: impl FnMut(&mut egui::Ui)) -> Result<Vec<u8>, String> {
+        let size = self.size;
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32))), ..Default::default() };
+        let full = self.ctx.run_ui(input, |ui| f(ui));
+        self.paint_out(full, renderer)
+    }
+
+    fn paint_out(&mut self, full: egui::FullOutput, renderer: &Renderer) -> Result<Vec<u8>, String> {
+        let size = self.size;
+        let view = self.target.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = renderer.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("editor screenshot") });
         {
             let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
