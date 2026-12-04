@@ -11,6 +11,9 @@
 //!   it): a pak's file is copied out with the files beside it into a cache folder, once.
 //! - [`make_pak`] packs a folder into a .pak: already-compressed files (pictures, sound) stored as they are, the rest
 //!   compressed (O3DE's Compression gem: deflate).
+//! - [`make_patch`] makes a patch pak from the paks a game shipped and its folder now (the Delta Cataloger): only
+//!   the files that changed or are new, and a list of the ones taken away, which hides them in the earlier paks once
+//!   the patch is mounted after them.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -23,8 +26,13 @@ struct Pak {
     root: PathBuf,
     /// "models/knight.glb" (lower case, forward slashes) → the name as it is in the archive
     names: BTreeMap<String, String>,
+    /// Files this pak (a patch) takes away from the paks mounted before it.
+    removed: std::collections::BTreeSet<String>,
     zip: Mutex<zip::ZipArchive<File>>,
 }
+
+/// The list of files a patch takes away, inside the patch.
+pub const REMOVED_LIST: &str = ".hearth-removed";
 
 static PAKS: RwLock<Vec<Pak>> = RwLock::new(Vec::new());
 
@@ -47,10 +55,16 @@ pub fn key(p: &Path) -> Option<String> {
 /// Mounts a .pak whose files belong under `root` (the game's folder). Later mounts win. Gives how many files it has.
 pub fn mount_pak(file: &Path, root: &Path) -> Result<usize, String> {
     let f = File::open(file).map_err(|e| format!("can't open {}: {e}", file.display()))?;
-    let zip = zip::ZipArchive::new(f).map_err(|e| format!("{} isn't a pak (zip) file: {e}", file.display()))?;
+    let mut zip = zip::ZipArchive::new(f).map_err(|e| format!("{} isn't a pak (zip) file: {e}", file.display()))?;
+    let mut removed = std::collections::BTreeSet::new();
+    if let Ok(mut list) = zip.by_name(REMOVED_LIST) {
+        let mut text = String::new();
+        list.read_to_string(&mut text).map_err(|e| format!("{}: its list of taken-away files is broken: {e}", file.display()))?;
+        removed.extend(text.lines().filter_map(|l| key(Path::new(l.trim()))));
+    }
     let mut names = BTreeMap::new();
     for n in zip.file_names() {
-        if n.ends_with('/') {
+        if n.ends_with('/') || n == REMOVED_LIST {
             continue;
         }
         if let Some(k) = key(Path::new(n)) {
@@ -60,7 +74,7 @@ pub fn mount_pak(file: &Path, root: &Path) -> Result<usize, String> {
     let count = names.len();
     let mut paks = PAKS.write().map_err(|_| "the pak list is broken".to_string())?;
     paks.retain(|p| p.file != file);
-    paks.push(Pak { file: file.to_path_buf(), root: root.to_path_buf(), names, zip: Mutex::new(zip) });
+    paks.push(Pak { file: file.to_path_buf(), root: root.to_path_buf(), names, removed, zip: Mutex::new(zip) });
     Ok(count)
 }
 
@@ -101,8 +115,13 @@ fn find(paks: &[Pak], p: &Path) -> Option<(usize, String)> {
         } else {
             p
         };
-        if let Some(n) = key(rel).and_then(|k| pak.names.get(&k)) {
+        let Some(k) = key(rel) else { continue };
+        if let Some(n) = pak.names.get(&k) {
             return Some((i, n.clone()));
+        }
+        // A patch took it away: the earlier paks' copies don't count.
+        if pak.removed.contains(&k) {
+            return None;
         }
     }
     None
@@ -165,9 +184,14 @@ pub fn list(folder: &Path, root: &Path) -> Vec<String> {
         }
     }
     if let Ok(paks) = PAKS.read() {
+        let mut in_paks = std::collections::BTreeSet::new();
         for pak in paks.iter() {
-            out.extend(pak.names.keys().filter(|k| k.starts_with(&pre)).cloned());
+            for k in &pak.removed {
+                in_paks.remove(k);
+            }
+            in_paks.extend(pak.names.keys().filter(|k| k.starts_with(&pre)).cloned());
         }
+        out.extend(in_paks);
     }
     out.into_iter().collect()
 }
@@ -228,8 +252,7 @@ fn stored(name: &str) -> bool {
         .any(|x| n.ends_with(x))
 }
 
-/// Packs every file under `folder` into the .pak `out` (paths relative to the folder). Gives how many files.
-pub fn make_pak(folder: &Path, out: &Path) -> Result<usize, String> {
+fn files_under(folder: &Path, out: &Path) -> Result<Vec<PathBuf>, String> {
     let mut files = Vec::new();
     let mut stack = vec![folder.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -243,19 +266,105 @@ pub fn make_pak(folder: &Path, out: &Path) -> Result<usize, String> {
         }
     }
     files.sort();
+    Ok(files)
+}
+
+fn name_in_pak(folder: &Path, p: &Path) -> Result<String, String> {
+    let rel = p.strip_prefix(folder).map_err(|e| e.to_string())?;
+    Ok(rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>().join("/"))
+}
+
+/// Packs every file under `folder` into the .pak `out` (paths relative to the folder). Gives how many files.
+pub fn make_pak(folder: &Path, out: &Path) -> Result<usize, String> {
+    let files = files_under(folder, out)?;
+    write_pak(folder, &files, &[], out)?;
+    Ok(files.len())
+}
+
+/// Writes the files (from `folder`) and a list of taken-away ones into a pak, atomically.
+fn write_pak(folder: &Path, files: &[PathBuf], removed: &[String], out: &Path) -> Result<(), String> {
     let tmp = out.with_extension("pak.part");
     let f = File::create(&tmp).map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
     let mut z = zip::ZipWriter::new(f);
-    for p in &files {
-        let rel = p.strip_prefix(folder).map_err(|e| e.to_string())?;
-        let name = rel.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect::<Vec<_>>().join("/");
+    for p in files {
+        let name = name_in_pak(folder, p)?;
         let how = if stored(&name) { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
         let opts = zip::write::SimpleFileOptions::default().compression_method(how).large_file(std::fs::metadata(p).map(|m| m.len() > u32::MAX as u64).unwrap_or(false));
         z.start_file(name.as_str(), opts).map_err(|e| format!("{name}: {e}"))?;
         let bytes = std::fs::read(p).map_err(|e| format!("can't read {}: {e}", p.display()))?;
         z.write_all(&bytes).map_err(|e| format!("{name}: {e}"))?;
     }
+    if !removed.is_empty() {
+        z.start_file(REMOVED_LIST, zip::write::SimpleFileOptions::default()).map_err(|e| format!("{REMOVED_LIST}: {e}"))?;
+        z.write_all(removed.join("\n").as_bytes()).map_err(|e| format!("{REMOVED_LIST}: {e}"))?;
+    }
     z.finish().map_err(|e| format!("can't finish {}: {e}", out.display()))?;
     std::fs::rename(&tmp, out).map_err(|e| format!("can't put {} in place: {e}", out.display()))?;
-    Ok(files.len())
+    Ok(())
+}
+
+/// What a patch holds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Patch {
+    /// Files that are different now (in the patch).
+    pub changed: Vec<String>,
+    /// Files that are new (in the patch).
+    pub added: Vec<String>,
+    /// Files gone from the folder (taken away by the patch).
+    pub removed: Vec<String>,
+}
+
+/// A patch pak (`out`) taking the game from what its shipped paks hold (`shipped`, in mount order: an earlier
+/// patch counts too) to what `folder` holds now. Mounted after them, the game reads the folder's files. Nothing is
+/// written when nothing changed (an empty `Patch`).
+pub fn make_patch(shipped: &[&Path], folder: &Path, out: &Path) -> Result<Patch, String> {
+    // What the game reads now: each file's last pak, minus what later paks take away.
+    let mut now: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut zips = Vec::new();
+    for (i, file) in shipped.iter().enumerate() {
+        let f = File::open(file).map_err(|e| format!("can't open {}: {e}", file.display()))?;
+        let mut zip = zip::ZipArchive::new(f).map_err(|e| format!("{} isn't a pak (zip) file: {e}", file.display()))?;
+        if let Ok(mut list) = zip.by_name(REMOVED_LIST) {
+            let mut text = String::new();
+            list.read_to_string(&mut text).map_err(|e| e.to_string())?;
+            for k in text.lines().filter_map(|l| key(Path::new(l.trim()))) {
+                now.remove(&k);
+            }
+        }
+        for n in zip.file_names().filter(|n| !n.ends_with('/') && *n != REMOVED_LIST).map(str::to_string).collect::<Vec<_>>() {
+            if let Some(k) = key(Path::new(&n)) {
+                now.insert(k, (i, n));
+            }
+        }
+        zips.push(zip);
+    }
+    let files = files_under(folder, out)?;
+    let mut patch = Patch::default();
+    let mut put = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for p in &files {
+        let name = name_in_pak(folder, p)?;
+        let Some(k) = key(Path::new(&name)) else { continue };
+        seen.insert(k.clone());
+        match now.get(&k) {
+            None => {
+                patch.added.push(name);
+                put.push(p.clone());
+            }
+            Some((i, inside)) => {
+                let mut old = Vec::new();
+                zips[*i].by_name(inside).map_err(|e| format!("{inside}: {e}"))?.read_to_end(&mut old).map_err(|e| format!("{inside}: {e}"))?;
+                let new = std::fs::read(p).map_err(|e| format!("can't read {}: {e}", p.display()))?;
+                if old != new {
+                    patch.changed.push(name);
+                    put.push(p.clone());
+                }
+            }
+        }
+    }
+    patch.removed = now.keys().filter(|k| !seen.contains(*k)).cloned().collect();
+    if patch != Patch::default() {
+        write_pak(folder, &put, &patch.removed, out)?;
+    }
+    Ok(patch)
 }

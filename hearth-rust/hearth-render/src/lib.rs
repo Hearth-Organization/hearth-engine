@@ -61,11 +61,14 @@ pub struct Material {
     pub metal_rough_map: Option<TextureId>,
     /// Where it glows (multiplied by `emissive`; a colour texture).
     pub emissive_map: Option<TextureId>,
+    /// The rough-and-metal map's red holds ambient occlusion (glTF's packed occlusion-rough-metal pictures):
+    /// creases and corners darkened in the light from all round.
+    pub occlusion_in_red: bool,
 }
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false }
     }
 }
 
@@ -283,6 +286,11 @@ pub struct Decal {
     pub seed: f32,
     /// Cover what's there (blood, paint) instead of tinting it (dirt, mould, water marks).
     pub paint: bool,
+    /// Makes what it covers shine like a wet floor (0 = as it was, 1 = a puddle's mirror), in the reflections.
+    pub shine: f32,
+    /// Skips surfaces turned more than this many degrees away from facing back up its box (its +Z): a floor
+    /// stain doesn't run up the walls. 180 paints everything in the box.
+    pub max_angle: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -412,6 +420,8 @@ struct Item {
     group: wgpu::BindGroup,
     /// Not see-through (drawn in the depth pass too).
     opaque: bool,
+    /// How far its middle is from the camera (see-through things are drawn farthest first).
+    far: f32,
 }
 
 struct GpuMesh {
@@ -432,6 +442,8 @@ pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
+    /// The same, for see-through things: they don't hide what's drawn after them.
+    see_through_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     object_layout: wgpu::BindGroupLayout,
@@ -642,28 +654,32 @@ impl Renderer {
             Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attributes }),
             Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &skin_attributes }),
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("hearth pbr"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &buffers },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
-            }),
-            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let pbr = |label: &str, writes_depth: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &buffers },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                }),
+                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(writes_depth),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let pipeline = pbr("hearth pbr", true);
+        let see_through_pipeline = pbr("hearth pbr see-through", false);
         // Depth first (for ambient occlusion, and so hidden surfaces aren't lit for nothing).
         let depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hearth depth"),
@@ -849,6 +865,7 @@ impl Renderer {
             device,
             queue,
             pipeline,
+            see_through_pipeline,
             shadow_pipeline,
             sky_pipeline,
             object_layout,
@@ -1260,7 +1277,7 @@ impl Renderer {
             normal: transform.inverse().transpose().to_cols_array_2d(),
             color: m.color,
             params: [m.metallic, m.roughness, if m.normal_map.is_some() { 1.0 } else { 0.0 }, if bones.is_some() { 1.0 } else { 0.0 }],
-            emissive: [m.emissive[0], m.emissive[1], m.emissive[2], 0.0],
+            emissive: [m.emissive[0], m.emissive[1], m.emissive[2], if m.occlusion_in_red && m.metal_rough_map.is_some() { 1.0 } else { 0.0 }],
         };
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("object"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
         let get = |t: Option<TextureId>, missing: &'static str| -> Result<&wgpu::TextureView, String> {
@@ -1300,14 +1317,16 @@ impl Renderer {
     /// Everything to draw this frame: (vertices, indices, index count, object bind group).
     fn items(&self, scene: &Scene) -> Result<Vec<Item>, String> {
         let mut items = Vec::with_capacity(scene.objects.len() + scene.details.len());
+        let eye = scene.camera.eye;
+        let far = |t: &Mat4, (lo, hi): (Vec3, Vec3)| t.transform_point3((lo + hi) * 0.5).distance(eye);
         for o in &scene.objects {
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999 });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds) });
         }
         for s in &scene.skinned {
             let o = &s.object;
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, Some(&s.bones))?, opaque: o.material.color[3] >= 0.999 });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, Some(&s.bones))?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds) });
         }
         // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
         let pixels_per_unit = self.height as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
@@ -1324,7 +1343,7 @@ impl Renderer {
                 continue;
             }
             let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
-            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999 });
+            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds) });
         }
         Ok(items)
     }
@@ -1476,13 +1495,19 @@ impl Renderer {
             pass.set_pipeline(&self.sky_pipeline);
             pass.draw(0..3, 0..1);
         }
-        pass.set_pipeline(&self.pipeline);
-        for Item { vb, skin, ib, count, group, .. } in &items {
-            pass.set_bind_group(1, group, &[]);
-            pass.set_vertex_buffer(0, vb.slice(..));
+        // Solid things first, then see-through ones farthest first (so nearer glass shows what's behind it,
+        // nearer glass included), not hiding what's drawn after them.
+        let mut see_through: Vec<&Item> = items.iter().filter(|i| !i.opaque).collect();
+        see_through.sort_by(|a, b| b.far.total_cmp(&a.far));
+        for (pipeline, list) in [(&self.pipeline, items.iter().filter(|i| i.opaque).collect::<Vec<_>>()), (&self.see_through_pipeline, see_through)] {
+            pass.set_pipeline(pipeline);
+            for Item { vb, skin, ib, count, group, .. } in list {
+                pass.set_bind_group(1, group, &[]);
+                pass.set_vertex_buffer(0, vb.slice(..));
                 pass.set_vertex_buffer(1, skin.slice(..));
-            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..*count, 0, 0..1);
+                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..*count, 0, 0..1);
+            }
         }
         drop(pass);
         let cam = scene.camera;
@@ -1494,7 +1519,7 @@ impl Renderer {
         };
         // Decals onto the solid things (they read the depth picture to find the surfaces).
         let vp = cam.view_proj(self.width as f32 / self.height.max(1) as f32);
-        self.decal_pass.draw(&self.device, &self.queue, encoder, &color_view, &self.depth, &scene.decals, vp, [self.width, self.height], &textures, &self.sampler);
+        self.decal_pass.draw(&self.device, &self.queue, encoder, [&color_view, &surface_view], &self.depth, &scene.decals, vp, [self.width, self.height], &textures, &self.sampler);
         // Light bouncing off what's near (walls lit red light the floor red), then reflections in shiny surfaces.
         if scene.post.bounce > 0.0 {
             self.ssr.run_bounce(&self.device, &self.queue, encoder, &self.depth, &self.post.hdr, vp, cam.eye, scene.post.bounce, scene.post.bounce_reach);

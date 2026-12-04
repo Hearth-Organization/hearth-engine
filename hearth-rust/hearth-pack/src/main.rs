@@ -2,6 +2,7 @@
 //!             [--icon icon.png] [--leave-out-editor] [--extra from=to ...]
 //! hearth-pack verify FILE SHA256SUMS.txt
 //! hearth-pack pak FOLDER OUT.pak   (the game's files in one archive, read at run time)
+//! hearth-pack patch FOLDER OUT.pak SHIPPED.pak...   (only what changed since the shipped paks, mounted after them)
 
 use std::path::PathBuf;
 
@@ -38,6 +39,24 @@ fn main() {
             _ => {
                 eprintln!("usage: hearth-pack pak FOLDER OUT.pak");
                 std::process::exit(2);
+            }
+        }
+        return;
+    }
+    // hearth-pack patch FOLDER OUT.pak SHIPPED.pak...: only what changed since the paks the game shipped with
+    if args.first().map(String::as_str) == Some("patch") {
+        if args.len() < 4 {
+            eprintln!("usage: hearth-pack patch FOLDER OUT.pak SHIPPED.pak...");
+            std::process::exit(2);
+        }
+        let shipped: Vec<PathBuf> = args[3..].iter().map(PathBuf::from).collect();
+        let refs: Vec<&std::path::Path> = shipped.iter().map(|p| p.as_path()).collect();
+        match hearth_vfs::make_patch(&refs, &PathBuf::from(&args[1]), &PathBuf::from(&args[2])) {
+            Ok(p) if p == hearth_vfs::Patch::default() => println!("nothing changed: no patch made"),
+            Ok(p) => println!("{}: {} changed, {} new, {} taken away", args[2], p.changed.len(), p.added.len(), p.removed.len()),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
             }
         }
         return;

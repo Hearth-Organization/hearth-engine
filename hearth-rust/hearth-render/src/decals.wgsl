@@ -1,7 +1,13 @@
 // Decals: a box in the world paints what's inside it (seen from its -Z side, like a projector pointing down).
 
 struct View { view_proj: mat4x4<f32>, inv_view_proj: mat4x4<f32>, size: vec4<f32> };
-struct Decal { model: mat4x4<f32>, inv_model: mat4x4<f32>, color: vec4<f32>, kind: vec4<f32> };  // kind: shape, mode, seed, has picture
+struct Decal { model: mat4x4<f32>, inv_model: mat4x4<f32>, color: vec4<f32>, kind: vec4<f32>, more: vec4<f32> };  // kind: shape, mode, seed, has picture; more: cos of the widest angle (-2: all), shine
+
+struct Out {
+    @location(0) color: vec4<f32>,
+    // Only the alpha (how shiny) is written, and only ever raised.
+    @location(1) surface: vec4<f32>,
+};
 
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
@@ -68,15 +74,26 @@ fn coverage(uv: vec2<f32>) -> f32 {
 }
 
 @fragment
-fn fs_decal(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
+fn fs_decal(@builtin(position) frag: vec4<f32>) -> Out {
     let px = vec2<i32>(frag.xy);
     let d = textureLoad(depth_tex, px, 0);
+    let uv = (frag.xy) / view.size.xy;
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let w = view.inv_view_proj * vec4<f32>(ndc, d, 1.0);
+    let world = w.xyz / w.w;
+    // The surface's facing, from how the point moves across the screen (worked out before anything is skipped),
+    // turned towards the camera.
+    var n = normalize(cross(dpdx(world), dpdy(world)));
+    let near = view.inv_view_proj * vec4<f32>(ndc, 0.0, 1.0);
+    let far = view.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
+    let ray = far.xyz / far.w - near.xyz / near.w;
+    if (dot(n, ray) > 0.0) {
+        n = -n;
+    }
     if (d >= 1.0) {
         discard;
     }
-    let uv = (frag.xy) / view.size.xy;
-    let w = view.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
-    let local = (decal.inv_model * vec4<f32>(w.xyz / w.w, 1.0)).xyz;
+    let local = (decal.inv_model * vec4<f32>(world, 1.0)).xyz;
     if (any(abs(local) > vec3<f32>(0.5))) {
         discard;
     }
@@ -90,12 +107,22 @@ fn fs_decal(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
     } else {
         a *= coverage(duv);
     }
+    // Surfaces turned away from facing back up the box are skipped (softly at the edge of the angle).
+    if (decal.more.x > -1.5) {
+        let up = normalize((decal.model * vec4<f32>(0.0, 0.0, 1.0, 0.0)).xyz);
+        let facing = dot(n, up);
+        a *= smoothstep(decal.more.x - 0.08, decal.more.x + 0.02, facing);
+    }
     if (a <= 0.002) {
         discard;
     }
+    var o: Out;
+    o.surface = vec4<f32>(0.0, 0.0, 0.0, decal.more.y * clamp(a / max(decal.color.a, 0.001), 0.0, 1.0));
     // Tint (multiply what's there: keeps its light) or paint (cover it).
     if (decal.kind.y < 0.5) {
-        return vec4<f32>(mix(vec3<f32>(1.0), rgb, a), 1.0);
+        o.color = vec4<f32>(mix(vec3<f32>(1.0), rgb, a), 1.0);
+    } else {
+        o.color = vec4<f32>(rgb, a);
     }
-    return vec4<f32>(rgb, a);
+    return o;
 }

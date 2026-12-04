@@ -18,6 +18,8 @@ struct GpuDecal {
     inv_model: [[f32; 4]; 4],
     color: [f32; 4],
     kind: [f32; 4],
+    /// The cosine of the widest angle it paints at, how much it shines.
+    more: [f32; 4],
 }
 
 pub(crate) struct DecalPass {
@@ -47,12 +49,23 @@ impl DecalPass {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth decals"), source: wgpu::ShaderSource::Wgsl(include_str!("decals.wgsl").into()) });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("decals"), bind_group_layouts: &[Some(&view_layout), Some(&decal_layout)], immediate_size: 0 });
+        let max = wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Max };
+        let wet = wgpu::BlendState { color: max, alpha: max };
         let make = |blend: wgpu::BlendState| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("hearth decals"),
                 layout: Some(&pl),
                 vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_decal"), compilation_options: Default::default(), buffers: &[] },
-                fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_decal"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::COLOR })] }),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_decal"),
+                    compilation_options: Default::default(),
+                    targets: &[
+                        Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask: wgpu::ColorWrites::COLOR }),
+                        // How shiny the surface is (for the reflections): a wet decal raises it, never lowers it.
+                        Some(wgpu::ColorTargetState { format: crate::ssr::SURFACE, blend: Some(wet), write_mask: wgpu::ColorWrites::ALPHA }),
+                    ],
+                }),
                 // The back faces, so the decal still shows with the camera inside its box.
                 primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Front), ..Default::default() },
                 depth_stencil: None,
@@ -75,7 +88,7 @@ impl DecalPass {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, target: &wgpu::TextureView, depth: &wgpu::Texture, decals: &[crate::Decal], view_proj: Mat4, size: [u32; 2], textures: &dyn Fn(Option<crate::TextureId>) -> Option<wgpu::TextureView>, sampler: &wgpu::Sampler) {
+    pub fn draw(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, [target, surface]: [&wgpu::TextureView; 2], depth: &wgpu::Texture, decals: &[crate::Decal], view_proj: Mat4, size: [u32; 2], textures: &dyn Fn(Option<crate::TextureId>) -> Option<wgpu::TextureView>, sampler: &wgpu::Sampler) {
         if decals.is_empty() {
             return;
         }
@@ -95,6 +108,7 @@ impl DecalPass {
                     inv_model: d.transform.inverse().to_cols_array_2d(),
                     color: d.color,
                     kind: [d.shape as u32 as f32, if d.paint { 1.0 } else { 0.0 }, d.seed, if d.texture.is_some() { 1.0 } else { 0.0 }],
+                    more: [if d.max_angle >= 180.0 { -2.0 } else { d.max_angle.max(0.0).to_radians().cos() }, d.shine.clamp(0.0, 1.0), 0.0, 0.0],
                 };
                 let buf = wgpu::util::DeviceExt::create_buffer_init(device, &wgpu::util::BufferInitDescriptor { label: Some("decal"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
                 Some((
@@ -113,7 +127,10 @@ impl DecalPass {
             .collect();
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hearth decals"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } })],
+            color_attachments: &[
+                Some(wgpu::RenderPassColorAttachment { view: target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } }),
+                Some(wgpu::RenderPassColorAttachment { view: surface, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store } }),
+            ],
             depth_stencil_attachment: None,
             occlusion_query_set: None,
             timestamp_writes: None,

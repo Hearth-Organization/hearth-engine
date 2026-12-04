@@ -319,6 +319,10 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     if (frame.shadow.w > 0.5) {
         open = textureLoad(ao_tex, vec2<i32>(i.clip.xy), 0).r;
     }
+    // Baked occlusion from the material's picture (packed occlusion-rough-metal).
+    if (object.emissive.w > 0.5) {
+        open *= mr.r;
+    }
     if (frame.sky_zenith.w > 0.5) {
         // Light from the sky, and its reflection (blurrier the rougher the surface).
         let f0 = mix(vec3<f32>(0.04), albedo, metallic);

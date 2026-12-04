@@ -202,7 +202,7 @@ impl Terrain {
     }
 
     pub fn chunks_with(&self, picture: Option<&HeightPicture>, chunk: usize) -> Vec<MeshData> {
-        let h = |x: f32, y: f32| self.ground_at(picture, x, y);
+        let ground = |x: f32, y: f32| self.ground_at(picture, x, y);
         let n = self.cells();
         let half = self.size * 0.5;
         let step = self.size / n as f32;
@@ -216,9 +216,9 @@ impl Terrain {
                 for j in 0..=h {
                     for i in 0..=w {
                         let (x, y) = (-half + (cx + i) as f32 * step, -half + (cy + j) as f32 * step);
-                        let z = h(x, y);
+                        let z = ground(x, y);
                         let e = step * 0.5;
-                        let normal = Vec3::new(h(x - e, y) - h(x + e, y), h(x, y - e) - h(x, y + e), 2.0 * e).normalize();
+                        let normal = Vec3::new(ground(x - e, y) - ground(x + e, y), ground(x, y - e) - ground(x, y + e), 2.0 * e).normalize();
                         m.vertices.push(Vertex { pos: [x, y, z], normal: normal.to_array(), uv: [x / 4.0, y / 4.0] });
                     }
                 }

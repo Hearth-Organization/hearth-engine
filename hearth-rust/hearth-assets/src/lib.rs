@@ -30,11 +30,13 @@ pub struct MaterialAsset {
     /// Green: how rough; blue: how metal.
     pub metal_rough_map: Option<usize>,
     pub emissive_map: Option<usize>,
+    /// The occlusion picture is the rough-and-metal one (its red: glTF's packed occlusion-rough-metal).
+    pub occlusion_in_red: bool,
 }
 
 impl Default for MaterialAsset {
     fn default() -> MaterialAsset {
-        MaterialAsset { name: String::new(), color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None }
+        MaterialAsset { name: String::new(), color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false }
     }
 }
 
@@ -274,6 +276,7 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
             normal_map: m.normal_texture().map(|t| t.texture().source().index()).filter(|&i| i < out.images.len()),
             metal_rough_map: pbr.metallic_roughness_texture().map(|t| t.texture().source().index()).filter(|&i| i < out.images.len()),
             emissive_map: m.emissive_texture().map(|t| t.texture().source().index()).filter(|&i| i < out.images.len()),
+            occlusion_in_red: m.occlusion_texture().map(|t| t.texture().source().index()).is_some_and(|o| Some(o) == pbr.metallic_roughness_texture().map(|t| t.texture().source().index())),
         });
     }
     for mesh in doc.meshes() {

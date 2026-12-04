@@ -23,11 +23,13 @@ pub struct MaterialFile {
     pub normal_map: Option<String>,
     pub metal_rough_map: Option<String>,
     pub emissive_map: Option<String>,
+    /// The rough-and-metal map's red holds ambient occlusion (packed occlusion-rough-metal pictures).
+    pub occlusion_in_red: bool,
 }
 
 impl Default for MaterialFile {
     fn default() -> MaterialFile {
-        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None }
+        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false }
     }
 }
 
@@ -108,6 +110,7 @@ impl MaterialCache {
                 normal_map: pic(&f.normal_map, 1),
                 metal_rough_map: pic(&f.metal_rough_map, 2),
                 emissive_map: pic(&f.emissive_map, 0),
+                occlusion_in_red: f.occlusion_in_red,
             }
         });
         if let Err(e) = &made {

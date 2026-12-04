@@ -1679,6 +1679,8 @@ impl Editor {
                 });
                 done |= finished(&ui.add(egui::Slider::new(&mut s.seed, 0.0..=100.0).text("Pattern")));
                 done |= ui.checkbox(&mut s.paint, "Covers (blood, paint) instead of tinting").changed();
+                done |= finished(&ui.add(egui::Slider::new(&mut s.shine, 0.0..=1.0).text("Shines (wet)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut s.max_angle, 0.0..=180.0).text("Paints surfaces up to (°)")));
             });
         }
         if let Some(b) = w.get_mut::<hearth_game::WhiteBox>(e) {

@@ -487,8 +487,8 @@ fn decals_tint_and_paint_the_floor() {
     let plain = r.render(&scene).unwrap();
     // A blood splat painted on the left, a mould stain tinted on the right.
     let place = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0)) * Mat4::from_scale(Vec3::new(1.6, 1.6, 0.5));
-    scene.decals.push(Decal { transform: place(-1.4), color: [0.25, 0.01, 0.01, 0.95], texture: None, shape: DecalShape::Splat, seed: 3.0, paint: true });
-    scene.decals.push(Decal { transform: place(1.4), color: [0.25, 0.3, 0.15, 0.9], texture: None, shape: DecalShape::Stain, seed: 1.0, paint: false });
+    scene.decals.push(Decal { transform: place(-1.4), color: [0.25, 0.01, 0.01, 0.95], texture: None, shape: DecalShape::Splat, seed: 3.0, paint: true, shine: 0.0, max_angle: 180.0 });
+    scene.decals.push(Decal { transform: place(1.4), color: [0.25, 0.3, 0.15, 0.9], texture: None, shape: DecalShape::Stain, seed: 1.0, paint: false, shine: 0.0, max_angle: 180.0 });
     let marked = r.render(&scene).unwrap();
     save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/decals.png"), &marked, w, h).unwrap();
     let (bx, by) = on_screen(&scene, w, h, Vec3::new(-1.4, 0.0, 0.0));
@@ -787,4 +787,109 @@ fn the_built_in_shapes_are_closed_face_outward_and_fit_a_metre() {
     let grid = shapes::dev_grid(64);
     assert_eq!(grid.len(), 64 * 64 * 4);
     assert!(grid[0] < grid[(10 * 64 + 10) * 4], "the metre line is darker than the tile");
+}
+
+#[test]
+fn see_through_things_show_what_is_behind_them_whatever_their_order() {
+    let (w, h) = (96, 96);
+    let mut r = match Renderer::headless(w, h) {
+        Ok(r) => r,
+        Err(e) if std::env::var_os("HEARTH_NEED_GPU").is_none() => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let pane = r.add_mesh(&shapes::cube()).unwrap();
+    // Two glowing glass panes, red near and blue far, one behind the other.
+    let glass = |y: f32, glow: [f32; 3]| Object { mesh: pane, transform: Mat4::from_translation(Vec3::new(0.0, y, 0.0)) * Mat4::from_scale(Vec3::new(2.0, 0.05, 2.0)), material: Material { color: [0.0, 0.0, 0.0, 0.5], emissive: glow, roughness: 1.0, ..Material::default() } };
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -5.0, 0.0), target: Vec3::ZERO, ..Camera::default() }, ambient: [0.0; 3], clear: [0.0, 0.0, 0.0, 1.0], ..Scene::default() };
+    scene.post.bloom = 0.0;
+    scene.objects = vec![glass(0.0, [2.0, 0.0, 0.0]), glass(2.0, [0.0, 0.0, 2.0])];
+    let near_first = r.render(&scene).unwrap();
+    scene.objects.reverse();
+    let far_first = r.render(&scene).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/see-through.png");
+    save_png(&out, &near_first, w, h).unwrap();
+    let (a, b) = (pixel(&near_first, w, w / 2, h / 2), pixel(&far_first, w, w / 2, h / 2));
+    assert!(a[0] > 60 && a[2] > 20, "the blue pane shows through the red one: {a:?}");
+    assert!(a[0] > a[2], "the near pane is on top: {a:?}");
+    for k in 0..3 {
+        assert!((a[k] as i32 - b[k] as i32).abs() <= 2, "the same whichever is listed first: {a:?} {b:?}");
+    }
+}
+
+#[test]
+fn packed_occlusion_darkens_the_light_from_all_round() {
+    let (w, h) = (96, 96);
+    let mut r = match Renderer::headless(w, h) {
+        Ok(r) => r,
+        Err(e) if std::env::var_os("HEARTH_NEED_GPU").is_none() => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let floor = r.add_mesh(&shapes::plane(4.0)).unwrap();
+    // Occlusion (red) black on the left half, white on the right; fully rough (green), not metal (blue).
+    let n = 64u32;
+    let orm: Vec<u8> = (0..n * n).flat_map(|i| [if i % n < n / 2 { 0u8 } else { 255 }, 255, 0, 255]).collect();
+    let map = r.add_data_texture(&orm, n, n, DataKind::Linear).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -0.01, 4.0), target: Vec3::ZERO, ..Camera::default() }, ambient: [0.6, 0.6, 0.6], clear: [0.0, 0.0, 0.0, 1.0], shadows: false, ..Scene::default() };
+    scene.post.ao = 0.0;
+    scene.post.bloom = 0.0;
+    scene.post.reflections = 0.0;
+    scene.post.bounce = 0.0;
+    let material = Material { color: [0.8, 0.8, 0.8, 1.0], metal_rough_map: Some(map), roughness: 1.0, ..Material::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material });
+    let plain = r.render(&scene).unwrap();
+    scene.objects[0].material.occlusion_in_red = true;
+    let occluded = r.render(&scene).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/occlusion-map.png");
+    save_png(&out, &occluded, w, h).unwrap();
+    // The plane's two halves: the same without the map's occlusion; dark where it's black with it.
+    let (left, right) = ((w / 2 - 20, h / 2), (w / 2 + 20, h / 2));
+    let (pl, pr) = (bright(pixel(&plain, w, left.0, left.1)), bright(pixel(&plain, w, right.0, right.1)));
+    assert!(pl > 150 && (pl as i32 - pr as i32).abs() < 12, "lit evenly without it: {pl} {pr}");
+    let (ol, or) = (bright(pixel(&occluded, w, left.0, left.1)), bright(pixel(&occluded, w, right.0, right.1)));
+    let (ol, or) = (ol.min(or), ol.max(or));
+    assert!(ol < 20, "the occluded half is dark: {ol}");
+    assert!((or as i32 - pl as i32).abs() < 12, "the open half is as before: {or} vs {pl}");
+}
+
+#[test]
+fn wet_decals_shine_and_floor_stains_stay_off_the_walls() {
+    let (w, h) = (256, 192);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(20.0)).unwrap();
+    let block = r.add_mesh(&shapes::cube()).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -6.0, 1.2), target: Vec3::new(0.0, 0.0, 0.3), ..Camera::default() }, ambient: [0.05; 3], ..Scene::default() };
+    scene.post.bloom = 0.0;
+    scene.lights.push(PointLight { position: Vec3::new(0.0, -2.0, 3.0), color: [1.0; 3], intensity: 30.0, range: 20.0, spot: None, shadows: false });
+    // A dull, dry floor and a glowing red block on it.
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.05, 0.05, 0.06, 1.0], roughness: 0.95, ..Material::default() } });
+    scene.objects.push(Object { mesh: block, transform: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.75)) * Mat4::from_scale(Vec3::splat(1.5)), material: Material { color: [0.6, 0.05, 0.05, 1.0], emissive: [2.0, 0.1, 0.1], ..Material::default() } });
+    // A puddle in front of the block whose box reaches up over the block's front face too.
+    let puddle = |shine: f32, max_angle: f32| Decal { transform: Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0)) * Mat4::from_scale(Vec3::new(2.4, 1.6, 2.0)), color: [0.3, 0.3, 0.3, 1.0], texture: None, shape: DecalShape::Blot, seed: 1.0, paint: false, shine, max_angle };
+    let dry = r.render(&scene).unwrap();
+    scene.decals.push(puddle(0.0, 180.0));
+    let everywhere = r.render(&scene).unwrap();
+    scene.decals[0] = puddle(0.0, 60.0);
+    let floor_only = r.render(&scene).unwrap();
+    scene.decals[0] = puddle(1.0, 60.0);
+    let wet = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("wet-decal.png"), &wet, w, h).unwrap();
+    // The block's front face, low down, inside the decal's box.
+    let (fx, fy) = on_screen(&scene, w, h, Vec3::new(0.0, -0.76, 0.3));
+    let (d, e, f) = (pixel(&dry, w, fx, fy), pixel(&everywhere, w, fx, fy), pixel(&floor_only, w, fx, fy));
+    assert!(bright(e) + 20 < bright(d), "a decal that paints everything darkens the block's face: {e:?} vs {d:?}");
+    assert!((bright(f) as i32 - bright(d) as i32).abs() <= 4, "one kept to the floor leaves the face alone: {f:?} vs {d:?}");
+    // On the floor in front of the block: the wet patch reflects it red; dry, it doesn't.
+    let (x, y) = on_screen(&scene, w, h, Vec3::new(0.0, -1.3, 0.0));
+    let (a, b) = (pixel(&wet, w, x, y), pixel(&floor_only, w, x, y));
+    assert!(a[0] as i32 > b[0] as i32 + 20 && a[0] > a[2] + 15, "the wet floor reflects the block: {a:?} wet, {b:?} dry");
 }

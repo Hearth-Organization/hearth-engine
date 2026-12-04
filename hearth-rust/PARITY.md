@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 28 done, 66 started, 8 not started, of 102.
+Count (Dec 4): 29 done, 65 started, 8 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -76,8 +76,10 @@ Count (Dec 4): 28 done, 66 started, 8 not started, of 102.
   `masks_go_to_bc4_packed_maps_to_bc7_and_skies_to_bc6h_cube_maps`.
 - [ ] Shaders and their compiler (ShaderCompiler, AZSL): hearth-render's shaders are fixed WGSL; missing material
   shaders made from material files.
-- [~] Asset bundles and packaging (AssetBundler, BundleLauncher, DeltaCataloger): `hearth-pack`. Missing: bundles
-  read at run time, patches.
+- [x] Asset bundles and packaging (AssetBundler, BundleLauncher, DeltaCataloger): `hearth-pack` (`hearth-pack pak`),
+  bundles read at run time (`hearth-vfs`: .pak files mounted as one folder, later ones win, loose files win), patches
+  (`hearth-vfs::make_patch`, `hearth-pack patch`: only what changed or is new since the shipped paks, and what's gone
+  taken away once the patch is mounted; test `patches_hold_only_what_changed_and_take_away_what_went`).
 - [ ] Python asset builders (PythonAssetBuilder), asset validation (AssetValidation), test and example builders.
 
 ## Rendering (Atom)
@@ -106,12 +108,15 @@ Count (Dec 4): 28 done, 66 started, 8 not started, of 102.
 - [~] Lights: `hearth-render` spot lights with shadows (up to 4 at once; render test `spot-shadow.png`), shadows from
   all-round lamps (up to 2 at once; `lamp-shadows.png`). Missing: area lights, cascaded sun shadows for big outdoor
   levels.
-- [~] Materials: `hearth-render` normal, rough-and-metal and glow maps (from glTF too; render test `normal-map.png`).
-  Missing: material files and Atom's material types (enhanced, skin, eye, glass), height and occlusion maps,
-  transparency with sorting.
+- [~] Materials: `hearth-render` normal, rough-and-metal and glow maps (from glTF too; render test `normal-map.png`),
+  material files (`hearth-game::materials`), see-through things drawn after solid ones, farthest first, without
+  hiding each other (render test `see-through.png`), baked occlusion from packed occlusion-rough-metal pictures
+  (glTF's, and material files' `occlusion_in_red`; render test `occlusion-map.png`). Missing: Atom's material types
+  (enhanced, skin, eye, glass), height maps, occlusion in a picture of its own.
 - [~] Decals: `hearth-render` decals (blot, splat and stain shapes, or a picture; tint or cover), `hearth-game::Stain`
-  (blood, mould, wet presets) in levels and the editor (test `decals.png`). Missing: decals that change bumps and
-  shine (wet floors that shine), and which surfaces a decal skips.
+  (blood, mould, wet presets) in levels and the editor (test `decals.png`); wet decals that shine in the reflections
+  and decals kept to surfaces facing their way (a floor stain stays off the walls; render test `wet-decal.png`).
+  Missing: decals that change bumps.
 - [x] Fog and god rays: `hearth-render` god rays (render test `god-rays.png`), height fog (thickest low down,
   worked out exactly along each ray, sun glow through it; `Environment::fog`, the editor's Fog settings; render test
   `fog.png`); the beams' grain is spread into fine noise per pixel.
