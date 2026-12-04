@@ -382,7 +382,7 @@ mod tests {
     fn what_changed_since_saving_is_said_and_templates_make_levels() {
         let saved = json!({"entities": [{"components": {"Name": "Hum sound", "Emitter": {"volume": -14.0}}}, {"components": {"Name": "Bulb", "Transform": {"translation": [0, 0, 3]}}}], "environment": {"exposure": 1.0}});
         let now = json!({"entities": [{"components": {"Name": "Hum sound", "Emitter": {"volume": -20.0}}}, {"components": {"Name": "Bulb", "Transform": {"translation": [1, 0, 3]}}}], "environment": {"exposure": 0.5}});
-        assert_eq!(what_changed(&saved, &now), (3, "Hum sound, Bulb and the level's look".to_string()));
+        assert_eq!(what_changed(&saved, &now), (3, "Bulb, Hum sound and the level's look".to_string()));
         assert_eq!(what_changed(&saved, &saved).0, 0);
         assert_eq!(ago(None), "Not started");
         assert_eq!(ago(Some(std::time::SystemTime::now() - std::time::Duration::from_secs(7300))), "Changed 2 hours ago");

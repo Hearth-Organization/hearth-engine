@@ -358,10 +358,13 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   button with Play in viewport (Ctrl G), Standalone game window (Ctrl F11) and Co-op test; Let Claude drive shown
   greyed until Claude is in the editor) and the view's round tool bar; the Hub's cover, buttons and cards as
   approved. Missing: each screen checked against its mockup, the right-hand Claude panel.
-- [~] Command palette (HearthCommandPalette): `hearth-editor::palette`, Ctrl+P, Ctrl+Shift+P or F1; every menu item
+- [x] Command palette (HearthCommandPalette): `hearth-editor::palette`, Ctrl+P, Ctrl+Shift+P or F1; every menu item
   is a command, found from a few letters, with its keys; ones that can't be used now are left out; recent commands
   first (test `recent_commands_come_first`); the project's levels (opened), prefabs and models (added) and the
-  editor's settings are found in it too (test `levels_files_and_settings_are_found_too`). Missing: the approved look.
+  editor's settings are found in it too (test `levels_files_and_settings_are_found_too`). The approved look (Ctrl+K:
+  an icon, the name and its menu, the keys; > commands, @ assets, # things in the level (picked and looked at), ?
+  help; test `a_starting_letter_finds_one_kind`) and the approved menus' keys and Level menu (Ctrl+N new level,
+  Ctrl+O open, Ctrl+Shift+L Level Generator, Ctrl+B build; keys shown on the right).
 - [~] Asset browser and summary (HearthAssetBrowser, HearthAssetsSummary): `hearth-editor::files`, the left panel's
   Files tab: the level folder's levels, prefabs, models, pictures, sounds and scripts, a summary with sizes, search;
   click a level to open it, a model or prefab to add it; small pictures of the pictures; models and prefabs dragged
@@ -504,6 +507,25 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `the_lobby_sees_each_players_ping_and_readiness_and_tests_lag_and_loss`, `seeds_and_invites_read_easily`), and the
   launcher's `--host` / `--join`. Missing: a joining player's loading percentage (shown as Joining until in), and
   other players' own error logs sent to the host.
+- [x] Add component (HearthAddComponent): `hearth-editor::add_component`, as approved (Level › Add component, and
+  Add component… on a picked thing): Suggested for this thing, the game's own scripts (marked with its name), Lights,
+  Physics, Audio, AI and pathing, Scripting, Rendering, Camera and animation, UI, each with what it does; found by a
+  few letters; arrow keys, Enter adds, Shift+Enter adds and keeps it open, Esc closes; one Undo. A canvas on a thing
+  (`canvas::ShowCanvas`) shows while the thing does. Tests `parts_are_found_suggested_and_added`,
+  `a_canvas_on_a_thing_shows_while_the_thing_does`, picture `screen-add-component.png`.
+- [x] Viewport (HearthViewport): `hearth-editor::viewport`, as approved ("toolbar, gizmos and camera"): the tool box
+  (choose, move, turn, size, paint the chosen terrain; Q W E R and 1 2 3), the bar (World or Local (X), Snap 0.5 m
+  and 15° (click for on or off, right-click for how far; Ctrl flips it while dragging), Perspective, Top, Front or
+  Side, Lit or Wireframe (greyed with why where the graphics card can't draw lines: `Renderer::can_wireframe`)), the
+  axis gizmo (click an axis to look along it) with the camera's speed, the handle's "x +2.50 m" while dragging,
+  the status bar (the chosen thing, x y z, fps), Focus F and Play here (the player starts at the camera), the ground
+  grid and the lights' icons (click to choose), Split 2 and Split 4 (top, front and side views, each drawn with its
+  own camera: `Renderer::copy_picture_to`; scroll, right-drag, click to choose), and View › Viewport options (the
+  shortcuts, gizmo size, Show grid, Show light icons), all kept in the editor's settings. Tests
+  `the_viewport_has_its_tools_split_views_and_options`, `snapping_and_what_the_handle_says`,
+  `split_views_tile_the_view_and_look_their_way`, `the_grid_lies_on_the_ground_around_the_camera`,
+  `the_picture_is_copied_for_split_views_only_at_its_size`, `wireframe_draws_the_edges_where_the_card_can`;
+  pictures `screen-viewport.png`, `screen-viewport-split.png`.
 - [~] Game UI editor (HearthUiEditor): the editor's Game UI window (File › Game UI…: a canvas file's parts listed,
   added, reordered and removed; each one's kind, words, value, place and colour; a preview with sample values;
   saved as `.uicanvas.json`). Parts picked, moved and sized by dragging them on the preview. Pictures on parts. Missing:

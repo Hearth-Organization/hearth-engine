@@ -273,6 +273,8 @@ pub struct Scene {
     pub decals: Vec<Decal>,
     /// Height fog (off when `None`).
     pub fog: Option<Fog>,
+    /// Solid things drawn as their triangles' edges (the editor's Wireframe; cards that can't draw them as usual).
+    pub wireframe: bool,
     /// Seconds the game has run (clouds drift with it).
     pub time: f32,
     /// A second, sharper sun shadow close to the camera in big places (cascaded shadows); the whole place keeps
@@ -350,7 +352,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false }
     }
 }
 
@@ -458,6 +460,8 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     /// The same, for see-through things: they don't hide what's drawn after them.
     see_through_pipeline: wgpu::RenderPipeline,
+    /// Lines for triangles (the editor's Wireframe), where the card can.
+    wire_pipeline: Option<wgpu::RenderPipeline>,
     shadow_pipeline: wgpu::RenderPipeline,
     sky_pipeline: wgpu::RenderPipeline,
     object_layout: wgpu::BindGroupLayout,
@@ -600,9 +604,11 @@ impl Renderer {
         let rt_capable = adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) && std::env::var_os("HEARTH_NO_RAY_TRACING").is_none();
         // The card's own timings when it can stamp inside a frame (the Profiler's graphics part).
         let timed = adapter.features().contains(gpu_times::GpuTimes::FEATURES);
+        // Wireframes (the editor's Wireframe view) where the card can draw lines for triangles.
+        let wire = adapter.features().contains(wgpu::Features::POLYGON_MODE_LINE);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("hearth"),
-            required_features: (if rt_capable { wgpu::Features::EXPERIMENTAL_RAY_QUERY } else { wgpu::Features::empty() }) | (if timed { gpu_times::GpuTimes::FEATURES } else { wgpu::Features::empty() }),
+            required_features: (if rt_capable { wgpu::Features::EXPERIMENTAL_RAY_QUERY } else { wgpu::Features::empty() }) | (if timed { gpu_times::GpuTimes::FEATURES } else { wgpu::Features::empty() }) | (if wire { wgpu::Features::POLYGON_MODE_LINE } else { wgpu::Features::empty() }),
             required_limits: if rt_capable { wgpu::Limits::downlevel_defaults().using_acceleration_structure_values(adapter.limits()) } else { wgpu::Limits::downlevel_defaults() },
             experimental_features: if rt_capable { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { wgpu::ExperimentalFeatures::disabled() },
             memory_hints: wgpu::MemoryHints::Performance,
@@ -680,7 +686,7 @@ impl Renderer {
             Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attributes }),
             Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &skin_attributes }),
         ];
-        let pbr = |label: &str, writes_depth: bool| {
+        let pbr = |label: &str, writes_depth: bool, lines: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -691,7 +697,7 @@ impl Renderer {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
                 }),
-                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                primitive: if lines { wgpu::PrimitiveState { polygon_mode: wgpu::PolygonMode::Line, ..Default::default() } } else { wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() } },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH,
                     depth_write_enabled: Some(writes_depth),
@@ -704,8 +710,9 @@ impl Renderer {
                 cache: None,
             })
         };
-        let pipeline = pbr("hearth pbr", true);
-        let see_through_pipeline = pbr("hearth pbr see-through", false);
+        let pipeline = pbr("hearth pbr", true, false);
+        let see_through_pipeline = pbr("hearth pbr see-through", false, false);
+        let wire_pipeline = wire.then(|| pbr("hearth wireframe", true, true));
         // Depth first (for ambient occlusion, and so hidden surfaces aren't lit for nothing).
         let depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hearth depth"),
@@ -894,6 +901,7 @@ impl Renderer {
             queue,
             pipeline,
             see_through_pipeline,
+            wire_pipeline,
             shadow_pipeline,
             sky_pipeline,
             object_layout,
@@ -1574,7 +1582,11 @@ impl Renderer {
         // nearer glass included), not hiding what's drawn after them.
         let mut see_through: Vec<&Item> = items.iter().filter(|i| !i.opaque).collect();
         see_through.sort_by(|a, b| b.far.total_cmp(&a.far));
-        for (pipeline, list) in [(&self.pipeline, items.iter().filter(|i| i.opaque).collect::<Vec<_>>()), (&self.see_through_pipeline, see_through)] {
+        let solid = match (&self.wire_pipeline, scene.wireframe) {
+            (Some(w), true) => w,
+            _ => &self.pipeline,
+        };
+        for (pipeline, list) in [(solid, items.iter().filter(|i| i.opaque).collect::<Vec<_>>()), (&self.see_through_pipeline, see_through)] {
             pass.set_pipeline(pipeline);
             for Item { vb, skin, ib, count, group, .. } in list {
                 pass.set_bind_group(1, group, &[]);
@@ -1657,6 +1669,11 @@ impl Renderer {
     }
 
     /// Whether this card gives its own timings.
+    /// The card can draw wireframes.
+    pub fn can_wireframe(&self) -> bool {
+        self.wire_pipeline.is_some()
+    }
+
     pub fn gpu_timed(&self) -> bool {
         self.gpu_times.is_some()
     }
@@ -1681,6 +1698,34 @@ impl Renderer {
     /// The renderer's picture (what `draw_offscreen` drew), to show inside an interface.
     pub fn picture(&self) -> &wgpu::Texture {
         &self.color
+    }
+
+    /// A texture the picture can be copied into (`copy_picture_to`) and shown in an interface: the editor's split
+    /// views each keep one, drawn in turn with their own camera.
+    pub fn picture_copy_target(&self, width: u32, height: u32) -> wgpu::Texture {
+        self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hearth picture copy"),
+            size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR,
+            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    }
+
+    /// Copies the picture into `target` (made by `picture_copy_target`). False (nothing copied) when the sizes
+    /// differ, as they do for a frame after the view was resized.
+    pub fn copy_picture_to(&self, target: &wgpu::Texture) -> bool {
+        let size = target.size();
+        if (size.width, size.height) != (self.width, self.height) || target.format() != COLOR {
+            return false;
+        }
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hearth picture copy") });
+        encoder.copy_texture_to_texture(self.color.as_image_copy(), target.as_image_copy(), size);
+        self.queue.submit(Some(encoder.finish()));
+        true
     }
 
     pub fn device(&self) -> &wgpu::Device {

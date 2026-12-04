@@ -39,6 +39,16 @@ pub struct EditorSettings {
     pub never_freeze: bool,
     /// The Asset Processor pauses while a game runs (Play, full screen or standalone), so playing stays smooth.
     pub pause_processing_while_playing: bool,
+    /// The view (the approved Viewport): the handles' size, the ground grid, the lights' icons.
+    pub gizmo_size: f32,
+    pub show_grid: bool,
+    pub show_light_icons: bool,
+    /// Moving snaps to this many metres and turning to this many degrees while snap is on (Ctrl flips it while
+    /// dragging); the handles follow the thing's own sides when local.
+    pub snap: bool,
+    pub snap_move: f32,
+    pub snap_turn: f32,
+    pub local_axes: bool,
 }
 
 impl EditorSettings {
@@ -77,7 +87,7 @@ impl EditorSettings {
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        EditorSettings { fly_speed: 6.0, fast_speed: 20.0, look_speed: 0.2, ui_scale: 1.0, vsync: true, open_last_level: true, recent: Vec::new(), welcomed: false, power: "balanced".into(), fps_cap: 0, render_scale: 100, pause_unfocused: true, build_jobs: 0, never_freeze: true, pause_processing_while_playing: true }
+        EditorSettings { fly_speed: 6.0, fast_speed: 20.0, look_speed: 0.2, ui_scale: 1.0, vsync: true, open_last_level: true, recent: Vec::new(), welcomed: false, power: "balanced".into(), fps_cap: 0, render_scale: 100, pause_unfocused: true, build_jobs: 0, never_freeze: true, pause_processing_while_playing: true, gizmo_size: 1.0, show_grid: true, show_light_icons: true, snap: true, snap_move: 0.5, snap_turn: 15.0, local_axes: false }
     }
 }
 

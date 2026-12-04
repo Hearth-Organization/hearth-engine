@@ -101,6 +101,43 @@ pub struct CanvasEvents(pub Vec<String>);
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ShownCanvases(pub Vec<Canvas>);
 
+/// Shows a canvas file while the thing it's on is there and not hidden (a HUD on the player, a menu on a screen).
+/// The file is from the level's folder. Saved in levels.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShowCanvas {
+    pub file: String,
+}
+
+/// The canvases ShowCanvas put on screen (by file), so they come off again with it.
+#[derive(Clone, Debug, Default)]
+struct FromThings(Vec<(String, Canvas)>);
+
+/// The `canvases on things` system: each ShowCanvas's canvas is on screen while its thing is (and not hidden).
+pub fn show_system(w: &mut World) {
+    let folder = w.resource::<crate::scripting::Scripts>().map(|s| s.folder.clone()).unwrap_or_default();
+    let wanted: Vec<String> = w.query::<ShowCanvas>().filter(|(e, s)| !s.file.is_empty() && !w.has::<crate::Hidden>(*e)).map(|(_, s)| s.file.clone()).collect();
+    let mut mine = w.remove_resource::<FromThings>().unwrap_or_default();
+    if mine.0.is_empty() && wanted.is_empty() {
+        w.insert_resource(mine);
+        return;
+    }
+    let mut shown = w.remove_resource::<ShownCanvases>().unwrap_or_default();
+    // Ours come off, then go back on (those still wanted), after the game's own.
+    shown.0.retain(|c| !mine.0.iter().any(|(_, m)| m == c));
+    mine.0.retain(|(f, _)| wanted.contains(f));
+    for file in wanted {
+        if !mine.0.iter().any(|(f, _)| *f == file) {
+            if let Ok(c) = Canvas::load(&folder.join(&file)) {
+                mine.0.push((file, c));
+            }
+        }
+    }
+    shown.0.extend(mine.0.iter().map(|(_, c)| c.clone()));
+    w.insert_resource(shown);
+    w.insert_resource(mine);
+}
+
 /// Text with `{name}` replaced by the value (whole numbers without a point); unknown names are left as they are.
 pub fn fill(text: &str, values: &CanvasValues) -> String {
     let mut out = String::with_capacity(text.len());

@@ -173,6 +173,9 @@ pub enum Icon {
     Sound,
     Solid,
     Empty,
+    /// The view's tools: choose (an arrow pointer) and paint (a brush).
+    Pointer,
+    Brush,
 }
 
 /// Draws an icon about `size` across, centred at `c`.
@@ -258,6 +261,13 @@ pub fn icon(p: &egui::Painter, c: egui::Pos2, size: f32, which: Icon, colour: Co
         Icon::Empty => {
             p.circle_stroke(c, 4.5 * k, st);
         }
+        Icon::Pointer => {
+            p.add(egui::Shape::convex_polygon(vec![v(-5.0, -6.5), v(5.0, 1.0), v(0.5, 1.5), v(-1.5, 6.0)], Color32::TRANSPARENT, st));
+        }
+        Icon::Brush => {
+            p.line_segment([v(6.0, -6.0), v(-0.5, 0.5)], st);
+            p.add(egui::Shape::convex_polygon(vec![v(-1.0, 0.0), v(0.0, 1.0), v(-3.0, 6.5), v(-6.5, 6.5), v(-6.5, 3.0)], Color32::TRANSPARENT, st));
+        }
     }
 }
 
@@ -283,7 +293,7 @@ mod tests {
             ui.add(ember_button("Open editor"));
             ui.add(pill_button("Build"));
             chip(ui, "Build OK", GOOD);
-            for i in [Icon::Move, Icon::Turn, Icon::Size, Icon::Search, Icon::Down, Icon::Lamp, Icon::Sun, Icon::Camera, Icon::Shape, Icon::Ground, Icon::Sparkle, Icon::Sound, Icon::Solid, Icon::Empty] {
+            for i in [Icon::Move, Icon::Turn, Icon::Size, Icon::Search, Icon::Down, Icon::Lamp, Icon::Sun, Icon::Camera, Icon::Shape, Icon::Ground, Icon::Sparkle, Icon::Sound, Icon::Solid, Icon::Empty, Icon::Pointer, Icon::Brush] {
                 icon(ui.painter(), egui::pos2(20.0, 20.0), 16.0, i, TEXT);
             }
             card().show(ui, |ui| ui.monospace("60 fps"));

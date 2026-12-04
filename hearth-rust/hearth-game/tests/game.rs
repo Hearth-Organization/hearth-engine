@@ -1431,3 +1431,23 @@ fn the_default_material_library_goes_into_a_project_without_overwriting() {
     assert!(write_library(&dir).unwrap().is_empty(), "twice: nothing more");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_canvas_on_a_thing_shows_while_the_thing_does() {
+    use hearth_game::canvas::{show_system, Canvas, ShowCanvas, ShownCanvases};
+    let dir = std::env::temp_dir().join(format!("hearth-show-canvas-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    Canvas::default().save(&dir.join("hud.canvas.json")).unwrap();
+    let mut g = Game::new("hud");
+    g.world.resource_mut::<hearth_game::scripting::Scripts>().unwrap().folder = dir.clone();
+    let player = g.world.spawn_named("Player", Transform::default());
+    g.world.insert(player, ShowCanvas { file: "hud.canvas.json".into() });
+    show_system(&mut g.world);
+    show_system(&mut g.world);
+    assert_eq!(g.world.resource::<ShownCanvases>().map(|s| s.0.len()), Some(1), "shown once");
+    g.world.insert(player, hearth_game::Hidden);
+    show_system(&mut g.world);
+    assert_eq!(g.world.resource::<ShownCanvases>().map(|s| s.0.len()), Some(0), "hidden: off the screen");
+    let _ = std::fs::remove_dir_all(&dir);
+}

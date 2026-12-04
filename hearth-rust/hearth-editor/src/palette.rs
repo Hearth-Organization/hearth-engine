@@ -5,6 +5,7 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
     Hub,
+    AddComponent,
     ScriptConsole,
     AudioMixing,
     PhysicsSettings,
@@ -64,6 +65,16 @@ pub enum Command {
     AddRain,
     AddModel,
     AddPrefab,
+    ToolSelect,
+    WorldLocal,
+    Snap,
+    Wireframe,
+    FocusSelection,
+    PlayHere,
+    SplitOne,
+    SplitTwo,
+    SplitFour,
+    ViewportOptions,
     ToolMove,
     ToolTurn,
     ToolSize,
@@ -87,7 +98,7 @@ pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (Command::RunTests, "Tests (run the project's test scripts and check its levels)", "File", ""),
     (Command::GameUi, "Game UI (make a HUD or menu canvas)", "File", ""),
     (Command::Import, "Import a model (check it and set how it's brought in)", "File", ""),
-    (Command::LevelGenerator, "Level Generator (endless rooms and halls, built into the level)", "File", ""),
+    (Command::LevelGenerator, "Level Generator (endless rooms and halls, built into the level)", "Level", "Ctrl+Shift+L"),
     (Command::ProjectSettings, "Project settings (name, picture, first level)", "File", ""),
     (Command::AudioControls, "Audio controls (sound banks and their events)", "Game", ""),
     (Command::AnimGraph, "Animation graph (states and rules for the chosen model's clips)", "Game", ""),
@@ -105,8 +116,8 @@ pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (Command::RemoteConsole, "Remote console (a running game)", "Game", ""),
     (Command::Hub, "The Hub (start page)", "File", ""),
     (Command::Projects, "Projects (Project Manager)", "File", ""),
-    (Command::NewLevel, "New level", "File", ""),
-    (Command::Open, "Open a level…", "File", ""),
+    (Command::NewLevel, "New level…", "Level", "Ctrl+N"),
+    (Command::Open, "Open level…", "Level", "Ctrl+O"),
     (Command::Save, "Save", "File", "Ctrl+S"),
     (Command::SaveAs, "Save as…", "File", ""),
     (Command::Undo, "Undo", "Edit", "Ctrl+Z"),
@@ -134,12 +145,22 @@ pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (Command::AddRain, "Add particles: rain", "Add", ""),
     (Command::AddModel, "Add a model file (.glb, .gltf)…", "Add", ""),
     (Command::AddPrefab, "Add a prefab…", "Add", ""),
-    (Command::ToolMove, "Move tool", "Tools", "1"),
-    (Command::ToolTurn, "Turn tool", "Tools", "2"),
-    (Command::ToolSize, "Size tool", "Tools", "3"),
+    (Command::ToolSelect, "Choose tool (click things, no handles)", "Tools", "Q"),
+    (Command::ToolMove, "Move tool", "Tools", "W"),
+    (Command::ToolTurn, "Turn tool", "Tools", "E"),
+    (Command::ToolSize, "Size tool", "Tools", "R"),
+    (Command::WorldLocal, "World or local handles", "Tools", "X"),
+    (Command::Snap, "Snap on or off", "Tools", ""),
+    (Command::FocusSelection, "Focus the chosen thing", "View", "F"),
+    (Command::PlayHere, "Play here (from the camera)", "Game", ""),
+    (Command::Wireframe, "Wireframe on or off", "View", ""),
+    (Command::SplitOne, "One view", "View", ""),
+    (Command::SplitTwo, "Split 2 (a top view beside it)", "View", ""),
+    (Command::SplitFour, "Split 4 (top, front and side views)", "View", ""),
+    (Command::ViewportOptions, "Viewport options (shortcuts, gizmo size, grid, light icons)", "View", ""),
     (Command::Play, "Play in viewport", "Game", "Ctrl+G"),
     (Command::PlayStandalone, "Standalone game window (the saved level, as the finished game runs)", "Build", "Ctrl+F11"),
-    (Command::Build, "Build (check the project, its levels, build its files)", "Build", ""),
+    (Command::Build, "Build (check the project, its levels, build its files)", "Build", "Ctrl+B"),
     (Command::PlayFullScreen, "Play full screen (its own window, with the playtest keys)", "Game", "F11"),
     (Command::Stop, "Stop", "Game", ""),
     (Command::ShowNotes, "Show the notes", "View", ""),
@@ -149,6 +170,7 @@ pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (Command::ShowLevel, "Show what's in the level", "View", ""),
     (Command::Settings, "Settings", "Edit", ""),
     (Command::PhysicsSettings, "Physics (what collides with what, gravity, the player's body)", "Level", ""),
+    (Command::AddComponent, "Add component (give the picked thing a part)", "Level", ""),
     (Command::ScriptConsole, "Script console (Hearth Script on the open level)", "View", ""),
     (Command::AudioMixing, "Audio and mixing (every sound, the mixer, why one can't be heard)", "View", ""),
     (Command::Lighting, "Lighting and look (exposure, colour, fog, grain, looks)", "View", ""),
@@ -256,6 +278,45 @@ pub enum Hit {
     File(crate::files::File),
     /// A setting: opens the Settings window.
     Setting(&'static str),
+    /// A thing in the level (# finds them): picked and looked at.
+    Thing(String),
+    /// What a starting letter does (? lists them): (the letter, what it finds).
+    Help(&'static str, &'static str),
+}
+
+/// The starting letters and what they find (the approved palette's footer).
+pub const MODES: [(&str, &str); 4] = [(">", "commands"), ("@", "assets"), ("#", "things in the level"), ("?", "help")];
+
+/// What fits, by the first letter: `>` commands only, `@` the project's files, `#` the level's things, `?` these
+/// letters; anything else as `find_all`.
+pub fn find_mode(query: &str, recent: &[Command], files: &[crate::files::File], things: &[String], can: impl Fn(Command) -> bool) -> Vec<Hit> {
+    let q = query.trim_start();
+    if let Some(rest) = q.strip_prefix('>') {
+        return find_recent(rest.trim(), recent).into_iter().filter(|c| can(*c)).map(Hit::Command).collect();
+    }
+    if let Some(rest) = q.strip_prefix('@') {
+        let rest = rest.trim();
+        let mut hits: Vec<(i32, Hit)> = files.iter().filter_map(|f| {
+            let base = f.name.rsplit('/').next().unwrap_or(&f.name);
+            if rest.is_empty() {
+                Some((0, Hit::File(f.clone())))
+            } else {
+                score(rest, base).or_else(|| score(rest, &f.name).map(|s| s - 10)).map(|s| (s, Hit::File(f.clone())))
+            }
+        }).collect();
+        hits.sort_by(|a, b| b.0.cmp(&a.0));
+        return hits.into_iter().map(|h| h.1).collect();
+    }
+    if let Some(rest) = q.strip_prefix('#') {
+        let rest = rest.trim();
+        let mut hits: Vec<(i32, Hit)> = things.iter().filter_map(|t| if rest.is_empty() { Some((0, Hit::Thing(t.clone()))) } else { score(rest, t).map(|s| (s, Hit::Thing(t.clone()))) }).collect();
+        hits.sort_by(|a, b| b.0.cmp(&a.0));
+        return hits.into_iter().map(|h| h.1).collect();
+    }
+    if q.starts_with('?') {
+        return MODES.iter().map(|(k, w)| Hit::Help(k, w)).collect();
+    }
+    find_all(query, recent, files, can)
 }
 
 impl Hit {
@@ -269,6 +330,8 @@ impl Hit {
             }
             Hit::File(f) => (f.name.clone(), if f.kind == Kind::Level { "Open the level".into() } else { "Add it to the level".into() }),
             Hit::Setting(s) => (s.to_string(), "Settings".into()),
+            Hit::Thing(t) => (t.clone(), "In the level".into()),
+            Hit::Help(k, w) => (format!("Type {k} for {w}"), "Help".into()),
         }
     }
 }
@@ -362,5 +425,15 @@ mod tests {
             assert_eq!(COMMANDS.iter().filter(|x| x.0 == *c).count(), 1, "{c:?}");
             assert!(!label(*c).is_empty());
         }
+    }
+
+    #[test]
+    fn a_starting_letter_finds_one_kind() {
+        let files = vec![crate::files::File { name: "props/L0_Light_Flicker.prefab.json".into(), path: "props/L0_Light_Flicker.prefab.json".into(), kind: crate::files::Kind::Prefab, bytes: 1 }];
+        let things = vec!["Ceiling light 04".to_string(), "Player".to_string()];
+        assert!(matches!(find_mode("@flicker", &[], &files, &things, |_| true).first(), Some(Hit::File(_))));
+        assert_eq!(find_mode("#play", &[], &files, &things, |_| true).first(), Some(&Hit::Thing("Player".into())));
+        assert!(find_mode(">sav", &[], &files, &things, |_| true).iter().all(|h| matches!(h, Hit::Command(_))));
+        assert_eq!(find_mode("?", &[], &files, &things, |_| true).len(), 4);
     }
 }

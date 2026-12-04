@@ -46,6 +46,8 @@ pub mod physics_pane;
 pub mod mixer_pane;
 pub mod level_dialogs;
 pub mod script_console;
+pub mod add_component;
+pub mod viewport;
 
 pub use palette::{Command, Palette};
 
@@ -90,6 +92,8 @@ impl EditorCamera {
 /// What dragging the handles on the chosen thing does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
+    /// Choose things by clicking (no handles).
+    Select,
     Move,
     Turn,
     Size,
@@ -263,6 +267,8 @@ pub struct Editor {
     watch: toasts::Watch,
     /// The co-op test's join log lines already in Console and logs.
     coop_logged: usize,
+    /// Add component, when open (for the picked thing).
+    pub add_component: Option<add_component::AddComponent>,
     /// The script console, when open.
     pub script_console: Option<script_console::ScriptConsole>,
     /// New, open and save level dialogs, when one is up.
@@ -291,6 +297,15 @@ pub struct Editor {
     paused_for_game: bool,
     /// The Asset Processor's runs whose failures are in the log.
     processor_logged: usize,
+    /// The view (the approved Viewport): which way it looks, split into 1, 2 or 4, the extra views, the handle being
+    /// dragged, wireframe, and whether this graphics card can draw it; the Viewport options window.
+    pub view_kind: viewport::ViewKind,
+    pub split: usize,
+    pub splits: Vec<viewport::SplitView>,
+    pub drag: Option<viewport::HandleDrag>,
+    pub wireframe: bool,
+    pub can_wireframe: bool,
+    pub viewport_pane: bool,
 }
 
 const MAX_UNDO: usize = 200;
@@ -398,10 +413,18 @@ impl Editor {
             mixer_pane: None,
             level_dialog: None,
             script_console: None,
+            add_component: None,
             last_saved: Value::Null,
             wants_quit: false,
             sound: None,
             show_colliders: false,
+            view_kind: viewport::ViewKind::Perspective,
+            split: 1,
+            splits: Vec::new(),
+            drag: None,
+            wireframe: false,
+            can_wireframe: false,
+            viewport_pane: false,
             coop_logged: 0,
             full_screen: None,
             paused_for_game: false,
@@ -853,6 +876,13 @@ impl Editor {
         if self.playing.is_none() || !self.game.world.query::<View>().any(|_| true) {
             self.scene.camera = self.camera.camera();
         }
+        // The view's grid (Viewport options › Show grid) and wireframe (where the graphics card can).
+        if self.settings.values.show_grid && self.playing.is_none() {
+            self.scene.lines.extend(viewport::grid_lines(self.camera.eye, 40));
+        }
+        self.scene.wireframe = self.wireframe;
+        // Split 2 and Split 4: the other views first, so the picture left is the main view's.
+        self.draw_splits(renderer);
         let draw_start = std::time::Instant::now();
         if let Err(e) = renderer.draw_offscreen(&self.scene) {
             self.note(e);
@@ -888,6 +918,7 @@ impl Editor {
             }
             Some(_) => {}
         }
+        self.sync_split_textures(egui_renderer, renderer);
     }
 
     fn top_of_model(&self, mut e: Entity) -> Entity {
@@ -903,7 +934,12 @@ impl Editor {
     /// The thing under a point in the view (0..1 across and down), nearest first.
     pub fn pick(&self, renderer: &Renderer, at: Vec2) -> Option<Entity> {
         let aspect = renderer.width as f32 / renderer.height.max(1) as f32;
-        let inv = self.scene.camera.view_proj(aspect).inverse();
+        self.pick_with(&self.scene.camera, aspect, renderer, at)
+    }
+
+    /// The thing under a point in a view with this camera.
+    pub fn pick_with(&self, camera: &Camera, aspect: f32, renderer: &Renderer, at: Vec2) -> Option<Entity> {
+        let inv = camera.view_proj(aspect).inverse();
         let ndc = Vec2::new(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
         let near = inv.project_point3(ndc.extend(0.0));
         let far = inv.project_point3(ndc.extend(1.0));
@@ -1173,6 +1209,8 @@ impl Editor {
         self.physics_box(ui);
         self.mixer_box(ui);
         self.script_console_box(ui);
+        self.add_component_box(ui);
+        self.viewport_options(ui);
     }
 
     /// Settings › Pause asset processing while a game runs: paused while the level plays (in the view, full screen
@@ -1356,19 +1394,48 @@ impl Editor {
             }
         }
         use egui::{Key, Modifiers};
-        let tool = ui.input(|i| {
-            if i.key_pressed(Key::Num1) {
+        // The approved Viewport's keys: Q W E R (and 1 2 3), X world or local, F focus. Not while flying with the
+        // right mouse button (W A S D Q E move the camera then).
+        let flying = ui.input(|i| i.pointer.secondary_down());
+        let (tool, x, f) = ui.input(|i| {
+            let plain = i.modifiers.is_none();
+            let p = |k: Key| plain && !flying && i.key_pressed(k);
+            let tool = if p(Key::Num1) || p(Key::W) {
                 Some(Tool::Move)
-            } else if i.key_pressed(Key::Num2) {
+            } else if p(Key::Num2) || p(Key::E) {
                 Some(Tool::Turn)
-            } else if i.key_pressed(Key::Num3) {
+            } else if p(Key::Num3) || p(Key::R) {
                 Some(Tool::Size)
+            } else if p(Key::Q) {
+                Some(Tool::Select)
             } else {
                 None
-            }
+            };
+            (tool, p(Key::X), p(Key::F))
         });
         if let Some(t) = tool {
             self.tool = t;
+            self.brush = None;
+        }
+        if x {
+            self.run(Command::WorldLocal, renderer);
+        }
+        if f {
+            self.run(Command::FocusSelection, renderer);
+        }
+        // The approved menus' keys: a new level, open one, the Level Generator, build.
+        let (new, open, gen, build) = ui.input_mut(|i| {
+            (
+                i.consume_key(Modifiers::COMMAND, Key::N),
+                i.consume_key(Modifiers::COMMAND, Key::O),
+                i.consume_key(Modifiers::COMMAND | Modifiers::SHIFT, Key::L),
+                i.consume_key(Modifiers::COMMAND, Key::B),
+            )
+        });
+        for (pressed, c) in [(new, Command::NewLevel), (open, Command::Open), (gen, Command::LevelGenerator), (build, Command::Build)] {
+            if pressed {
+                self.run(c, renderer);
+            }
         }
         let (undo, redo, redo2, dup, del, save) = ui.input_mut(|i| {
             (
@@ -1424,6 +1491,9 @@ impl Editor {
             Command::Unpack => self.selected.is_some_and(|e| self.game.world.has::<hearth_game::Prefab>(e)),
             Command::Play => self.playing.is_none(),
             Command::Stop => self.playing.is_some(),
+            Command::Wireframe => self.can_wireframe,
+            Command::FocusSelection => sel,
+            Command::PlayHere => self.playing.is_none(),
             _ => true,
         }
     }
@@ -1551,6 +1621,22 @@ impl Editor {
             }
             Command::AddModel => self.asking = Some((Asking::AddModel, String::new())),
             Command::AddPrefab => self.asking = Some((Asking::AddPrefab, String::new())),
+            Command::ToolSelect => self.tool = Tool::Select,
+            Command::WorldLocal => {
+                self.settings.values.local_axes = !self.settings.values.local_axes;
+                self.save_view_settings();
+            }
+            Command::Snap => {
+                self.settings.values.snap = !self.settings.values.snap;
+                self.save_view_settings();
+            }
+            Command::Wireframe => self.wireframe = !self.wireframe,
+            Command::FocusSelection => self.focus_selection(renderer),
+            Command::PlayHere => self.play_here(),
+            Command::SplitOne => self.set_split(1),
+            Command::SplitTwo => self.set_split(2),
+            Command::SplitFour => self.set_split(4),
+            Command::ViewportOptions => self.viewport_pane = true,
             Command::ToolMove => self.tool = Tool::Move,
             Command::ToolTurn => self.tool = Tool::Turn,
             Command::ToolSize => self.tool = Tool::Size,
@@ -1601,6 +1687,7 @@ impl Editor {
                 let (settings, problem) = hearth_physics::Settings::load(&project);
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
+            Command::AddComponent => self.add_component = Some(add_component::AddComponent::default()),
             Command::ScriptConsole => self.script_console = Some(script_console::ScriptConsole::default()),
             Command::AudioMixing => self.mixer_pane = Some(mixer_pane::MixerPane::default()),
             Command::Lighting => self.lighting = Some(lighting_pane::LightingPane::new(&self.game.world.resource::<Environment>().copied().unwrap_or_default())),
@@ -1668,10 +1755,32 @@ impl Editor {
     /// A menu item for a command: its name, its keys, greyed out when it can't be used.
     fn item(&mut self, ui: &mut egui::Ui, c: Command, name: &str, renderer: &mut Renderer) {
         let keys = palette::COMMANDS.iter().find(|x| x.0 == c).map(|x| x.3).unwrap_or("");
-        let text = if keys.is_empty() { name.to_string() } else { format!("{name}  ({keys})") };
-        if ui.add_enabled(self.can(c), egui::Button::new(text)).clicked() {
+        // The keys on the right, as the approved menus show them.
+        let b = egui::Button::new(name).shortcut_text(egui::RichText::new(keys).monospace().color(look::DIM));
+        let r = ui.add_enabled(self.can(c), b);
+        if r.clicked() {
             self.run(c, renderer);
         }
+        if let Some(why) = self.why_not(c) {
+            r.on_disabled_hover_text(why);
+        }
+    }
+
+    /// Why a command can't be used now (shown on its greyed menu item).
+    pub fn why_not(&self, c: Command) -> Option<&'static str> {
+        if self.can(c) {
+            return None;
+        }
+        Some(match c {
+            Command::Wireframe => "This graphics card (or its driver) can't draw lines, so wireframe can't be shown",
+            Command::FocusSelection | Command::Duplicate | Command::Delete | Command::SavePrefab => "Choose something first",
+            Command::PlayHere | Command::Play => "Already playing: Stop first",
+            Command::Stop => "Not playing",
+            Command::Undo => "Nothing to undo",
+            Command::Redo => "Nothing to redo",
+            Command::Unpack => "Choose a prefab first",
+            _ => "Can't be used right now",
+        })
     }
 
     fn menu(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
@@ -1778,6 +1887,13 @@ impl Editor {
                 self.item(ui, c, n, renderer);
             }
             ui.separator();
+            self.item(ui, Command::ViewportOptions, "Viewport options…", renderer);
+            ui.menu_button("Split the view", |ui| {
+                for (c, n) in [(Command::SplitOne, "One view"), (Command::SplitTwo, "Split 2 (a top view beside it)"), (Command::SplitFour, "Split 4 (top, front and side)")] {
+                    self.item(ui, c, n, renderer);
+                }
+            });
+            self.item(ui, Command::Wireframe, "Wireframe on or off", renderer);
             self.item(ui, Command::RayTracing, "Ray tracing on or off", renderer);
             self.item(ui, Command::ConsoleAndLogs, "Console and logs…", renderer);
             self.item(ui, Command::Lighting, "Lighting and look…", renderer);
@@ -1790,6 +1906,22 @@ impl Editor {
             self.item(ui, Command::About, "About Hearth Engine", renderer);
         });
         ui.menu_button("Level", |ui| {
+            // As the approved menus: the level itself first.
+            self.item(ui, Command::NewLevel, "New level…", renderer);
+            self.item(ui, Command::Open, "Open level…", renderer);
+            self.item(ui, Command::Save, "Save level", renderer);
+            ui.separator();
+            self.item(ui, Command::LevelGenerator, "Level Generator", renderer);
+            self.item(ui, Command::Lighting, "Lighting and look", renderer);
+            self.item(ui, Command::Pathing, "Monster pathing", renderer);
+            ui.separator();
+            self.item(ui, Command::SaveAs, "Export level…", renderer);
+            if ui.button("Level settings").on_hover_text("The whole level's sky, light and finish (nothing picked)").clicked() {
+                self.selected = None;
+                ui.close();
+            }
+            ui.separator();
+            self.item(ui, Command::AddComponent, "Add component…", renderer);
             ui.menu_button("Add", |ui| {
                 for (c, n) in [(Command::AddCube, "Cube"), (Command::AddBall, "Ball"), (Command::AddPlane, "Plane")] {
                     self.item(ui, c, n, renderer);
@@ -1851,9 +1983,11 @@ impl Editor {
     fn palette_box(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         let Some(mut p) = self.palette.clone() else { return };
         if p.files.is_none() {
-            p.files = Some(files::scan(&self.folder));
+            let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+            p.files = Some(files::scan(&project));
         }
-        let hits: Vec<palette::Hit> = palette::find_all(&p.text, &self.recent_commands, p.files.as_deref().unwrap_or(&[]), |c| self.can(c)).into_iter().take(12).collect();
+        let things: Vec<String> = self.game.world.query::<Name>().filter(|(e, _)| !self.game.world.has::<FromModel>(*e)).map(|(_, n)| n.0.clone()).collect();
+        let hits: Vec<palette::Hit> = palette::find_mode(&p.text, &self.recent_commands, p.files.as_deref().unwrap_or(&[]), &things, |c| self.can(c)).into_iter().take(9).collect();
         let (up, down, enter, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
@@ -1871,40 +2005,93 @@ impl Editor {
         p.picked = p.picked.min(hits.len().saturating_sub(1));
         let mut chosen = if enter { hits.get(p.picked).cloned() } else { None };
         let screen = ui.ctx().content_rect();
-        let width = 520.0_f32.min(screen.width() - 32.0);
-        egui::Area::new(egui::Id::unique("command palette"))
-            .fixed_pos(egui::pos2(screen.center().x - width / 2.0, screen.top() + 60.0))
+        let width = 660.0_f32.min(screen.width() - 32.0);
+        let frame = egui::Frame::new().fill(look::PANEL).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(egui::CornerRadius::same(16)).inner_margin(egui::Margin::same(10)).shadow(egui::epaint::Shadow { offset: [0, 12], blur: 48, spread: 0, color: egui::Color32::from_black_alpha(150) });
+        egui::Area::new(ui.scope_id().with("command palette"))
+            .fixed_pos(egui::pos2(screen.center().x - width / 2.0, screen.top() + 110.0))
             .order(egui::Order::Foreground)
             .fade_in(false)
             .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                frame.show(ui, |ui| {
                     ui.set_width(width);
-                    let before = p.text.clone();
-                    let r = ui.add(egui::TextEdit::singleline(&mut p.text).hint_text("Type a command, a level, a file or a setting…").desired_width(f32::INFINITY));
-                    r.request_focus();
-                    if p.text != before {
-                        p.picked = 0;
-                    }
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("›").color(look::DIM));
+                        let before = p.text.clone();
+                        let r = ui.add(egui::TextEdit::singleline(&mut p.text).hint_text("Search or run a command").frame(egui::Frame::NONE).desired_width(width - 90.0));
+                        r.request_focus();
+                        if p.text != before {
+                            p.picked = 0;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(egui::RichText::new("Ctrl+K").color(look::DIM).small());
+                        });
+                    });
                     ui.separator();
                     if hits.is_empty() {
-                        ui.weak("Nothing fits.");
+                        ui.label(egui::RichText::new("Nothing fits: try fewer letters, or ? for help.").color(look::DIM));
                     }
                     for (k, hit) in hits.iter().enumerate() {
+                        let on = k == p.picked;
                         let (name, side) = hit.words();
-                        let row = ui.horizontal(|ui| {
-                            let r = ui.selectable_label(k == p.picked, name);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.weak(side);
+                        let (kind, keys) = match hit {
+                            palette::Hit::Command(c) => {
+                                let (_, _, menu, keys) = palette::COMMANDS.iter().find(|x| x.0 == *c).copied().unwrap_or((*c, "", "", ""));
+                                (menu.to_string(), keys.to_string())
+                            }
+                            palette::Hit::File(f) => (if f.kind == files::Kind::Level { "Level".to_string() } else { "Asset".to_string() }, String::new()),
+                            _ => (side.clone(), String::new()),
+                        };
+                        let icon = match hit {
+                            palette::Hit::Command(_) => match kind.as_str() {
+                                "Game" => None,
+                                "Level" => Some(look::Icon::Sparkle),
+                                "View" => Some(look::Icon::Camera),
+                                "Edit" => Some(look::Icon::Move),
+                                "Build" => Some(look::Icon::Solid),
+                                _ => Some(look::Icon::Empty),
+                            },
+                            palette::Hit::File(_) => Some(look::Icon::Shape),
+                            palette::Hit::Thing(_) => Some(look::Icon::Lamp),
+                            palette::Hit::Setting(_) => Some(look::Icon::Turn),
+                            palette::Hit::Help(..) => Some(look::Icon::Search),
+                        };
+                        let resp = egui::Frame::new().fill(if on { look::PICKED } else { egui::Color32::TRANSPARENT }).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(10, 7)).show(ui, |ui| {
+                            ui.set_width(ui.available_width().max(1.0));
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                                ui.painter().rect_filled(r, egui::CornerRadius::same(7), look::RAISED);
+                                match icon {
+                                    Some(i) => look::icon(ui.painter(), r.center(), 13.0, i, if on { look::EMBER_TEXT } else { look::SOFT }),
+                                    None => {
+                                        let c = r.center();
+                                        ui.painter().add(egui::Shape::convex_polygon(vec![c + egui::vec2(-3.0, -5.0), c + egui::vec2(5.0, 0.0), c + egui::vec2(-3.0, 5.0)], if on { look::EMBER_TEXT } else { look::SOFT }, egui::Stroke::NONE));
+                                    }
+                                }
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new(&name).color(if on { look::EMBER_TEXT } else { look::TEXT }));
+                                    ui.label(egui::RichText::new(&kind).color(look::DIM).small());
+                                });
+                                if !keys.is_empty() {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(egui::RichText::new(&keys).monospace().color(look::DIM).small());
+                                    });
+                                }
                             });
-                            r
                         });
-                        if row.inner.clicked() {
+                        if resp.response.interact(egui::Sense::click()).clicked() {
                             chosen = Some(hit.clone());
                         }
                     }
+                    ui.separator();
+                    ui.label(egui::RichText::new("Type > for commands · @ for assets · # for things in the level · ? for help").color(look::DIM).small());
                 });
             });
-        self.palette = if escape || chosen.is_some() { None } else { Some(p) };
+        let keep_open = matches!(chosen, Some(palette::Hit::Help(..)));
+        if let Some(palette::Hit::Help(k, _)) = &chosen {
+            p.text = k.to_string();
+            p.picked = 0;
+        }
+        self.palette = if escape || (chosen.is_some() && !keep_open) { None } else { Some(p) };
         match chosen {
             Some(palette::Hit::Command(c)) => {
                 palette::used(&mut self.recent_commands, c);
@@ -1913,16 +2100,35 @@ impl Editor {
             Some(palette::Hit::File(f)) => {
                 let name = f.path.to_string_lossy().into_owned();
                 let result = match f.kind {
-                    files::Kind::Level => self.open(&f.path, renderer),
+                    files::Kind::Level => {
+                        self.after_saving(level_dialogs::Then::Open(f.path.clone()), renderer);
+                        Ok(())
+                    }
                     files::Kind::Prefab => self.add_prefab(&name, renderer).map(|_| ()),
-                    _ => self.add_model(&name, renderer).map(|_| ()),
+                    files::Kind::Model => self.add_model(&name, renderer).map(|_| ()),
+                    _ => {
+                        self.files_search = f.name.clone();
+                        self.show_files = true;
+                        Ok(())
+                    }
                 };
                 if let Err(e) = result {
                     self.note(e);
                 }
             }
             Some(palette::Hit::Setting(_)) => self.show_settings = true,
-            None => {}
+            Some(palette::Hit::Thing(t)) => {
+                let e = self.game.world.query::<Name>().find(|(_, n)| n.0 == t).map(|(e, _)| e);
+                if let Some(e) = e {
+                    self.selected = Some(e);
+                    // Looked at: the camera a few metres back from it.
+                    if let Some(at) = self.game.world.get::<hearth_world::GlobalTransform>(e).map(|g| g.0.w_axis.truncate()) {
+                        let back = self.camera.rotation() * Vec3::Y;
+                        self.camera.eye = at - back * 6.0;
+                    }
+                }
+            }
+            Some(palette::Hit::Help(..)) | None => {}
         }
     }
 
@@ -2879,43 +3085,9 @@ impl Editor {
             });
         }
         ui.separator();
-        ui.menu_button("Give it…", |ui| {
-            let w = &mut self.game.world;
-            if !w.has::<Lamp>(e) && ui.button("A lamp").clicked() {
-                w.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None, shadows: false, size: 0.0 });
-                done = true;
-            }
-            if !w.has::<Body>(e) && ui.button("Physics").clicked() {
-                w.insert(e, Body::Dynamic);
-                if !w.has::<Shape>(e) {
-                    w.insert(e, Shape::new(ShapeKind::Box { half: Vec3::splat(0.5) }));
-                }
-                done = true;
-            }
-            if w.has::<Body>(e) && !w.has::<hearth_physics::Joint>(e) && ui.button("A joint (hinge)").clicked() {
-                w.insert(e, hearth_physics::Joint { kind: hearth_physics::JointKind::Hinge { axis: Vec3::Z, limits: Some([-100.0, 100.0]), motor: 0.0 }, ..Default::default() });
-                done = true;
-            }
-            if w.has::<Body>(e) && !w.has::<hearth_physics::ForceRegion>(e) && ui.button("A push (wind, fan, water)").clicked() {
-                w.insert(e, hearth_physics::ForceRegion::default());
-                if let Some(s) = w.get_mut::<Shape>(e) {
-                    s.sensor = true;
-                }
-                done = true;
-            }
-            if !w.has::<hearth_audio::Emitter>(e) && ui.button("A sound").clicked() {
-                w.insert(e, hearth_audio::Emitter { sound: "sound name".into(), ..hearth_audio::Emitter::default() });
-                done = true;
-            }
-            if !w.has::<Hidden>(e) && ui.button("Hide it").clicked() {
-                w.insert(e, Hidden);
-                done = true;
-            }
-            if w.has::<Hidden>(e) && ui.button("Show it").clicked() {
-                w.remove::<Hidden>(e);
-                done = true;
-            }
-        });
+        if ui.add(look::pill_button("Add component…")).on_hover_text("Give it a part: a light, physics, a sound, a script…").clicked() {
+            self.add_component = Some(add_component::AddComponent::default());
+        }
         ui.menu_button("Take away…", |ui| {
             let w = &mut self.game.world;
             if w.has::<Lamp>(e) && ui.button("Its lamp").clicked() {
@@ -2937,6 +3109,10 @@ impl Editor {
             }
             if w.has::<hearth_audio::Emitter>(e) && ui.button("Its sound").clicked() {
                 w.remove::<hearth_audio::Emitter>(e);
+                done = true;
+            }
+            if w.has::<Hidden>(e) && ui.button("Its hiding (show it)").clicked() {
+                w.remove::<Hidden>(e);
                 done = true;
             }
         });
@@ -3111,7 +3287,9 @@ impl Editor {
 
     fn viewport(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         let ppp = ui.ctx().pixels_per_point();
-        let avail = ui.available_size();
+        // Split 2 and Split 4 (the approved Viewport): the main view top left, the others beside and below it.
+        let rects = viewport::split_rects(ui.available_rect_before_wrap(), self.split, 6.0);
+        let avail = rects[0].size();
         // Settings › Performance › Render scale: a smaller picture, stretched to fill the view.
         let scale = self.settings.values.render_scale.clamp(25, 100) as f32 / 100.0;
         self.wanted_view = [(avail.x * ppp * scale).round().max(16.0) as u32, (avail.y * ppp * scale).round().max(16.0) as u32];
@@ -3119,7 +3297,8 @@ impl Editor {
             ui.label("Starting the view…");
             return;
         };
-        let response = ui.add(egui::Image::new(egui::load::SizedTexture::new(id, avail)).sense(egui::Sense::click_and_drag()));
+        let response = ui.put(rects[0], egui::Image::new(egui::load::SizedTexture::new(id, avail)).sense(egui::Sense::click_and_drag()));
+        self.split_views(ui, &rects[1..], renderer);
         self.view_rect = response.rect;
         // A model or prefab dragged from the Files tab: added where it's dropped, on the ground.
         if let Some(f) = response.dnd_release_payload::<files::File>() {
@@ -3145,6 +3324,9 @@ impl Editor {
             let look = self.settings.values.look_speed;
             self.camera.yaw -= d.x * look;
             self.camera.pitch = (self.camera.pitch - d.y * look).clamp(-89.0, 89.0);
+            if d != egui::Vec2::ZERO {
+                self.view_kind = viewport::ViewKind::Perspective;
+            }
             let dt = ui.input(|i| i.stable_dt).min(0.1);
             let (fwd, side, up, fast) = ui.input(|i| {
                 use egui::Key;
@@ -3182,24 +3364,8 @@ impl Editor {
             }
         }
         self.draw_picked_face(ui, response.rect, renderer);
-        // The view's tool bar, top middle (the approved editor): move, turn, size (1, 2, 3).
-        let bar = egui::Rect::from_center_size(egui::pos2(response.rect.center().x, response.rect.top() + 34.0), egui::vec2(132.0, 40.0));
-        ui.painter().rect_filled(bar, egui::CornerRadius::same(20), egui::Color32::from_rgba_unmultiplied(0x17, 0x15, 0x13, 235));
-        ui.painter().rect_stroke(bar, egui::CornerRadius::same(20), egui::Stroke::new(1.0, look::LINE), egui::StrokeKind::Inside);
-        for (k, (t, icon, tip)) in [(Tool::Move, look::Icon::Move, "Move (1)"), (Tool::Turn, look::Icon::Turn, "Turn (2)"), (Tool::Size, look::Icon::Size, "Size (3)")].into_iter().enumerate() {
-            let c = egui::pos2(bar.left() + 26.0 + k as f32 * 40.0, bar.center().y);
-            let r = ui.interact(egui::Rect::from_center_size(c, egui::vec2(32.0, 32.0)), ui.scope_id().with(("view tool", k)), egui::Sense::click());
-            let on = self.tool == t;
-            if on {
-                ui.painter().circle_filled(c, 15.0, look::EMBER);
-            } else if r.hovered() {
-                ui.painter().circle_filled(c, 15.0, look::RAISED);
-            }
-            look::icon(ui.painter(), c, 16.0, icon, if on { look::ON_EMBER } else { look::TEXT });
-            if r.on_hover_text(tip).clicked() {
-                self.tool = t;
-            }
-        }
+        // The approved Viewport's controls over the view.
+        self.view_overlay(ui, response.rect, renderer);
         // The status chips, bottom left of the view (the approved editor): frames a second, what's drawn, memory.
         let fps = if self.frame_time > 0.0 { 1.0 / self.frame_time } else { 0.0 };
         let things = self.game.world.query::<Name>().filter(|(e, _)| !self.game.world.has::<FromModel>(*e)).count();
@@ -3208,6 +3374,10 @@ impl Editor {
             chips.push(format!("{mb} MB"));
         }
         let mut x = response.rect.left() + 14.0;
+        // Something chosen: the approved Viewport's status bar (its name, where it is, frames a second) instead.
+        if self.status_bar(ui, response.rect) {
+            chips.clear();
+        }
         for c in chips {
             let g = ui.painter().layout_no_wrap(c, egui::FontId::monospace(11.5), look::SOFT);
             let r = egui::Rect::from_min_size(egui::pos2(x, response.rect.bottom() - 36.0), g.size() + egui::vec2(18.0, 10.0));
@@ -3226,13 +3396,17 @@ impl Editor {
             }
         }
         if self.playing.is_some() {
-            ui.painter().text(response.rect.left_top() + egui::vec2(10.0, 10.0), egui::Align2::LEFT_TOP, "PLAYING", egui::FontId::proportional(18.0), egui::Color32::from_rgb(255, 120, 80));
+            ui.painter().text(response.rect.left_top() + egui::vec2(16.0, 66.0), egui::Align2::LEFT_TOP, "PLAYING", egui::FontId::proportional(18.0), egui::Color32::from_rgb(255, 120, 80));
         }
     }
 
     /// Arrows on the chosen thing: drag one to move it along that way (or turn it round that way, or size it).
     fn handles(&mut self, ui: &mut egui::Ui, rect: egui::Rect, renderer: &Renderer) {
         self.handle_points = None;
+        if self.tool == Tool::Select || self.brush.is_some() {
+            self.drag = None;
+            return;
+        }
         let Some(e) = self.selected.filter(|&e| self.game.world.is_alive(e) && !self.game.world.has::<FromModel>(e)) else { return };
         let (Some(g), Some(t)) = (self.game.world.get::<GlobalTransform>(e).map(|g| g.0), self.game.world.get::<Transform>(e).copied()) else { return };
         let vp = self.scene.camera.view_proj(renderer.width as f32 / renderer.height.max(1) as f32);
@@ -3242,13 +3416,12 @@ impl Editor {
         };
         let origin = g.transform_point3(Vec3::ZERO);
         let Some(p0) = screen(origin) else { return };
-        let length = (self.scene.camera.eye - origin).length().max(0.5) * 0.15;
-        // Sizing goes along the thing's own sides; moving and turning along the world's.
+        // Viewport options › Gizmo size.
+        let length = (self.scene.camera.eye - origin).length().max(0.5) * 0.15 * self.settings.values.gizmo_size.clamp(0.25, 4.0);
+        // Sizing goes along the thing's own sides; moving and turning along the world's, or its own when Local.
         let (_, own_turn, _) = g.to_scale_rotation_translation();
-        let axes: [Vec3; 3] = match self.tool {
-            Tool::Size => [own_turn * Vec3::X, own_turn * Vec3::Y, own_turn * Vec3::Z],
-            _ => [Vec3::X, Vec3::Y, Vec3::Z],
-        };
+        let own = self.tool == Tool::Size || self.settings.values.local_axes;
+        let axes: [Vec3; 3] = if own { [own_turn * Vec3::X, own_turn * Vec3::Y, own_turn * Vec3::Z] } else { [Vec3::X, Vec3::Y, Vec3::Z] };
         let colours = [egui::Color32::from_rgb(235, 80, 70), egui::Color32::from_rgb(110, 210, 90), egui::Color32::from_rgb(80, 140, 245)];
         let mut ends = [p0; 3];
         for k in 0..3 {
@@ -3264,6 +3437,8 @@ impl Editor {
         let into_parent = parent.inverse();
         let mut finished_drag = false;
         let mut new_t = t;
+        let snap = self.snap_now(ui);
+        let (snap_move, snap_turn) = (self.settings.values.snap_move, self.settings.values.snap_turn);
         for k in 0..3 {
             let id = egui::Id::unique(("hearth editor handle", k));
             let hit = egui::Rect::from_center_size(ends[k], egui::vec2(22.0, 22.0)).union(egui::Rect::from_two_pos(p0, ends[k]).expand(4.0));
@@ -3275,24 +3450,37 @@ impl Editor {
                 Tool::Move => painter.circle_filled(ends[k], if hot { 7.0 } else { 5.5 }, colours[k]),
                 Tool::Turn => painter.circle_stroke(ends[k], if hot { 8.0 } else { 6.5 }, stroke),
                 Tool::Size => painter.rect_filled(egui::Rect::from_center_size(ends[k], egui::vec2(10.0, 10.0)), 1.0, colours[k]),
+                Tool::Select => {}
             };
+            // A drag starts from the thing as it was, and adds up (so it can snap).
+            if r.drag_started_by(egui::PointerButton::Primary) {
+                self.drag = Some(viewport::HandleDrag { axis: k, start: t, amount: 0.0 });
+            }
             if r.dragged_by(egui::PointerButton::Primary) {
                 let along_screen = ends[k] - p0;
                 let px = along_screen.length();
-                if px > 2.0 {
-                    let d = r.drag_delta();
-                    let pixels = (d.x * along_screen.x + d.y * along_screen.y) / px;
-                    let world = pixels / px * length;
+                if let Some(d) = self.drag.as_mut().filter(|d| d.axis == k) {
+                    if px > 2.0 {
+                        let m = r.drag_delta();
+                        let pixels = (m.x * along_screen.x + m.y * along_screen.y) / px;
+                        let world = pixels / px * length;
+                        d.amount += match self.tool {
+                            Tool::Turn => (pixels * 0.01).to_degrees(),
+                            Tool::Size => world / length,
+                            _ => world,
+                        };
+                    }
+                    let amount = viewport::drag_amount(self.tool, d.amount, snap, snap_move, snap_turn);
+                    let start = d.start;
+                    new_t = start;
                     match self.tool {
-                        Tool::Move => new_t.translation += into_parent.transform_vector3(axes[k] * world),
+                        Tool::Move => new_t.translation = start.translation + into_parent.transform_vector3(axes[k] * amount),
                         Tool::Turn => {
                             let axis = into_parent.transform_vector3(axes[k]).normalize_or(axes[k]);
-                            new_t.rotation = (Quat::from_axis_angle(axis, pixels * 0.01) * new_t.rotation).normalize();
+                            new_t.rotation = (viewport::turn(axis, amount) * start.rotation).normalize();
                         }
-                        Tool::Size => {
-                            let f = (1.0 + world / length).max(0.05);
-                            new_t.scale[k] = (new_t.scale[k] * f).max(0.001);
-                        }
+                        Tool::Size => new_t.scale[k] = (start.scale[k] * (1.0 + amount).max(0.05)).max(0.001),
+                        Tool::Select => {}
                     }
                 }
             }
@@ -3306,6 +3494,7 @@ impl Editor {
             self.game.world.update_transforms();
         }
         if finished_drag {
+            self.drag = None;
             self.changed();
         }
     }

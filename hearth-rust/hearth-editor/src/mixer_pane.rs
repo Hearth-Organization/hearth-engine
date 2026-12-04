@@ -181,13 +181,12 @@ impl Editor {
         // The picked sound's shape (read once).
         if let Some(k) = picked {
             let name = list[k].sounds.first().cloned().unwrap_or_default();
-            if !pane.shapes.contains_key(&name) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = pane.shapes.entry(name.clone()) {
                 let file = banks.iter().find_map(|(p, b)| b.sounds.get(&name).map(|f| p.parent().unwrap_or(Path::new(".")).join(f)));
-                let shape = match file {
+                slot.insert(match file {
                     Some(f) => waveform(&f, 120),
                     None => Err(format!("\"{name}\" isn't in a sound bank, so its file isn't known")),
-                };
-                pane.shapes.insert(name, shape);
+                });
             }
         }
         let mut close = false;

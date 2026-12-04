@@ -166,6 +166,10 @@ fn dragging_the_handles_moves_turns_and_sizes() {
     };
     drag(&mut ed, &mut r, &mut d, 1);
     let moved = *ed.world().get::<Transform>(cube).unwrap();
+    let by = moved.translation.x - before.translation.x;
+    if ed.settings.values.snap {
+        assert!((by / ed.settings.values.snap_move - (by / ed.settings.values.snap_move).round()).abs() < 1e-3, "snap on: moved by a whole number of steps ({by})");
+    }
     assert!(moved.translation.x > before.translation.x + 0.3, "dragging the x arrow moves it along x: {:?} to {:?}", before.translation, moved.translation);
     assert!((moved.translation.y - before.translation.y).abs() < 1e-3 && (moved.translation.z - before.translation.z).abs() < 1e-3);
     assert_eq!(ed.selected, Some(cube), "dragging a handle doesn't pick something else");
@@ -793,7 +797,15 @@ fn the_approved_screens_draw() {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/renders/screen-{name}.png"));
         hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     }
-    // The co-op test hosted while it was open.
+    // Add component on the Sun.
+    ed.script_console = None;
+    let sun = ed.world().query::<hearth_world::Name>().find(|(_, n)| n.0 == "Sun").map(|(e, _)| e);
+    ed.selected = sun;
+    ed.run(Command::AddComponent, &mut r);
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-add-component.png"), &img, size[0], size[1]).unwrap();
+    ed.add_component = None;
+        // The co-op test hosted while it was open.
     assert!(ed.world().resource::<hearth_game::net::Host>().is_some(), "opening the co-op test hosts the level");
     ed.coop = None;
     ed.stop(&mut r);
@@ -858,4 +870,66 @@ fn monster_pathing_shows_the_walk_area_and_who_hunts() {
     let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-pathing.png");
     hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+}
+
+/// The approved Viewport: the tool box, the bar (World or Local, snaps, the kind of view, Lit or Wireframe), the axis
+/// gizmo, the status bar and Play here, split into four views, and its options window.
+#[test]
+fn the_viewport_has_its_tools_split_views_and_options() {
+    use hearth_editor::viewport::ViewKind;
+    use hearth_editor::{Driver, Tool};
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let cube = ed.add_primitive(BasicShape::Cube, &mut r);
+    ed.selected = Some(cube);
+    // Keys: Q chooses, W moves, X flips world and local, F focuses.
+    let mut d = Driver::new(&r, [1280, 800]);
+    d.frame(&mut ed, &mut r, Vec::new()).unwrap();
+    let key = |k: egui::Key| vec![egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }];
+    d.frame(&mut ed, &mut r, key(egui::Key::Q)).unwrap();
+    assert_eq!(ed.tool, Tool::Select);
+    d.frame(&mut ed, &mut r, Vec::new()).unwrap();
+    assert!(ed.handle_points.is_none(), "the choose tool has no handles");
+    d.frame(&mut ed, &mut r, key(egui::Key::W)).unwrap();
+    assert_eq!(ed.tool, Tool::Move);
+    let local = ed.settings.values.local_axes;
+    d.frame(&mut ed, &mut r, key(egui::Key::X)).unwrap();
+    assert_ne!(ed.settings.values.local_axes, local, "X flips world and local");
+    ed.camera.eye = glam::Vec3::new(0.0, -200.0, 50.0);
+    d.frame(&mut ed, &mut r, key(egui::Key::F)).unwrap();
+    assert!(ed.camera.eye.length() < 30.0, "F brings the camera to the chosen thing: {:?}", ed.camera.eye);
+    // Looking from the top.
+    ed.look_as(ViewKind::Top);
+    assert!(ed.camera.pitch < -80.0 && ed.view_kind == ViewKind::Top);
+    ed.look_as(ViewKind::Perspective);
+    // Wireframe only where it can be drawn (greyed with why otherwise).
+    ed.run(Command::Wireframe, &mut r);
+    d.frame(&mut ed, &mut r, Vec::new()).unwrap();
+    assert_eq!(ed.wireframe, ed.can_wireframe, "wireframe turns on only where this graphics card can draw it");
+    if !ed.can_wireframe {
+        assert!(ed.why_not(Command::Wireframe).is_some());
+    }
+    ed.wireframe = false;
+    // Split 4: three more views, each drawn.
+    ed.run(Command::SplitFour, &mut r);
+    assert_eq!(ed.splits.len(), 3);
+    for _ in 0..3 {
+        d.frame(&mut ed, &mut r, Vec::new()).unwrap();
+    }
+    assert!(ed.splits.iter().all(|s| s.texture.is_some()), "each split view has its picture");
+    ed.run(Command::ViewportOptions, &mut r);
+    let size = [1600, 1000];
+    let img = screenshot(&mut ed, &mut r, size, 4).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-viewport-split.png"), &img, size[0], size[1]).unwrap();
+    ed.run(Command::SplitOne, &mut r);
+    assert!(ed.splits.is_empty());
+    ed.viewport_pane = false;
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-viewport.png"), &img, size[0], size[1]).unwrap();
+    // Play here: the player starts at the camera.
+    ed.camera.eye = glam::Vec3::new(3.0, -4.0, 2.0);
+    ed.play_here();
+    assert!(ed.is_playing());
+    ed.stop(&mut r);
 }

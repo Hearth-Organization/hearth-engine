@@ -1000,3 +1000,35 @@ fn the_graphics_card_times_its_frame() {
     assert_eq!(names.last(), Some(&"finishing (bloom, lens, colour)"));
     assert!(t.iter().all(|p| p.1 >= 0.0 && p.1 < 10_000.0), "{t:?}");
 }
+
+#[test]
+fn wireframe_draws_the_edges_where_the_card_can() {
+    let (w, h) = (160, 120);
+    let Ok(mut r) = Renderer::headless(w, h) else { return };
+    let block = r.add_mesh(&shapes::sphere(8, 12)).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -4.0, 0.0), target: Vec3::ZERO, ..Camera::default() }, ambient: [0.6; 3], clear: [0.0, 0.0, 0.0, 1.0], ..Scene::default() };
+    scene.objects.push(Object { mesh: block, transform: Mat4::IDENTITY, material: Material { color: [0.9, 0.9, 0.9, 1.0], ..Material::default() } });
+    let solid = r.render(&scene).unwrap();
+    scene.wireframe = true;
+    let wire = r.render(&scene).unwrap();
+    let lit = |img: &[u8]| img.chunks(4).filter(|p| bright([p[0], p[1], p[2], p[3]]) > 60).count();
+    if r.can_wireframe() {
+        save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/wireframe.png"), &wire, w, h).unwrap();
+        assert!(lit(&wire) < lit(&solid) * 3 / 4, "only the edges are drawn: {} of {}", lit(&wire), lit(&solid));
+    } else {
+        assert_eq!(lit(&wire), lit(&solid), "cards that can't draw wireframes draw as usual");
+    }
+}
+
+#[test]
+fn the_picture_is_copied_for_split_views_only_at_its_size() {
+    let (w, h) = (96, 64);
+    let Ok(mut r) = Renderer::headless(w, h) else { return };
+    let scene = Scene { clear: [1.0, 0.0, 0.0, 1.0], ..Scene::default() };
+    r.draw_offscreen(&scene).unwrap();
+    let copy = r.picture_copy_target(w, h);
+    assert!(r.copy_picture_to(&copy));
+    assert_eq!(r.read_rgba(&copy).unwrap(), r.read_rgba(r.picture()).unwrap(), "the split view shows what was drawn");
+    let wrong = r.picture_copy_target(w / 2, h);
+    assert!(!r.copy_picture_to(&wrong), "a copy target of another size is left alone (no graphics error)");
+}
