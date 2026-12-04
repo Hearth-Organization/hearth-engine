@@ -91,17 +91,201 @@ pub fn end_flying(w: &mut World, e: hearth_world::Entity) {
     }
 }
 
-/// The overlay (a ui layer): reads its keys and draws the bars.
+/// Someone else playing (Claude, the Hearth helper, a test through the remote console): who, what they're doing,
+/// the keys they hold. Shown on the playtest's "… is driving" card until control is taken back.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Driving {
+    pub who: String,
+    pub doing: String,
+    pub held: Vec<String>,
+}
+
+/// The console lines someone driving uses: `drive WHO what they're doing`, `press KEY`, `release KEY`, `undrive`.
+pub fn register(w: &mut World) {
+    let Some(c) = w.resource_mut::<crate::console::Console>() else { return };
+    c.command("drive", "drive WHO what they're doing: someone else plays (the card says so)", |w, a| {
+        let who = a.first().map(|s| s.to_string()).unwrap_or_else(|| "Someone".into());
+        let doing = a.iter().skip(1).copied().collect::<Vec<_>>().join(" ");
+        let held = w.resource::<Driving>().map(|d| d.held.clone()).unwrap_or_default();
+        w.insert_resource(Driving { who: who.clone(), doing, held });
+        format!("{who} is driving")
+    });
+    c.command("press", "press KEY: holds a key down for whoever is driving", |w, a| drive_key(w, a, true));
+    c.command("release", "release KEY: lets a key go", |w, a| drive_key(w, a, false));
+    c.command("undrive", "undrive: gives control back", |w, _| {
+        take_back(w);
+        "control is back with the player".into()
+    });
+}
+
+fn drive_key(w: &mut World, a: &[&str], down: bool) -> String {
+    if w.resource::<Driving>().is_none() {
+        return "nobody is driving: drive WHO first (control was taken back, or never given)".into();
+    }
+    let Some(name) = a.first() else { return "which key?".into() };
+    let Some(code) = crate::input::key_named(name) else { return format!("\"{name}\" isn't a key") };
+    if let Some(i) = w.resource_mut::<crate::Input>() {
+        i.set(crate::Control::Key(code), down);
+    }
+    if let Some(d) = w.resource_mut::<Driving>() {
+        let k = name.to_ascii_uppercase();
+        d.held.retain(|h| *h != k);
+        if down {
+            d.held.push(k);
+        }
+    }
+    String::new()
+}
+
+/// Take back control: whoever was driving lets go of every key, and the card goes.
+pub fn take_back(w: &mut World) {
+    let Some(d) = w.remove_resource::<Driving>() else { return };
+    for k in d.held {
+        if let (Some(code), Some(i)) = (crate::input::key_named(&k), w.resource_mut::<crate::Input>()) {
+            i.set(crate::Control::Key(code), false);
+        }
+    }
+}
+
+/// The overlay (a ui layer), as approved: the bar at the top (testing what, its seed, frames a second, Back to
+/// editor), the frame time, chunks and memory at the bottom left, the keys at the bottom right, and the "… is
+/// driving" card while someone else plays.
 pub fn layer(ui: &mut egui::Ui, w: &mut World) {
     let keys = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::F8), i.key_pressed(egui::Key::F9), i.key_pressed(egui::Key::F10), i.key_pressed(egui::Key::F11), i.stable_dt));
-    let (esc, f8, f9, f10, f11, dt) = keys;
+    let (mut esc, mut f8, mut f9, mut f10, mut f11, dt) = keys;
     // The debug overlay (F3) takes F8 for its bug report and covers the bars while it's shown.
     let debug = w.resource::<crate::debug_overlay::DebugOverlay>().is_some_and(|d| d.shown);
-    let f8 = f8 && !debug;
+    f8 &= !debug;
+    let fps = w.resource::<crate::profile::Profile>().map(|p| p.fps()).unwrap_or(0.0);
+    let seed = w.query::<crate::generated::GeneratedLevel>().map(|(_, g)| g.seed).next();
+    let chunks = w.query::<crate::generated::GeneratedLevel>().map(|(_, g)| (2 * g.reach.max(0) + 1).pow(2)).next();
+    let driving = w.resource::<Driving>().cloned();
+    let Some(p) = w.resource::<Playtest>().cloned() else { return };
+    if debug {
+        apply_keys(w, esc, f8, f9, f10, f11, dt);
+        return;
+    }
+    let bar = egui::Color32::from_rgba_unmultiplied(0x3A, 0x37, 0x34, 235);
+    let inner = egui::Color32::from_rgba_unmultiplied(0x4A, 0x46, 0x42, 255);
+    let text = egui::Color32::from_rgb(0xEC, 0xE6, 0xDE);
+    let dim = egui::Color32::from_rgb(0xA8, 0xA0, 0x96);
+    let ember = egui::Color32::from_rgb(0xE8, 0x74, 0x3B);
+    let screen = ui.ctx().content_rect();
+    let mono = |s: f32| egui::FontId::monospace(s);
+    let keycap = |ui: &mut egui::Ui, k: &str, on: bool| -> egui::Response {
+        let g = ui.painter().layout_no_wrap(k.to_string(), mono(11.5), if on { egui::Color32::from_rgb(0x1A, 0x0F, 0x08) } else { text });
+        let (r, resp) = ui.allocate_exact_size(g.size() + egui::vec2(14.0, 10.0), egui::Sense::click());
+        ui.painter().rect_filled(r, egui::CornerRadius::same(6), if on { ember } else { inner });
+        ui.painter().galley(r.min + egui::vec2(7.0, 5.0), g, text);
+        resp
+    };
+    // The top bar, in the middle.
+    egui::Area::new(egui::Id::unique("playtest top")).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 16.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+        egui::Frame::new().fill(bar).corner_radius(26.0).inner_margin(egui::Margin { left: 16, right: 6, top: 6, bottom: 6 }).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.5, ember);
+                ui.label(egui::RichText::new(format!("Testing · {}", p.level)).color(text).size(13.5));
+                if let Some(seed) = seed {
+                    ui.label(egui::RichText::new(format!("seed {seed}")).font(mono(11.5)).color(dim));
+                }
+                ui.label(egui::RichText::new(format!("{fps:.0} fps")).font(mono(11.5)).color(dim));
+                if p.paused {
+                    ui.label(egui::RichText::new("Paused").color(ember).strong());
+                }
+                if p.free_camera.is_some() {
+                    ui.label(egui::RichText::new("Free camera").color(ember).strong());
+                }
+                egui::Frame::new().fill(inner).corner_radius(20.0).inner_margin(egui::Margin { left: 12, right: 6, top: 4, bottom: 4 }).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        let back = ui.add(egui::Label::new(egui::RichText::new("Back to editor").color(text).size(13.5)).sense(egui::Sense::click()));
+                        let k = keycap(ui, "Esc", false);
+                        if back.clicked() || k.clicked() {
+                            esc = true;
+                        }
+                    });
+                });
+            });
+        });
+    });
+    // Frame time, chunks, memory: bottom left.
+    egui::Area::new(egui::Id::unique("playtest stats")).anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(18.0, -16.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+        ui.horizontal(|ui| {
+            let mut chips = vec![format!("{:.1} ms", if fps > 0.0 { 1000.0 / fps } else { 0.0 })];
+            if let Some(n) = chunks {
+                chips.push(format!("{n} chunks"));
+            }
+            if let Some(mb) = memory_mb() {
+                chips.push(format!("game {mb:.0} MB"));
+            }
+            for c in chips {
+                egui::Frame::new().fill(bar).corner_radius(12.0).inner_margin(egui::Margin::symmetric(10, 5)).show(ui, |ui| {
+                    ui.label(egui::RichText::new(c).font(mono(11.5)).color(text));
+                });
+            }
+        });
+    });
+    // The keys: bottom right (each can be clicked too).
+    egui::Area::new(egui::Id::unique("playtest keys")).anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-18.0, -14.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+        egui::Frame::new().fill(bar).corner_radius(20.0).inner_margin(egui::Margin::symmetric(12, 7)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (k, what, hit) in [("F8", if p.paused { "Carry on" } else { "Pause" }, &mut f8), ("F9", "Screenshot", &mut f9), ("F10", if p.free_camera.is_some() { "Game camera" } else { "Free camera" }, &mut f10), ("F11", "Windowed", &mut f11)] {
+                    let a = keycap(ui, k, false);
+                    let b = ui.add(egui::Label::new(egui::RichText::new(what).color(dim).size(13.0)).sense(egui::Sense::click()));
+                    if a.clicked() || b.clicked() {
+                        *hit = true;
+                    }
+                    ui.add_space(6.0);
+                }
+            });
+            if let Some((said, _)) = &p.said {
+                ui.label(egui::RichText::new(said).color(dim).small());
+            }
+        });
+    });
+    // Someone else driving.
+    let mut take = false;
+    if let Some(d) = &driving {
+        egui::Area::new(egui::Id::unique("playtest driving")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-178.0, 76.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
+            egui::Frame::new().fill(bar).corner_radius(12.0).inner_margin(egui::Margin::same(14)).show(ui, |ui| {
+                ui.set_width(262.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("{} is driving", d.who)).color(text).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new("live").small().color(egui::Color32::from_rgb(0xA6, 0xDD, 0x97))));
+                });
+                if !d.doing.is_empty() {
+                    ui.label(egui::RichText::new(&d.doing).color(dim).size(12.5));
+                }
+                ui.add_space(6.0);
+                let held = |k: &str| d.held.iter().any(|h| h.eq_ignore_ascii_case(k));
+                for row in [&["W"][..], &["A", "S", "D"][..], &["Shift", "Space", "F"][..]] {
+                    ui.horizontal(|ui| {
+                        let widths: f32 = row.iter().map(|k| k.len() as f32 * 7.0 + 18.0).sum::<f32>() + 6.0 * (row.len() as f32 - 1.0);
+                        ui.add_space(((ui.available_width() - widths) / 2.0).max(0.0));
+                        for k in row {
+                            keycap(ui, k, held(k));
+                        }
+                    });
+                }
+                ui.add_space(6.0);
+                let b = egui::Button::new(egui::RichText::new("Take back control").color(text)).fill(inner).corner_radius(8.0).min_size(egui::vec2(ui.available_width(), 32.0));
+                if ui.add(b).clicked() {
+                    take = true;
+                }
+            });
+        });
+    }
+    if take {
+        take_back(w);
+    }
+    apply_keys(w, esc, f8, f9, f10, f11, dt);
+}
+
+/// What the keys (or their buttons) asked for.
+fn apply_keys(w: &mut World, esc: bool, f8: bool, f9: bool, f10: bool, f11: bool, dt: f32) {
     if f10 {
         toggle_free_camera(w);
     }
-    let fps = w.resource::<crate::profile::Profile>().map(|p| p.fps()).unwrap_or(0.0);
     let Some(p) = w.resource_mut::<Playtest>() else { return };
     p.quit |= esc;
     p.screenshot |= f9;
@@ -115,58 +299,6 @@ pub fn layer(ui: &mut egui::Ui, w: &mut World) {
             p.said = None;
         }
     }
-    let p = p.clone();
-    if debug {
-        return;
-    }
-    let bar = egui::Color32::from_rgba_unmultiplied(16, 12, 10, 215);
-    let text = egui::Color32::from_rgb(0xEC, 0xE6, 0xDE);
-    let ember = egui::Color32::from_rgb(0xF0, 0x8C, 0x3C);
-    let screen = ui.ctx().content_rect();
-    egui::Area::new(egui::Id::unique("playtest top")).fixed_pos(screen.left_top() + egui::vec2(16.0, 12.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-        egui::Frame::new().fill(bar).corner_radius(10.0).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(format!("Testing · {}", p.level)).color(text).strong());
-                ui.separator();
-                ui.label(egui::RichText::new(format!("{fps:.0} fps")).color(text));
-                ui.label(egui::RichText::new(format!("{:.1} ms", if fps > 0.0 { 1000.0 / fps } else { 0.0 })).color(egui::Color32::from_gray(170)));
-                if let Some(mb) = memory_mb() {
-                    ui.label(egui::RichText::new(format!("game {mb:.0} MB")).color(egui::Color32::from_gray(170)));
-                }
-                if p.paused {
-                    ui.label(egui::RichText::new("Paused").color(ember).strong());
-                }
-                if p.free_camera.is_some() {
-                    ui.label(egui::RichText::new("Free camera").color(ember).strong());
-                }
-                ui.separator();
-                ui.label(egui::RichText::new("Back to editor").color(text));
-                ui.label(egui::RichText::new("Esc").color(ember).monospace());
-            });
-        });
-    });
-    egui::Area::new(egui::Id::unique("playtest keys")).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -14.0)).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
-        egui::Frame::new().fill(bar).corner_radius(10.0).inner_margin(egui::Margin::symmetric(14, 6)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                let key = |ui: &mut egui::Ui, k: &str, what: &str| {
-                    ui.label(egui::RichText::new(k).color(ember).monospace());
-                    ui.label(egui::RichText::new(what).color(text));
-                    ui.add_space(8.0);
-                };
-                for (k, what) in [("W A S D", "move"), ("Shift", "run"), ("Space", "jump"), ("F", "use")] {
-                    key(ui, k, what);
-                }
-                ui.separator();
-                key(ui, "F8", if p.paused { "Carry on" } else { "Pause" });
-                key(ui, "F9", "Screenshot");
-                key(ui, "F10", if p.free_camera.is_some() { "Game camera" } else { "Free camera" });
-                key(ui, "F11", "Windowed");
-            });
-            if let Some((said, _)) = &p.said {
-                ui.label(egui::RichText::new(said).color(egui::Color32::from_gray(190)).small());
-            }
-        });
-    });
 }
 
 /// Saves a screenshot (RGBA rows, top first) as a PNG in the shots folder; says where.
@@ -206,6 +338,19 @@ mod tests {
         assert!(w.has::<Fly>(free) && w.get::<Transform>(free).unwrap().translation == Vec3::new(1.0, 2.0, 3.0));
         toggle_free_camera(&mut w);
         assert!(!w.is_alive(free) && w.resource::<Playtest>().unwrap().free_camera.is_none());
+        // Someone driving: the keys they hold, then control taken back (every key let go).
+        w.insert_resource(crate::console::Console::default());
+        w.insert_resource(crate::Input::new());
+        register(&mut w);
+        assert!(crate::console::run(&mut w, "press w").contains("nobody is driving"));
+        crate::console::run(&mut w, "drive Claude Walking to the flickering light");
+        crate::console::run(&mut w, "press w");
+        let d = w.resource::<Driving>().cloned().unwrap();
+        assert_eq!((d.who.as_str(), d.doing.as_str(), d.held.clone()), ("Claude", "Walking to the flickering light", vec!["W".to_string()]));
+        let w_key = crate::input::key_named("w").unwrap();
+        assert!(w.resource::<crate::Input>().unwrap().is_held(crate::Control::Key(w_key)));
+        take_back(&mut w);
+        assert!(w.resource::<Driving>().is_none() && !w.resource::<crate::Input>().unwrap().is_held(crate::Control::Key(w_key)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

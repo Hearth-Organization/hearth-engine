@@ -815,7 +815,7 @@ fn the_approved_screens_draw() {
     let mut ed = Editor::new(&mut r);
     ed.folder = dir.join("Levels");
     let size = [1600, 1000];
-    for (name, c) in [("package", Command::Package), ("project", Command::ProjectSettings), ("hub", Command::Hub), ("settings", Command::Settings), ("console", Command::ConsoleAndLogs), ("profiler", Command::ShowProfiler), ("lighting", Command::Lighting), ("physics", Command::PhysicsSettings), ("audio", Command::AudioMixing), ("new-level", Command::NewLevel), ("scripts", Command::ScriptConsole), ("coop", Command::CoopTest)] {
+    for (name, c) in [("package", Command::Package), ("project", Command::ProjectSettings), ("hub", Command::Hub), ("settings", Command::Settings), ("console", Command::ConsoleAndLogs), ("profiler", Command::ShowProfiler), ("lighting", Command::Lighting), ("physics", Command::PhysicsSettings), ("audio", Command::AudioMixing), ("new-level", Command::NewLevel), ("scripts", Command::ScriptConsole), ("levelgen", Command::LevelGenerator), ("coop", Command::CoopTest)] {
         ed.package = None;
         ed.project_settings = None;
         ed.show_hub = false;
@@ -827,6 +827,7 @@ fn the_approved_screens_draw() {
         ed.mixer_pane = None;
         ed.level_dialog = None;
         ed.script_console = None;
+        ed.levelgen = None;
         ed.run(c, &mut r);
         if let Some(l) = &mut ed.lighting {
             l.compare = true;
@@ -1101,4 +1102,77 @@ fn the_game_ui_editor_shows_layers_and_a_bound_meter() {
     assert!(ed.is_playing());
     assert_eq!(ed.game.world.resource::<hearth_game::canvas::ShownCanvases>().map(|s| s.0.len()), Some(1));
     ed.stop(&mut r);
+}
+
+/// The approved Script Canvas: When the player enters → Has the keycard? → Open the door, or Say a line; saved by
+/// itself with its script, which goes on its trigger.
+#[test]
+fn the_script_canvas_builds_the_exit_door() {
+    use hearth_editor::graph::{templates, NodeKind};
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-canvas-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.folder = dir.clone();
+    let zone = ed.add_empty(&mut r);
+    ed.game.world.get_mut::<hearth_world::Name>(zone).unwrap().0 = "ExitDoorZone".into();
+    ed.run(Command::ScriptGraph, &mut r);
+    let g = ed.graph.as_mut().expect("the Script Canvas opens");
+    let t = templates();
+    let when = g.add_template(&t[0]);
+    if let Some(NodeKind::When { on, .. }) = g.graph.node_mut(when).map(|n| &mut n.kind) {
+        *on = "ExitDoorZone".into();
+    }
+    let check = g.add_template(&t[7]);
+    let open = g.add_template(&t[4]);
+    g.picked = Some(check);
+    let say = g.add_template(&t[9]);
+    g.graph.node_mut(say).unwrap().at = [g.graph.node(open).unwrap().at[0], 260.0];
+    g.graph.wire(check, open, false).unwrap();
+    g.graph.wire(check, say, true).unwrap();
+    g.picked = Some(check);
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-script-canvas.png"), &img, 1600, 1000).unwrap();
+    // Saved by itself: the graph, its script, and the script on the trigger.
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    let _ = screenshot(&mut ed, &mut r, [1600, 1000], 2).unwrap();
+    let hs = dir.join(ed.graph.as_ref().unwrap().script_file());
+    assert!(hs.is_file(), "the script was written");
+    assert!(std::fs::read_to_string(&hs).unwrap().contains("ran("), "the game's version tells which block ran");
+    assert_eq!(ed.game.world.get::<hearth_game::scripting::Script>(zone).map(|s| s.file.clone()), Some(ed.graph.as_ref().unwrap().script_file()), "the script went on its trigger");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_material_canvas_makes_a_damp_wallpaper_type() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-matcanvas-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("textures")).unwrap();
+    // A wallpaper picture for the Texture block.
+    let mut px = Vec::new();
+    for y in 0..64u32 {
+        for x in 0..64u32 {
+            let stripe = if (x / 8) % 2 == 0 { 200 } else { 170 };
+            px.extend_from_slice(&[stripe, (stripe as u32 * 9 / 10 + y % 4) as u8, 120, 255]);
+        }
+    }
+    hearth_render::save_png(&dir.join("textures/wallpaper.png"), &px, 64, 64).unwrap();
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.folder = dir.clone();
+    ed.run(Command::MaterialCanvas, &mut r);
+    let pane = ed.matcanvas.as_ref().unwrap();
+    assert!(pane.canvas.nodes.iter().any(|n| matches!(&n.block, hearth_editor::matcanvas_pane::Block::Texture { file, .. } if file.ends_with("wallpaper.png"))), "starts from the project's wallpaper");
+    let size = [1600, 1000];
+    let img = screenshot(&mut ed, &mut r, size, 4).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-material-canvas.png"), &img, size[0], size[1]).unwrap();
+    assert!(ed.materials.as_ref().is_some_and(|m| m.hidden && m.picture.is_some()), "the engine draws its preview");
+    assert!(ed.graphics_api.len() > 1, "says which graphics API it compiles for");
+    let path = ed.matcanvas.as_ref().unwrap().save().unwrap();
+    let m = hearth_game::materials::MaterialFile::load(&path).unwrap();
+    assert!(m.damp > 0.0 && m.damp_height > 0.0 && m.canvas.is_some(), "saved as a material type, blocks kept: {m:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

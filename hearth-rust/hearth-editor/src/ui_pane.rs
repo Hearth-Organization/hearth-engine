@@ -62,19 +62,6 @@ pub fn sample_texts(text: &str) -> CanvasTexts {
     v
 }
 
-fn kind_name(k: &Kind) -> &'static str {
-    match k {
-        Kind::Panel => "Panel",
-        Kind::Text { .. } => "Text",
-        Kind::Bar { .. } => "Bar",
-        Kind::Button { .. } => "Button",
-        Kind::Picture { .. } => "Image",
-        Kind::Group => "Group",
-        Kind::Meter { .. } => "Meter",
-        Kind::List { .. } => "List",
-    }
-}
-
 fn kind_mark(k: &Kind) -> &'static str {
     match k {
         Kind::Text { .. } => "T",

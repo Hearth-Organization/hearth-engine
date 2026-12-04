@@ -158,3 +158,34 @@ pub fn start_coop(game: &mut Game, options: &Options) -> Result<Option<String>, 
     }
     Ok(None)
 }
+
+/// A level by its name ("Level 1", "level1", "level-1") under the project's folder (a few folders deep).
+pub fn find_level(root: &Path, name: &str) -> Option<PathBuf> {
+    let simple = |s: &str| s.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+    let want = simple(name.trim_end_matches(".json"));
+    fn walk(dir: &Path, depth: usize, want: &str, simple: &dyn Fn(&str) -> String, found: &mut Option<PathBuf>) {
+        if depth > 4 || found.is_some() {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else { return };
+        let mut list: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        list.sort();
+        for p in &list {
+            let file = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            if file.starts_with('.') || file == "Cache" || file == "target" {
+                continue;
+            }
+            if p.is_file() && file.ends_with(".json") && !file.ends_with(".prefab.json") && !file.ends_with(".material.json") && simple(file.trim_end_matches(".json")) == want {
+                *found = Some(p.clone());
+                return;
+            }
+        }
+        for p in list.iter().filter(|p| p.is_dir()) {
+            walk(p, depth + 1, want, simple, found);
+        }
+    }
+    let mut found = None;
+    walk(root, 0, &want, &simple, &mut found);
+    found
+}
+

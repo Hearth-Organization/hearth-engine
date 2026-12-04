@@ -36,7 +36,7 @@ struct Object {
     params: vec4<f32>,   // metallic, roughness
     emissive: vec4<f32>,
     wear: vec4<f32>,     // texture scale in metres (0: the model's), bump strength, yellowing, damp
-    more: vec4<f32>,     // fade under stains
+    more: vec4<f32>,     // fade under stains, damp height (0: anywhere), damp edge softness
 };
 
 // Picture coordinates: the model's, or laid on in the world's metres along the way the surface faces.
@@ -382,7 +382,11 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     // Wear: yellowed with age, damp patches (darker and wetter), paler round stains.
     albedo *= mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.84, 0.52), object.wear.z * 0.85);
     if (object.wear.w > 0.0) {
-        let wet = smoothstep(1.0 - object.wear.w, 1.0 - object.wear.w + 0.12, damp_noise(i.world * 0.8));
+        var wet = smoothstep(1.0 - object.wear.w, 1.0 - object.wear.w + object.more.z, damp_noise(i.world * 0.8));
+        // Damp rising from the floor: only so high up.
+        if (object.more.y > 0.0) {
+            wet *= 1.0 - smoothstep(object.more.y * 0.7, object.more.y, i.world.z);
+        }
         albedo *= 1.0 - 0.4 * wet;
         rough = max(rough * (1.0 - 0.45 * wet), 0.04);
     }

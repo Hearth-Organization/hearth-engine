@@ -25,6 +25,7 @@ pub mod look;
 pub mod blocks;
 pub mod graph;
 pub mod cine_pane;
+pub mod matcanvas_pane;
 pub mod material_pane;
 pub mod prefab_pane;
 pub mod crash;
@@ -238,6 +239,10 @@ pub struct Editor {
     pub blocks: Option<blocks::Pane>,
     /// The material editor, while it's open.
     pub materials: Option<material_pane::MaterialPane>,
+    /// The Material canvas, while it's open.
+    pub matcanvas: Option<matcanvas_pane::MatCanvasPane>,
+    /// The graphics API the engine draws with ("Vulkan"), for what the editor says.
+    pub graphics_api: String,
     /// The level waiting while a prefab is open on its own.
     pub prefab_edit: Option<prefab_pane::PrefabEditing>,
     /// The inspector asked to open this prefab.
@@ -397,6 +402,8 @@ impl Editor {
             cine: None,
             blocks: None,
             materials: None,
+            matcanvas: None,
+            graphics_api: String::new(),
             prefab_edit: None,
             wants_prefab_edit: None,
             projects: None,
@@ -854,6 +861,9 @@ impl Editor {
         let notes = resolve(&mut self.game.world, renderer, &self.folder.clone());
         self.note_all(notes);
         // The material editor: the level shows its changes (Live), and its preview is drawn.
+        if self.graphics_api.is_empty() {
+            self.graphics_api = renderer.graphics_api.clone();
+        }
         self.material_frame(renderer);
         self.anim_frame(renderer);
         self.cine_frame(renderer);
@@ -1208,16 +1218,37 @@ impl Editor {
         self.anim_graph_box(ui);
         self.audio_box(ui);
         if let Some(mut g) = self.graph.take() {
-            let mut open = true;
             let folder = self.folder.clone();
-            egui::Window::new("Script graph").open(&mut open).default_size([820.0, 520.0]).fade_in(false).show(ui.ctx(), |ui| g.ui(ui, &folder));
-            if open {
+            let level = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "this level".into());
+            // The block the game just ran (while playing): lit up on the canvas.
+            let now = self.game.world.resource::<hearth_world::Time>().map(|t| t.elapsed).unwrap_or(0.0);
+            let ran = self.game.world.resource::<hearth_game::scripting::ScriptTrace>().filter(|t| self.playing.is_some() && t.file == g.script_file() && now - t.at < 3.0).map(|t| t.block);
+            let playing = self.playing.is_some();
+            let mut asked = graph::Asked::default();
+            egui::Window::new("Script Canvas").title_bar(false).default_size([1580.0, 880.0]).fade_in(false).show(ui.ctx(), |ui| {
+                ui.set_min_size(egui::vec2(1100.0, 640.0));
+                asked = g.ui(ui, &folder, &level, ran, playing);
+            });
+            // Saved: the script goes on its triggers (the things named in its When blocks).
+            for (thing, file) in asked.attach {
+                match self.game.world.find(&thing) {
+                    Some(e) if self.game.world.get::<hearth_game::scripting::Script>(e).is_some_and(|s| s.file == file) => {}
+                    Some(e) => {
+                        self.game.world.insert(e, hearth_game::scripting::Script { file: file.clone() });
+                        self.note(format!("{thing} runs {file} now"));
+                        self.changed();
+                    }
+                    None => g.notes.push(format!("there's nothing called \"{thing}\" in the level to put the script on")),
+                }
+            }
+            if !asked.close {
                 self.graph = Some(g);
             }
         }
         self.cinematics_box(ui, renderer);
         self.blocks_box(ui);
         self.material_box(ui);
+        self.matcanvas_box(ui);
         self.projects_box(ui);
         self.setup_box(ui, renderer);
         self.watch_for_toasts();
@@ -1743,6 +1774,7 @@ impl Editor {
             Command::ProjectSettings => self.project_settings = Some(project_pane::ProjectPane::new(&self.folder)),
             Command::ScriptGraph => self.graph = Some(graph::GraphPane::new(&self.folder)),
             Command::Materials => self.materials = Some(material_pane::MaterialPane::new(&self.folder)),
+            Command::MaterialCanvas => self.matcanvas = Some(matcanvas_pane::MatCanvasPane::new(&self.folder)),
             Command::MaterialLibrary => {
                 let said = match hearth_game::materials::write_library(&self.folder) {
                     Ok(w) if w.is_empty() => "the project has the whole material library already".to_string(),
@@ -1900,6 +1932,7 @@ impl Editor {
             self.item(ui, Command::Unpack, "Unpack the prefab", renderer);
             ui.separator();
             self.item(ui, Command::Materials, "Materials…", renderer);
+            self.item(ui, Command::MaterialCanvas, "Material canvas…", renderer);
             self.item(ui, Command::MaterialLibrary, "Add the default material library", renderer);
             ui.separator();
             self.item(ui, Command::Settings, "Settings…", renderer);
@@ -1987,7 +2020,7 @@ impl Editor {
             ui.separator();
             self.item(ui, Command::Scripts, "Scripts…", renderer);
             self.item(ui, Command::ScriptBlocks, "Script blocks…", renderer);
-            self.item(ui, Command::ScriptGraph, "Script graph…", renderer);
+            self.item(ui, Command::ScriptGraph, "Script Canvas…", renderer);
             ui.separator();
             self.item(ui, Command::Animation, "Animation…", renderer);
             self.item(ui, Command::AnimGraph, "Animation graph…", renderer);

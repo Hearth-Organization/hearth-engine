@@ -42,6 +42,7 @@ pub mod stains;
 pub mod terrain;
 pub mod testing;
 pub mod whitebox;
+pub mod generated;
 pub mod tweens;
 pub mod touch;
 pub mod models;
@@ -119,6 +120,7 @@ impl Game {
         world.insert_resource(scripting::FrameTouches::default());
         world.insert_resource(net::NetEvents::default());
         let mut update = Schedule::default();
+        update.add("generated levels", generated::system);
         update.add("motion matching", motion_matching::system);
         update.add("animation graphs", anim_graph::system);
         update.add("animation", Animator::system);

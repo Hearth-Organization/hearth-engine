@@ -194,3 +194,61 @@ fn a_script_pushes_a_crate() {
     assert!(g.notes.iter().any(|n| n.contains("nothing called \"Nobody\"")), "{:?}", g.notes);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The Script Canvas's blocks in the game: a keycard (has, give), a heavy door that opens over time with its sound,
+/// a light going out heard by every script, a line said shown as subtitles, another level asked for, the rooms
+/// shifted, and which block ran.
+#[test]
+fn keycards_doors_dying_lights_and_lines_work_in_scripts() {
+    let dir = std::env::temp_dir().join(format!("hearth-scripting-canvas-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("exit.hs"),
+        r#"
+let dark = ""
+when start() {
+    ran(1)
+    if has("Level 2 keycard") {
+        open("Exit door", "door_heavy_open", 1.0)
+    } else {
+        say("Reyes: Locked. There has to be a card somewhere.")
+        give("Level 2 keycard")
+    }
+}
+when light_died(which) {
+    dark = which
+    go_to("Level 1")
+    shift_rooms()
+}
+"#,
+    )
+    .unwrap();
+    let mut g = Game::new("canvas");
+    g.world.resource_mut::<Scripts>().unwrap().folder = dir.clone();
+    let door = g.world.spawn_named("Exit door", Transform::at(Vec3::new(0.0, 0.0, 1.0)));
+    let zone = g.world.spawn_named("ExitDoorZone", Transform::default());
+    g.world.insert(zone, Script { file: "exit.hs".into() });
+    let lamp = g.world.spawn_named("Hall lamp", Transform::default());
+    g.world.insert(lamp, hearth_game::Lamp { color: [1.0; 3], intensity: 5.0, range: 8.0, cone: None, shadows: false, size: 0.0 });
+    run(&mut g, 0.1);
+    assert_eq!(g.world.resource::<hearth_game::scripting::Spoken>().map(|s| s.text.clone()).as_deref(), Some("Reyes: Locked. There has to be a card somewhere."));
+    assert_eq!(g.world.resource::<hearth_game::scripting::Inventory>().and_then(|i| i.0.get("Level 2 keycard").copied()), Some(1), "the card was given");
+    assert_eq!(g.world.resource::<hearth_game::scripting::ScriptTrace>().map(|t| (t.file.clone(), t.block)), Some(("exit.hs".to_string(), 1)));
+    // With the card the door opens, over a second.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(2);
+    std::fs::File::options().write(true).open(dir.join("exit.hs")).unwrap().set_modified(later).unwrap();
+    let again = g.world.spawn_named("Second zone", Transform::default());
+    g.world.insert(again, Script { file: "exit.hs".into() });
+    run(&mut g, 0.5);
+    let half = g.world.get::<Transform>(door).unwrap().translation.z;
+    run(&mut g, 1.0);
+    let open = g.world.get::<Transform>(door).unwrap().translation.z;
+    assert!(half > 1.1 && half < 3.4 && (open - 3.5).abs() < 1e-3, "the door slid up over time: {half} then {open}");
+    // The light goes out: every script hears it.
+    g.world.get_mut::<hearth_game::Lamp>(lamp).unwrap().intensity = 0.0;
+    run(&mut g, 0.1);
+    assert!(matches!(g.world.resource::<Scripts>().unwrap().value(zone, "dark"), Some(Value::Text(t)) if &*t == "Hall lamp"));
+    assert_eq!(g.world.resource::<hearth_game::scripting::NextLevel>().map(|n| n.0.clone()).as_deref(), Some("Level 1"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

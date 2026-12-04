@@ -350,7 +350,10 @@ pub fn settle(w: &mut World) {
 
 /// The subtitles' layer: the words being said, at the bottom of the screen.
 pub fn subtitles_layer(ui: &mut egui::Ui, w: &mut World) {
-    let Some(text) = w.resource::<Subtitles>().and_then(|s| s.0.clone()) else { return };
+    // A cinematic's line, else what a script just said.
+    let now = w.resource::<Time>().map(|t| t.elapsed).unwrap_or(0.0);
+    let spoken = w.resource::<crate::scripting::Spoken>().filter(|s| now < s.until).map(|s| s.text.clone());
+    let Some(text) = w.resource::<Subtitles>().and_then(|s| s.0.clone()).or(spoken) else { return };
     let rect = ui.ctx().content_rect();
     let font = egui::FontId::proportional((rect.height() / 36.0).clamp(14.0, 30.0));
     let g = ui.painter().layout(text, font, egui::Color32::WHITE, rect.width() * 0.7);

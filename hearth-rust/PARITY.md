@@ -240,13 +240,23 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   destroys, sends events, waits, runs console lines; mistakes are notes and the last good version keeps running),
   script events (ScriptEvents: `send`, `when`), expression evaluation (ExpressionEvaluation: `evaluate`, `eval`);
   tests in `hearth-game/tests/scripting.rs`. Missing: Lua (the game's existing Lua).
-- [~] Script Canvas (visual scripting: ScriptCanvas, ScriptCanvasPhysics, ScriptCanvasDeveloper, ScriptCanvasTesting):
+- [x] Script Canvas (visual scripting: ScriptCanvas, ScriptCanvasPhysics, ScriptCanvasDeveloper, ScriptCanvasTesting):
   started as script blocks (stacks that become Hearth Script); node graphs with wires (`hearth-editor::graph`: When,
   Say, Set, Change, If with yes and no, Repeat, Do boxes; wires followed into blocks and Hearth Script; circles and
   boxes nothing reaches said; the editor's Script graph window: drag boxes, click a way out then a box to wire;
   saved as `.graph.json` beside the `.hs`; graph tests `a_graph_follows_its_wires_into_a_script_that_runs`,
   `circles_and_boxes_nothing_reaches_are_said`), physics boxes through the game's events (`touched`) and actions
-  (`push`). Missing: stepping through a graph while it runs.
+  (`push`). And the approved Script Canvas (File › Script Canvas): blocks with plain names on a dotted canvas
+  ("When the player enters" with its trigger and who; "Has the keycard?" with Yes and No; "Open the door" with its
+  sound and seconds; "Say a line"), wires from each way out, dragged and panned; the Blocks list (When: Player enters
+  an area, A light dies, An entity sees the player; Do: Play a sound or line, Open close move, Send to another level,
+  Shift the rooms; more by searching Add a block), added after the chosen block and wired on; saved by itself with
+  its script, which goes on its trigger; while playing the block that just ran lights up (`ran`, `ScriptTrace`).
+  Describe it, Claude builds it is greyed until Claude is in the editor. In the game: `has`, `give`, `take`, `play`,
+  `open`, `close`, `go_to` (the launcher opens that level), `shift_rooms` (the generated rooms built again),
+  `light_died` and `sees_player` (from hunters) events, lines said shown as subtitles. Tests
+  `canvas_blocks_read_plainly_and_only_run_for_the_player`, `keycards_doors_dying_lights_and_lines_work_in_scripts`,
+  `the_script_canvas_builds_the_exit_door`, picture `screen-script-canvas.png`.
 - [ ] Python in the editor (EditorPythonBindings, QtForPython) and automation (ScriptAutomation).
 
 ## Game systems
@@ -401,9 +411,15 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   Levels); Open level (the project's levels found by a few letters, each with its look and when it changed); Save
   first (what changed since saving, in words; Don't save, Cancel, Save) before a new level, another one, or closing
   the editor; Save as stays a box. Test `what_changed_since_saving_is_said_and_templates_make_levels`.
-- [~] Level Generator (HearthLevelGenerator): `hearth-levelgen` and the editor's Level Generator window (its
-  settings, a map from above, Build it into the level as one solid grey box; test
-  `the_generated_place_is_built_as_one_solid_grey_box`). Missing: the approved look.
+- [x] Level Generator (HearthLevelGenerator): `hearth-levelgen`, `hearth-game::generated` (the place built with
+  pillars, a clear forward base at the spawn, lights working, flickering, dying or dead in the dark zones, stains;
+  kept on the level as `GeneratedLevel`; a new seed every run when asked, built when the game starts) and the
+  approved window: the map from above with the key, reachable cells, walls and lights per chunk, the clear view at
+  the spawn; the seed (another one, new every run), Layout (openness, open room chance, pillar chance, forward base
+  size), Horror (darkness, dark zone size, stains, flickering and dying lights; Room shifting greyed: not in the Rust
+  engine yet); Run layout tests, Walk it in Play, Apply to level. Tests
+  `the_place_is_dressed_connected_and_has_a_clear_base`, `layout_tests_pass_for_the_usual_place`,
+  `the_generated_place_is_built_as_one_solid_grey_box`, picture `screen-levelgen.png`.
 - [~] Lighting and look (HearthLookPane): editor's "Sky and light" and "God rays", and the approved Lighting and
   look window (View › Lighting and look: changed live in the view, a before and after split with a handle; exposure,
   colour temperature, fog by how far you can see, film grain, vignette, bloom, ambient occlusion, shadows; the
@@ -422,8 +438,15 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   fade_under_stains}`), Cost on this laptop or computer (shader weight, texture memory, things using it), the
   texture cards with Add a texture (a file picker, or drop pictures on a card). Tests
   `a_material_file_is_shared_and_previewed`, `what_the_material_costs_and_its_colour_and_pictures`,
-  `wear_yellows_dampens_and_fades_round_stains`, picture `screen-material.png`. Missing: the material canvas (node
-  graphs).
+  `wear_yellows_dampens_and_fades_round_stains`, picture `screen-material.png`. The approved Material canvas
+  (`hearth-editor::matcanvas_pane`, Edit › Material canvas): blocks and wires (Texture, Noise, Blend "Darken where
+  damp" with amount and softness, Height and distance, the Surface output's base colour, roughness and normal), drag
+  blocks, click a way out then a way in to wire, right-click to take one away; whether it compiles ("Compiles for
+  Vulkan · light on this laptop") or what's wrong in plain words; the engine's preview on a wall; Save as a material
+  type (a material file with its blocks kept; damp limited to a height from the floor: `Material::{damp_height,
+  damp_softness}`). Greyed with the reason: Flicker with nearby light (not in the Rust engine yet), Describe a look
+  for Claude. Tests `the_damp_wallpaper_compiles_into_a_material`, `the_material_canvas_makes_a_damp_wallpaper_type`,
+  picture `screen-material-canvas.png` (needs checking against the mockup).
 - [x] Physics settings (HearthPhysicsPane): editor's Physics and Collision shape, and the approved Physics window
   (Level › Physics: what collides with what, the project's collision matrix (`hearth_physics::Settings`, used with
   each shape's own layers); gravity and physics steps a second; kept in the project's physics.json as they change,
@@ -525,12 +548,15 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `the_time_is_broken_down_and_what_to_fix_is_found`, picture `screen-profiler.png`. Ask Claude to explain is greyed
   until Claude is in the editor.
 - [~] Tests (HearthTestsPane): the editor's Tests window. Missing: the approved look.
-- [~] Full-screen playtest and its overlay (HearthPlaytestOverlay): `hearth-playtest` reports, `hearth-game::run`.
+- [x] Full-screen playtest and its overlay (HearthPlaytestOverlay): `hearth-playtest` reports, `hearth-game::run`.
   Play full screen from the editor (F11 or Game › Full screen: the level as it is, in the game launcher's own
   window, nothing in the editor changed) with the playtest overlay (`hearth-game::playtest`: "Testing · level", fps,
   frame time, the game's memory, Back to editor (Esc); the keys; F8 pause, F9 screenshot into user/shots, F10 free
-  camera, F11 windowed; test `the_playtest_knows_its_level_and_where_shots_go`). Missing: "Claude is driving" (the
-  Claude bridge) and the approved look.
+  camera, F11 windowed; test `the_playtest_knows_its_level_and_where_shots_go`), as approved: the bar at the top
+  (Testing · the level, the generated level's seed, frames a second, Back to editor Esc), the frame time, chunks and
+  the game's memory at the bottom left, the keys at the bottom right (each clickable), and "… is driving" while
+  someone else plays through the remote console (`drive WHO doing`, `press KEY`, `release KEY`, `undrive`: the keys
+  they hold light up; Take back control lets every key go).
 - [~] Co-op test lobby (HearthCoopPane): the editor's Co-op test as approved (opening it plays and hosts the level
   with a fresh password; Players: you, each joined player from this computer or where from with their ping, Ready or
   Joining (`Host::player_info`: pings every two seconds, ready once their game has the world), empty seats up to

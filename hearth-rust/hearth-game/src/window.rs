@@ -310,6 +310,26 @@ impl App {
         // A paused playtest (F8): time stands still, the overlay and the free camera's view still draw.
         let paused = self.game.world.resource::<crate::playtest::Playtest>().is_some_and(|p| p.paused);
         self.game.tick(if paused { 0.0 } else { dt });
+        // A script asked for another level (go_to): this one goes, that one comes in.
+        if let Some(next) = self.game.world.remove_resource::<crate::scripting::NextLevel>() {
+            let root = self.game.world.resource::<crate::cinematics::ProjectFolder>().map(|f| f.0.clone()).unwrap_or_default();
+            match (crate::launch::find_level(&root, &next.0), &mut self.renderer) {
+                (Some(path), Some(r)) => {
+                    let all: Vec<hearth_world::Entity> = self.game.world.query::<hearth_world::Transform>().map(|(e, _)| e).collect();
+                    for e in all {
+                        self.game.world.despawn(e);
+                    }
+                    match crate::launch::prepare(&mut self.game, r, &path) {
+                        Ok(notes) => self.game.note(notes),
+                        Err(e) => self.game.note(vec![e]),
+                    }
+                    if let Some(p) = self.game.world.resource_mut::<crate::playtest::Playtest>() {
+                        p.level = next.0.clone();
+                    }
+                }
+                _ => self.game.note(vec![format!("a script asked for the level \"{}\", but there's no level with that name in the project", next.0)]),
+            }
+        }
         // Cloth's new shapes and films' new pictures onto the graphics card.
         if let Some(r) = &mut self.renderer {
             let mut notes = crate::cloth::upload(&mut self.game.world, r);

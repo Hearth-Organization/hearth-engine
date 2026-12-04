@@ -29,6 +29,8 @@ fn main() {
     let level = options.level.clone();
     if options.playtest {
         game.world.insert_resource(hearth_game::playtest::Playtest::new(&level));
+        // Someone else can drive it through the remote console (drive, press, release, undrive).
+        hearth_game::playtest::register(&mut game.world);
         game.add_ui("playtest", hearth_game::playtest::layer);
         game.update.add("free camera", hearth_game::view::Fly::system);
     }

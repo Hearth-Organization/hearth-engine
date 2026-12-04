@@ -54,6 +54,10 @@ pub struct MaterialPane {
     /// The preview's picture (drawn by the engine), its id here and size; the meshes it's drawn on.
     pub picture: Option<(wgpu::Texture, egui::TextureId, [u32; 2])>,
     meshes: Option<[MeshId; 3]>,
+    /// Only the preview is used (the Material canvas's): no window, nothing saved.
+    pub hidden: bool,
+    /// Where the preview's pictures are named from, when it isn't the open file's folder.
+    pub preview_folder: Option<PathBuf>,
     thumbs: std::collections::HashMap<PathBuf, Option<egui::TextureHandle>>,
 }
 
@@ -122,6 +126,8 @@ impl MaterialPane {
             distance: 3.2,
             picture: None,
             meshes: None,
+            hidden: false,
+            preview_folder: None,
             thumbs: Default::default(),
         };
         if let Some(f) = list(folder).into_iter().next() {
@@ -239,7 +245,7 @@ impl Editor {
     pub fn material_frame(&mut self, renderer: &mut Renderer) {
         let live = self.materials.as_mut().and_then(|p| {
             p.follow_file();
-            (p.live && p.unsaved()).then(|| p.open.clone().map(|f| (f, p.material.clone()))).flatten()
+            (p.live && !p.hidden && p.unsaved()).then(|| p.open.clone().map(|f| (f, p.material.clone()))).flatten()
         });
         let was_live = self.game.world.resource::<MaterialCache>().is_some_and(|c| c.live.is_some());
         if live.is_some() || was_live {
@@ -254,7 +260,7 @@ impl Editor {
         }
         let Some(pane) = &self.materials else { return };
         let Some(target) = pane.picture.as_ref().map(|p| p.0.clone()) else { return };
-        let dir = pane.open.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_else(|| self.folder.clone());
+        let dir = pane.preview_folder.clone().or_else(|| pane.open.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf)).unwrap_or_else(|| self.folder.clone());
         let file = pane.material.clone();
         let mut notes = Vec::new();
         let mut cache = self.game.world.remove_resource::<MaterialCache>().unwrap_or_default();
@@ -273,7 +279,7 @@ impl Editor {
     }
 
     pub(crate) fn material_box(&mut self, ui: &mut egui::Ui) {
-        if self.materials.is_none() {
+        if self.materials.as_ref().is_none_or(|m| m.hidden) {
             return;
         }
         let mut close = false;

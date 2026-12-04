@@ -76,11 +76,14 @@ pub struct Material {
     pub damp: f32,
     /// Paler where stains (the scene's decals) are, as paper faded round a mark.
     pub fade_under_stains: bool,
+    /// Damp patches only this high up from the floor (metres; 0: anywhere), and how soft their edges are (0 to 1).
+    pub damp_height: f32,
+    pub damp_softness: f32,
 }
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12 }
     }
 }
 
@@ -529,6 +532,8 @@ pub struct Renderer {
     line_view: wgpu::Buffer,
     /// What graphics card (or software driver) it's drawing with.
     pub adapter_name: String,
+    /// The graphics system it draws through ("Vulkan", "Metal", "Dx12", "Gl").
+    pub graphics_api: String,
     /// Whether ray tracing is on, or why it isn't.
     pub ray_tracing_note: String,
     rt: Option<rt::RayTracing>,
@@ -621,6 +626,7 @@ impl Renderer {
         let adapter = pollster::block_on(instance.request_adapter(&options))
             .map_err(|e| format!("no graphics card was found ({e}); on a computer without one, install Mesa's Vulkan driver (lavapipe)"))?;
         let adapter_name = adapter.get_info().name;
+        let graphics_api = format!("{:?}", adapter.get_info().backend);
         // Ray tracing when the card has it (it's still marked experimental in wgpu, so it's asked for only then).
         let rt_capable = adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) && std::env::var_os("HEARTH_NO_RAY_TRACING").is_none();
         // The card's own timings when it can stamp inside a frame (the Profiler's graphics part).
@@ -960,6 +966,7 @@ impl Renderer {
             line_layout,
             line_view,
             adapter_name,
+            graphics_api,
             ray_tracing_note: rt_note,
             gpu_times,
             rt,
@@ -1383,7 +1390,7 @@ impl Renderer {
             params: [m.metallic, m.roughness, if m.normal_map.is_some() { 1.0 } else { 0.0 }, if bones.is_some() { 1.0 } else { 0.0 }],
             emissive: [m.emissive[0], m.emissive[1], m.emissive[2], if m.occlusion_in_red && m.metal_rough_map.is_some() { 1.0 } else { 0.0 }],
             wear: [m.uv_scale.max(0.0), m.normal_strength, m.yellowing.clamp(0.0, 1.0), m.damp.clamp(0.0, 1.0)],
-            more: [if m.fade_under_stains { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+            more: [if m.fade_under_stains { 1.0 } else { 0.0 }, m.damp_height.max(0.0), m.damp_softness.clamp(0.01, 1.0), 0.0],
         };
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("object"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
         let get = |t: Option<TextureId>, missing: &'static str| -> Result<&wgpu::TextureView, String> {

@@ -12,3 +12,4 @@ serde = { version = "1", features = ["derive"] }
 hearth-world = { path = "../hearth-world" }
 hearth-physics = { path = "../hearth-physics" }
 hearth-game = { path = "../hearth-game" }
+hearth-script = { path = "../hearth-script" }

@@ -201,6 +201,17 @@ pub fn system(w: &mut World) {
                 _ => (HuntState::Wandering, None),
             },
         };
+        // Starting to hunt someone it sees: scripts hear "sees_player" (who saw, who was seen).
+        if let (HuntState::Hunting(p), true) = (state, h.state != state) {
+            let who = w.get::<Name>(e).map(|n| n.0.clone()).unwrap_or_default();
+            let seen = w.get::<Name>(p).map(|n| n.0.clone()).unwrap_or_default();
+            if w.resource::<hearth_game::scripting::ScriptEvents>().is_none() {
+                w.insert_resource(hearth_game::scripting::ScriptEvents::default());
+            }
+            if let Some(ev) = w.resource_mut::<hearth_game::scripting::ScriptEvents>() {
+                ev.0.push(("sees_player".into(), vec![hearth_script::Value::text(&who), hearth_script::Value::text(&seen)]));
+            }
+        }
         if let Some(hh) = w.get_mut::<Hunter>(e) {
             hh.state = state;
             if heard.is_some() {

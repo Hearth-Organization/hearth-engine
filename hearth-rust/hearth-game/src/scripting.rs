@@ -37,7 +37,52 @@ enum Cmd {
     Console(String),
     Send(String, Vec<Value>),
     After(f64, Entity, String, Vec<Value>),
+    Play(String, Vec3),
+    Slide(String, f32, f32, String),
+    Give(String, i64),
+    GoTo(String),
+    Shift,
+    Ran(String, u32),
 }
+
+/// Events for every script from elsewhere in the game (a hunter sees the player: "sees_player"), sent next frame.
+#[derive(Clone, Debug, Default)]
+pub struct ScriptEvents(pub Vec<(String, Vec<Value>)>);
+
+/// What the players carry (keycards, items): `has`, `give` and `take` in scripts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Inventory(pub std::collections::BTreeMap<String, i64>);
+
+/// A script asked for another level (`go_to`): the game opens it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NextLevel(pub String);
+
+/// A script asked the generated rooms to shift (`shift_rooms`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShiftRooms;
+
+/// The last block a script graph ran (`ran(id)`, put in by the Script Canvas): which script, which block, when.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScriptTrace {
+    pub file: String,
+    pub block: u32,
+    pub at: f64,
+}
+
+/// Words a script said (`say`), shown as subtitles for a moment.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Spoken {
+    pub text: String,
+    pub until: f64,
+}
+
+/// Things sliding (a door opening): the thing, from, to, seconds in, seconds it takes.
+#[derive(Clone, Debug, Default)]
+struct Slides(Vec<(Entity, Vec3, Vec3, f32, f32)>);
+
+/// Lamps lit last frame (so a light going out is heard: "light_died").
+#[derive(Clone, Debug, Default)]
+struct LampsLit(HashMap<Entity, bool>);
 
 #[derive(Default)]
 struct Shared {
@@ -47,6 +92,8 @@ struct Shared {
     held: HashSet<String>,
     now: f64,
     commands: Vec<Cmd>,
+    items: std::collections::BTreeMap<String, i64>,
+    file: String,
 }
 
 struct Loaded {
@@ -65,11 +112,13 @@ pub struct Scripts {
     timers: Vec<(f64, Entity, String, Vec<Value>)>,
     /// What went wrong and what scripts said, newest last (the game shows these as notes).
     pub notes: Vec<String>,
+    /// What scripts said this frame (shown as subtitles).
+    said: Vec<String>,
 }
 
 impl Default for Scripts {
     fn default() -> Scripts {
-        Scripts { folder: PathBuf::from("."), loaded: HashMap::new(), shared: Rc::new(RefCell::new(Shared::default())), timers: Vec::new(), notes: Vec::new() }
+        Scripts { folder: PathBuf::from("."), loaded: HashMap::new(), shared: Rc::new(RefCell::new(Shared::default())), timers: Vec::new(), notes: Vec::new(), said: Vec::new() }
     }
 }
 
@@ -129,6 +178,13 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("send", "event, values…", "every script in the level hears the event"),
     ("after", "seconds, event", "this script hears the event later"),
     ("say", "words", "shows the words"),
+    ("play", "sound", "plays a sound event from where the script's thing is"),
+    ("open", "thing, sound, seconds", "slides the thing up out of the way (a heavy door) with a sound"),
+    ("close", "thing, sound, seconds", "slides the thing back down"),
+    ("give", "item", "the player gets an item (a keycard)"),
+    ("take", "item", "the player loses an item"),
+    ("go_to", "level", "the game opens another level"),
+    ("shift_rooms", "", "the generated rooms rearrange"),
 ];
 
 fn game_functions(engine: &mut Engine, shared: &Rc<RefCell<Shared>>) {
@@ -210,6 +266,59 @@ fn game_functions(engine: &mut Engine, shared: &Rc<RefCell<Shared>>) {
         sh.commands.push(Cmd::After(now + secs, me, event, a.get(2..).map(|x| x.to_vec()).unwrap_or_default()));
         Ok(Value::Nil)
     });
+    let s = shared.clone();
+    engine.register("play", move |a| {
+        let sound = text_arg(a, 0, "play")?;
+        let mut sh = s.borrow_mut();
+        let at = sh.places.get(&sh.my_name).copied().unwrap_or_default();
+        sh.commands.push(Cmd::Play(sound, at));
+        Ok(Value::Nil)
+    });
+    for (fname, up) in [("open", 1.0f32), ("close", -1.0f32)] {
+        let s = shared.clone();
+        engine.register(fname, move |a| {
+            let thing = text_arg(a, 0, fname)?;
+            let sound = a.get(1).map(|v| v.to_string()).filter(|t| !t.is_empty() && t != "nil").unwrap_or_default();
+            let secs = a.get(2).and_then(|v| if let Value::Num(n) = v { Some(*n as f32) } else { None }).unwrap_or(1.5);
+            s.borrow_mut().commands.push(Cmd::Slide(thing, up * 2.5, secs.max(0.05), sound));
+            Ok(Value::Nil)
+        });
+    }
+    let s = shared.clone();
+    engine.register("has", move |a| {
+        let item = text_arg(a, 0, "has")?;
+        Ok(Value::Bool(s.borrow().items.get(&item).copied().unwrap_or(0) > 0))
+    });
+    for (fname, by) in [("give", 1i64), ("take", -1i64)] {
+        let s = shared.clone();
+        engine.register(fname, move |a| {
+            let item = text_arg(a, 0, fname)?;
+            let mut sh = s.borrow_mut();
+            let n = sh.items.entry(item.clone()).or_insert(0);
+            *n = (*n + by).max(0);
+            sh.commands.push(Cmd::Give(item, by));
+            Ok(Value::Nil)
+        });
+    }
+    let s = shared.clone();
+    engine.register("go_to", move |a| {
+        let level = text_arg(a, 0, "go_to")?;
+        s.borrow_mut().commands.push(Cmd::GoTo(level));
+        Ok(Value::Nil)
+    });
+    let s = shared.clone();
+    engine.register("shift_rooms", move |_| {
+        s.borrow_mut().commands.push(Cmd::Shift);
+        Ok(Value::Nil)
+    });
+    let s = shared.clone();
+    engine.register("ran", move |a| {
+        let id = num_arg(a, 0, "ran")? as u32;
+        let mut sh = s.borrow_mut();
+        let file = sh.file.clone();
+        sh.commands.push(Cmd::Ran(file, id));
+        Ok(Value::Nil)
+    });
     engine.register("eval", move |a| {
         let text = text_arg(a, 0, "eval")?;
         evaluate(&text, &[]).map(Value::Num)
@@ -227,11 +336,13 @@ impl Scripts {
             let mut sh = self.shared.borrow_mut();
             sh.me = Some(e);
             sh.my_name = my_name.to_string();
+            sh.file = l.file.clone();
         }
         if let Err(err) = l.engine.fire(event, args) {
             self.notes.push(err.to_string());
         }
         for line in l.engine.take_output() {
+            self.said.push(line.clone());
             self.notes.push(format!("{}: {line}", l.file));
         }
     }
@@ -268,6 +379,22 @@ pub fn system(w: &mut World) {
         sh.now = now;
         sh.places = w.query::<Name>().map(|(e, n)| (n.0.clone(), crate::view::world_matrix(w, e).w_axis.truncate())).collect();
         sh.held = w.resource::<crate::Input>().map(|i| i.held_actions().into_iter().collect()).unwrap_or_default();
+        sh.items = w.resource::<Inventory>().map(|i| i.0.clone()).unwrap_or_default();
+    }
+    // Things sliding along (doors opening).
+    if let Some(mut sl) = w.remove_resource::<Slides>() {
+        for (e, from, to, t, secs) in &mut sl.0 {
+            *t = (*t + dt).min(*secs);
+            let k = *t / secs.max(1e-3);
+            let k = k * k * (3.0 - 2.0 * k);
+            if let Some(tr) = w.get_mut::<Transform>(*e) {
+                tr.translation = from.lerp(*to, k);
+            }
+        }
+        sl.0.retain(|(e, _, _, t, secs)| t < secs && w.is_alive(*e));
+        if !sl.0.is_empty() {
+            w.insert_resource(sl);
+        }
     }
     // Load new scripts, reload changed files, drop the ones whose entity or script went.
     let want: Vec<(Entity, String)> = w.query::<Script>().map(|(e, sc)| (e, sc.file.clone())).collect();
@@ -355,6 +482,22 @@ pub fn system(w: &mut World) {
         let me = name_of(w, e);
         s.fire(e, &me, &event, &args);
     }
+    // Events from elsewhere in the game, and lights going out.
+    if let Some(ev) = w.remove_resource::<ScriptEvents>() {
+        for (event, args) in ev.0 {
+            s.send(w, &event, &args);
+        }
+    }
+    let mut lit = w.remove_resource::<LampsLit>().unwrap_or_default();
+    let lamps: Vec<(Entity, bool)> = w.query::<crate::Lamp>().map(|(e, l)| (e, l.intensity > 0.05 && !w.has::<crate::Hidden>(e))).collect();
+    for (e, on) in &lamps {
+        if lit.0.get(e) == Some(&true) && !on {
+            let name = name_of(w, *e);
+            s.send(w, "light_died", &[Value::text(&name)]);
+        }
+    }
+    lit.0 = lamps.into_iter().collect();
+    w.insert_resource(lit);
     // What the scripts asked for (a script event's handlers can ask for more: a few rounds at most).
     for _ in 0..4 {
         let cmds = std::mem::take(&mut s.shared.borrow_mut().commands);
@@ -403,8 +546,37 @@ pub fn system(w: &mut World) {
                 }
                 Cmd::Send(event, args) => s.send(w, &event, &args),
                 Cmd::After(at, e, event, args) => s.timers.push((at, e, event, args)),
+                Cmd::Play(sound, at) => hearth_audio::events::play_later(w, &sound, at),
+                Cmd::Slide(name, up, secs, sound) => match find(w, &name) {
+                    Some(e) => {
+                        let from = w.get::<Transform>(e).map(|t| t.translation).unwrap_or_default();
+                        if !sound.is_empty() {
+                            let at = crate::view::world_matrix(w, e).w_axis.truncate();
+                            hearth_audio::events::play_later(w, &sound, at);
+                        }
+                        let mut sl = w.remove_resource::<Slides>().unwrap_or_default();
+                        sl.0.retain(|x| x.0 != e);
+                        sl.0.push((e, from, from + Vec3::Z * up, 0.0, secs));
+                        w.insert_resource(sl);
+                    }
+                    None => s.notes.push(format!("a script opened or closed \"{name}\", but nothing has that name")),
+                },
+                Cmd::Give(item, by) => {
+                    let mut inv = w.remove_resource::<Inventory>().unwrap_or_default();
+                    let n = inv.0.entry(item).or_insert(0);
+                    *n = (*n + by).max(0);
+                    w.insert_resource(inv);
+                }
+                Cmd::GoTo(level) => w.insert_resource(NextLevel(level)),
+                Cmd::Shift => w.insert_resource(ShiftRooms),
+                Cmd::Ran(file, block) => w.insert_resource(ScriptTrace { file, block, at: now }),
             }
         }
+    }
+    // What scripts said: shown as subtitles for a moment.
+    if let Some(text) = s.said.drain(..).last() {
+        let until = now + 2.5 + text.chars().count() as f64 * 0.05;
+        w.insert_resource(Spoken { text, until });
     }
     w.update_transforms();
     w.insert_resource(s);
