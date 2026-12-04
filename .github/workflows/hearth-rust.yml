@@ -49,6 +49,7 @@ jobs:
           restore-keys: hearth-rust-
 
       - name: Build
+        id: build
         run: |
           cargo build --all-targets 2>&1 | tee build.log; code=${PIPESTATUS[0]}
           if [ $code -ne 0 ]; then
@@ -62,9 +63,11 @@ jobs:
           HEARTH_NEED_GPU: "1"
           # The editor tests never touch a real person's settings.
           HEARTH_EDITOR_SETTINGS: ${{ runner.temp }}/editor-settings.json
-        run: cargo test 2>&1 | tee test.log; test ${PIPESTATUS[0]} -eq 0 || { grep -E "^test .*FAILED|^error" test.log | head -8 | sed 's/^/::error::/'; grep -m3 -A25 "panicked at" test.log | head -75 | awk 'BEGIN{ORS="%0A"} {print}' | sed 's/^/::error title=Test panic::/'; echo; exit 1; }
+        run: cargo test --no-fail-fast 2>&1 | tee test.log; test ${PIPESTATUS[0]} -eq 0 || { grep -E "^test .*FAILED|^error" test.log | head -30 | sed 's/^/::error::/'; grep -m8 -A25 "panicked at" test.log | head -200 | awk 'BEGIN{ORS="%0A"} {print}' | sed 's/^/::error title=Test panic::/'; echo; exit 1; }
 
       - name: Lint
+        # Even when a test failed, so one run shows both.
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: cargo clippy --all-targets -- -D warnings 2>&1 | tee clippy.log; test ${PIPESTATUS[0]} -eq 0 || { grep -E "^(error|warning)" -A3 clippy.log | head -40 | sed 's/^/::error::/'; exit 1; }
 
       - name: Pictures the renderer drew
