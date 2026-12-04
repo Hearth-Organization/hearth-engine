@@ -153,7 +153,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `terrain_comes_from_a_heightmap_and_can_be_painted_by_hand`), steep ground drawn as rock (`rock_slope`; test
   `steep_terrain_is_rock_and_gentle_ground_is_grass`), and the editor's brush (Terrain › Paint the ground in the
   view: drag to raise, Ctrl or Dig down to lower, a ring on the ground, each stroke one Undo; `Terrain::hit`).
-  Missing: painted and blended texture layers (mud, paths), distant detail for huge terrains; vegetation (Vegetation, LandscapeCanvas).
+  Painted kinds of ground (`Terrain::layers`, `paint_layer`: mud, path, sand, gravel, each its own colour and
+  roughness, winning over rock; the brush paints and rubs out; test in
+  `terrain_comes_from_a_heightmap_and_can_be_painted_by_hand`). Missing: blended edges between painted kinds and
+  pictures on them, distant detail for huge terrains; vegetation (Vegetation, LandscapeCanvas).
 - [x] Video playback (VideoPlaybackFramework): `hearth-video` (H.264 films, raw or in .mp4, played at their own
   speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
   and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test

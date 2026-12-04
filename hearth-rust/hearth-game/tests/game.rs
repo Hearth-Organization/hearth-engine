@@ -962,6 +962,22 @@ fn terrain_comes_from_a_heightmap_and_can_be_painted_by_hand() {
     assert!(land.hit(Some(&pic), glam::Vec3::new(0.0, 0.0, 40.0), glam::Vec3::Z, 500.0).is_none(), "looking up");
     land.paint(10.0, 10.0, 4.0, -3.0);
     assert!(land.raised.iter().all(|r| r.abs() < 1e-4), "lowered back");
+    // Painted ground: a path of "Path" squares, drawn as its own layer, winning over rock; rubbed out again.
+    land.layers = hearth_game::terrain::TerrainLayer::presets();
+    land.paint_layer(0.0, 0.0, 3.0, 2);
+    assert_eq!((land.layer_at(0.0, 0.0), land.layer_at(2.0, 1.0), land.layer_at(20.0, 20.0)), (2, 2, 0));
+    let kinds = land.kind_chunks(Some(&pic), 64);
+    assert_eq!(kinds[0].len(), 2 + land.layers.len());
+    let path_triangles: usize = kinds.iter().map(|k| k[3].indices.len() / 3).sum();
+    assert!(path_triangles >= 2 * 20, "about 28 squares of path, two triangles each: {path_triangles}");
+    let all: usize = kinds.iter().flat_map(|k| k.iter()).map(|m| m.indices.len()).sum();
+    let plain: usize = land.layered_chunks(Some(&pic), 64).iter().map(|(g, r)| g.indices.len() + r.indices.len()).sum();
+    assert_eq!(all, plain, "every triangle in exactly one layer");
+    land.paint_layer(0.0, 0.0, 3.0, 9);
+    assert_eq!(land.layer_at(0.0, 0.0), 4, "past the last kind: the last kind");
+    land.paint_layer(0.0, 0.0, 3.0, 0);
+    assert!(land.painted.is_empty(), "all rubbed out: nothing kept");
+    land.layers.clear();
     // Saved with the level and read back the same.
     let back: Terrain = serde_json::from_value(serde_json::to_value(&land).unwrap()).unwrap();
     assert_eq!(back, land);

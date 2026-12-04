@@ -38,6 +38,39 @@ pub struct Terrain {
     pub heightmap: String,
     /// Heights painted by hand (metres added at each point of the grid, row by row; `paint` makes it). Empty: none.
     pub raised: Vec<f32>,
+    /// Ground painted by hand (mud, a path, sand): the kinds there are.
+    pub layers: Vec<TerrainLayer>,
+    /// Which kind each square of the grid is, row by row (0: the ground's own, k: `layers[k - 1]`; `paint_layer`
+    /// makes it). Empty: none painted.
+    pub painted: Vec<u8>,
+}
+
+/// A kind of ground painted on a terrain.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerrainLayer {
+    pub name: String,
+    /// Linear colour.
+    pub color: [f32; 4],
+    pub roughness: f32,
+}
+
+impl Default for TerrainLayer {
+    fn default() -> TerrainLayer {
+        TerrainLayer { name: "Mud".into(), color: [0.12, 0.08, 0.05, 1.0], roughness: 0.6 }
+    }
+}
+
+impl TerrainLayer {
+    /// A few to start from.
+    pub fn presets() -> Vec<TerrainLayer> {
+        vec![
+            TerrainLayer::default(),
+            TerrainLayer { name: "Path".into(), color: [0.32, 0.26, 0.18, 1.0], roughness: 0.9 },
+            TerrainLayer { name: "Sand".into(), color: [0.55, 0.48, 0.32, 1.0], roughness: 0.95 },
+            TerrainLayer { name: "Gravel".into(), color: [0.22, 0.22, 0.22, 1.0], roughness: 0.9 },
+        ]
+    }
 }
 
 /// A heightmap picture, read (0 low to 1 high).
@@ -82,7 +115,7 @@ pub struct TerrainPicture {
 
 impl Default for Terrain {
     fn default() -> Terrain {
-        Terrain { size: 128.0, spacing: 1.0, height: 12.0, hill_size: 40.0, roughness: 0.5, seed: 1, color: [0.18, 0.26, 0.1, 1.0], slope_color: [0.3, 0.28, 0.25, 1.0], rock_slope: 35.0, heightmap: String::new(), raised: Vec::new() }
+        Terrain { size: 128.0, spacing: 1.0, height: 12.0, hill_size: 40.0, roughness: 0.5, seed: 1, color: [0.18, 0.26, 0.1, 1.0], slope_color: [0.3, 0.28, 0.25, 1.0], rock_slope: 35.0, heightmap: String::new(), raised: Vec::new(), layers: Vec::new(), painted: Vec::new() }
     }
 }
 
@@ -178,6 +211,45 @@ impl Terrain {
             prev = d;
         }
         None
+    }
+
+    /// Paints a kind of ground (`layer`: 0 the ground's own, k `layers[k - 1]`) on every square of the grid whose
+    /// middle is within `radius` of a place.
+    pub fn paint_layer(&mut self, x: f32, y: f32, radius: f32, layer: u8) {
+        let n = self.cells();
+        if self.painted.len() != n * n {
+            self.painted = vec![0; n * n];
+        }
+        let step = self.size / n as f32;
+        let half = self.size * 0.5;
+        let layer = layer.min(self.layers.len() as u8);
+        for j in 0..n {
+            for i in 0..n {
+                let mid = Vec2::new(-half + (i as f32 + 0.5) * step, -half + (j as f32 + 0.5) * step);
+                if mid.distance(Vec2::new(x, y)) <= radius.max(step * 0.5) {
+                    self.painted[j * n + i] = layer;
+                }
+            }
+        }
+        if self.painted.iter().all(|&l| l == 0) {
+            self.painted.clear();
+        }
+    }
+
+    /// The kind of ground painted at a place (0: the ground's own).
+    pub fn layer_at(&self, x: f32, y: f32) -> u8 {
+        let n = self.cells();
+        if self.painted.len() != n * n {
+            return 0;
+        }
+        let step = self.size / n as f32;
+        let i = ((x + self.size * 0.5) / step).floor();
+        let j = ((y + self.size * 0.5) / step).floor();
+        if i < 0.0 || j < 0.0 || i >= n as f32 || j >= n as f32 {
+            return 0;
+        }
+        let l = self.painted[j as usize * n + i as usize];
+        if (l as usize) <= self.layers.len() { l } else { 0 }
     }
 
     /// Paints heights by hand: raises the ground (lowers it, with a negative `amount`) by up to `amount` metres
@@ -277,23 +349,48 @@ impl Terrain {
     }
 
     /// The chunks split into ground and rock (triangles steeper than `rock_slope`): (ground, rock) for each chunk,
-    /// either of which can be empty.
+    /// either of which can be empty. Painted ground counts as ground here (see `kind_chunks`).
     pub fn layered_chunks(&self, picture: Option<&HeightPicture>, chunk: usize) -> Vec<(MeshData, MeshData)> {
+        self.kind_chunks_with(picture, chunk, false)
+            .into_iter()
+            .map(|mut kinds| {
+                let rock = std::mem::take(&mut kinds[1]);
+                let mut ground = std::mem::take(&mut kinds[0]);
+                for k in kinds.into_iter().skip(2) {
+                    ground.indices.extend(k.indices);
+                }
+                (ground, rock)
+            })
+            .collect()
+    }
+
+    /// Each chunk split by what its ground is: [the ground's own, rock, then each painted layer], any of which can
+    /// be empty. Painted ground wins over rock (a path up a steep bank stays a path).
+    pub fn kind_chunks(&self, picture: Option<&HeightPicture>, chunk: usize) -> Vec<Vec<MeshData>> {
+        self.kind_chunks_with(picture, chunk, true)
+    }
+
+    fn kind_chunks_with(&self, picture: Option<&HeightPicture>, chunk: usize, painted: bool) -> Vec<Vec<MeshData>> {
         let steep = self.rock_slope.clamp(0.0, 90.0).to_radians().cos();
         self.chunks_with(picture, chunk)
             .into_iter()
             .map(|m| {
-                let (mut ground, mut rock) = (MeshData { vertices: m.vertices.clone(), ..MeshData::default() }, MeshData { vertices: m.vertices.clone(), ..MeshData::default() });
+                let mut kinds: Vec<MeshData> = (0..2 + self.layers.len()).map(|_| MeshData { vertices: m.vertices.clone(), ..MeshData::default() }).collect();
                 for t in m.indices.chunks(3) {
                     let p = |i: u32| Vec3::from(m.vertices[i as usize].pos);
                     let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize_or_zero();
-                    if self.rock_slope < 90.0 && n.z.abs() < steep {
-                        rock.indices.extend_from_slice(t);
+                    let mid = (p(t[0]) + p(t[1]) + p(t[2])) / 3.0;
+                    let layer = if painted { self.layer_at(mid.x, mid.y) as usize } else { 0 };
+                    let k = if layer > 0 {
+                        1 + layer
+                    } else if self.rock_slope < 90.0 && n.z.abs() < steep {
+                        1
                     } else {
-                        ground.indices.extend_from_slice(t);
-                    }
+                        0
+                    };
+                    kinds[k].indices.extend_from_slice(t);
                 }
-                (ground, rock)
+                kinds
             })
             .collect()
     }
@@ -335,11 +432,16 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
         }
         world.insert(e, BuiltTerrain(t.clone()));
         let at = world.get::<Transform>(e).copied().unwrap_or_default();
-        for (k, (ground, rock)) in t.layered_chunks(picture.as_deref(), 64).into_iter().enumerate() {
-            for (mesh, name, color) in [(ground, "Terrain chunk", t.color), (rock, "Terrain rock", t.slope_color)] {
+        for (k, kinds) in t.kind_chunks(picture.as_deref(), 64).into_iter().enumerate() {
+            for (which, mesh) in kinds.into_iter().enumerate() {
                 if mesh.indices.is_empty() {
                     continue;
                 }
+                let (name, color, roughness) = match which {
+                    0 => ("Terrain chunk".to_string(), t.color, 0.95),
+                    1 => ("Terrain rock".to_string(), t.slope_color, 0.95),
+                    l => t.layers.get(l - 2).map(|x| (format!("Terrain {}", x.name), x.color, x.roughness)).unwrap_or(("Terrain chunk".into(), t.color, 0.95)),
+                };
                 let mesh_id = match renderer.add_mesh(&mesh) {
                     Ok(m) => m,
                     Err(err) => {
@@ -349,7 +451,7 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
                 };
                 let c = world.spawn_named(&format!("{name} {k}"), Transform::default());
                 world.insert(c, FromModel);
-                world.insert(c, Model { mesh: mesh_id, material: Material { color, roughness: 0.95, ..Material::default() } });
+                world.insert(c, Model { mesh: mesh_id, material: Material { color, roughness, ..Material::default() } });
                 let _ = world.set_parent(c, Some(e));
             }
         }

@@ -102,11 +102,14 @@ pub struct TerrainBrush {
     pub at: Option<Vec3>,
     /// A stroke is going (one undo step when it ends).
     pub stroking: bool,
+    /// Painting a kind of ground instead of heights (0: rubbing out, back to the ground's own; k: the terrain's
+    /// `layers[k - 1]`). None: raising and lowering.
+    pub layer: Option<u8>,
 }
 
 impl Default for TerrainBrush {
     fn default() -> TerrainBrush {
-        TerrainBrush { radius: 4.0, strength: 2.0, lower: false, at: None, stroking: false }
+        TerrainBrush { radius: 4.0, strength: 2.0, lower: false, at: None, stroking: false, layer: None }
     }
 }
 
@@ -1888,7 +1891,10 @@ impl Editor {
                 let dt = ui.input(|i| i.stable_dt).min(0.1);
                 let down = b.lower != ui.input(|i| i.modifiers.ctrl);
                 if let Some(t) = self.game.world.get_mut::<hearth_game::Terrain>(e) {
-                    t.paint(at.x - middle.x, at.y - middle.y, b.radius, b.strength * dt * if down { -1.0 } else { 1.0 });
+                    match b.layer {
+                        Some(l) => t.paint_layer(at.x - middle.x, at.y - middle.y, b.radius, l),
+                        None => t.paint(at.x - middle.x, at.y - middle.y, b.radius, b.strength * dt * if down { -1.0 } else { 1.0 }),
+                    }
                     b.stroking = true;
                 }
             }
@@ -2269,11 +2275,61 @@ impl Editor {
                 if ui.selectable_label(on, "Paint the ground in the view").clicked() {
                     self.brush = if on { None } else { Some(TerrainBrush::default()) };
                 }
+                // Kinds of ground to paint (mud, a path, sand).
+                ui.label("Kinds of ground");
+                let mut gone = None;
+                for (k, l) in t.layers.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        done |= ui.color_edit_button_rgba_unmultiplied(&mut l.color).changed();
+                        done |= finished(&ui.add(egui::TextEdit::singleline(&mut l.name).desired_width(90.0)));
+                        done |= finished(&ui.add(egui::Slider::new(&mut l.roughness, 0.05..=1.0).text("Rough")));
+                        if ui.small_button("✕").on_hover_text("Take this kind away (where it's painted goes back to the ground's own)").clicked() {
+                            gone = Some(k);
+                        }
+                    });
+                }
+                if let Some(k) = gone {
+                    t.layers.remove(k);
+                    // Squares of later kinds move down one; this kind's go back to the ground's own.
+                    for p in &mut t.painted {
+                        let n = k as u8 + 1;
+                        if *p == n {
+                            *p = 0;
+                        } else if *p > n {
+                            *p -= 1;
+                        }
+                    }
+                    done = true;
+                }
+                egui::ComboBox::from_id_salt("terrain add layer").selected_text("Add a kind of ground").show_ui(ui, |ui| {
+                    for preset in hearth_game::terrain::TerrainLayer::presets() {
+                        if t.layers.len() < 250 && ui.selectable_label(false, &preset.name).clicked() {
+                            t.layers.push(preset);
+                            done = true;
+                        }
+                    }
+                });
                 if let Some(b) = &mut self.brush {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.radio_value(&mut b.layer, None, "Raise or lower");
+                        for (k, l) in t.layers.iter().enumerate() {
+                            ui.radio_value(&mut b.layer, Some(k as u8 + 1), format!("Paint {}", l.name));
+                        }
+                        if !t.layers.is_empty() {
+                            ui.radio_value(&mut b.layer, Some(0), "Rub out");
+                        }
+                    });
+                    if b.layer.is_some_and(|l| l as usize > t.layers.len()) {
+                        b.layer = None;
+                    }
                     ui.add(egui::Slider::new(&mut b.radius, 0.5..=64.0).logarithmic(true).text("Brush size (m)"));
-                    ui.add(egui::Slider::new(&mut b.strength, 0.1..=20.0).logarithmic(true).text("Strength (m a second)"));
-                    ui.checkbox(&mut b.lower, "Dig down");
-                    ui.weak("Drag on the terrain to raise it (Ctrl: the other way). Each stroke is one Undo.");
+                    if b.layer.is_none() {
+                        ui.add(egui::Slider::new(&mut b.strength, 0.1..=20.0).logarithmic(true).text("Strength (m a second)"));
+                        ui.checkbox(&mut b.lower, "Dig down");
+                        ui.weak("Drag on the terrain to raise it (Ctrl: the other way). Each stroke is one Undo.");
+                    } else {
+                        ui.weak("Drag on the terrain to paint it. Each stroke is one Undo.");
+                    }
                 }
             });
         }

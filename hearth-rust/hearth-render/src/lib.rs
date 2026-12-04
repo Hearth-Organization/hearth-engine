@@ -881,6 +881,7 @@ impl Renderer {
             Some(surface) => Some(WindowTarget::new(&device, &adapter, surface, width, height)?),
             None => None,
         };
+        let gpu_times = timed.then(|| std::sync::Mutex::new(gpu_times::GpuTimes::new(&device, &queue)));
         Ok(Renderer {
             spot_pipeline,
             spot_map,
@@ -928,7 +929,7 @@ impl Renderer {
             line_view,
             adapter_name,
             ray_tracing_note: rt_note,
-            gpu_times: timed.then(|| std::sync::Mutex::new(gpu_times::GpuTimes::new(&device, &queue))),
+            gpu_times,
             rt,
             rt_meshes: HashMap::new(),
             rt_shadow,
