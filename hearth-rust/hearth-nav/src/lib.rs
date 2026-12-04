@@ -14,6 +14,8 @@ use hearth_physics::Physics;
 use hearth_world::{Entity, Transform, World};
 use serde::{Deserialize, Serialize};
 
+pub mod hunt;
+
 /// The size and reach of what's walking.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Agent {
@@ -46,6 +48,7 @@ pub struct Node {
     pub floor: u8,
 }
 
+#[derive(Clone)]
 pub struct NavMap {
     pub agent: Agent,
     pub cell: f32,
@@ -405,6 +408,16 @@ impl NavMap {
             }
         }
         out
+    }
+
+    /// The map's corner (lowest x and y), and how many cells across and along.
+    pub fn grid(&self) -> (Vec3, i32, i32) {
+        (self.origin, self.w, self.h)
+    }
+
+    /// A walker can stand somewhere in the cell (on any floor).
+    pub fn open_at(&self, x: i32, y: i32) -> bool {
+        self.at(x, y).iter().any(|s| s.open)
     }
 
     /// How many map spots a walker can stand on.

@@ -278,7 +278,8 @@ impl Editor {
     /// An editor with a new level: a floor, a sun and a camera.
     pub fn new(renderer: &mut Renderer) -> Editor {
         let mut game = Game::new("Hearth Editor");
-        let registry = levels::registry();
+        let mut registry = levels::registry();
+        hearth_nav::hunt::register(&mut registry);
         let floor = game.world.spawn_named("Floor", Transform { scale: Vec3::new(40.0, 40.0, 1.0), ..Transform::default() });
         game.world.insert(floor, Primitive { color: [0.35, 0.36, 0.34, 1.0], roughness: 0.9, ..Primitive::new(BasicShape::Plane) });
         game.world.insert(floor, Body::Fixed);

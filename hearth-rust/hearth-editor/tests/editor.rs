@@ -793,3 +793,48 @@ fn the_approved_screens_draw() {
     hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Monster pathing as approved: the top view with the walk area, a monster that heard footsteps and hunts, the
+/// monsters in the test and their settings.
+#[test]
+fn monster_pathing_shows_the_walk_area_and_who_hunts() {
+    use glam::Vec3;
+    use hearth_physics::{Body, Shape, ShapeKind};
+    use hearth_world::Transform;
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let solid = |ed: &mut Editor, name: &str, at: Vec3, half: Vec3| {
+        let e = ed.game.world.spawn_named(name, Transform::at(at));
+        ed.game.world.insert(e, Body::Fixed);
+        ed.game.world.insert(e, Shape::new(ShapeKind::Box { half }));
+    };
+    solid(&mut ed, "Floor", Vec3::new(0.0, 0.0, -0.05), Vec3::new(12.0, 8.0, 0.05));
+    solid(&mut ed, "Wall", Vec3::new(-3.0, 0.0, 1.5), Vec3::new(5.0, 0.15, 1.5));
+    solid(&mut ed, "Pillar", Vec3::new(5.0, -3.0, 1.5), Vec3::new(1.0, 1.0, 1.5));
+    let smiler = ed.game.world.spawn_named("Smiler", Transform::at(Vec3::new(-9.0, -6.0, 1.0)));
+    ed.game.world.insert(smiler, hearth_nav::hunt::Hunter { avoid_lights: true, ..Default::default() });
+    ed.game.world.insert(smiler, hearth_nav::Navigator::default());
+    let hound = ed.game.world.spawn_named("Hound", Transform::at(Vec3::new(8.0, 5.0, 1.0)));
+    ed.game.world.insert(hound, hearth_nav::hunt::Hunter::default());
+    let chris = ed.game.world.spawn_named("Chris", Transform::at(Vec3::new(4.0, 3.0, 1.0)));
+    ed.game.world.insert(chris, hearth_nav::hunt::Prey);
+    ed.game.world.update_transforms();
+    ed.run(Command::Pathing, &mut r);
+    let size = [1600, 1000];
+    let _ = screenshot(&mut ed, &mut r, size, 2).unwrap();
+    let map = ed.pathing.as_ref().and_then(|p| p.map.clone()).expect("the walk map is built when it opens");
+    ed.game.world.insert_resource(map);
+    // Chris walks; the Smiler hears the footsteps and goes to look.
+    ed.game.world.insert_resource(hearth_world::Time { delta: 0.1, ..Default::default() });
+    hearth_nav::hunt::system(&mut ed.game.world);
+    ed.game.world.get_mut::<Transform>(chris).unwrap().translation = Vec3::new(-4.0, 3.0, 1.0);
+    ed.game.world.update_transforms();
+    hearth_nav::hunt::system(&mut ed.game.world);
+    hearth_nav::Navigator::system(&mut ed.game.world);
+    let h = ed.game.world.get::<hearth_nav::hunt::Hunter>(smiler).unwrap().clone();
+    assert!(h.heard.is_some(), "{:?}", h.state);
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-pathing.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+}

@@ -433,10 +433,16 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   What goes in with Levels, Starts in, Version ("Ask Dragongamer9"), Leave out editor-only files; Checks before
   packaging; the Estimate and Last package). Build on GitHub (32-core) is shown greyed: packaging is on this computer,
   and the paid machines need the owner's go-ahead. Missing: the estimate of time and cost on GitHub.
-- [~] Monster pathing (HearthPathingPane): `hearth-rts` flow fields, `hearth-nav` walk maps, and the editor's
-  Monster pathing window (Game › Monster pathing: who walks (width, height, how high it climbs), build the walk map
-  for the open level and see it in the view, try a way between two things and see it, with its length; test
-  `the_pathing_window_builds_the_walk_map_and_finds_a_way_through_the_door`). Missing: the approved look.
+- [x] Monster pathing (HearthPathingPane): `hearth-rts` flow fields, `hearth-nav` walk maps, monsters that hunt
+  (`hearth_nav::hunt`: a Hunter hears footsteps, voice chat and other noises in its hearing range, sees Prey in its sight range,
+  halved in the dark, with no wall between, hunts, searches where it heard something, hides in working lights when
+  it shies from them, wanders otherwise; saved in levels; test `a_hunter_hears_footsteps_sees_prey_and_hides_from_lights`),
+  and the editor's Monster pathing window as approved (Game › Monster pathing: the top view with the walk area, the
+  paths, what they heard and how far they see; rooms loaded and how long the build took; Rebuild; Test with a
+  monster (plays the level with them hunting, adding one when there's none); the monsters in the test and what each
+  is doing; walk area size, max climb, rebuild as rooms load, and the picked monster's hearing, sight and keeping out
+  of lights; tests `the_pathing_window_builds_the_walk_map_and_finds_a_way_through_the_door`,
+  `monster_pathing_shows_the_walk_area_and_who_hunts`, picture `screen-pathing.png`); voice chat is heard too (`hunt::Voice`, the microphone's level).
 - [~] Profiler (HearthProfilerPane): the editor's Profiler tab. Missing: the approved Profiler screen.
 - [~] Tests (HearthTestsPane): the editor's Tests window. Missing: the approved look.
 - [~] Full-screen playtest and its overlay (HearthPlaytestOverlay): `hearth-playtest` reports, `hearth-game::run`.

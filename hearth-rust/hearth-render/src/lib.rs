@@ -479,6 +479,8 @@ pub struct Renderer {
     details: HashMap<DetailId, GpuDetail>,
     /// Triangles drawn in the last frame (all objects and the detail models' chosen pieces).
     pub last_triangles: u64,
+    /// Things drawn in the last frame (about one draw call each, before shadows).
+    pub last_draws: u64,
     /// The graphics card's own timings of each part of the frame (cards that can stamp inside a frame).
     /// (Behind a lock: marks are made while the frame's draw list still borrows the renderer.)
     gpu_times: Option<std::sync::Mutex<gpu_times::GpuTimes>>,
@@ -911,6 +913,7 @@ impl Renderer {
             video_textures: HashMap::new(),
             details: HashMap::new(),
             last_triangles: 0,
+            last_draws: 0,
             white,
             flat,
             no_bones,
@@ -1458,6 +1461,7 @@ impl Renderer {
         }
         let items = self.items(scene)?;
         self.last_triangles = items.iter().map(|i| i.count as u64 / 3).sum();
+        self.last_draws = items.len() as u64;
         // The sun's shadow map first.
         {
             let shadow_view = self.shadow_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: 0, array_layer_count: Some(1), ..Default::default() });

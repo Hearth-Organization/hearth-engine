@@ -126,7 +126,7 @@ impl ProcessorPane {
                 s.queue = plan.build.clone();
                 s.finished.clear();
                 s.working.clear();
-                s.ok_before = p.db.files.iter().filter(|(k, r)| r.error.is_none() && !plan.build.iter().any(|(b, _)| b == k)).count();
+                s.ok_before = p.db.files.iter().filter(|(k, r)| r.error.is_none() && !plan.build.iter().any(|(b, _)| b == *k)).count();
             }
             let summary = if plan.is_empty() {
                 if plan.kept > 0 {
