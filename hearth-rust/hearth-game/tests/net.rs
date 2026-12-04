@@ -131,3 +131,45 @@ fn the_joining_players_own_thing_moves_at_once_and_is_only_corrected_when_it_dri
     frames(&mut host, &hw, &mut join, &mut jw, 30);
     assert!(jw.get::<Transform>(t).unwrap().translation.distance(Vec3::new(6.0, 0.0, 0.0)) < 0.01);
 }
+
+#[test]
+fn the_lobby_sees_each_players_ping_and_readiness_and_tests_lag_and_loss() {
+    let mut hw = World::new();
+    let crate_ = hw.spawn_named("Crate", Transform::at(Vec3::new(1.0, 2.0, 0.5)));
+    hw.insert(crate_, Replicate);
+    let mut host = Host::listen_on("127.0.0.1:0".parse().unwrap(), "secret", levels::registry()).unwrap();
+    let addr = format!("127.0.0.1:{}", host.port());
+    let mut jw = World::new();
+    jw.insert_resource(Input::game_defaults());
+    let mut join = Join::connect(&addr, "Window 2", "secret", levels::registry()).unwrap();
+    // Two and a half seconds: in, the world over, a ping there and back.
+    let (_, j) = frames(&mut host, &hw, &mut join, &mut jw, 50);
+    assert!(!j.iter().any(|e| matches!(e, NetEvent::Said(_, k, _) if k.starts_with("hearth:"))), "the engine's own messages aren't the game's");
+    let info = host.player_info();
+    assert_eq!(info.len(), 1);
+    assert!(info[0].ready && info[0].local && info[0].name == "Window 2", "{info:?}");
+    assert!(info[0].ping_ms.is_some_and(|p| p < 1000.0), "{info:?}");
+    // The same seed for everyone.
+    host.send_seed(&mut hw, 8821_4407_1932);
+    frames(&mut host, &hw, &mut join, &mut jw, 5);
+    assert_eq!(jw.resource::<hearth_game::net::Seed>().map(|s| s.0), Some(8821_4407_1932));
+    // Every update lost: the crate doesn't move here; back to none lost, it does.
+    host.fake_loss = 1.0;
+    hw.get_mut::<Transform>(crate_).unwrap().translation = Vec3::new(6.0, 2.0, 0.5);
+    frames(&mut host, &hw, &mut join, &mut jw, 10);
+    let c = find(&jw, "Crate").unwrap();
+    assert!(jw.get::<Transform>(c).unwrap().translation.distance(Vec3::new(1.0, 2.0, 0.5)) < 0.01, "lost updates don't arrive");
+    host.fake_loss = 0.0;
+    // 300 ms late: still where it was after 100 ms, there after a second.
+    host.fake_lag_ms = 300.0;
+    let mut t = std::time::Instant::now();
+    while t.elapsed() < std::time::Duration::from_millis(100) {
+        frames(&mut host, &hw, &mut join, &mut jw, 1);
+    }
+    assert!(jw.get::<Transform>(c).unwrap().translation.distance(Vec3::new(1.0, 2.0, 0.5)) < 0.01, "late updates aren't here yet");
+    t = std::time::Instant::now();
+    while t.elapsed() < std::time::Duration::from_millis(1200) {
+        frames(&mut host, &hw, &mut join, &mut jw, 1);
+    }
+    assert!(jw.get::<Transform>(c).unwrap().translation.distance(Vec3::new(6.0, 2.0, 0.5)) < 0.05, "they arrive late");
+}

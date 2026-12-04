@@ -443,7 +443,14 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   is doing; walk area size, max climb, rebuild as rooms load, and the picked monster's hearing, sight and keeping out
   of lights; tests `the_pathing_window_builds_the_walk_map_and_finds_a_way_through_the_door`,
   `monster_pathing_shows_the_walk_area_and_who_hunts`, picture `screen-pathing.png`); voice chat is heard too (`hunt::Voice`, the microphone's level).
-- [~] Profiler (HearthProfilerPane): the editor's Profiler tab. Missing: the approved Profiler screen.
+- [x] Profiler (HearthProfilerPane): `hearth-editor::profiler_pane`, View › Profiler, as approved: frames a second,
+  the worst frame, memory, how busy the graphics card is, things drawn (`Renderer::last_draws`); the last 60 frames as
+  bars against the 30 a second line, the memory line, a frame picked by clicking; where its time went (the frame;
+  game logic, drawing, the editor, waiting; each system and graphics card part; a system's own parts "system/part");
+  What to fix worked out from the frames (a jump and the part that jumped, the biggest part, a busy graphics card, or
+  that it runs steadily); Show CPU, GPU, Memory, Network, Asset loads; Record, Pause, Save capture; test
+  `the_time_is_broken_down_and_what_to_fix_is_found`, picture `screen-profiler.png`. Ask Claude to explain is greyed
+  until Claude is in the editor.
 - [~] Tests (HearthTestsPane): the editor's Tests window. Missing: the approved look.
 - [~] Full-screen playtest and its overlay (HearthPlaytestOverlay): `hearth-playtest` reports, `hearth-game::run`.
   Play full screen from the editor (F11 or Game › Full screen: the level as it is, in the game launcher's own
@@ -451,9 +458,16 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   frame time, the game's memory, Back to editor (Esc); the keys; F8 pause, F9 screenshot into user/shots, F10 free
   camera, F11 windowed; test `the_playtest_knows_its_level_and_where_shots_go`). Missing: "Claude is driving" (the
   Claude bridge) and the approved look.
-- [~] Co-op test lobby (HearthCoopPane): the editor's Co-op window (host the playtest with a port and password, who's
-  in, open a joined window on this computer; test `the_co_op_lobby_hosts_the_playtest...`), and the launcher's
-  `--host` / `--join`. Missing: the approved look.
+- [~] Co-op test lobby (HearthCoopPane): the editor's Co-op test as approved (opening it plays and hosts the level
+  with a fresh password; Players: you, each joined player from this computer or where from with their ping, Ready or
+  Joining (`Host::player_info`: pings every two seconds, ready once their game has the world), empty seats up to
+  four; the join log, also in Console and logs with what players say; Test settings: the level, the seed every
+  player gets (`Host::send_seed`, `net::Seed`), start together in the spawn room, fake network lag and packet loss
+  (`Host::fake_lag_ms`, `fake_loss`), monsters on or off (console `monsters`), a second window on this computer;
+  Copy invite, Start for everyone; tests `the_co_op_lobby_hosts_the_playtest...`,
+  `the_lobby_sees_each_players_ping_and_readiness_and_tests_lag_and_loss`, `seeds_and_invites_read_easily`), and the
+  launcher's `--host` / `--join`. Missing: a joining player's loading percentage (shown as Joining until in), and
+  other players' own error logs sent to the host.
 - [~] Game UI editor (HearthUiEditor): the editor's Game UI window (File › Game UI…: a canvas file's parts listed,
   added, reordered and removed; each one's kind, words, value, place and colour; a preview with sample values;
   saved as `.uicanvas.json`). Parts picked, moved and sized by dragging them on the preview. Pictures on parts. Missing:

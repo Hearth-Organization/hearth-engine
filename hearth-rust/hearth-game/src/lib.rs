@@ -252,6 +252,8 @@ impl Game {
         self.world.update_transforms();
         // What the network did (joins, leaves, refusals) is told as notes; the list starts fresh each frame.
         let net_events = self.world.resource_mut::<net::NetEvents>().map(|n| std::mem::take(&mut n.0)).unwrap_or_default();
+        // Kept for a frame for tools that look on (the editor's co-op test).
+        self.world.insert_resource(net::LastEvents(net_events.clone()));
         // Things that came over from the host: their models load on the window's next frame.
         if net_events.iter().any(|e| matches!(e, net::NetEvent::Spawned(_))) {
             let folder = self.world.resource::<streaming::Streaming>().map(|s| s.folder.clone()).unwrap_or_else(|| ".".into());

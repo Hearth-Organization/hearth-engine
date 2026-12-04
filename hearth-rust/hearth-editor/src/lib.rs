@@ -40,6 +40,7 @@ pub mod backup;
 pub mod toasts;
 pub mod crash_pane;
 pub mod firstrun;
+pub mod profiler_pane;
 
 pub use palette::{Command, Palette};
 
@@ -256,6 +257,10 @@ pub struct Editor {
     /// The cards at the top right (toasts).
     pub toasts: Vec<toasts::Toast>,
     watch: toasts::Watch,
+    /// The co-op test's join log lines already in Console and logs.
+    coop_logged: usize,
+    /// The Profiler window, when open.
+    pub profiler: Option<profiler_pane::ProfilerPane>,
     /// First-run setup's step (firstrun::STEPS).
     pub setup_step: usize,
     /// The level playing full screen in its own window, while it runs.
@@ -365,6 +370,8 @@ impl Editor {
             toasts: Vec::new(),
             watch: toasts::Watch::default(),
             setup_step: 0,
+            profiler: None,
+            coop_logged: 0,
             full_screen: None,
             paused_for_game: false,
             processor_logged: 0,
@@ -1101,6 +1108,7 @@ impl Editor {
         self.toasts_area(ui);
         self.crash_screen(ui, renderer);
         self.pause_processing_for_games();
+        self.profiler_window(ui, renderer);
     }
 
     /// Settings › Pause asset processing while a game runs: paused while the level plays (in the view, full screen
@@ -1516,6 +1524,7 @@ impl Editor {
             Command::ShowProfiler => {
                 self.show_profiler = true;
                 self.show_order = false;
+                self.profiler = Some(profiler_pane::ProfilerPane::default());
             }
             Command::ShowOrder => self.show_order = true,
             Command::ShowFiles => {

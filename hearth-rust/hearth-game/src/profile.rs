@@ -18,6 +18,8 @@ pub struct Profile {
     pub triangles: u64,
     /// Kept frame by frame while recording.
     pub recording: Option<Recording>,
+    /// Frames finished so far.
+    pub count: u64,
 }
 
 /// Frames as they were recorded: each frame's length and parts (milliseconds).
@@ -107,6 +109,7 @@ impl Profile {
                 r.frames.push(RecordedFrame { ms: frame_ms, parts: self.parts.clone() });
             }
         }
+        self.count += 1;
         self.frames.push_back(frame_ms);
         while self.frames.len() > 300 {
             self.frames.pop_front();

@@ -186,7 +186,37 @@ struct Player {
     sent: HashMap<u64, NetEntity>,
     held: HashSet<String>,
     axes: HashMap<String, f32>,
+    addr: Option<SocketAddr>,
+    /// Their game has the world and is playing.
+    ready: bool,
+    ping_ms: Option<f32>,
+    ping_at: Option<std::time::Instant>,
+    /// Updates held back by the fake lag, and when each goes.
+    delayed: std::collections::VecDeque<(std::time::Instant, ToJoiner)>,
 }
+
+/// A joined player, for a lobby: their number, name, where from, how quick the link is and whether they're in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerInfo {
+    pub id: u32,
+    pub name: String,
+    pub address: String,
+    /// On this computer (a second game window).
+    pub local: bool,
+    pub ping_ms: Option<f32>,
+    pub ready: bool,
+}
+
+/// The same seed for every player (a world resource the host sends; games build their rooms from it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Seed(pub u64);
+
+/// Messages the engine itself sends (not shown to the game as `Said`).
+const PING: &str = "hearth:ping";
+const PONG: &str = "hearth:pong";
+const READY: &str = "hearth:ready";
+/// The seed every player uses (also given to the game as `Said(0, "seed", n)`).
+pub const SEED: &str = "seed";
 
 /// The host: the game everyone else joins.
 pub struct Host {
@@ -201,6 +231,12 @@ pub struct Host {
     next_player: u32,
     ids: HashMap<Entity, u64>,
     next_id: u64,
+    /// Testing: updates arrive this many milliseconds late, and this share of them (0 to 1) is lost (sent with the
+    /// next one instead), to try how the game feels online.
+    pub fake_lag_ms: f32,
+    pub fake_loss: f32,
+    rng: u64,
+    since_ping: f32,
 }
 
 impl Host {
@@ -212,7 +248,7 @@ impl Host {
     pub fn listen_on(addr: SocketAddr, password: &str, registry: Registry) -> Result<Host, String> {
         let listener = TcpListener::bind(addr).map_err(|e| format!("can't host on {addr}: {e} (is another game using that port?)"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        Ok(Host { listener, players: Vec::new(), password: password.to_string(), registry, rate: 20.0, since: 0.0, tick: 0, next_player: 1, ids: HashMap::new(), next_id: 1 })
+        Ok(Host { listener, players: Vec::new(), password: password.to_string(), registry, rate: 20.0, since: 0.0, tick: 0, next_player: 1, ids: HashMap::new(), next_id: 1, fake_lag_ms: 0.0, fake_loss: 0.0, rng: 0x9E37_79B9_7F4A_7C15, since_ping: 0.0 })
     }
 
     pub fn port(&self) -> u16 {
@@ -222,6 +258,28 @@ impl Host {
     /// The players joined: their numbers and names.
     pub fn players(&self) -> Vec<(u32, String)> {
         self.players.iter().filter(|p| p.joined).map(|p| (p.id, p.name.clone())).collect()
+    }
+
+    /// The joined players with where they're from, their ping and whether they're in the game yet.
+    pub fn player_info(&self) -> Vec<PlayerInfo> {
+        self.players
+            .iter()
+            .filter(|p| p.joined)
+            .map(|p| PlayerInfo { id: p.id, name: p.name.clone(), address: p.addr.map(|a| a.ip().to_string()).unwrap_or_default(), local: p.addr.is_some_and(|a| a.ip().is_loopback()), ping_ms: p.ping_ms, ready: p.ready })
+            .collect()
+    }
+
+    /// Sends the seed to everyone (and to players who join later, as they join).
+    pub fn send_seed(&mut self, w: &mut World, seed: u64) {
+        w.insert_resource(Seed(seed));
+        self.say(SEED, Value::from(seed));
+    }
+
+    fn chance(&mut self) -> f32 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 40) as f32 / (1u64 << 24) as f32
     }
 
     /// A joined player holds this action.
@@ -254,11 +312,20 @@ impl Host {
     /// Lets new players in, reads what they sent and, `rate` times a second, sends each what changed.
     pub fn update(&mut self, w: &World, dt: f32) -> Vec<NetEvent> {
         let mut events = Vec::new();
-        while let Ok((stream, _)) = self.listener.accept() {
+        while let Ok((stream, addr)) = self.listener.accept() {
             if let Ok(link) = Link::new(stream) {
                 let id = self.next_player;
                 self.next_player += 1;
-                self.players.push(Player { id, name: String::new(), link, joined: false, sent: HashMap::new(), held: HashSet::new(), axes: HashMap::new() });
+                self.players.push(Player { id, name: String::new(), link, joined: false, sent: HashMap::new(), held: HashSet::new(), axes: HashMap::new(), addr: Some(addr), ready: false, ping_ms: None, ping_at: None, delayed: Default::default() });
+            }
+        }
+        // How quick each link is (every two seconds).
+        self.since_ping += dt;
+        if self.since_ping >= 2.0 {
+            self.since_ping = 0.0;
+            for p in self.players.iter_mut().filter(|p| p.joined) {
+                p.ping_at = Some(std::time::Instant::now());
+                p.link.send(&ToJoiner::Say { kind: PING.into(), data: Value::Null });
             }
         }
         for p in &mut self.players {
@@ -282,6 +349,8 @@ impl Host {
                         p.held = held.into_iter().collect();
                         p.axes = axes.into_iter().filter(|(_, v)| v.is_finite()).collect();
                     }
+                    ToHost::Say { kind, .. } if p.joined && kind == PONG => p.ping_ms = p.ping_at.take().map(|t| t.elapsed().as_secs_f32() * 1000.0),
+                    ToHost::Say { kind, .. } if p.joined && kind == READY => p.ready = true,
                     ToHost::Say { kind, data } if p.joined => events.push(NetEvent::Said(p.id, kind, data)),
                     _ => {}
                 }
@@ -293,8 +362,15 @@ impl Host {
             self.tick += 1;
             self.send_changes(w);
         }
-        // Send what's queued (a refusal included) before letting go of closed links.
+        // Updates held back by the fake lag go when they're due; then what's queued (a refusal included) is sent
+        // before letting go of closed links.
+        let now = std::time::Instant::now();
         for p in &mut self.players {
+            while p.delayed.front().is_some_and(|(due, _)| *due <= now) {
+                if let Some((_, m)) = p.delayed.pop_front() {
+                    p.link.send(&m);
+                }
+            }
             p.link.flush();
         }
         let (gone, kept): (Vec<Player>, Vec<Player>) = std::mem::take(&mut self.players).into_iter().partition(|p| p.link.closed.is_some());
@@ -315,7 +391,13 @@ impl Host {
             now.insert(id, NetEntity { id, parent, components: self.registry.save_one(w, e) });
         }
         let tick = self.tick;
-        for p in self.players.iter_mut().filter(|p| p.joined) {
+        let lost: Vec<bool> = (0..self.players.len()).map(|_| self.chance() < self.fake_loss).collect();
+        let lag = std::time::Duration::from_secs_f32(self.fake_lag_ms.max(0.0) / 1000.0);
+        for (k, p) in self.players.iter_mut().enumerate().filter(|(_, p)| p.joined) {
+            // A lost update: what changed goes with the next one instead.
+            if lost[k] {
+                continue;
+            }
             let mut changed: Vec<NetEntity> = now.values().filter(|n| p.sent.get(&n.id) != Some(*n)).cloned().collect();
             // Parents before children, so a child always finds its parent.
             changed.sort_by_key(|n| (n.parent.is_some(), n.id));
@@ -324,7 +406,12 @@ impl Host {
             if changed.is_empty() && removed.is_empty() {
                 continue;
             }
-            p.link.send(&ToJoiner::Snapshot { tick, changed, removed });
+            let m = ToJoiner::Snapshot { tick, changed, removed };
+            if lag.is_zero() {
+                p.link.send(&m);
+            } else {
+                p.delayed.push_back((std::time::Instant::now() + lag, m));
+            }
             p.sent = now.clone();
         }
     }
@@ -345,6 +432,8 @@ pub struct Join {
     name: String,
     password: String,
     hello: bool,
+    /// Told the host it has the world.
+    ready_sent: bool,
 }
 
 impl Join {
@@ -354,7 +443,7 @@ impl Join {
         let target = addr.to_socket_addrs().map_err(|e| format!("can't find {addr}: {e}"))?.next().ok_or_else(|| format!("can't find {addr}"))?;
         let stream = TcpStream::connect_timeout(&target, std::time::Duration::from_secs(5)).map_err(|e| format!("can't reach the host at {addr}: {e} (is it hosting, and on the same network or Tailscale?)"))?;
         let link = Link::new(stream).map_err(|e| e.to_string())?;
-        Ok(Join { link, registry, me: None, map: HashMap::new(), heading: HashMap::new(), nudge: HashMap::new(), since_input: 0.0, name: name.to_string(), password: password.to_string(), hello: false })
+        Ok(Join { link, registry, me: None, map: HashMap::new(), heading: HashMap::new(), nudge: HashMap::new(), since_input: 0.0, name: name.to_string(), password: password.to_string(), hello: false, ready_sent: false })
     }
 
     /// A message to the host.
@@ -385,8 +474,20 @@ impl Join {
             match m {
                 ToJoiner::Welcome { you } => self.me = Some(you),
                 ToJoiner::Refused { why } => events.push(NetEvent::Refused(why)),
-                ToJoiner::Say { kind, data } => events.push(NetEvent::Said(0, kind, data)),
+                ToJoiner::Say { kind, data } if kind == PING => self.link.send(&ToHost::Say { kind: PONG.into(), data }),
+                ToJoiner::Say { kind, data } => {
+                    if kind == SEED {
+                        if let Some(n) = data.as_u64() {
+                            w.insert_resource(Seed(n));
+                        }
+                    }
+                    events.push(NetEvent::Said(0, kind, data));
+                }
                 ToJoiner::Snapshot { changed, removed, .. } => {
+                    if !self.ready_sent {
+                        self.ready_sent = true;
+                        self.link.send(&ToHost::Say { kind: READY.into(), data: Value::Null });
+                    }
                     for id in removed {
                         if let Some(e) = self.map.remove(&id) {
                             self.heading.remove(&e);
@@ -467,6 +568,10 @@ impl Join {
 /// What the network did this frame (a world resource the host and join systems fill; the game reads it).
 #[derive(Clone, Debug, Default)]
 pub struct NetEvents(pub Vec<NetEvent>);
+
+/// What the network did in the last frame the game ran (the editor's co-op test reads it).
+#[derive(Clone, Debug, Default)]
+pub struct LastEvents(pub Vec<NetEvent>);
 
 /// Marks everything a level holds for sharing (not a model's insides: those come from its file on each computer).
 pub fn share_level(w: &mut World) {

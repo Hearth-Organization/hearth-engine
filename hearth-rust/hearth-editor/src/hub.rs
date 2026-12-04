@@ -277,7 +277,7 @@ impl Editor {
             ] {
                 ui.allocate_ui_with_layout(egui::vec2(w, 90.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     card(ui, |ui| {
-                        ui.set_width(w - 30.0);
+                        ui.set_width((w - 30.0).max(1.0));
                         ui.label(egui::RichText::new(title).color(colour::DIM).small());
                         ui.label(egui::RichText::new(big).color(colour::TEXT).size(24.0).strong());
                         ui.label(egui::RichText::new(small).color(colour::DIM).small());
@@ -315,7 +315,8 @@ impl Editor {
         let on = hearth_project::enabled(project).unwrap_or_default();
         let home = hearth_project::Home::load(self.projects_home.clone());
         let mut flip: Option<(&[&str], bool)> = None;
-        let w = (ui.available_width() - (columns - 1) as f32 * 8.0) / columns as f32;
+        // Never narrower than a part's name and switch need (a window's first frame can be narrow).
+        let w = ((ui.available_width() - (columns - 1) as f32 * 8.0) / columns as f32).max(200.0);
         egui::Grid::new(ui.scope_id().with(("parts", columns))).num_columns(columns).spacing([8.0, 8.0]).show(ui, |ui| {
             for (k, (name, about, gems, locked)) in PARTS.iter().enumerate() {
                 let mut is_on = gems.iter().all(|g| on.iter().any(|o| o == g));

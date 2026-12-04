@@ -136,6 +136,19 @@ pub fn doing(w: &World, h: &Hunter) -> String {
 
 /// The system: footsteps from prey that moves, then what each hunter hears and sees (before `Navigator::system`).
 pub fn system(w: &mut World) {
+    // The console's `monsters 0` (the co-op test's Monsters switch): they stand still and notice nothing.
+    if w.resource::<hearth_game::console::Console>().is_some_and(|c| c.get("monsters").is_some() && !c.switch("monsters")) {
+        let hunters: Vec<Entity> = w.query::<Hunter>().map(|(e, _)| e).collect();
+        for e in hunters {
+            if let Some(h) = w.get_mut::<Hunter>(e) {
+                h.state = HuntState::Wandering;
+            }
+            if let Some(n) = w.get_mut::<Navigator>(e) {
+                n.target = None;
+            }
+        }
+        return;
+    }
     let dt = w.resource::<hearth_world::Time>().map(|t| t.delta).unwrap_or(0.0);
     let prey: Vec<(Entity, Vec3)> = w.query::<Prey>().filter_map(|(e, _)| place(w, e).map(|p| (e, p))).collect();
     // Footsteps.

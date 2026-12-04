@@ -771,17 +771,23 @@ fn the_approved_screens_draw() {
     let mut ed = Editor::new(&mut r);
     ed.folder = dir.join("Levels");
     let size = [1600, 1000];
-    for (name, c) in [("package", Command::Package), ("project", Command::ProjectSettings), ("hub", Command::Hub), ("settings", Command::Settings), ("console", Command::ConsoleAndLogs)] {
+    for (name, c) in [("package", Command::Package), ("project", Command::ProjectSettings), ("hub", Command::Hub), ("settings", Command::Settings), ("console", Command::ConsoleAndLogs), ("profiler", Command::ShowProfiler), ("coop", Command::CoopTest)] {
         ed.package = None;
         ed.project_settings = None;
         ed.show_hub = false;
         ed.show_settings = false;
         ed.console_pane = None;
+        ed.profiler = None;
         ed.run(c, &mut r);
         let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/renders/screen-{name}.png"));
         hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     }
+    // The co-op test hosted while it was open.
+    assert!(ed.world().resource::<hearth_game::net::Host>().is_some(), "opening the co-op test hosts the level");
+    ed.coop = None;
+    ed.stop(&mut r);
+    ed.profiler = None;
     // The cards at the top right.
     ed.console_pane = None;
     ed.show_settings = false;
@@ -804,6 +810,11 @@ fn monster_pathing_shows_the_walk_area_and_who_hunts() {
     let Some(mut r) = renderer() else { return };
     let mut ed = Editor::new(&mut r);
     ed.settings = hearth_editor::settings::Settings::in_memory();
+    // The new level's floor is 1.6 km across: too big to map finely; this test's own floor instead.
+    let big: Vec<_> = ed.game.world.query::<hearth_world::Name>().filter(|(_, n)| n.0 == "Floor").map(|(e, _)| e).collect();
+    for e in big {
+        ed.game.world.despawn(e);
+    }
     let solid = |ed: &mut Editor, name: &str, at: Vec3, half: Vec3| {
         let e = ed.game.world.spawn_named(name, Transform::at(at));
         ed.game.world.insert(e, Body::Fixed);
