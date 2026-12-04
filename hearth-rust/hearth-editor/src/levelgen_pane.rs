@@ -117,7 +117,11 @@ fn switch(ui: &mut egui::Ui, name: &str, on: &mut bool, enabled: bool, why: &str
 impl Editor {
     /// Builds the generated level into the open one (again, if it's there already); gives its top entity.
     pub fn apply_generated(&mut self, g: &GeneratedLevel) -> Entity {
-        let top = self.game.world.query::<GeneratedLevel>().map(|(e, _)| e).next().unwrap_or_else(|| self.game.world.spawn_named("Generated level", Transform::default()));
+        let found = self.game.world.query::<GeneratedLevel>().map(|(e, _)| e).next();
+        let top = match found {
+            Some(e) => e,
+            None => self.game.world.spawn_named("Generated level", Transform::default()),
+        };
         self.game.world.insert(top, g.clone());
         g.build(&mut self.game.world, top);
         self.game.world.update_transforms();

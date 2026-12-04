@@ -170,7 +170,6 @@ pub fn layer(ui: &mut egui::Ui, w: &mut World) {
     let text = egui::Color32::from_rgb(0xEC, 0xE6, 0xDE);
     let dim = egui::Color32::from_rgb(0xA8, 0xA0, 0x96);
     let ember = egui::Color32::from_rgb(0xE8, 0x74, 0x3B);
-    let screen = ui.ctx().content_rect();
     let mono = |s: f32| egui::FontId::monospace(s);
     let keycap = |ui: &mut egui::Ui, k: &str, on: bool| -> egui::Response {
         let g = ui.painter().layout_no_wrap(k.to_string(), mono(11.5), if on { egui::Color32::from_rgb(0x1A, 0x0F, 0x08) } else { text });
