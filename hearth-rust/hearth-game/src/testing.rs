@@ -104,3 +104,78 @@ pub fn run_all(folder: &Path) -> Vec<TestResult> {
     out.extend(levels.iter().map(|p| check_level(folder, p)));
     out
 }
+
+/// What the last runs saw, for running only the tests a change touches (TestImpactFramework): each file's time
+/// when its tests last ran, and those tests' results.
+#[derive(Clone, Debug, Default)]
+pub struct Impact {
+    seen: std::collections::HashMap<PathBuf, (Option<std::time::SystemTime>, Vec<TestResult>)>,
+}
+
+fn changed_at(p: &Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// The files a test script depends on: itself, the script it's named after (`door.test.hs` tests `door.hs`), and
+/// any project file its text names ("levels/level0.json").
+pub fn depends_on(folder: &Path, script: &Path) -> Vec<PathBuf> {
+    let mut out = vec![script.to_path_buf()];
+    let name = script.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if let Some(stem) = name.strip_suffix(".test.hs") {
+        let under_test = script.with_file_name(format!("{stem}.hs"));
+        if under_test.is_file() {
+            out.push(under_test);
+        }
+    }
+    if let Ok(src) = std::fs::read_to_string(script) {
+        for quoted in src.split('"').skip(1).step_by(2) {
+            let p = folder.join(quoted);
+            if quoted.contains('.') && p.is_file() && !out.contains(&p) {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+/// Runs only what a change touched since the last run: test scripts whose files (`depends_on`) changed, levels
+/// that changed, and anything that failed last time. The rest keep their last results. Gives every result and how
+/// many were run again.
+pub fn run_changed(folder: &Path, impact: &mut Impact) -> (Vec<TestResult>, usize) {
+    let mut scripts = Vec::new();
+    walk(folder, &mut scripts, &|p| p.to_string_lossy().ends_with(".test.hs"));
+    let mut levels = Vec::new();
+    walk(folder, &mut levels, &|p| {
+        p.extension().is_some_and(|e| e == "json") && std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()).is_some_and(|v| v["format"] == 1 && v["entities"].is_array())
+    });
+    let mut out = Vec::new();
+    let mut ran = 0;
+    let mut keep = std::collections::HashMap::new();
+    let latest = |files: &[PathBuf]| files.iter().filter_map(|f| changed_at(f)).max();
+    for s in &scripts {
+        let when = latest(&depends_on(folder, s));
+        let results = match impact.seen.get(s) {
+            Some((t, r)) if *t == when && r.iter().all(|x| x.passed) => r.clone(),
+            _ => {
+                ran += 1;
+                run_script(folder, s)
+            }
+        };
+        out.extend(results.iter().cloned());
+        keep.insert(s.clone(), (when, results));
+    }
+    for l in &levels {
+        let when = changed_at(l);
+        let results = match impact.seen.get(l) {
+            Some((t, r)) if *t == when && r.iter().all(|x| x.passed) => r.clone(),
+            _ => {
+                ran += 1;
+                vec![check_level(folder, l)]
+            }
+        };
+        out.extend(results.iter().cloned());
+        keep.insert(l.clone(), (when, results));
+    }
+    impact.seen = keep;
+    (out, ran)
+}

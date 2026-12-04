@@ -1,4 +1,4 @@
-//! `hearth-serialize types | check FOLDER | dump FILE | resave FILE`: the serialize tools.
+//! `hearth-serialize types | fields TYPE | blank TYPE | check FOLDER | dump FILE | resave FILE`: the serialize tools.
 
 use std::path::Path;
 
@@ -13,6 +13,28 @@ fn main() {
             }
             0
         }
+        ["fields", name] => match hearth_game::levels::registry().fields(name) {
+            Some(f) => {
+                for (field, kind) in f {
+                    println!("{field}: {kind}");
+                }
+                0
+            }
+            None => {
+                eprintln!("\"{name}\" isn't a type here, or it has no blank to read its fields from");
+                1
+            }
+        },
+        ["blank", name] => match hearth_game::levels::registry().blank(name) {
+            Some(v) => {
+                println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+                0
+            }
+            None => {
+                eprintln!("\"{name}\" isn't a type here, or it needs settings given (it has no blank)");
+                1
+            }
+        },
         ["check", folder] => {
             let reports = serialize::check_folder(Path::new(folder));
             for r in &reports {
@@ -43,7 +65,7 @@ fn main() {
             }
         },
         _ => {
-            eprintln!("hearth-serialize types | check FOLDER | dump FILE | resave FILE");
+            eprintln!("hearth-serialize types | fields TYPE | blank TYPE | check FOLDER | dump FILE | resave FILE");
             2
         }
     };

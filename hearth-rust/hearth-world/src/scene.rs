@@ -97,6 +97,37 @@ impl Registry {
         self.kinds.iter().find(|k| k.name == name).map(Kind::version)
     }
 
+    /// A blank of a component (serialize tools' createtype): as the type makes one when nothing is given (every
+    /// setting at its usual value). None when the type needs something given (no blank) or isn't here.
+    pub fn blank(&self, name: &str) -> Option<Value> {
+        let k = self.kinds.iter().find(|k| k.name == name)?;
+        for given in [json!({}), Value::Null, json!([])] {
+            let mut w = World::new();
+            let e = w.spawn();
+            if (k.load)(&mut w, e, &given).is_ok() {
+                return (k.save)(&w, e);
+            }
+        }
+        None
+    }
+
+    /// A component's settings and what kind each is ("number", "text", "switch", "list", "group", "nothing"), from
+    /// its blank. None when it has no blank.
+    pub fn fields(&self, name: &str) -> Option<Vec<(String, &'static str)>> {
+        let kind = |v: &Value| match v {
+            Value::Null => "nothing",
+            Value::Bool(_) => "switch",
+            Value::Number(_) => "number",
+            Value::String(_) => "text",
+            Value::Array(_) => "list",
+            Value::Object(_) => "group",
+        };
+        Some(match self.blank(name)? {
+            Value::Object(m) => m.iter().map(|(k, v)| (k.clone(), kind(v))).collect(),
+            other => vec![(String::new(), kind(&other))],
+        })
+    }
+
     /// The names components are saved under, in the order they were added.
     pub fn names(&self) -> Vec<&str> {
         self.kinds.iter().map(|k| k.name.as_str()).collect()

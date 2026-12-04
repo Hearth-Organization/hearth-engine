@@ -10,6 +10,8 @@ use crate::Editor;
 pub struct TestsPane {
     pub results: Option<Vec<TestResult>>,
     pub only_failed: bool,
+    /// What the last runs saw (for Run what changed).
+    pub impact: hearth_game::testing::Impact,
 }
 
 impl Editor {
@@ -29,6 +31,11 @@ impl Editor {
             ui.horizontal(|ui| {
                 if ui.button("Run all").clicked() {
                     run = true;
+                }
+                if ui.button("Run what changed").on_hover_text("Only tests whose scripts, the scripts they test, or the files they name changed (and any that failed)").clicked() {
+                    let (results, ran) = hearth_game::testing::run_changed(&self.folder, &mut pane.impact);
+                    self.notes.push(format!("ran {ran} again; {} kept from before", results.len().saturating_sub(ran)));
+                    pane.results = Some(results);
                 }
                 ui.checkbox(&mut pane.only_failed, "Only what failed");
             });

@@ -127,3 +127,45 @@ fn helper() { return 1 }
     assert!(r[3].passed);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn only_the_tests_a_change_touches_run_again() {
+    use hearth_game::testing::{depends_on, run_changed, Impact};
+    let dir = std::env::temp_dir().join(format!("hearth-impact-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Levels")).unwrap();
+    let touch = |p: &std::path::Path, secs: u64| std::fs::File::options().write(true).open(p).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000 + secs)).unwrap();
+    std::fs::write(dir.join("door.hs"), "fn opens() { return true }").unwrap();
+    std::fs::write(dir.join("door.test.hs"), "fn test_door() { expect(true, \"opens\") }").unwrap();
+    std::fs::write(dir.join("maths.test.hs"), "fn test_sum() { expect(1 + 1 == 2, \"Levels/room.json\") }").unwrap();
+    let mut room = hearth_world::World::new();
+    room.spawn_named("Crate", Transform::default());
+    hearth_game::levels::save_file(&room, &hearth_game::levels::registry(), &dir.join("Levels/room.json")).unwrap();
+    for f in ["door.hs", "door.test.hs", "maths.test.hs", "Levels/room.json"] {
+        touch(&dir.join(f), 0);
+    }
+    let deps = depends_on(&dir, &dir.join("door.test.hs"));
+    assert_eq!(deps, vec![dir.join("door.test.hs"), dir.join("door.hs")], "a test depends on the script it's named after");
+    assert!(depends_on(&dir, &dir.join("maths.test.hs")).contains(&dir.join("Levels/room.json")), "and the files it names");
+    let mut impact = Impact::default();
+    let (all, ran) = run_changed(&dir, &mut impact);
+    assert_eq!((all.len(), ran), (3, 3), "the first time, everything");
+    let (_, ran) = run_changed(&dir, &mut impact);
+    assert_eq!(ran, 0, "nothing changed: nothing runs");
+    // The door script changes: only its test runs.
+    touch(&dir.join("door.hs"), 10);
+    let (all, ran) = run_changed(&dir, &mut impact);
+    assert_eq!((all.len(), ran), (3, 1));
+    // The level changes: it's checked again, and the maths test that names it runs.
+    touch(&dir.join("Levels/room.json"), 20);
+    let (_, ran) = run_changed(&dir, &mut impact);
+    assert_eq!(ran, 2);
+    // A failing test runs every time until it passes.
+    std::fs::write(dir.join("door.test.hs"), "fn test_door() { expect(false, \"opens\") }").unwrap();
+    touch(&dir.join("door.test.hs"), 30);
+    let (all, ran) = run_changed(&dir, &mut impact);
+    assert!(ran == 1 && all.iter().any(|t| !t.passed));
+    let (_, ran) = run_changed(&dir, &mut impact);
+    assert_eq!(ran, 1, "the failure is tried again");
+    let _ = std::fs::remove_dir_all(&dir);
+}

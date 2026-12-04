@@ -257,3 +257,28 @@ fn components_talk_through_events_need_each_other_and_start_in_order() {
     w.despawn(door);
     assert_eq!(*gone.borrow(), vec![("hinge", true), ("collider", true)]);
 }
+
+#[test]
+fn blanks_and_fields_of_saved_types() {
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    #[serde(default)]
+    struct Torch {
+        lit: bool,
+        fuel: f32,
+        name: String,
+    }
+    impl Default for Torch {
+        fn default() -> Torch {
+            Torch { lit: true, fuel: 60.0, name: "torch".into() }
+        }
+    }
+    let mut reg = Registry::new();
+    reg.add::<Torch>("Torch");
+    reg.add::<Door>("Door");
+    assert_eq!(reg.blank("Torch"), Some(serde_json::json!({ "lit": true, "fuel": 60.0, "name": "torch" })));
+    let mut f = reg.fields("Torch").unwrap();
+    f.sort();
+    assert_eq!(f, vec![("fuel".to_string(), "number"), ("lit".to_string(), "switch"), ("name".to_string(), "text")]);
+    assert!(reg.blank("Door").is_none(), "a door must be told whether it's locked");
+    assert!(reg.blank("Nothing").is_none());
+}

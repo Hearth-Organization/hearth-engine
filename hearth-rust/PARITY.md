@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 34 done, 61 started, 7 not started, of 102.
+Count (Dec 4): 36 done, 59 started, 7 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -287,13 +287,15 @@ Count (Dec 4): 34 done, 61 started, 7 not started, of 102.
   `the_world_view_lists_things_with_their_parts`).
 - [x] The system order viewer (TickBusOrderViewer): `Game::frame_order` and the editor's System order tab: every
   system in the order it runs (fixed steps, once a frame, interface layers) with last frame's time.
-- [~] Tests runner (AzTestRunner, TestImpactFramework) as an editor tool: `hearth-game::testing` (the project's
+- [x] Tests runner (AzTestRunner, TestImpactFramework) as an editor tool: `hearth-game::testing` (the project's
   `*.test.hs` scripts' `test_…` functions with `expect`, and every level checked to load cleanly) and the editor's
-  Tests window (File › Tests: Run all, what failed and why); test `the_projects_tests_run_and_say_what_failed`.
-  Missing: running only the tests a change touches (TestImpactFramework).
-- [~] The serialize tools (SerializeContextTools): `hearth-game::serialize` and `hearth-serialize types | check FOLDER |
+  Tests window (File › Tests: Run all, what failed and why); test `the_projects_tests_run_and_say_what_failed`;
+  running only the tests a change touches (`testing::run_changed`: a test's own script, the script it's named after
+  and the files it names; failures always run again; the Tests window's Run what changed; test `only_the_tests_a_change_touches_run_again`).
+- [x] The serialize tools (SerializeContextTools): `hearth-game::serialize` and `hearth-serialize types | check FOLDER |
   dump FILE | resave FILE` (re-saving refuses anything that would lose a part), and the editor's "Check every level
-  and prefab file here". Missing: making a blank of any type (createtype), the types' fields.
+  and prefab file here"), blanks and fields of each type (`Registry::blank`, `Registry::fields`; `hearth-serialize
+  blank TYPE`, `fields TYPE`; test `blanks_and_fields_of_saved_types`).
 
 ## Hearth's own editor tools (`Code/Editor/Hearth*`)
 

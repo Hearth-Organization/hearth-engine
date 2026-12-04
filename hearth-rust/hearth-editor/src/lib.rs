@@ -1478,7 +1478,9 @@ impl Editor {
             let id = ui.scope_id().with("profiler recording");
             if ui.button("Look through the saved recording").clicked() {
                 match hearth_game::profile::Recording::load(&file) {
-                    Ok(r) => ui.data_mut(|d| d.insert_temp(id, std::sync::Arc::new(r))),
+                    Ok(r) => {
+                        ui.data_mut(|d| d.insert_temp(id, std::sync::Arc::new(r)));
+                    }
                     Err(e) => note = Some(e),
                 }
             }
