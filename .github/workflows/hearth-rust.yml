@@ -20,6 +20,9 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    env:
+      # No incremental build files: they made the kept build parts too big to keep (over the 10 GB limit).
+      CARGO_INCREMENTAL: "0"
     defaults:
       run:
         working-directory: hearth-rust
@@ -45,6 +48,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             hearth-rust/target
+            !hearth-rust/target/debug/incremental
+            !hearth-rust/target/renders
           key: hearth-rust-${{ hashFiles('hearth-rust/**/Cargo.toml', 'hearth-rust/Cargo.lock') }}
           restore-keys: hearth-rust-
 
