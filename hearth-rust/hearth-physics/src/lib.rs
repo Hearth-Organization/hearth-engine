@@ -218,6 +218,34 @@ impl Default for Joint {
     }
 }
 
+/// Pushes things inside the entity's shape (O3DE's force regions): wind, a fan, an explosion's push, water
+/// slowing things down. Put it with a `Body::Fixed` (or `Moved`) and a sensor `Shape` that marks where it acts.
+/// `strength` is in metres a second, each second: the same push moves light and heavy things alike.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ForceRegion {
+    pub kind: ForceKind,
+    pub strength: f32,
+}
+
+impl Default for ForceRegion {
+    fn default() -> ForceRegion {
+        ForceRegion { kind: ForceKind::Wind { direction: Vec3::X }, strength: 5.0 }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ForceKind {
+    /// Along a direction in the world.
+    Wind { direction: Vec3 },
+    /// Along a direction in the region's own space (turns with it: a fan).
+    Local { direction: Vec3 },
+    /// Away from the region's middle (negative pulls in).
+    Point,
+    /// Slows things down in proportion to their speed (water, mud, thick air).
+    Drag,
+}
+
 struct Made {
     joint: Joint,
     handle: ImpulseJointHandle,
@@ -363,6 +391,33 @@ impl Physics {
         problems
     }
 
+    /// One step of a force region's push on every dynamic thing inside it.
+    fn push_inside(&mut self, e: Entity, region: &ForceRegion, t: &Transform, dt: f32) {
+        let Some(h) = self.bodies.get(&e) else { return };
+        let Some(c) = self.world.bodies.get(*h).and_then(|b| b.colliders().first().copied()) else { return };
+        let Some(col) = self.world.colliders.get(c) else { return };
+        let (shape, pose) = (col.shared_shape().clone(), *col.position());
+        let inside: Vec<RigidBodyHandle> = {
+            let q = self.world.query_pipeline_with_filter(QueryFilter::default().exclude_rigid_body(*h).exclude_sensors());
+            q.intersect_shape(pose, shape.as_ref()).filter_map(|(_, c)| c.parent()).collect()
+        };
+        for b in inside {
+            let Some(body) = self.world.bodies.get_mut(b) else { continue };
+            if !body.is_dynamic() {
+                continue;
+            }
+            let (v, at, m) = (from_r(body.linvel()), from_r(body.translation()), body.mass());
+            let accel = match &region.kind {
+                ForceKind::Wind { direction } => direction.normalize_or_zero() * region.strength,
+                ForceKind::Local { direction } => (t.rotation * *direction).normalize_or_zero() * region.strength,
+                ForceKind::Point => (at - t.translation).normalize_or_zero() * region.strength,
+                // Never more than stopping it (a very thick region doesn't throw things backwards).
+                ForceKind::Drag => -v * region.strength.max(0.0).min(1.0 / dt.max(1e-6)),
+            };
+            body.apply_impulse(to_r(accel * m * dt), true);
+        }
+    }
+
     fn drop_joint(&mut self, e: Entity) {
         if let Some(m) = self.joints.remove(&e) {
             self.world.remove_impulse_joint(m.handle);
@@ -464,7 +519,11 @@ impl Physics {
         self.world.integration_parameters.dt = step;
         self.leftover += dt;
         let mut steps = 0;
+        let regions: Vec<(Entity, ForceRegion, Transform)> = self.bodies.keys().filter_map(|e| Some((*e, w.get::<ForceRegion>(*e)?.clone(), w.get::<Transform>(*e).copied().unwrap_or_default()))).collect();
         while self.leftover >= step && steps < 8 {
+            for (e, region, t) in &regions {
+                self.push_inside(*e, region, t, step);
+            }
             self.world.step();
             self.leftover -= step;
             steps += 1;

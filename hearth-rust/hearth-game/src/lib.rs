@@ -26,6 +26,7 @@ pub mod materials;
 pub mod particles;
 pub mod popups;
 pub mod prefabs;
+pub mod ragdoll;
 pub mod profile;
 pub mod states;
 pub mod stains;
@@ -99,6 +100,7 @@ impl Game {
         world.insert_resource(cameras::Cameras::default());
         let mut update = Schedule::default();
         update.add("animation", Animator::system);
+        update.add("ragdolls", ragdoll::system);
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
         update.add("tweens", tweens::system);

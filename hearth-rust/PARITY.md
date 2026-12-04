@@ -129,8 +129,10 @@ Count (Dec 4): 17 done, 70 started, 15 not started, of 102.
   body by name or to the world, that can break, saved in levels and set in the editor; heightfield ground, which
   terrain now uses; rays with the point and the surface's facing, swept shapes and overlaps, each on chosen layers;
   tests `layers_say_what_bumps_into_what...`, `sweeps_and_overlaps...`, `joints_hinge_hang_weld_and_break`,
-  `a_grid_of_heights_is_solid_ground...`). Missing: ragdolls, force regions (wind, currents), named collision
-  groups in a project file.
+  `a_grid_of_heights_is_solid_ground...`); force regions (wind, fans, a push out from a middle, water's drag;
+  test `force_regions_blow_push_out_and_slow_things`); ragdolls (`hearth-game::ragdoll`: a capsule per bone,
+  ball joints, the bones following them, the animation waiting; test `a_ragdolled_leg_falls_over...`). Missing:
+  named collision groups in a project file, joint limits on ragdolls (how far an elbow bends).
 - [x] Physics debug view (PhysX Debug): `DebugDraw::draw_physics`, console `physics_view 1` (test `physics-view.png`).
 
 ## Sound
@@ -142,8 +144,10 @@ Count (Dec 4): 17 done, 70 started, 15 not started, of 102.
 ## Animation and cinematics
 
 - [~] Animation (EMotionFX): `hearth-anim` (state machines, blends), `hearth-game::Animator` (glTF skeletons and
-  clips played on the bones, saved in levels). Missing: blending clips on real bones (blend trees), IK, ragdoll link,
-  root motion, the animation editor.
+  clips played on the bones, saved in levels), crossfades between clips, blend spaces on real bones (clips along a
+  value, kept in step), root motion (the clip walks the model, feet planted), two-bone IK (`TwoBoneIk`: a foot or
+  hand reaching a point, bending towards a pole), the ragdoll link (`hearth-game::ragdoll`); tests in
+  `hearth-game/tests/animation.rs`. Missing: look-at and longer IK chains, the animation editor's graphs.
 - [ ] Motion matching (MotionMatching).
 - [~] Cinematics (Maestro): `hearth-anim` timeline and `hearth-game::cinematics` (saved in levels: camera cuts,
   things moved and turned between eased keys, console lines at moments; the game sees through the shot's camera).

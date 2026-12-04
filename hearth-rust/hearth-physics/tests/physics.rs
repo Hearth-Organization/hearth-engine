@@ -244,3 +244,37 @@ fn a_grid_of_heights_is_solid_ground_the_right_way_round() {
     let problems = p.step(&mut w, 1.0 / 60.0);
     assert!(problems.iter().any(|m| m.contains("needs 9 heights, it has 4")), "{problems:?}");
 }
+
+#[test]
+fn force_regions_blow_push_out_and_slow_things() {
+    use hearth_physics::{ForceKind, ForceRegion};
+    let mut w = World::new();
+    let region = |w: &mut World, at: Vec3, kind: ForceKind, strength: f32| {
+        let r = w.spawn_named("Region", Transform::at(at));
+        w.insert(r, Body::Fixed);
+        w.insert(r, Shape { sensor: true, ..Shape::new(ShapeKind::Box { half: Vec3::splat(3.0) }) });
+        w.insert(r, ForceRegion { kind, strength });
+        r
+    };
+    // Wind blowing east, at 10 m/s each second, on a ball with no gravity.
+    region(&mut w, Vec3::ZERO, ForceKind::Wind { direction: Vec3::X }, 10.0);
+    let blown = ball(&mut w, "Blown", Vec3::ZERO, Shape::new(ShapeKind::Ball { radius: 0.2 }));
+    // Pushed out from a middle.
+    region(&mut w, Vec3::new(20.0, 0.0, 0.0), ForceKind::Point, 10.0);
+    let pushed = ball(&mut w, "Pushed", Vec3::new(20.0, 1.0, 0.0), Shape::new(ShapeKind::Ball { radius: 0.2 }));
+    // Water: something thrown in slows right down; the same thrown outside keeps going.
+    region(&mut w, Vec3::new(40.0, 0.0, 0.0), ForceKind::Drag, 4.0);
+    let wet = ball(&mut w, "Wet", Vec3::new(40.0, 0.0, 0.0), Shape::new(ShapeKind::Ball { radius: 0.2 }));
+    let dry = ball(&mut w, "Dry", Vec3::new(60.0, 0.0, 0.0), Shape::new(ShapeKind::Ball { radius: 0.2 }));
+    let mut p = Physics::new();
+    p.set_gravity(Vec3::ZERO);
+    run(&mut p, &mut w, 1);
+    p.push(wet, Vec3::new(0.0, 0.0, 0.0335 * 2.0));
+    p.push(dry, Vec3::new(0.0, 0.0, 0.0335 * 2.0));
+    run(&mut p, &mut w, 30);
+    let v = p.velocity(blown).unwrap();
+    assert!((v.x - 5.0).abs() < 0.3 && v.y.abs() < 0.01, "half a second of 10 m/s each second: {v}");
+    assert!(p.velocity(pushed).unwrap().y > 3.0, "pushed away from the middle");
+    let (vw, vd) = (p.velocity(wet).unwrap().z, p.velocity(dry).unwrap().z);
+    assert!(vw < vd * 0.3 && vw >= 0.0, "the water slowed it: {vw} against {vd}");
+}

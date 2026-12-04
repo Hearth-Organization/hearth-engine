@@ -67,3 +67,14 @@ fn slots_list_with_summaries() {
     let l = s.list();
     assert!(l[0].broken.is_some(), "a broken slot shows as broken, not missing");
 }
+
+#[test]
+fn a_new_section_never_writes_its_take_this_out_nulls() {
+    let dir = std::env::temp_dir().join(format!("hearth-save-nulls-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let p = dir.join("s.json");
+    hearth_save::save_changes(&p, &serde_json::json!({ "screen": { "width": 2560, "vsync": null } })).unwrap();
+    let v: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+    assert_eq!(v, serde_json::json!({ "screen": { "width": 2560 } }));
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -17,6 +17,7 @@ pub fn registry() -> Registry {
     r.add::<ModelRef>("Model");
     r.add::<Primitive>("Primitive");
     r.add::<crate::Animator>("Animator");
+    r.add::<crate::ragdoll::Ragdoll>("Ragdoll");
     r.add::<crate::Walker>("Walker");
     r.add::<crate::ParticleEmitter>("Particles");
     r.add::<crate::Terrain>("Terrain");
@@ -38,6 +39,7 @@ pub fn registry() -> Registry {
     r.add::<hearth_physics::Body>("Body");
     r.add::<hearth_physics::Shape>("Shape");
     r.add::<hearth_physics::Joint>("Joint");
+    r.add::<hearth_physics::ForceRegion>("ForceRegion");
     r.add::<hearth_audio::Emitter>("Sound");
     r.add::<hearth_audio::Listener>("Listener");
     r

@@ -1776,6 +1776,26 @@ impl Editor {
                 done |= ui.checkbox(&mut s.sensor, "Only senses (nothing bumps into it)").changed();
             });
         }
+        if let Some(f) = w.get_mut::<hearth_physics::ForceRegion>(e) {
+            egui::CollapsingHeader::new("Push").default_open(true).show(ui, |ui| {
+                use hearth_physics::ForceKind as K;
+                let kinds: [(&str, K); 4] = [("Wind (one way in the world)", K::Wind { direction: Vec3::X }), ("Fan (one way, turns with it)", K::Local { direction: Vec3::Y }), ("Out from the middle", K::Point), ("Slows things (water, mud)", K::Drag)];
+                let now = kinds.iter().find(|(_, k)| std::mem::discriminant(k) == std::mem::discriminant(&f.kind)).map(|(n, _)| *n).unwrap_or("Push");
+                egui::ComboBox::from_label("Kind").selected_text(now).show_ui(ui, |ui| {
+                    for (name, k) in kinds {
+                        if ui.selectable_label(std::mem::discriminant(&k) == std::mem::discriminant(&f.kind), name).clicked() && std::mem::discriminant(&k) != std::mem::discriminant(&f.kind) {
+                            f.kind = k;
+                            done = true;
+                        }
+                    }
+                });
+                if let K::Wind { direction } | K::Local { direction } = &mut f.kind {
+                    done |= vec3_row(ui, "Which way", direction, 0.05);
+                }
+                done |= finished(&ui.add(egui::DragValue::new(&mut f.strength).speed(0.1).prefix("Strength ").suffix(" m/s each second")));
+                ui.label("It pushes what's inside its collision shape.");
+            });
+        }
         if let Some(j) = w.get_mut::<hearth_physics::Joint>(e) {
             egui::CollapsingHeader::new("Joint").default_open(true).show(ui, |ui| {
                 use hearth_physics::JointKind as K;
@@ -1855,6 +1875,13 @@ impl Editor {
                 w.insert(e, hearth_physics::Joint { kind: hearth_physics::JointKind::Hinge { axis: Vec3::Z, limits: Some([-100.0, 100.0]), motor: 0.0 }, ..Default::default() });
                 done = true;
             }
+            if w.has::<Body>(e) && !w.has::<hearth_physics::ForceRegion>(e) && ui.button("A push (wind, fan, water)").clicked() {
+                w.insert(e, hearth_physics::ForceRegion::default());
+                if let Some(s) = w.get_mut::<Shape>(e) {
+                    s.sensor = true;
+                }
+                done = true;
+            }
             if !w.has::<hearth_audio::Emitter>(e) && ui.button("A sound").clicked() {
                 w.insert(e, hearth_audio::Emitter { sound: "sound name".into(), volume: 0.0, looping: true, range: 30.0 });
                 done = true;
@@ -1877,6 +1904,10 @@ impl Editor {
             if w.has::<Body>(e) && ui.button("Its physics").clicked() {
                 w.remove::<Body>(e);
                 w.remove::<Shape>(e);
+                done = true;
+            }
+            if w.has::<hearth_physics::ForceRegion>(e) && ui.button("Its push").clicked() {
+                w.remove::<hearth_physics::ForceRegion>(e);
                 done = true;
             }
             if w.has::<hearth_physics::Joint>(e) && ui.button("Its joint").clicked() {

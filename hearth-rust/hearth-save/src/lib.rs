@@ -102,11 +102,23 @@ pub fn merge(base: &mut Value, changes: &Value) {
                 } else if let Some(old) = b.get_mut(k) {
                     merge(old, v);
                 } else {
-                    b.insert(k.clone(), v.clone());
+                    // New: its "take this out" nulls mean nothing here, so none are written.
+                    let mut fresh = v.clone();
+                    drop_nulls(&mut fresh);
+                    b.insert(k.clone(), fresh);
                 }
             }
         }
         (b, c) => *b = c.clone(),
+    }
+}
+
+fn drop_nulls(v: &mut Value) {
+    if let Value::Object(m) = v {
+        m.retain(|_, x| !x.is_null());
+        for x in m.values_mut() {
+            drop_nulls(x);
+        }
     }
 }
 
