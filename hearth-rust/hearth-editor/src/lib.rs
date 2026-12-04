@@ -3290,7 +3290,10 @@ impl Driver {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        Driver { ctx: egui::Context::default(), egui_r, target, size }
+        // Hearth's look, as the editor's window has it (so screenshots show what people see).
+        let ctx = egui::Context::default();
+        look::apply(&ctx);
+        Driver { ctx, egui_r, target, size }
     }
 
     /// One frame with these events; gives back the picture.

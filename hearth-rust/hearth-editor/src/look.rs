@@ -165,7 +165,7 @@ mod tests {
         assert!(f.font_data.contains_key("Geist") && f.font_data.contains_key("Geist Mono"));
         assert_eq!(f.families[&FontFamily::Proportional][0], "Geist");
         assert_eq!(f.families[&FontFamily::Monospace][0], "Geist Mono");
-        assert!(GEIST.len() > 10_000 && &GEIST[..4] == [0, 1, 0, 0], "a real font, not a placeholder");
+        assert!(GEIST.len() > 10_000 && GEIST[..4] == [0, 1, 0, 0], "a real font, not a placeholder");
         let v = visuals();
         assert_eq!((v.panel_fill, v.window_fill, v.widgets.active.bg_fill), (BACK, PANEL, EMBER));
         // Everything draws with it.
