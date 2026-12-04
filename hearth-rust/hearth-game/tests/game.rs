@@ -1085,3 +1085,42 @@ fn a_cinematic_dims_a_lamp_through_a_component_track() {
     let saved = hearth_game::levels::save(&g.world, &hearth_game::levels::registry()).to_string();
     assert!(saved.contains("\"values\"") && saved.contains("\"intensity\""));
 }
+
+#[test]
+fn canvases_from_files_place_their_parts_show_values_and_hear_buttons() {
+    use hearth_game::canvas::{fill, layer, Canvas, CanvasEvents, CanvasValues, Element, Kind, ShownCanvases};
+    // Placed by anchor, offset, size and pivot: a health bar 20 points in from the bottom left; a button in the
+    // middle.
+    let bar = Element { name: "health".into(), kind: Kind::Bar { value: "health".into(), max: 100.0 }, anchor: [0.0, 1.0], offset: [20.0, -20.0], size: [200.0, 16.0], pivot: [0.0, 1.0], color: [0.8, 0.1, 0.1, 1.0], ..Element::default() };
+    assert_eq!(bar.rect([800.0, 600.0]), [20.0, 564.0, 200.0, 16.0]);
+    let button = Element { name: "resume".into(), kind: Kind::Button { text: "Resume".into(), event: "resume".into() }, anchor: [0.5, 0.5], size: [160.0, 40.0], pivot: [0.5, 0.5], ..Element::default() };
+    assert_eq!(button.rect([800.0, 600.0]), [320.0, 280.0, 160.0, 40.0]);
+    // Values in text.
+    let mut values = CanvasValues::default();
+    values.0.insert("ammo".into(), 12.0);
+    values.0.insert("health".into(), 72.5);
+    assert_eq!(fill("Ammo {ammo}, health {health}, {nothing} {", &values), "Ammo 12, health 72.5, {nothing} {");
+    // Saved and read back; a broken file is said.
+    let dir = std::env::temp_dir().join(format!("hearth-canvas-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let canvas = Canvas { elements: vec![bar, button, Element { name: "ammo".into(), kind: Kind::Text { text: "Ammo {ammo}".into(), size: 18.0 }, anchor: [1.0, 1.0], offset: [-20.0, -20.0], pivot: [1.0, 1.0], ..Element::default() }] };
+    canvas.save(&dir.join("hud.uicanvas.json")).unwrap();
+    assert_eq!(Canvas::load(&dir.join("hud.uicanvas.json")).unwrap(), canvas);
+    std::fs::write(dir.join("bad.uicanvas.json"), r#"{ "elements": [ { "kind": "Wobble" } ] }"#).unwrap();
+    assert!(Canvas::load(&dir.join("bad.uicanvas.json")).unwrap_err().contains("broken"));
+    assert!(Canvas::load(&dir.join("none.json")).unwrap_err().contains("no canvas"));
+
+    // Drawn by the game's layer; clicking the button tells the game.
+    let mut g = Game::new("menu");
+    g.world.insert_resource(ShownCanvases(vec![canvas]));
+    g.world.insert_resource(values);
+    let ctx = egui::Context::default();
+    let frame = |events: Vec<egui::Event>| egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0))), events, ..Default::default() };
+    let at = egui::pos2(400.0, 300.0);
+    let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+    for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
+        let _ = ctx.run_ui(frame(events), |ui| layer(ui, &mut g.world));
+    }
+    assert_eq!(g.world.resource::<CanvasEvents>().map(|e| e.0.clone()), Some(vec!["resume".to_string()]));
+    let _ = std::fs::remove_dir_all(&dir);
+}

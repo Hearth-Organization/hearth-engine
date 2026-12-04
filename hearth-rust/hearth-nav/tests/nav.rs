@@ -161,7 +161,7 @@ fn part_of_the_map_is_rebuilt_when_a_door_shuts_and_opens() {
     // The door shuts (the doorway is x 6 to 8): no way through.
     let door = g.world.spawn_named("Door", Transform::at(Vec3::new(7.0, 0.0, 1.5)));
     g.world.insert(door, Body::Fixed);
-    g.world.insert(door, Shape::new(ShapeKind::Box { half: Vec3::new(1.0, 0.1, 1.5) }));
+    g.world.insert(door, Shape::new(ShapeKind::Box { half: Vec3::new(1.0, 0.15, 1.5) }));
     for _ in 0..3 {
         g.tick(1.0 / 60.0);
     }

@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 32 done, 62 started, 8 not started, of 102.
+Count (Dec 4): 32 done, 63 started, 7 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -241,8 +241,10 @@ Count (Dec 4): 32 done, 62 started, 8 not started, of 102.
 - [~] Game UI (LyShine, LyShineExamples, UiBasics, TextureAtlas): `hearth-game::ui` (interface layers over the game,
   the pointer freed for menus, HUD bars, crosshair, prompts; test `hud.png`), texture atlases (`hearth-texture::atlas`:
   pictures packed into one texture with bleed-free borders, found by name, an index kept beside it; test
-  `pictures_pack_into_one_texture_and_are_found_again`). Missing: UI files made in a UI editor (LyShine canvases),
-  the military HUD look.
+  `pictures_pack_into_one_texture_and_are_found_again`), UI canvases in files (`hearth-game::canvas`: panels, text
+  with the game's values, bars, buttons the game hears, placed by anchors at any window size, the "canvases" layer;
+  test `canvases_from_files_place_their_parts_show_values_and_hear_buttons`). Missing: the UI editor that makes
+  canvases (see Game UI editor), pictures on canvases, the military HUD look.
 - [x] Game states (GameState, GameStateSamples): `hearth-game::states::GameStates` (a stack; pausing states stop
   gameplay while menus still run).
 - [x] Message popups (MessagePopup): `hearth-game::popups::Popups` (title, message, buttons, answers by id).
@@ -343,7 +345,9 @@ Count (Dec 4): 32 done, 62 started, 8 not started, of 102.
 - [~] Co-op test lobby (HearthCoopPane): the editor's Co-op window (host the playtest with a port and password, who's
   in, open a joined window on this computer; test `the_co_op_lobby_hosts_the_playtest...`), and the launcher's
   `--host` / `--join`. Missing: the approved look.
-- [ ] Game UI editor (HearthUiEditor).
+- [~] Game UI editor (HearthUiEditor): the editor's Game UI window (File › Game UI…: a canvas file's parts listed,
+  added, reordered and removed; each one's kind, words, value, place and colour; a preview with sample values;
+  saved as `.uicanvas.json`). Missing: the approved screen's look, dragging parts on the preview, pictures.
 - [~] Voice Studio (HearthVoiceStudio): `hearth-helper` has the Voice Studio link. Missing: the screen.
 - [ ] Claude in the editor (HearthClaudePane).
 - [~] The Hearth Engine agent (HearthAgentClient, `scripts/hearth/agent`): `hearth-helper`. Missing: the agent

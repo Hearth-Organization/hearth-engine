@@ -11,6 +11,7 @@ mod anim_pane;
 pub mod processor_pane;
 pub mod coop_pane;
 pub mod tests_pane;
+pub mod ui_pane;
 pub mod blocks;
 mod cine_pane;
 pub mod material_pane;
@@ -142,6 +143,8 @@ pub struct Editor {
     pub coop: Option<coop_pane::CoopPane>,
     /// The Tests window, when open.
     pub tests: Option<tests_pane::TestsPane>,
+    /// The Game UI editor, when open.
+    pub ui_editor: Option<ui_pane::UiPane>,
     /// The cinematics tool, while it's open.
     pub cine: Option<cine_pane::CinePane>,
     /// The script blocks window, while it's open.
@@ -222,6 +225,7 @@ impl Editor {
             processor: None,
             coop: None,
             tests: None,
+            ui_editor: None,
             cine: None,
             blocks: None,
             materials: None,
@@ -822,6 +826,7 @@ impl Editor {
         self.processor_box(ui);
         self.coop_box(ui);
         self.tests_box(ui);
+        self.ui_box(ui);
         self.cinematics_box(ui, renderer);
         self.blocks_box(ui);
         self.material_box(ui);
@@ -1229,6 +1234,7 @@ impl Editor {
             Command::AssetProcessor => self.processor = Some(processor_pane::ProcessorPane::new(&self.folder)),
             Command::CoopTest => self.coop = Some(coop_pane::CoopPane::default()),
             Command::RunTests => self.tests = Some(tests_pane::TestsPane::default()),
+            Command::GameUi => self.ui_editor = Some(ui_pane::UiPane::default()),
             Command::Materials => self.materials = Some(material_pane::MaterialPane::new(&self.folder)),
             Command::ScriptBlocks => self.blocks = Some(blocks::Pane::new(&self.folder)),
             Command::Cinematics => self.cine = Some(cine_pane::CinePane::default()),
@@ -1272,6 +1278,7 @@ impl Editor {
                 self.item(ui, Command::Projects, "Projects…", renderer);
                 self.item(ui, Command::AssetProcessor, "Asset Processor…", renderer);
                 self.item(ui, Command::RunTests, "Tests…", renderer);
+                self.item(ui, Command::GameUi, "Game UI…", renderer);
                 ui.separator();
                 for (c, n) in [(Command::NewLevel, "New level"), (Command::Open, "Open…"), (Command::Save, "Save"), (Command::SaveAs, "Save as…")] {
                     self.item(ui, c, n, renderer);
