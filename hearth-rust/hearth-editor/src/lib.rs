@@ -115,6 +115,9 @@ impl Default for TerrainBrush {
     }
 }
 
+/// Something being sent on its own thread: None until it's done, then the code or why not.
+type Sending = std::sync::Arc<std::sync::Mutex<Option<Result<String, String>>>>;
+
 pub struct Editor {
     pub game: Game,
     pub registry: Registry,
@@ -220,6 +223,9 @@ pub struct Editor {
     pub show_welcome: bool,
     /// A crash report from last time, shown once.
     pub crash_report: Option<(PathBuf, String)>,
+    /// The crash screen's note ("What were you doing?") and what sending said (sent on its own thread).
+    crash_note: String,
+    crash_sent: Option<Sending>,
 }
 
 const MAX_UNDO: usize = 200;
@@ -304,6 +310,8 @@ impl Editor {
             projects_home: None,
             show_welcome: false,
             crash_report: None,
+            crash_note: String::new(),
+            crash_sent: None,
         };
         if let Some(n) = e.settings.note.take() {
             e.notes.push(n);
@@ -1184,21 +1192,53 @@ impl Editor {
         let mut close = false;
         let top = ui.ctx().content_rect().center_top() + egui::vec2(0.0, 60.0);
         egui::Window::new("The editor stopped unexpectedly last time").collapsible(false).resizable(true).default_width(640.0).pivot(egui::Align2::CENTER_TOP).default_pos(top).fade_in(false).show(ui.ctx(), |ui| {
-            ui.label("Sorry about that. Here's what happened; Send logs can send it, and the report is kept.");
+            ui.label("Sorry about that. Here's what happened; the report is kept, and you can send it.");
             ui.weak(path.display().to_string());
             egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(&text).monospace().size(11.0)).wrap());
             });
+            ui.add(egui::TextEdit::multiline(&mut self.crash_note).hint_text("What were you doing? (sent with it)").desired_rows(2).desired_width(f32::INFINITY));
+            let sent = self.crash_sent.as_ref().and_then(|s| s.lock().ok().and_then(|r| r.clone()));
+            let sending = self.crash_sent.is_some() && sent.is_none();
             ui.horizontal(|ui| {
+                if ui.add_enabled(!sending && !matches!(sent, Some(Ok(_))), egui::Button::new("Send the report")).on_hover_text("To Hearth's log service, kept 14 days under a code").clicked() {
+                    let cell = std::sync::Arc::new(std::sync::Mutex::new(None));
+                    let (c, p, note) = (cell.clone(), path.clone(), self.crash_note.clone());
+                    std::thread::spawn(move || {
+                        let r = crash::send(&p, &note);
+                        if let Ok(mut c) = c.lock() {
+                            *c = Some(r);
+                        }
+                    });
+                    self.crash_sent = Some(cell);
+                }
                 if ui.button("Copy the report").clicked() {
                     ui.ctx().copy_text(text.clone());
                 }
                 close = ui.button("Carry on").clicked();
             });
+            match &sent {
+                Some(Ok(code)) => {
+                    ui.colored_label(egui::Color32::from_rgb(0x6E, 0xBE, 0x78), format!("Sent. Its code is {code}"));
+                }
+                Some(Err(e)) => {
+                    ui.colored_label(egui::Color32::from_rgb(0xFF, 0x8F, 0x7F), e);
+                }
+                None if sending => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Sending…");
+                    });
+                    ui.ctx().request_repaint();
+                }
+                None => {}
+            }
         });
         if close {
             crash::mark_seen(&path);
             self.crash_report = None;
+            self.crash_sent = None;
+            self.crash_note.clear();
         }
     }
 
