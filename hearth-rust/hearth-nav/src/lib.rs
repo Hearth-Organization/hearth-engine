@@ -1,7 +1,9 @@
 //! Navigation (Recast's job, in Rust): a map of where a walker of a given size can stand, found by sampling the
 //! level with physics rays (floors stacked above each other included), kept back from walls by the walker's width,
 //! never stepping off ledges higher than it can climb; the shortest way between two places (A*), straightened so
-//! walkers go in straight lines; and `Navigator`, which walks a `Walker` along it.
+//! walkers go in straight lines; and `Navigator`, which walks a `Walker` along it. Links (Recast's off-mesh
+//! links) join places walking can't: a jump across a gap, a ladder up a wall, a drop off a ledge; the way there
+//! uses them, and a `Navigator` crosses them (climbing, jumping in an arc, dropping).
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
@@ -52,6 +54,33 @@ pub struct NavMap {
     h: i32,
     /// Floors in each cell, lowest first.
     cells: Vec<Vec<Spot>>,
+    links: Vec<MapLink>,
+}
+
+/// How a link is crossed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LinkKind {
+    /// Leapt across in an arc (a gap, a fence).
+    Jump,
+    /// Climbed straight up or down (a ladder, a vent's rungs).
+    Ladder,
+    /// Dropped off a ledge (one way only, unless it's also given the other way as something else).
+    Drop,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MapLink {
+    from: Node,
+    to: Node,
+    kind: LinkKind,
+    cost: f32,
+}
+
+/// A step along a way: where to, and how (None: walking).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hop {
+    pub to: Vec3,
+    pub by: Option<LinkKind>,
 }
 
 const MAX_FLOORS: usize = 8;
@@ -75,7 +104,7 @@ impl NavMap {
         .into_iter()
         .flatten()
         .collect();
-        let mut map = NavMap { agent, cell, origin: min, w, h, cells };
+        let mut map = NavMap { agent, cell, origin: min, w, h, cells, links: Vec::new() };
         map.keep_from_walls();
         map
     }
@@ -161,7 +190,40 @@ impl NavMap {
         self.node_at(p).is_some_and(|n| (self.place(n).z - p.z).abs() < self.agent.step + 0.5 && self.place(n).truncate().distance(p.truncate()) < self.cell)
     }
 
-    fn neighbours(&self, n: Node) -> impl Iterator<Item = (Node, f32)> + '_ {
+    /// Joins two places walking can't (both must be on the map): a jump, a ladder, a drop. `both_ways` for
+    /// jumps and ladders that go back too. Gives what's wrong when an end isn't on the map.
+    pub fn add_link(&mut self, from: Vec3, to: Vec3, kind: LinkKind, both_ways: bool) -> Result<(), String> {
+        let a = self.node_at(from).filter(|n| self.place(*n).distance(from) < self.agent.height).ok_or_else(|| format!("the link's start {from} isn't on the map"))?;
+        let b = self.node_at(to).filter(|n| self.place(*n).distance(to) < self.agent.height).ok_or_else(|| format!("the link's end {to} isn't on the map"))?;
+        // Crossing costs more than walking as far (so a walk round that's not much longer is taken instead).
+        let cost = self.place(a).distance(self.place(b)) * match kind {
+            LinkKind::Jump => 2.0,
+            LinkKind::Ladder => 2.5,
+            LinkKind::Drop => 1.5,
+        };
+        self.links.push(MapLink { from: a, to: b, kind, cost });
+        if both_ways && kind != LinkKind::Drop {
+            self.links.push(MapLink { from: b, to: a, kind, cost });
+        }
+        Ok(())
+    }
+
+    /// How many links the map has (each way counted).
+    pub fn link_count(&self) -> usize {
+        self.links.len()
+    }
+
+    fn link(&self, a: Node, b: Node) -> Option<LinkKind> {
+        self.links.iter().find(|l| l.from == a && l.to == b).map(|l| l.kind)
+    }
+
+    fn neighbours(&self, n: Node) -> Vec<(Node, f32)> {
+        let mut out: Vec<(Node, f32)> = self.walk_neighbours(n).collect();
+        out.extend(self.links.iter().filter(|l| l.from == n).map(|l| (l.to, l.cost)));
+        out
+    }
+
+    fn walk_neighbours(&self, n: Node) -> impl Iterator<Item = (Node, f32)> + '_ {
         let z = self.place(n).z;
         const D: [(i32, i32, f32); 8] = [(1, 0, 1.0), (-1, 0, 1.0), (0, 1, 1.0), (0, -1, 1.0), (1, 1, std::f32::consts::SQRT_2), (1, -1, std::f32::consts::SQRT_2), (-1, 1, std::f32::consts::SQRT_2), (-1, -1, std::f32::consts::SQRT_2)];
         D.iter().filter_map(move |&(dx, dy, cost)| {
@@ -176,6 +238,11 @@ impl NavMap {
 
     /// The shortest way from `from` to `to`, as places to walk through (straightened). None when there's no way.
     pub fn path(&self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
+        self.hops(from, to).map(|h| h.into_iter().map(|h| h.to).collect())
+    }
+
+    /// The shortest way, saying how each step is taken (walking, or across a link).
+    pub fn hops(&self, from: Vec3, to: Vec3) -> Option<Vec<Hop>> {
         let (a, b) = (self.node_at(from)?, self.node_at(to)?);
         let mut open = BinaryHeap::new();
         let mut came: HashMap<Node, Node> = HashMap::new();
@@ -193,11 +260,23 @@ impl NavMap {
                     cur = p;
                 }
                 nodes.reverse();
-                let mut points: Vec<Vec3> = self.straighten(&nodes).into_iter().map(|n| self.place(n)).collect();
-                if let Some(last) = points.last_mut() {
-                    *last = Vec3::new(to.x, to.y, last.z);
+                // Straightened between links; each link kept as its own step.
+                let mut hops = vec![Hop { to: self.place(nodes[0]), by: None }];
+                let mut start = 0;
+                for k in 0..nodes.len() {
+                    let crossing = (k + 1 < nodes.len()).then(|| self.link(nodes[k], nodes[k + 1])).flatten().filter(|_| !self.walk_neighbours(nodes[k]).any(|(n, _)| n == nodes[k + 1]));
+                    if crossing.is_some() || k + 1 == nodes.len() {
+                        hops.extend(self.straighten(&nodes[start..=k]).into_iter().skip(1).map(|n| Hop { to: self.place(n), by: None }));
+                        if let Some(kind) = crossing {
+                            hops.push(Hop { to: self.place(nodes[k + 1]), by: Some(kind) });
+                            start = k + 1;
+                        }
+                    }
                 }
-                return Some(points);
+                if let Some(last) = hops.last_mut() {
+                    last.to = Vec3::new(to.x, to.y, last.to.z);
+                }
+                return Some(hops);
             }
             visited += 1;
             if visited > 400_000 {
@@ -339,11 +418,66 @@ pub struct Navigator {
     pub stuck: bool,
     /// Room kept round it (metres): walkers closer than this steer apart instead of walking into each other.
     pub room: f32,
+    /// How each point of `path` is reached (None: walking).
+    #[serde(skip)]
+    pub by: Vec<Option<LinkKind>>,
+    /// Crossing a link now.
+    #[serde(skip)]
+    pub crossing: Option<Crossing>,
+}
+
+/// A link being crossed: from where to where, how, and how far along (0 to 1).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Crossing {
+    pub from: Vec3,
+    pub to: Vec3,
+    pub kind: LinkKind,
+    pub along: f32,
+    /// Seconds it takes.
+    pub seconds: f32,
+}
+
+impl Crossing {
+    fn new(from: Vec3, to: Vec3, kind: LinkKind) -> Crossing {
+        let d = to - from;
+        let seconds = match kind {
+            // Rungs at 1.5 m a second up or down, and the step on and off.
+            LinkKind::Ladder => d.z.abs() / 1.5 + d.truncate().length() / 2.0 + 0.2,
+            LinkKind::Jump => 0.35 + d.length() * 0.08,
+            // Falling as things fall (from rest), with a little step off first.
+            LinkKind::Drop => (2.0 * d.z.abs().max(0.05) / 9.8).sqrt() + 0.1,
+        };
+        Crossing { from, to, kind, along: 0.0, seconds: seconds.max(0.05) }
+    }
+
+    /// Where the feet are now.
+    pub fn feet(&self) -> Vec3 {
+        let t = self.along.clamp(0.0, 1.0);
+        match self.kind {
+            // Up the ladder first and then across onto the top (or across and down, going down).
+            LinkKind::Ladder => {
+                let up = self.to.z > self.from.z;
+                let (z, flat) = if up { ((t / 0.85).min(1.0), ((t - 0.85) / 0.15).max(0.0)) } else { (((t - 0.15) / 0.85).max(0.0), (t / 0.15).min(1.0)) };
+                let flat_at = self.from.truncate().lerp(self.to.truncate(), flat);
+                flat_at.extend(self.from.z + (self.to.z - self.from.z) * z)
+            }
+            // An arc: half a metre over the higher end, plus a little for long jumps.
+            LinkKind::Jump => {
+                let lift = 0.5 + self.from.distance(self.to) * 0.1;
+                self.from.lerp(self.to, t) + Vec3::Z * (4.0 * lift * t * (1.0 - t))
+            }
+            // Off the edge, then falling faster and faster.
+            LinkKind::Drop => {
+                let flat = self.from.truncate().lerp(self.to.truncate(), (t * 3.0).min(1.0));
+                flat.extend(self.from.z + (self.to.z - self.from.z) * t * t)
+            }
+        }
+    }
 }
 
 impl Default for Navigator {
     fn default() -> Navigator {
-        Navigator { target: None, speed: 3.0, arrive: 0.4, path: Vec::new(), planned_for: None, stuck: false, room: 0.8 }
+        Navigator { target: None, speed: 3.0, arrive: 0.4, path: Vec::new(), planned_for: None, stuck: false, room: 0.8, by: Vec::new(), crossing: None }
     }
 }
 
@@ -360,6 +494,8 @@ impl Navigator {
     /// changes, then steers the walker point to point.
     pub fn system(w: &mut World) {
         let Some(map) = w.remove_resource::<NavMap>() else { return };
+        let dt = w.resource::<hearth_world::Time>().map(|t| t.delta).unwrap_or(0.0);
+        let half = map.agent.height * 0.5;
         let movers: Vec<Entity> = w.query::<Navigator>().map(|(e, _)| e).collect();
         let mut wishes: Vec<(Entity, Vec3, Vec3, f32, f32)> = Vec::new();
         for e in movers {
@@ -367,25 +503,70 @@ impl Navigator {
             let feet = at - Vec3::Z * (map.agent.height * 0.5);
             let Some(nav) = w.get_mut::<Navigator>(e) else { continue };
             let mut wish = Vec3::ZERO;
+            // Crossing a link: carried along it (climbing, leaping, falling), not walking.
+            if let Some(mut c) = nav.crossing {
+                c.along += dt / c.seconds;
+                let place = c.feet();
+                if c.along >= 1.0 {
+                    nav.crossing = None;
+                    if !nav.path.is_empty() {
+                        nav.path.remove(0);
+                    }
+                    if !nav.by.is_empty() {
+                        nav.by.remove(0);
+                    }
+                } else {
+                    nav.crossing = Some(c);
+                }
+                if let Some(t) = w.get_mut::<Transform>(e) {
+                    t.translation = place + Vec3::Z * half;
+                }
+                if let Some(k) = w.get_mut::<Walker>(e) {
+                    k.wish = Vec3::ZERO;
+                    k.fall = 0.0;
+                }
+                continue;
+            }
             if let Some(target) = nav.target {
                 if nav.planned_for != Some(target) {
                     nav.planned_for = Some(target);
-                    match map.path(feet, target) {
-                        Some(p) => {
-                            nav.path = p;
+                    match map.hops(feet, target) {
+                        Some(h) => {
+                            nav.path = h.iter().map(|h| h.to).collect();
+                            nav.by = h.iter().map(|h| h.by).collect();
                             nav.stuck = false;
                         }
                         None => {
                             nav.path.clear();
+                            nav.by.clear();
                             nav.stuck = true;
                         }
                     }
+                }
+                // The next step is across a link: start crossing it from here.
+                let link_next = match (nav.path.first(), nav.by.first()) {
+                    (Some(&next), Some(&Some(kind))) => Some((next, kind)),
+                    _ => None,
+                };
+                if let Some((next, kind)) = link_next {
+                    nav.crossing = Some(Crossing::new(feet, next, kind));
+                    if let Some(k) = w.get_mut::<Walker>(e) {
+                        k.wish = Vec3::ZERO;
+                    }
+                    continue;
                 }
                 while let Some(&next) = nav.path.first() {
                     let to = (next - feet).truncate();
                     let last = nav.path.len() == 1;
                     if to.length() < if last { nav.arrive } else { map.cell.max(0.2) } {
                         nav.path.remove(0);
+                        if !nav.by.is_empty() {
+                            nav.by.remove(0);
+                        }
+                        // Next is a link: stop here and cross it on the next frame.
+                        if nav.by.first().is_some_and(|b| b.is_some()) {
+                            break;
+                        }
                     } else {
                         wish = (to.normalize() * nav.speed).extend(0.0);
                         if last && to.length() < nav.speed * 0.25 {

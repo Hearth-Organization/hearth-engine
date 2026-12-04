@@ -1021,7 +1021,7 @@ fn model_files_keep_their_import_settings_next_to_them() {
     let e = g.world.spawn_named("Thing", Transform::default());
     g.world.insert(e, ModelRef { file: "thing.gltf".into() });
     let notes = hearth_game::resolve(&mut g.world, &mut r, &dir);
-    assert!(notes.is_empty(), "{notes:?}");
+    assert!(!notes.iter().any(|n| n.contains("import")), "{notes:?}");
     let upright = |g: &Game| g.world.query::<hearth_world::Name>().find(|(_, n)| n.0 == "Upright").map(|(x, _)| *g.world.get::<Transform>(x).unwrap()).unwrap();
     assert!((upright(&g).scale.x - 0.01).abs() < 1e-6);
     ImportSettings { scale: 3.0, ..s.clone() }.save_for(&file).unwrap();

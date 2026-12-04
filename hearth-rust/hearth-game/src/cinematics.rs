@@ -156,29 +156,6 @@ pub fn system(w: &mut World) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn things_move_between_keys_and_shots_cut() {
-        let mut c = Cinematic::default();
-        c.key("Door", PlaceKey { at: 0.0, position: Vec3::ZERO, turn: Vec3::ZERO, ease: Ease::Linear });
-        c.key("Door", PlaceKey { at: 2.0, position: Vec3::new(0.0, 0.0, 2.0), turn: Vec3::new(0.0, 0.0, 90.0), ease: Ease::Linear });
-        c.key("Door", PlaceKey { at: 2.02, position: Vec3::new(0.0, 0.0, 4.0), turn: Vec3::ZERO, ease: Ease::Linear });
-        assert_eq!(c.tracks[0].keys.len(), 2, "a key that close replaces the one there");
-        let (p, _) = c.tracks[0].place(1.01).unwrap();
-        assert!((p.z - 2.0).abs() < 1e-3, "halfway between 0 and the key at 2.02 s (z 4): {p}");
-        c.add_shot(0.0, "Wide");
-        c.add_shot(3.0, "Close");
-        assert_eq!(c.shot_at(0.0), Some("Wide"));
-        assert_eq!(c.shot_at(2.9), Some("Wide"));
-        assert_eq!(c.shot_at(3.0), Some("Close"));
-        let back: Cinematic = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
-        assert_eq!(back, c);
-    }
-}
-
 /// Renders a cinematic to a film (H.264, `fps` pictures a second, `width` by `height`, both even) at `path`, from its
 /// start to its end, through its shots' cameras. The renderer's picture size is put back after. Gives back how many
 /// pictures it made.
@@ -216,4 +193,27 @@ pub fn render_movie(w: &mut World, renderer: &mut hearth_render::Renderer, cinem
     result?;
     rec.save(path)?;
     Ok(rec.frames)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn things_move_between_keys_and_shots_cut() {
+        let mut c = Cinematic::default();
+        c.key("Door", PlaceKey { at: 0.0, position: Vec3::ZERO, turn: Vec3::ZERO, ease: Ease::Linear });
+        c.key("Door", PlaceKey { at: 2.0, position: Vec3::new(0.0, 0.0, 2.0), turn: Vec3::new(0.0, 0.0, 90.0), ease: Ease::Linear });
+        c.key("Door", PlaceKey { at: 2.02, position: Vec3::new(0.0, 0.0, 4.0), turn: Vec3::ZERO, ease: Ease::Linear });
+        assert_eq!(c.tracks[0].keys.len(), 2, "a key that close replaces the one there");
+        let (p, _) = c.tracks[0].place(1.01).unwrap();
+        assert!((p.z - 2.0).abs() < 1e-3, "halfway between 0 and the key at 2.02 s (z 4): {p}");
+        c.add_shot(0.0, "Wide");
+        c.add_shot(3.0, "Close");
+        assert_eq!(c.shot_at(0.0), Some("Wide"));
+        assert_eq!(c.shot_at(2.9), Some("Wide"));
+        assert_eq!(c.shot_at(3.0), Some("Close"));
+        let back: Cinematic = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+    }
 }

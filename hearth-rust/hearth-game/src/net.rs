@@ -135,8 +135,7 @@ impl Link {
             }
         }
         let mut out = Vec::new();
-        loop {
-            let Some(head) = self.inbox.get(..4) else { break };
+        while let Some(head) = self.inbox.get(..4) {
             let word = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
             let (len, zipped) = ((word & !(1 << 31)) as usize, word & (1 << 31) != 0);
             if len > MAX_FRAME {

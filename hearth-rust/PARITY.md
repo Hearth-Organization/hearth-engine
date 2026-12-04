@@ -227,8 +227,9 @@ Count (Dec 4): 30 done, 64 started, 8 not started, of 102.
 - [~] Navigation (RecastNavigation): `hearth-nav` (maps built from levels with physics rays, stacked floors, kept
   from walls, no ledges; A* straightened; `Navigator` walks monsters there: test `a_monster_walks_itself_through_
   the_doorway`), `hearth-rts` flow fields, walkers steering round each other (`Navigator::room`; test
-  `walkers_coming_at_each_other_steer_round_and_both_arrive`). Missing: rebuilding parts of the map as things move,
-  jump and ladder links.
+  `walkers_coming_at_each_other_steer_round_and_both_arrive`), jump, ladder and drop links that ways use and
+  navigators cross (`NavMap::add_link`; test `links_take_walkers_up_ladders_and_across_gaps`). Missing: rebuilding
+  parts of the map as things move.
 - [~] Game UI (LyShine, LyShineExamples, UiBasics, TextureAtlas): `hearth-game::ui` (interface layers over the game,
   the pointer freed for menus, HUD bars, crosshair, prompts; test `hud.png`), texture atlases (`hearth-texture::atlas`:
   pictures packed into one texture with bleed-free borders, found by name, an index kept beside it; test

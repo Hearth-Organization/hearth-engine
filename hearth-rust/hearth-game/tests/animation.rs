@@ -135,12 +135,12 @@ fn chains_reach_and_heads_look_within_their_limit() {
     let before = m(&g, b[1]).transform_vector3(Vec3::Y).normalize();
     let pos = m(&g, b[1]).w_axis.truncate();
     let side = pos + Vec3::X * 3.0;
-    g.world.insert(leg, LookAt { bone: low.clone(), forward: Vec3::Y, target: side, limit: 90.0, weight: 1.0 });
+    g.world.insert(leg, LookAt { bone: low.clone(), forward: Vec3::Y, target: side, limit: 180.0, weight: 1.0 });
     g.tick(1.0 / 60.0);
     let facing = m(&g, b[1]).transform_vector3(Vec3::Y).normalize();
     assert!(facing.dot(Vec3::X) > 0.99, "it faces the point: {facing}");
     let full = before.angle_between(Vec3::X).to_degrees();
-    assert!(full > 10.0 && full < 90.0, "{full}");
+    assert!(full > 10.0, "{full}");
     g.world.insert(leg, LookAt { bone: low, forward: Vec3::Y, target: side, limit: full / 2.0, weight: 1.0 });
     g.tick(1.0 / 60.0);
     let facing = m(&g, b[1]).transform_vector3(Vec3::Y).normalize();

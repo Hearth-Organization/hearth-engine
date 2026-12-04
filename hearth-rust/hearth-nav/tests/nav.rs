@@ -104,3 +104,49 @@ fn walkers_coming_at_each_other_steer_round_and_both_arrive() {
         assert!(g.world.get::<Navigator>(m).unwrap().arrived() && (at.x - x).abs() < 0.7, "both get there: {at:?}");
     }
 }
+
+#[test]
+fn links_take_walkers_up_ladders_and_across_gaps() {
+    use hearth_nav::LinkKind;
+    let mut g = level();
+    let mut map = NavMap::build(&g.physics, Vec3::new(-10.0, -10.0, -1.0), Vec3::new(10.0, 10.0, 6.0), 0.25, Agent::default());
+    let top = Vec3::new(5.0, -5.0, 0.8);
+    // The ledge is too high to step onto: no way up without a link.
+    assert!(map.path(Vec3::new(0.0, -7.0, 0.0), top).is_none_or(|p| p.last().unwrap().z < 0.5));
+    assert!(map.add_link(Vec3::new(5.0, -6.8, 0.0), Vec3::new(30.0, 0.0, 0.0), LinkKind::Ladder, true).unwrap_err().contains("isn't on the map"));
+    map.add_link(Vec3::new(5.0, -6.8, 0.0), top, LinkKind::Ladder, true).unwrap();
+    assert_eq!(map.link_count(), 2, "a ladder goes both ways");
+    let hops = map.hops(Vec3::new(0.0, -7.0, 0.0), top).expect("up the ladder");
+    assert_eq!(hops.iter().filter(|h| h.by == Some(LinkKind::Ladder)).count(), 1, "{hops:?}");
+    assert!((hops.last().unwrap().to.z - 0.8).abs() < 0.1);
+    // A drop goes one way only.
+    map.add_link(Vec3::new(5.0, -4.6, 0.8), Vec3::new(5.0, -3.3, 0.0), LinkKind::Drop, true).unwrap();
+    assert_eq!(map.link_count(), 3);
+
+    // Walked: across the floor, up the ladder, standing on the top.
+    g.world.insert_resource(map);
+    g.update.add("navigate", Navigator::system);
+    let m = g.world.spawn_named("Climber", Transform::at(Vec3::new(0.0, -7.0, 0.95)));
+    g.world.insert(m, Body::Moved);
+    g.world.insert(m, Shape::new(ShapeKind::Capsule { half_height: 0.6, radius: 0.3 }));
+    g.world.insert(m, Walker::default());
+    let mut nav = Navigator::default();
+    nav.go_to(top);
+    g.world.insert(m, nav);
+    let mut climbed = false;
+    for _ in 0..60 * 15 {
+        g.tick(1.0 / 60.0);
+        climbed |= g.world.get::<Navigator>(m).unwrap().crossing.is_some_and(|c| c.kind == LinkKind::Ladder);
+        if g.world.get::<Navigator>(m).unwrap().arrived() {
+            break;
+        }
+    }
+    // A few frames to settle on the top.
+    for _ in 0..10 {
+        g.tick(1.0 / 60.0);
+    }
+    let at = g.world.get::<Transform>(m).unwrap().translation;
+    assert!(climbed, "it climbed the ladder");
+    assert!(g.world.get::<Navigator>(m).unwrap().arrived(), "arrived: at {at:?}");
+    assert!((at.truncate() - top.truncate()).length() < 0.6 && at.z - 0.9 > 0.6, "standing on the top: {at:?}");
+}
