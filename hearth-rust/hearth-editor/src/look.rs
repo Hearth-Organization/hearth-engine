@@ -333,3 +333,60 @@ mod tests {
         out.textures_delta.clear();
     }
 }
+
+/// The approved slider: a thin track, filled in ember up to a small round knob (drag or click it; arrow keys move
+/// it when it has focus, and focus shows as a ring). Changed when the value changed.
+pub fn track(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::Response {
+    let (lo, hi) = (*range.start(), *range.end());
+    let (rect, mut resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(40.0), 18.0), egui::Sense::click_and_drag());
+    let span = (hi - lo).max(f32::EPSILON);
+    let (x0, x1) = (rect.left() + 6.0, rect.right() - 6.0);
+    let before = *v;
+    if let Some(p) = resp.interact_pointer_pos() {
+        if resp.dragged() || resp.clicked() {
+            resp.request_focus();
+            *v = lo + ((p.x - x0) / (x1 - x0)).clamp(0.0, 1.0) * span;
+        }
+    }
+    if resp.has_focus() {
+        let step = span / 50.0;
+        let (left, right) = ui.input(|i| (i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight)));
+        if left {
+            *v -= step;
+        }
+        if right {
+            *v += step;
+        }
+    }
+    *v = v.clamp(lo, hi);
+    if (*v - before).abs() > f32::EPSILON {
+        resp.mark_changed();
+    }
+    let t = (*v - lo) / span;
+    let x = x0 + t * (x1 - x0);
+    let y = rect.center().y;
+    let p = ui.painter();
+    p.rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y - 2.0), egui::pos2(x1, y + 2.0)), CornerRadius::same(2), Color32::from_rgb(0x2C, 0x28, 0x24));
+    p.rect_filled(egui::Rect::from_min_max(egui::pos2(x0, y - 2.0), egui::pos2(x, y + 2.0)), CornerRadius::same(2), EMBER);
+    if resp.has_focus() {
+        p.circle_stroke(egui::pos2(x, y), 10.0, Stroke::new(1.5, EMBER_TEXT));
+    }
+    p.circle_filled(egui::pos2(x, y), 6.5, EMBER_TEXT);
+    p.circle_filled(egui::pos2(x, y), 4.5, EMBER);
+    resp
+}
+
+/// A setting with its value in a chip on the right and the approved slider under it; true when it changed.
+pub fn setting_slider(ui: &mut egui::Ui, name: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, show: impl Fn(f32) -> String) -> bool {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(name).color(SOFT));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let g = ui.painter().layout_no_wrap(show(*v), egui::FontId::monospace(11.5), TEXT);
+            let (r, _) = ui.allocate_exact_size(g.size() + egui::vec2(14.0, 6.0), egui::Sense::hover());
+            ui.painter().rect_filled(r, CornerRadius::same(5), RAISED);
+            ui.painter().galley(r.min + egui::vec2(7.0, 3.0), g, TEXT);
+        });
+    });
+    track(ui, v, range).changed()
+}

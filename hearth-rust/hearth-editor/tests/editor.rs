@@ -1136,10 +1136,13 @@ fn the_script_canvas_builds_the_exit_door() {
     let open = g.add_template(&t[4]);
     g.picked = Some(check);
     let say = g.add_template(&t[9]);
-    g.graph.node_mut(say).unwrap().at = [g.graph.node(open).unwrap().at[0], 260.0];
     g.graph.wire(check, open, false).unwrap();
     g.graph.wire(check, say, true).unwrap();
-    g.picked = Some(check);
+    // Laid out as approved: the check below its When, Yes up and right, No down and right.
+    let at = |id: u32| g.graph.node(id).unwrap().at;
+    assert!(at(check)[1] > at(when)[1] && at(open)[1] < at(check)[1] && at(say)[1] > at(check)[1], "laid out as approved");
+    assert_eq!(hearth_editor::graph::rows_of(g.graph.node(say).unwrap()).len(), 2, "a long line wraps in its box");
+    g.picked = None;
     let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
     hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-script-canvas.png"), &img, 1600, 1000).unwrap();
     // Saved by itself: the graph, its script, and the script on the trigger.

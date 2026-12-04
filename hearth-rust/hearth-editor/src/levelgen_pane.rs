@@ -77,21 +77,8 @@ pub fn layout_tests(g: &GeneratedLevel) -> Vec<(String, bool)> {
     ]
 }
 
-/// A slider with its value in a chip (as approved).
 fn slider(ui: &mut egui::Ui, name: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, show: impl Fn(f32) -> String) -> bool {
-    ui.add_space(4.0);
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(name).color(look::SOFT));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let g = ui.painter().layout_no_wrap(show(*v), egui::FontId::monospace(11.5), look::TEXT);
-            let (r, _) = ui.allocate_exact_size(g.size() + egui::vec2(14.0, 6.0), egui::Sense::hover());
-            ui.painter().rect_filled(r, egui::CornerRadius::same(5), look::RAISED);
-            ui.painter().galley(r.min + egui::vec2(7.0, 3.0), g, look::TEXT);
-        });
-    });
-    let w = ui.available_width();
-    ui.spacing_mut().slider_width = w;
-    ui.add(egui::Slider::new(v, range).show_value(false).trailing_fill(true)).changed()
+    look::setting_slider(ui, name, v, range, show)
 }
 
 fn switch(ui: &mut egui::Ui, name: &str, on: &mut bool, enabled: bool, why: &str) -> bool {

@@ -253,6 +253,26 @@ pub fn title_of(n: &Node) -> String {
     }
 }
 
+/// What a box shows under its name, wrapped to its width (about 31 letters a row); true for the Who row.
+pub fn rows_of(n: &Node) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    for l in lines_of(n) {
+        let who = l.starts_with("Who:");
+        let mut row = String::new();
+        for word in l.split(' ') {
+            if !row.is_empty() && row.chars().count() + 1 + word.chars().count() > 31 {
+                out.push((std::mem::take(&mut row), who));
+            }
+            if !row.is_empty() {
+                row.push(' ');
+            }
+            row.push_str(word);
+        }
+        out.push((row, who));
+    }
+    out
+}
+
 /// What a box shows under its name, in words: "Trigger: ExitDoorZone", "Play: door_heavy_open · 1.5 s".
 pub fn lines_of(n: &Node) -> Vec<String> {
     let unquote = |s: &str| s.trim().trim_matches('"').to_string();
@@ -355,8 +375,14 @@ impl GraphPane {
     /// Adds a block from the Blocks list, beside the chosen one (wired after it) or at the left.
     pub fn add_template(&mut self, t: &Template) -> u32 {
         let after = self.picked.and_then(|p| self.graph.node(p).cloned());
+        // As approved: a check sits below its When; a check's Yes goes up and right, its No down and right.
         let at = match &after {
-            Some(n) => [n.at[0] + 340.0, n.at[1] + if n.next.is_some() { 140.0 } else { 0.0 }],
+            Some(n) => match (&n.kind, n.next.is_some()) {
+                (NodeKind::When { .. }, _) if matches!((t.kind)(), NodeKind::If { .. }) => [n.at[0] + 348.0, n.at[1] + 120.0],
+                (NodeKind::If { .. } | NodeKind::Repeat { .. }, false) => [n.at[0] + 350.0, n.at[1] - 100.0],
+                (NodeKind::If { .. } | NodeKind::Repeat { .. }, true) => [n.at[0] + 350.0, n.at[1] + 140.0],
+                (_, has_next) => [n.at[0] + 340.0, n.at[1] + if has_next { 140.0 } else { 0.0 }],
+            },
             None => [40.0 - self.pan.x, 80.0 + self.graph.nodes.len() as f32 * 30.0 % 400.0 - self.pan.y],
         };
         let id = self.graph.add((t.kind)(), at);
@@ -455,12 +481,12 @@ impl GraphPane {
                 self.wiring = None;
             }
             let w = 222.0;
-            let height = |n: &Node| 36.0 + lines_of(n).len() as f32 * 21.0 + if matches!(n.kind, NodeKind::If { .. } | NodeKind::Repeat { .. }) { 22.0 } else { 10.0 };
+            let height = |n: &Node| 36.0 + rows_of(n).len() as f32 * 17.0 + 4.0 + if matches!(n.kind, NodeKind::If { .. } | NodeKind::Repeat { .. }) { 22.0 } else { 10.0 };
             let box_of = |n: &Node| egui::Rect::from_min_size(rect.min + self.pan + egui::vec2(n.at[0], n.at[1]), egui::vec2(w, height(n)));
             let out_at = |n: &Node, second: bool| {
                 let r = box_of(n);
                 match (&n.kind, second) {
-                    (NodeKind::If { .. } | NodeKind::Repeat { .. }, false) => egui::pos2(r.right(), r.top() + 36.0 + (lines_of(n).len() as f32) * 21.0 - 4.0),
+                    (NodeKind::If { .. } | NodeKind::Repeat { .. }, false) => egui::pos2(r.right(), r.top() + 36.0 + (rows_of(n).len() as f32) * 17.0),
                     (NodeKind::If { .. } | NodeKind::Repeat { .. }, true) => egui::pos2(r.right(), r.bottom() - 16.0),
                     _ => egui::pos2(r.right(), r.top() + 36.0),
                 }
@@ -474,6 +500,15 @@ impl GraphPane {
                     let colour = if second { egui::Color32::from_rgb(0xE0, 0x80, 0x60) } else { look::EMBER };
                     let bend = ((into.x - from.x).abs() * 0.5).max(40.0);
                     painter.add(egui::epaint::CubicBezierShape::from_points_stroke([from, from + egui::vec2(bend, 0.0), into - egui::vec2(bend, 0.0), into], false, egui::Color32::TRANSPARENT, egui::Stroke::new(2.0, colour)));
+                    // Only for someone (Who: player): that check rides along, in blue, as approved.
+                    if !second {
+                        if let Some(k) = rows_of(n).iter().position(|(_, who)| *who) {
+                            let from = egui::pos2(box_of(n).right(), box_of(n).top() + 47.0 + k as f32 * 17.0);
+                            let into = box_of(t).left_bottom() - egui::vec2(0.0, 16.0);
+                            let bend = ((into.x - from.x).abs() * 0.5).max(40.0);
+                            painter.add(egui::epaint::CubicBezierShape::from_points_stroke([from, from + egui::vec2(bend, 0.0), into - egui::vec2(bend, 0.0), into], false, egui::Color32::TRANSPARENT, egui::Stroke::new(1.5, egui::Color32::from_rgb(0x9A, 0xB8, 0xE8))));
+                        }
+                    }
                 }
             }
             if let Some((from, second)) = self.wiring {
@@ -538,9 +573,9 @@ impl GraphPane {
                 painter.rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(w, 32.0)), egui::CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 }, head);
                 painter.rect_stroke(r, egui::CornerRadius::same(10), egui::Stroke::new(if just_ran || on || matches!(n.kind, NodeKind::If { .. }) { 2.0 } else { 1.0 }, edge), egui::StrokeKind::Inside);
                 painter.text(r.left_top() + egui::vec2(13.0, 16.0), egui::Align2::LEFT_CENTER, title_of(&n), egui::FontId::new(13.0, egui::FontFamily::Name("Geist Medium".into())), look::TEXT);
-                for (k, l) in lines_of(&n).iter().enumerate() {
-                    let colour = if l.starts_with("Who:") { egui::Color32::from_rgb(0x9A, 0xB8, 0xE8) } else { look::SOFT };
-                    painter.text(r.left_top() + egui::vec2(13.0, 46.0 + k as f32 * 21.0), egui::Align2::LEFT_CENTER, l, egui::FontId::proportional(12.0), colour);
+                for (k, (l, who)) in rows_of(&n).iter().enumerate() {
+                    let colour = if *who { egui::Color32::from_rgb(0x9A, 0xB8, 0xE8) } else { look::SOFT };
+                    painter.text(r.left_top() + egui::vec2(13.0, 47.0 + k as f32 * 17.0), egui::Align2::LEFT_CENTER, l, egui::FontId::proportional(12.0), colour);
                 }
                 if matches!(n.kind, NodeKind::If { .. } | NodeKind::Repeat { .. }) {
                     let (yes, no) = if matches!(n.kind, NodeKind::If { .. }) { ("Yes", "No") } else { ("Each time", "After") };
