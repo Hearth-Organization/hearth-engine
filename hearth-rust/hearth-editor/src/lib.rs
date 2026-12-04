@@ -1592,7 +1592,8 @@ impl Editor {
             done |= r.lost_focus();
         }
         if from_model {
-            ui.label(egui::RichText::new("Part of a model file: changes here aren't saved (change the file).").weak());
+            let in_prefab = w.has::<hearth_game::prefabs::PrefabDepth>(e);
+            ui.label(egui::RichText::new(if in_prefab { "Part of a prefab copy: changes here are kept as this copy's own." } else { "Part of a model file: changes here aren't saved (change the file)." }).weak());
         }
         ui.separator();
         if let Some(t) = w.get_mut::<Transform>(e) {
@@ -2042,6 +2043,14 @@ impl Editor {
         });
         done |= self.prefab_section(ui, e);
         if done {
+            // A part of a prefab copy changed here: kept as the copy's own change.
+            if from_model && hearth_game::prefabs::copy_of(&self.game.world, e).is_some() && self.game.world.has::<hearth_game::prefabs::PrefabDepth>(e) {
+                match hearth_game::prefabs::keep_part_changes(&mut self.game.world, e, &self.folder.clone()) {
+                    Ok(kept) if !kept.is_empty() => self.note(format!("kept as this copy's own: {}", kept.join(", "))),
+                    Ok(_) => {}
+                    Err(err) => self.note(err),
+                }
+            }
             self.game.world.update_transforms();
             self.changed();
         }

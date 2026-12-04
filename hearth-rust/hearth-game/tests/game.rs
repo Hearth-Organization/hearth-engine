@@ -1143,3 +1143,39 @@ fn steep_terrain_is_rock_and_gentle_ground_is_grass() {
     let never = Terrain { rock_slope: 90.0, ..land.clone() }.layered_chunks(Some(&pic), 64);
     assert!(never[0].1.indices.is_empty(), "90 degrees: no rock");
 }
+
+#[test]
+fn a_prefab_copys_part_changed_in_place_keeps_the_change() {
+    use hearth_game::prefabs::{self, Prefab};
+    let dir = std::env::temp_dir().join(format!("hearth-prefab-in-place-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut g = Game::new("make");
+    let post = g.world.spawn_named("Lamp post", Transform::default());
+    let bulb = g.world.spawn_named("Bulb", Transform::at(Vec3::new(0.0, 0.0, 3.0)));
+    g.world.insert(bulb, Lamp { color: [1.0, 0.9, 0.7], intensity: 5.0, range: 8.0, cone: None, shadows: false, size: 0.0 });
+    g.world.set_parent(bulb, Some(post)).unwrap();
+    prefabs::save(&g.world, post, &dir.join("post.prefab.json")).unwrap();
+
+    let mut l = Game::new("level");
+    let copy = l.world.spawn_named("Post copy", Transform::default());
+    l.world.insert(copy, Prefab { file: "post.prefab.json".into(), overrides: Default::default() });
+    assert!(prefabs::build(&mut l.world, &dir).is_empty());
+    let part = l.world.query::<hearth_world::Name>().find(|(_, n)| n.0 == "Bulb").map(|(e, _)| e).unwrap();
+    assert_eq!(prefabs::copy_of(&l.world, part), Some(copy));
+    assert!(prefabs::keep_part_changes(&mut l.world, part, &dir).unwrap().is_empty(), "nothing changed yet");
+    // Brighter, in place: kept as the copy's own change, and the part isn't remade (it's still the same thing).
+    l.world.get_mut::<Lamp>(part).unwrap().intensity = 50.0;
+    let kept = prefabs::keep_part_changes(&mut l.world, part, &dir).unwrap();
+    assert_eq!(kept, vec!["Bulb/Lamp".to_string()]);
+    prefabs::build(&mut l.world, &dir);
+    assert!(l.world.is_alive(part) && l.world.get::<Lamp>(part).unwrap().intensity == 50.0);
+    // Saved with the level, and still there when the copy is made again from the file.
+    let saved = hearth_game::levels::save(&l.world, &hearth_game::levels::registry()).to_string();
+    assert!(saved.contains("Bulb/Lamp"));
+    l.world.remove::<prefabs::BuiltPrefab>(copy);
+    prefabs::build(&mut l.world, &dir);
+    let again = l.world.query::<Lamp>().map(|(_, lamp)| lamp.intensity).collect::<Vec<_>>();
+    assert_eq!(again, vec![50.0]);
+    assert!(prefabs::keep_part_changes(&mut l.world, copy, &dir).unwrap_err().contains("isn't part of"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

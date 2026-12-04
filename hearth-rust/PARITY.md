@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 32 done, 63 started, 7 not started, of 102.
+Count (Dec 4): 33 done, 62 started, 7 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -19,10 +19,11 @@ Count (Dec 4): 32 done, 63 started, 7 not started, of 102.
 - [x] Saving and loading the world (serialize context): `hearth-world::scene`, `hearth-game::levels`; older saves
   brought up to date (version converters: `Registry::upgrade` steps per component, levels record each component's
   version, a newer save is refused rather than read wrong; test `older_levels_are_brought_up_to_date_and_newer_ones_refused`).
-- [~] Prefabs (Prefab, PrefabBuilder): `hearth-game::prefabs` (groups saved as files, copies that follow the file,
+- [x] Prefabs (Prefab, PrefabBuilder): `hearth-game::prefabs` (groups saved as files, copies that follow the file,
   changes per copy, prefabs in prefabs, unpacking; editor Edit › Save as a prefab, Add › Prefab; test
-  `prefabs_place_copies_...`); copies remade the moment their file is saved (from anywhere; `PrefabWatch`). Missing:
-  editing a copy's parts in place with the changes recorded for you.
+  `prefabs_place_copies_...`); copies remade the moment their file is saved (from anywhere; `PrefabWatch`); a copy's
+  parts changed in place kept as its own changes (`keep_part_changes`, done by the editor's settings; test
+  `a_prefab_copys_part_changed_in_place_keeps_the_change`).
 - [~] Input (keyboard, mouse, controllers; StartingPointInput): `hearth-game::input`; input contexts (a context's
   own bindings win while it's on, one can block what's below: menus, driving), touch with gestures (tap, double tap,
   long press, swipe, pinch, two-finger drag; Gestures) and an on-screen controller (stick and buttons;

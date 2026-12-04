@@ -199,6 +199,57 @@ pub fn build(world: &mut World, folder: &Path) -> Vec<String> {
     notes
 }
 
+/// The prefab copy a part belongs to (the nearest thing above it with a `Prefab`).
+pub fn copy_of(world: &World, part: Entity) -> Option<Entity> {
+    let mut at = world.get::<Parent>(part).map(|p| p.0);
+    while let Some(e) = at {
+        if world.has::<Prefab>(e) {
+            return Some(e);
+        }
+        at = world.get::<Parent>(e).map(|p| p.0);
+    }
+    None
+}
+
+/// A part of a copy was changed in place (the editor, a game): every component of it that's no longer as the
+/// prefab file has it is kept as one of the copy's own changes ("Part/Component" in `overrides`), so it's saved
+/// with the level and survives the file being remade. Gives the changes kept.
+pub fn keep_part_changes(world: &mut World, part: Entity, folder: &Path) -> Result<Vec<String>, String> {
+    let copy = copy_of(world, part).ok_or("that isn't part of a prefab copy")?;
+    let name = world.get::<Name>(part).map(|n| n.0.clone()).ok_or("the part has no name to keep its changes by")?;
+    let prefab = world.get::<Prefab>(copy).cloned().ok_or("the copy has no prefab")?;
+    let path = path_of(folder, &prefab.file);
+    let level = match hearth_save::load(&path) {
+        hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => v,
+        hearth_save::Loaded::Missing => return Err(format!("there's no prefab at {}", path.display())),
+        hearth_save::Loaded::Broken(why) => return Err(why),
+    };
+    let in_file = level["entities"].as_array().and_then(|list| list.iter().find(|it| it["components"]["Name"] == Value::String(name.clone()))).ok_or_else(|| format!("{}: there's no part called \"{name}\"", prefab.file))?;
+    let reg = crate::levels::registry();
+    let now = reg.save_one(world, part);
+    let mut kept = Vec::new();
+    let mut overrides = prefab.overrides.clone();
+    for (component, value) in now {
+        if component == "Name" || in_file["components"].get(&component) == Some(&value) {
+            continue;
+        }
+        let key = format!("{name}/{component}");
+        if overrides.get(&key) != Some(&value) {
+            overrides.insert(key.clone(), value);
+            kept.push(key);
+        }
+    }
+    if !kept.is_empty() {
+        let file = prefab.file.clone();
+        if let Some(p) = world.get_mut::<Prefab>(copy) {
+            p.overrides = overrides.clone();
+        }
+        // Already as it should look: not remade (the part stays the same thing, still picked).
+        world.insert(copy, BuiltPrefab(file, overrides));
+    }
+    Ok(kept)
+}
+
 /// Turns a copy into ordinary things (editable, saved with the level, no longer following the file).
 pub fn unpack(world: &mut World, e: Entity) {
     world.remove::<Prefab>(e);
