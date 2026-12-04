@@ -172,6 +172,50 @@ pub fn enabled(project: &Path) -> Result<Vec<String>, String> {
     Ok(strings(&pj["gem_names"]).iter().map(|n| bare(n).to_string()).collect())
 }
 
+/// What the project settings screen changes: the names, its picture and the level the game starts in. Kept in
+/// project.json as O3DE does ("project_name", "display_name", "icon_path"), plus "first_level".
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectSettings {
+    pub name: String,
+    /// The name people see (the project's name when it's empty).
+    pub display_name: String,
+    /// A picture in the project, relative to it.
+    pub icon: String,
+    /// The level the game starts in, relative to the project.
+    pub first_level: String,
+}
+
+/// Reads the project settings. A broken project.json is an error, never read as blank settings.
+pub fn settings(project: &Path) -> Result<ProjectSettings, String> {
+    let pj = read(&project.join("project.json"))?;
+    let text = |k: &str| pj[k].as_str().unwrap_or_default().to_string();
+    let name = if text("project_name").is_empty() { project_name(project) } else { text("project_name") };
+    Ok(ProjectSettings { name, display_name: text("display_name"), icon: text("icon_path"), first_level: text("first_level") })
+}
+
+/// Writes the project settings into project.json, keeping everything else in it (gems, engine, the owner's own
+/// keys). Only what changed is written; an empty one that wasn't there isn't added. Refuses a broken project.json.
+pub fn set_settings(project: &Path, s: &ProjectSettings) -> Result<bool, String> {
+    if s.name.trim().is_empty() {
+        return Err("the project needs a name. Nothing was changed".into());
+    }
+    let mut pj = read(&project.join("project.json"))?;
+    let obj = pj.as_object_mut().ok_or("project.json isn't a record. Nothing was changed")?;
+    let mut changed = false;
+    for (k, v) in [("project_name", &s.name), ("display_name", &s.display_name), ("icon_path", &s.icon), ("first_level", &s.first_level)] {
+        let v = v.trim();
+        let had = obj.get(k).and_then(Value::as_str).unwrap_or_default();
+        if had != v && !(v.is_empty() && !obj.contains_key(k)) {
+            obj.insert(k.into(), json!(v));
+            changed = true;
+        }
+    }
+    if changed {
+        write_project(project, &pj)?;
+    }
+    Ok(changed)
+}
+
 fn write_project(project: &Path, pj: &Value) -> Result<(), String> {
     let mut out = Vec::new();
     let fmt = serde_json::ser::PrettyFormatter::with_indent(b"    ");

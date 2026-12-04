@@ -392,6 +392,21 @@ impl NavMap {
         out
     }
 
+    /// Every spot a walker can stand on (each cell's middle, on its floor), for drawing the map.
+    pub fn spots(&self) -> Vec<Vec3> {
+        let mut out = Vec::new();
+        for y in 0..self.h {
+            for x in 0..self.w {
+                for (f, s) in self.at(x, y).iter().enumerate() {
+                    if s.open {
+                        out.push(self.place(Node { x, y, floor: f as u8 }));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// How many map spots a walker can stand on.
     pub fn open_count(&self) -> usize {
         self.cells.iter().flatten().filter(|s| s.open).count()

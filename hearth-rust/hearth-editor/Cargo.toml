@@ -33,6 +33,8 @@ hearth-project = { path = "../hearth-project" }
 hearth-script = { path = "../hearth-script" }
 hearth-assets = { path = "../hearth-assets" }
 hearth-processor = { path = "../hearth-processor" }
+hearth-pack = { path = "../hearth-pack" }
+hearth-nav = { path = "../hearth-nav" }
 
 [dev-dependencies]
 png = "0.17"

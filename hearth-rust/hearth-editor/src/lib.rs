@@ -14,6 +14,9 @@ pub mod tests_pane;
 pub mod ui_pane;
 pub mod import_pane;
 pub mod levelgen_pane;
+pub mod package_pane;
+pub mod project_pane;
+pub mod pathing_pane;
 pub mod blocks;
 pub mod graph;
 mod cine_pane;
@@ -154,6 +157,12 @@ pub struct Editor {
     pub import: Option<import_pane::ImportPane>,
     /// The Level Generator window, when open.
     pub levelgen: Option<levelgen_pane::LevelGenPane>,
+    /// The Package window, when open.
+    pub package: Option<package_pane::PackagePane>,
+    /// The Project settings window, when open.
+    pub project_settings: Option<project_pane::ProjectPane>,
+    /// The Monster pathing window, when open.
+    pub pathing: Option<pathing_pane::PathingPane>,
     /// The Script graph window, when open.
     pub graph: Option<graph::GraphPane>,
     /// The cinematics tool, while it's open.
@@ -240,6 +249,9 @@ impl Editor {
             ui_editor: None,
             import: None,
             levelgen: None,
+            package: None,
+            project_settings: None,
+            pathing: None,
             graph: None,
             cine: None,
             blocks: None,
@@ -680,6 +692,9 @@ impl Editor {
         notes.extend(hearth_game::video::upload(&mut self.game.world, renderer));
         self.note_all(notes);
         let _ = extract(&self.game.world, &mut self.scene);
+        if let Some(p) = &self.pathing {
+            self.scene.lines.extend(p.lines());
+        }
         if self.playing.is_none() || !self.game.world.query::<View>().any(|_| true) {
             self.scene.camera = self.camera.camera();
         }
@@ -846,6 +861,9 @@ impl Editor {
         self.ui_box(ui);
         self.import_box(ui, renderer);
         self.levelgen_box(ui);
+        self.package_box(ui);
+        self.project_box(ui);
+        self.pathing_box(ui);
         if let Some(mut g) = self.graph.take() {
             let mut open = true;
             let folder = self.folder.clone();
@@ -1268,6 +1286,9 @@ impl Editor {
             Command::GameUi => self.ui_editor = Some(ui_pane::UiPane::default()),
             Command::Import => self.import = Some(import_pane::ImportPane::default()),
             Command::LevelGenerator => self.levelgen = Some(levelgen_pane::LevelGenPane::default()),
+            Command::Package => self.package = Some(package_pane::PackagePane::new(&self.folder)),
+            Command::Pathing => self.pathing = Some(pathing_pane::PathingPane::default()),
+            Command::ProjectSettings => self.project_settings = Some(project_pane::ProjectPane::new(&self.folder)),
             Command::ScriptGraph => self.graph = Some(graph::GraphPane::new(&self.folder)),
             Command::Materials => self.materials = Some(material_pane::MaterialPane::new(&self.folder)),
             Command::MaterialLibrary => {
@@ -1318,11 +1339,14 @@ impl Editor {
             ui.menu_button("File", |ui| {
                 self.item(ui, Command::Hub, "The Hub (start page)", renderer);
                 self.item(ui, Command::Projects, "Projects…", renderer);
+                self.item(ui, Command::ProjectSettings, "Project settings…", renderer);
                 self.item(ui, Command::AssetProcessor, "Asset Processor…", renderer);
                 self.item(ui, Command::RunTests, "Tests…", renderer);
                 self.item(ui, Command::GameUi, "Game UI…", renderer);
                 self.item(ui, Command::Import, "Import a model…", renderer);
                 self.item(ui, Command::LevelGenerator, "Level Generator…", renderer);
+                self.item(ui, Command::Package, "Package the game…", renderer);
+                self.item(ui, Command::Pathing, "Monster pathing…", renderer);
                 self.item(ui, Command::ScriptGraph, "Script graph…", renderer);
                 ui.separator();
                 for (c, n) in [(Command::NewLevel, "New level"), (Command::Open, "Open…"), (Command::Save, "Save"), (Command::SaveAs, "Save as…")] {

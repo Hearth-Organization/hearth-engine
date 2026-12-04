@@ -261,7 +261,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [~] Achievements, local users, presence, in-app purchases (Achievements, LocalUser, Presence, InAppPurchases):
   `hearth-game::achievements`: achievements with goals, kept per local player (up to four, each with a controller
   and a folder; atomic, a backup, never over a broken file), "Achievement unlocked" notes, console commands, and
-  presence written for Hearth OS. Missing: in-app purchases, Steam achievements, the list screen in the game.
+  presence written for Hearth OS, and the list screen in the game (done ones first, then the nearest, with progress
+  bars; hidden ones stay "???" until unlocked; console `achievements_screen`). Missing: in-app purchases, Steam
+  achievements.
 - [~] Multiplayer (Multiplayer, MultiplayerCompression, AzNetworking, CertificateManager): `hearth-net` (GGRS rollback
   for order-based games) and `hearth-game::net` (a host and joining games: entities marked `Replicate` sent as they
   change with their components, parents and removal, moving things gliding between updates, each player's held
@@ -358,9 +360,19 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   size, vsync, opening the last level, recent levels; saved with `hearth-save` (atomic, a backup, only changed keys,
   never over a broken file, defaults never written by themselves). Missing: the approved look and the engine-wide
   settings in it (graphics, sound, keys).
-- [~] Project settings and engine parts (HearthProjectPane): `hearth-project`. Missing: the screen.
-- [~] Package the game (HearthPackagePane): `hearth-pack`. Missing: the screen.
-- [~] Monster pathing (HearthPathingPane): `hearth-rts` flow fields. Missing: nav meshes and the screen.
+- [~] Project settings and engine parts (HearthProjectPane): `hearth-project`; engine parts turned on and off from
+  the Hub's Engine parts card; the Project settings window (File › Project settings: the project's name, the name
+  people see, its picture and first level, in project.json with everything else kept and never over a broken one;
+  tests `project_settings_change_only_their_own_keys_and_never_a_broken_file`,
+  `the_project_settings_window_saves_and_refuses_a_broken_file`). Missing: the approved look.
+- [~] Package the game (HearthPackagePane): `hearth-pack`, and the editor's Package window (File › Package the game:
+  name, the version the owner types, Hearth Store AppImage with SHA256SUMS.txt, Steam depot or a .tar.gz to try, the
+  level it starts in, a picture; the project's files with the launcher, made on its own thread; test
+  `the_package_window_makes_a_game_to_try_from_the_project`). Missing: the approved look.
+- [~] Monster pathing (HearthPathingPane): `hearth-rts` flow fields, `hearth-nav` walk maps, and the editor's
+  Monster pathing window (Game › Monster pathing: who walks (width, height, how high it climbs), build the walk map
+  for the open level and see it in the view, try a way between two things and see it, with its length; test
+  `the_pathing_window_builds_the_walk_map_and_finds_a_way_through_the_door`). Missing: the approved look.
 - [~] Profiler (HearthProfilerPane): the editor's Profiler tab. Missing: the approved Profiler screen.
 - [~] Tests (HearthTestsPane): the editor's Tests window. Missing: the approved look.
 - [~] Full-screen playtest and its overlay (HearthPlaytestOverlay): `hearth-playtest` reports, `hearth-game::run`.

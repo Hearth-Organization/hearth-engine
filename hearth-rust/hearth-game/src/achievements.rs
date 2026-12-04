@@ -47,6 +47,18 @@ pub struct Achievements {
     /// "Achievement unlocked" notes being shown: (player, achievement, seconds left).
     pub showing: Vec<(String, String, f32)>,
     pub presence: String,
+    /// The list screen is open (the pause menu or the `achievements_screen` command opens it).
+    pub screen_open: bool,
+}
+
+/// One line of the list screen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub name: String,
+    pub about: String,
+    pub done: bool,
+    pub progress: u32,
+    pub goal: u32,
 }
 
 fn now() -> u64 {
@@ -54,6 +66,28 @@ fn now() -> u64 {
 }
 
 impl Achievements {
+    /// What the list screen shows for a player: unlocked ones first, then the rest by how near they are; hidden
+    /// ones stay "???" until they're unlocked.
+    pub fn lines(&self, player: &str) -> Vec<Line> {
+        let mut out: Vec<Line> = self
+            .list
+            .iter()
+            .map(|x| {
+                let done = self.is_unlocked(player, &x.id);
+                let secret = x.hidden && !done;
+                Line {
+                    name: if secret { "???".into() } else { x.name.clone() },
+                    about: if secret { "A secret: keep playing.".into() } else { x.about.clone() },
+                    done,
+                    progress: if done { x.goal } else { self.progress(player, &x.id) },
+                    goal: x.goal,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| b.done.cmp(&a.done).then((b.progress as f32 / b.goal.max(1) as f32).total_cmp(&(a.progress as f32 / a.goal.max(1) as f32))));
+        out
+    }
+
     pub fn define(&mut self, id: &str, name: &str, about: &str, goal: u32) {
         self.list.retain(|a| a.id != id);
         self.list.push(Achievement { id: id.into(), name: name.into(), about: about.into(), goal: goal.max(1), hidden: false });
@@ -151,6 +185,11 @@ pub fn setup(game: &mut crate::Game, folder: &Path) {
     if let Some(c) = game.world.resource_mut::<crate::console::Console>() {
         c.command("achievements", "lists the achievements and who has them", list);
         c.command("unlock", "unlock ID: unlocks an achievement for the first player", unlock_cmd);
+        c.command("achievements_screen", "opens or closes the achievements screen", |w: &mut World, _: &[&str]| {
+            let Some(a) = w.resource_mut::<Achievements>() else { return "achievements are off".into() };
+            a.screen_open = !a.screen_open;
+            if a.screen_open { "achievements screen open".into() } else { "achievements screen closed".into() }
+        });
     }
     game.add_ui("achievements", layer);
 }
@@ -172,10 +211,34 @@ fn unlock_cmd(w: &mut World, args: &[&str]) -> String {
     if a.unlock(&p, id) { format!("unlocked {id} for {p}") } else { format!("{id} isn't an achievement, or {p} has it already") }
 }
 
-/// The "Achievement unlocked" notes, bottom right, a few seconds each.
+/// The "Achievement unlocked" notes, bottom right, a few seconds each; and the list screen when it's open.
 pub fn layer(ui: &mut egui::Ui, w: &mut World) {
     let dt = ui.input(|i| i.stable_dt).min(0.1);
     let Some(a) = w.resource_mut::<Achievements>() else { return };
+    if a.screen_open {
+        let player = a.first_player();
+        let lines = a.lines(&player);
+        let got = lines.iter().filter(|l| l.done).count();
+        let mut open = true;
+        egui::Window::new(format!("Achievements: {got} of {}", lines.len())).open(&mut open).collapsible(false).default_width(420.0).anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0)).show(ui.ctx(), |ui| {
+            egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+                for l in &lines {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(if l.done { "★" } else { "☆" }).size(20.0).color(if l.done { egui::Color32::from_rgb(0xF0, 0x8C, 0x3C) } else { egui::Color32::from_gray(110) }));
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(&l.name).strong());
+                            ui.label(egui::RichText::new(&l.about).color(egui::Color32::from_gray(180)));
+                            if !l.done && l.goal > 1 {
+                                ui.add(egui::ProgressBar::new(l.progress as f32 / l.goal as f32).text(format!("{} / {}", l.progress, l.goal)).desired_width(260.0));
+                            }
+                        });
+                    });
+                    ui.separator();
+                }
+            });
+        });
+        a.screen_open = open;
+    }
     for s in &mut a.showing {
         s.2 -= dt;
     }
@@ -226,6 +289,25 @@ mod tests {
         b.join("Dragon", 0, &d);
         b.join("Guest", 1, &d);
         assert!(b.is_unlocked("Dragon", "keys") && b.is_unlocked("Guest", "noclip") && !b.is_unlocked("Dragon", "noclip"));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn the_list_screen_shows_done_first_and_keeps_secrets() {
+        let d = dir("list");
+        let mut a = Achievements::default();
+        a.define("keys", "Key ring", "Find three keys", 3);
+        a.define("door", "Doorman", "Open a door", 1);
+        a.define("noclip", "Out of bounds", "Fall through the world", 1);
+        a.list[2].hidden = true;
+        a.join("Dragon", 0, &d);
+        a.unlock("Dragon", "door");
+        a.add("Dragon", "keys", 2);
+        let l = a.lines("Dragon");
+        assert_eq!(l.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Doorman", "Key ring", "???"]);
+        assert!(l[0].done && (l[1].progress, l[1].goal) == (2, 3));
+        a.unlock("Dragon", "noclip");
+        assert!(a.lines("Dragon").iter().any(|x| x.name == "Out of bounds" && x.done), "shown once it's unlocked");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

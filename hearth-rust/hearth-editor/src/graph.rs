@@ -169,66 +169,7 @@ impl Graph {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
-    fn run(src: &str, event: &str, args: &[hearth_script::Value]) -> Vec<String> {
-        let mut e = hearth_script::Engine::new("graph.hs");
-        e.load(src).unwrap_or_else(|err| panic!("{err}\n{src}"));
-        let _ = e.take_output();
-        e.fire(event, args).unwrap();
-        e.take_output()
-    }
-
-    #[test]
-    fn a_graph_follows_its_wires_into_a_script_that_runs() {
-        let mut g = Graph::default();
-        let when = g.add(NodeKind::When { event: "touched".into(), with: "other".into() }, [0.0, 0.0]);
-        let check = g.add(NodeKind::If { test: "other == \"Player\"".into() }, [0.0, 80.0]);
-        let yes = g.add(NodeKind::Say { what: "the floor creaks".into() }, [0.0, 160.0]);
-        let no = g.add(NodeKind::Say { what: "=other".into() }, [200.0, 160.0]);
-        let thrice = g.add(NodeKind::Repeat { times: "3".into() }, [0.0, 240.0]);
-        let drip = g.add(NodeKind::Say { what: "drip".into() }, [0.0, 320.0]);
-        g.wire(when, check, false).unwrap();
-        g.wire(check, yes, false).unwrap();
-        g.wire(check, no, true).unwrap();
-        g.wire(yes, thrice, false).unwrap();
-        g.wire(thrice, drip, false).unwrap();
-        assert!(g.wire(yes, when, false).is_err(), "nothing leads into a When");
-        assert!(g.wire(yes, yes, false).is_err());
-        let (blocks, problems) = g.blocks();
-        assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(blocks.stacks.len(), 1);
-        let src = g.script();
-        let player = run(&src, "touched", &[hearth_script::Value::text("Player")]);
-        assert_eq!(player, ["the floor creaks", "drip", "drip", "drip"]);
-        assert_eq!(run(&src, "touched", &[hearth_script::Value::text("Rat")]), ["Rat"]);
-        // Saved and read back the same.
-        let back: Graph = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
-        assert_eq!(back, g);
-    }
-
-    #[test]
-    fn circles_and_boxes_nothing_reaches_are_said() {
-        let mut g = Graph::default();
-        let when = g.add(NodeKind::When { event: "start".into(), with: String::new() }, [0.0, 0.0]);
-        let a = g.add(NodeKind::Say { what: "a".into() }, [0.0, 80.0]);
-        let b = g.add(NodeKind::Say { what: "b".into() }, [0.0, 160.0]);
-        let lonely = g.add(NodeKind::Say { what: "never".into() }, [300.0, 0.0]);
-        g.wire(when, a, false).unwrap();
-        g.wire(a, b, false).unwrap();
-        g.wire(b, a, false).unwrap();
-        let (blocks, problems) = g.blocks();
-        assert!(problems.iter().any(|p| p.contains("circle")), "{problems:?}");
-        assert!(problems.iter().any(|p| p.contains(&format!("box {lonely}"))), "{problems:?}");
-        assert_eq!(blocks.stacks[0].blocks.len(), 2, "the circle is cut: a, then b");
-        assert_eq!(run(&g.script(), "start", &[]), ["a", "b"]);
-        // Taking a box away takes its wires too.
-        g.remove(b);
-        assert_eq!(g.node(a).unwrap().next, None);
-    }
-}
 
 /// The Script graph window's own state.
 pub struct GraphPane {
@@ -429,5 +370,66 @@ impl GraphPane {
         for n in self.notes.iter().rev().take(3) {
             ui.weak(n);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(src: &str, event: &str, args: &[hearth_script::Value]) -> Vec<String> {
+        let mut e = hearth_script::Engine::new("graph.hs");
+        e.load(src).unwrap_or_else(|err| panic!("{err}\n{src}"));
+        let _ = e.take_output();
+        e.fire(event, args).unwrap();
+        e.take_output()
+    }
+
+    #[test]
+    fn a_graph_follows_its_wires_into_a_script_that_runs() {
+        let mut g = Graph::default();
+        let when = g.add(NodeKind::When { event: "touched".into(), with: "other".into() }, [0.0, 0.0]);
+        let check = g.add(NodeKind::If { test: "other == \"Player\"".into() }, [0.0, 80.0]);
+        let yes = g.add(NodeKind::Say { what: "the floor creaks".into() }, [0.0, 160.0]);
+        let no = g.add(NodeKind::Say { what: "=other".into() }, [200.0, 160.0]);
+        let thrice = g.add(NodeKind::Repeat { times: "3".into() }, [0.0, 240.0]);
+        let drip = g.add(NodeKind::Say { what: "drip".into() }, [0.0, 320.0]);
+        g.wire(when, check, false).unwrap();
+        g.wire(check, yes, false).unwrap();
+        g.wire(check, no, true).unwrap();
+        g.wire(yes, thrice, false).unwrap();
+        g.wire(thrice, drip, false).unwrap();
+        assert!(g.wire(yes, when, false).is_err(), "nothing leads into a When");
+        assert!(g.wire(yes, yes, false).is_err());
+        let (blocks, problems) = g.blocks();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(blocks.stacks.len(), 1);
+        let src = g.script();
+        let player = run(&src, "touched", &[hearth_script::Value::text("Player")]);
+        assert_eq!(player, ["the floor creaks", "drip", "drip", "drip"]);
+        assert_eq!(run(&src, "touched", &[hearth_script::Value::text("Rat")]), ["Rat"]);
+        // Saved and read back the same.
+        let back: Graph = serde_json::from_str(&serde_json::to_string(&g).unwrap()).unwrap();
+        assert_eq!(back, g);
+    }
+
+    #[test]
+    fn circles_and_boxes_nothing_reaches_are_said() {
+        let mut g = Graph::default();
+        let when = g.add(NodeKind::When { event: "start".into(), with: String::new() }, [0.0, 0.0]);
+        let a = g.add(NodeKind::Say { what: "a".into() }, [0.0, 80.0]);
+        let b = g.add(NodeKind::Say { what: "b".into() }, [0.0, 160.0]);
+        let lonely = g.add(NodeKind::Say { what: "never".into() }, [300.0, 0.0]);
+        g.wire(when, a, false).unwrap();
+        g.wire(a, b, false).unwrap();
+        g.wire(b, a, false).unwrap();
+        let (blocks, problems) = g.blocks();
+        assert!(problems.iter().any(|p| p.contains("circle")), "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains(&format!("box {lonely}"))), "{problems:?}");
+        assert_eq!(blocks.stacks[0].blocks.len(), 2, "the circle is cut: a, then b");
+        assert_eq!(run(&g.script(), "start", &[]), ["a", "b"]);
+        // Taking a box away takes its wires too.
+        g.remove(b);
+        assert_eq!(g.node(a).unwrap().next, None);
     }
 }

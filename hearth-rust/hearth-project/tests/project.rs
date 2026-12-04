@@ -95,3 +95,24 @@ fn new_projects_are_made_and_listed() {
     assert!(hearth_project::create(&mut home, &fresh, "again", &engine).is_err(), "never over a project");
     assert_eq!(hearth_project::project_name(&project), "Game");
 }
+
+#[test]
+fn project_settings_change_only_their_own_keys_and_never_a_broken_file() {
+    let (_home, project, _engine) = setup("settings");
+    let s = settings(&project).unwrap();
+    assert_eq!((s.name.as_str(), s.display_name.as_str(), s.first_level.as_str()), ("Game", "", ""));
+    assert!(!set_settings(&project, &s).unwrap(), "nothing changed: nothing written");
+    assert!(!hearth_save::backup_path(&project.join("project.json")).exists());
+    let new = ProjectSettings { display_name: "The Pools".into(), first_level: "Levels/first.json".into(), icon: "icon.png".into(), ..s };
+    assert!(set_settings(&project, &new).unwrap());
+    assert_eq!(settings(&project).unwrap(), new);
+    let pj: serde_json::Value = serde_json::from_str(&fs::read_to_string(project.join("project.json")).unwrap()).unwrap();
+    assert_eq!(pj["gem_names"], json!(["Atom", "Game"]), "the rest is kept");
+    assert_eq!(pj["engine"], "hearth-engine");
+    assert!(hearth_save::backup_path(&project.join("project.json")).exists(), "the one before is kept");
+    assert!(set_settings(&project, &ProjectSettings { name: " ".into(), ..new.clone() }).is_err());
+    fs::write(project.join("project.json"), "{ broken").unwrap();
+    assert!(settings(&project).is_err());
+    assert!(set_settings(&project, &new).is_err());
+    assert_eq!(fs::read_to_string(project.join("project.json")).unwrap(), "{ broken", "never saved over");
+}
