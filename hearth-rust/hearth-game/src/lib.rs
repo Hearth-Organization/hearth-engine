@@ -127,7 +127,7 @@ impl Game {
         update.add("streaming", streaming::system);
         update.add("hosting", net::host_system);
         update.add("joined", net::join_system);
-        Game { title: title.to_string(), world, update, fixed: Schedule::fixed_step(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("debug text".to_string(), Box::new(debug::text_layer) as ui::Layer), ("canvases".to_string(), Box::new(canvas::layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
+        Game { title: title.to_string(), world, update, fixed: Schedule::fixed_step(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("debug text".to_string(), Box::new(debug::text_layer) as ui::Layer), ("canvases".to_string(), Box::new(canvas::layer) as ui::Layer), ("world view".to_string(), Box::new(debug::world_layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
     }
 
     /// The order everything runs in each frame (the system order viewer, TickBusOrderViewer), with how long each

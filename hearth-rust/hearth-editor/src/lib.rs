@@ -1452,6 +1452,51 @@ impl Editor {
             return;
         }
         if self.show_profiler {
+            // Recording: keep every frame, save it next to the project, and look through a saved one.
+            let file = self.folder.join("profiler-recording.json");
+            let mut note = None;
+            if let Some(p) = self.game.world.resource_mut::<hearth_game::profile::Profile>() {
+                ui.horizontal(|ui| {
+                    if p.recording.is_none() {
+                        if ui.button("Record").on_hover_text("Keep every frame from now on").clicked() {
+                            p.record();
+                        }
+                    } else {
+                        ui.label(format!("recording: {} frames", p.recording.as_ref().map(|r| r.frames.len()).unwrap_or(0)));
+                        if ui.button("Stop and save").clicked() {
+                            if let Some(r) = p.stop_recording() {
+                                note = Some(match r.save(&file) {
+                                    Ok(()) => format!("saved {} frames to {}", r.frames.len(), file.display()),
+                                    Err(e) => e,
+                                });
+                            }
+                        }
+                    }
+                });
+            }
+            // The saved recording, looked through (read when asked).
+            let id = ui.scope_id().with("profiler recording");
+            if ui.button("Look through the saved recording").clicked() {
+                match hearth_game::profile::Recording::load(&file) {
+                    Ok(r) => ui.data_mut(|d| d.insert_temp(id, std::sync::Arc::new(r))),
+                    Err(e) => note = Some(e),
+                }
+            }
+            if let Some(r) = ui.data_mut(|d| d.get_temp::<std::sync::Arc<hearth_game::profile::Recording>>(id)) {
+                egui::CollapsingHeader::new(format!("The saved recording: {} frames", r.frames.len())).default_open(true).show(ui, |ui| {
+                    ui.label("Slowest frames");
+                    for (k, ms) in r.slowest(5) {
+                        ui.label(format!("frame {k}: {ms:.1} ms"));
+                    }
+                    ui.label("Each part: on average, at worst");
+                    for part in r.summary().iter().take(12) {
+                        ui.label(format!("{}: {:.2} ms, {:.2} ms", part.name, part.average, part.worst));
+                    }
+                });
+            }
+            if let Some(n) = note {
+                self.note(n);
+            }
             if let Some(p) = self.game.world.resource::<hearth_game::profile::Profile>() {
                 egui::ScrollArea::vertical().show(ui, |ui| p.show(ui));
             }

@@ -1179,3 +1179,43 @@ fn a_prefab_copys_part_changed_in_place_keeps_the_change() {
     assert!(prefabs::keep_part_changes(&mut l.world, copy, &dir).unwrap_err().contains("isn't part of"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_profiler_recording_is_kept_saved_and_looked_through() {
+    use hearth_game::profile::{Profile, Recording};
+    let mut p = Profile::default();
+    p.end_frame(16.0);
+    assert!(p.recording.is_none());
+    p.record();
+    for (k, ms) in [16.0f32, 17.0, 45.0, 16.5].into_iter().enumerate() {
+        p.add("physics", 2.0 + k as f32);
+        p.add("drawing", ms - 4.0);
+        p.end_frame(ms);
+    }
+    let r = p.stop_recording().unwrap();
+    assert_eq!(r.frames.len(), 4, "only the frames while recording");
+    assert_eq!(r.slowest(2), vec![(2, 45.0), (1, 17.0)]);
+    let s = r.summary();
+    assert_eq!(s[0].name, "drawing", "the costliest on average first");
+    assert_eq!(s[0].worst, 41.0);
+    assert!((s[1].average - 3.5).abs() < 1e-6 && s[1].worst == 5.0);
+    let dir = std::env::temp_dir().join(format!("hearth-recording-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    r.save(&dir.join("run.profile.json")).unwrap();
+    assert_eq!(Recording::load(&dir.join("run.profile.json")).unwrap(), r);
+    assert!(Recording::load(&dir.join("none.json")).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_world_view_lists_things_with_their_parts() {
+    let mut g = Game::new("view");
+    let lamp = g.world.spawn_named("Hall lamp", Transform::default());
+    g.world.insert(lamp, Lamp { color: [1.0; 3], intensity: 3.0, range: 5.0, cone: None, shadows: false, size: 0.0 });
+    let lines = hearth_game::debug::world_lines(&g.world);
+    let line = lines.iter().find(|(e, _)| *e == lamp).map(|(_, l)| l.clone()).unwrap();
+    assert!(line.starts_with("Hall lamp:") && line.contains("Lamp") && line.contains("Transform"), "{line}");
+    // Off until the console turns it on.
+    let c = g.world.resource::<hearth_game::console::Console>().unwrap();
+    assert!(!c.switch("world_view"));
+}

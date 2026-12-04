@@ -66,6 +66,7 @@ impl Default for Console {
             out
         });
         c.var("physics_view", Value::Switch(false), "draw every physics shape");
+        c.var("world_view", Value::Switch(false), "list the world's things and show one's settings while playing");
         c.command("bind", "bind KEY LINE: pressing the key runs the line (bind F5 quicksave); bind KEY shows it", |w, words| {
             let Some((&key, line)) = words.split_first() else { return "bind needs a key, then what it runs (bind F5 quicksave)".into() };
             let Some(code) = crate::input::key_named(key) else { return format!("\"{key}\" isn't a key name (letters, digits, F1 to F12, Space, Up, Numpad1, ...)") };

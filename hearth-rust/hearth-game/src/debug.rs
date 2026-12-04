@@ -174,6 +174,54 @@ pub fn on_screen(camera: &hearth_render::Camera, aspect: f32, p: Vec3) -> Option
 }
 
 /// Draws the debug text over the game (an interface layer Game::new adds).
+/// One line for each thing in the world (its name, or its number), with the names of its saved components.
+pub fn world_lines(w: &World) -> Vec<(hearth_world::Entity, String)> {
+    let reg = crate::levels::registry();
+    let mut out: Vec<(hearth_world::Entity, String)> = w
+        .entities()
+        .into_iter()
+        .map(|e| {
+            let name = w.get::<hearth_world::Name>(e).map(|n| n.0.clone()).unwrap_or_else(|| format!("#{}", e.index));
+            let comps: Vec<String> = reg.save_one(w, e).keys().filter(|k| *k != "Name").cloned().collect();
+            (e, if comps.is_empty() { name } else { format!("{name}: {}", comps.join(", ")) })
+        })
+        .collect();
+    out.sort_by(|a, b| a.1.cmp(&b.1));
+    out
+}
+
+/// The in-game world view (console `world_view 1`): every thing in the world, and the picked one's settings, while
+/// playing (ImGui's entity outliner and inspector).
+pub fn world_layer(ui: &mut egui::Ui, w: &mut World) {
+    if !w.resource::<crate::console::Console>().is_some_and(|c| c.switch("world_view")) {
+        return;
+    }
+    let lines = world_lines(w);
+    let id = egui::Id::unique("world view pick");
+    let mut picked: Option<u32> = ui.data_mut(|d| d.get_temp(id));
+    egui::Window::new("World").default_pos([16.0, 80.0]).default_size([360.0, 420.0]).show(ui.ctx(), |ui| {
+        ui.label(format!("{} things", lines.len()));
+        egui::ScrollArea::vertical().id_salt("world things").max_height(220.0).show(ui, |ui| {
+            for (e, line) in lines.iter().take(500) {
+                if ui.selectable_label(picked == Some(e.index), line).clicked() {
+                    picked = Some(e.index);
+                }
+            }
+        });
+        if let Some(e) = picked.and_then(|i| lines.iter().map(|(e, _)| *e).find(|e| e.index == i)) {
+            ui.separator();
+            let comps = crate::levels::registry().save_one(w, e);
+            egui::ScrollArea::vertical().id_salt("world settings").show(ui, |ui| {
+                for (name, value) in comps {
+                    ui.label(egui::RichText::new(name).strong());
+                    ui.label(egui::RichText::new(serde_json::to_string_pretty(&value).unwrap_or_default()).monospace().size(11.0));
+                }
+            });
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, picked));
+}
+
 pub fn text_layer(ui: &mut egui::Ui, w: &mut World) {
     let Some(d) = w.resource::<DebugDraw>() else { return };
     if d.texts.is_empty() {

@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 33 done, 62 started, 7 not started, of 102.
+Count (Dec 4): 34 done, 61 started, 7 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -279,9 +279,12 @@ Count (Dec 4): 33 done, 62 started, 7 not started, of 102.
   face, then Pull out, Push in, Extrude, Smaller, Bigger). Missing: dragging faces with a handle, edges and corners,
   cutting faces, joining boxes, turning a grey box into a model.
 - [~] Profiler (Profiler, ImGui's views): `hearth-game::profile::Profile` (each system, physics, walking, drawing;
-  frame-time graph). Missing: graphics card timings, a recording you can save and look through.
-- [~] In-game debug views (ImGui): console `stats 1` (frames a second and the frame's parts over the game).
-  Missing: views of the world's entities and settings while playing.
+  frame-time graph), recordings (every frame's parts kept, saved, and looked through: the slowest frames, each
+  part's average and worst; the Profiler tab's Record and Look through; test
+  `a_profiler_recording_is_kept_saved_and_looked_through`). Missing: graphics card timings.
+- [x] In-game debug views (ImGui): console `stats 1` (frames a second and the frame's parts over the game), console
+  `world_view 1` (every thing in the world with its parts, and the picked one's settings, while playing; test
+  `the_world_view_lists_things_with_their_parts`).
 - [x] The system order viewer (TickBusOrderViewer): `Game::frame_order` and the editor's System order tab: every
   system in the order it runs (fixed steps, once a frame, interface layers) with last frame's time.
 - [~] Tests runner (AzTestRunner, TestImpactFramework) as an editor tool: `hearth-game::testing` (the project's
