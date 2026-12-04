@@ -1776,6 +1776,11 @@ impl Editor {
                 done |= finished(&ui.add(egui::Slider::new(&mut t.height, 0.0..=200.0).text("Hill height (m)")));
                 done |= finished(&ui.add(egui::Slider::new(&mut t.hill_size, 2.0..=500.0).logarithmic(true).text("Hill width (m)")));
                 done |= finished(&ui.add(egui::Slider::new(&mut t.roughness, 0.0..=1.0).text("Rough")));
+                done |= finished(&ui.add(egui::Slider::new(&mut t.rock_slope, 10.0..=90.0).text("Rock where steeper than (°)")));
+                ui.horizontal(|ui| {
+                    ui.label("Rock");
+                    done |= ui.color_edit_button_rgba_unmultiplied(&mut t.slope_color).changed();
+                });
                 done |= finished(&ui.add(egui::DragValue::new(&mut t.seed).prefix("Seed ")));
                 ui.horizontal(|ui| {
                     ui.label("Ground");

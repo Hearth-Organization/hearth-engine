@@ -143,9 +143,9 @@ Count (Dec 4): 32 done, 63 started, 7 not started, of 102.
 - [~] Terrain (Terrain, GradientSignal, SurfaceData, FastNoise): `hearth-game::Terrain` (hills from layered noise,
   built in chunks, drawn and solid, saved as settings, rebuilt when they change; test `terrain.png`); heightmaps from
   pictures (16-bit PNGs too) and heights painted by hand (`Terrain::paint`, saved with the level; test
-  `terrain_comes_from_a_heightmap_and_can_be_painted_by_hand`). Missing: a paint brush in the editor's view, texture
-  layers (grass, rock, mud by slope and paint), distant detail for huge terrains; vegetation (Vegetation,
-  LandscapeCanvas).
+  `terrain_comes_from_a_heightmap_and_can_be_painted_by_hand`), steep ground drawn as rock (`rock_slope`; test
+  `steep_terrain_is_rock_and_gentle_ground_is_grass`). Missing: a paint brush in the editor's view, painted and
+  blended texture layers (mud, paths), distant detail for huge terrains; vegetation (Vegetation, LandscapeCanvas).
 - [x] Video playback (VideoPlaybackFramework): `hearth-video` (H.264 films, raw or in .mp4, played at their own
   speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
   and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test

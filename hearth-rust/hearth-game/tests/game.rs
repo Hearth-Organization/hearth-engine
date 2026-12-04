@@ -511,7 +511,7 @@ fn terrain_is_built_drawn_walked_on_saved_and_rebuilt() {
     g.world.insert(e, land.clone());
     let notes = resolve(&mut g.world, &mut r, std::path::Path::new("."));
     assert!(notes.is_empty(), "{notes:?}");
-    let chunks = g.world.query::<hearth_game::Model>().count();
+    let chunks = g.world.query::<hearth_world::Name>().filter(|(_, n)| n.0.starts_with("Terrain chunk")).count();
     assert_eq!(chunks, 4, "96 points a side in 64-point chunks");
     // A walker dropped on it lands on the ground at that spot.
     let p = g.world.spawn_named("Player", Transform::at(Vec3::new(10.0, -7.0, 30.0)));
@@ -1119,8 +1119,27 @@ fn canvases_from_files_place_their_parts_show_values_and_hear_buttons() {
     let at = egui::pos2(400.0, 300.0);
     let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
     for events in [vec![egui::Event::PointerMoved(at)], vec![press(true)], vec![press(false)], vec![]] {
-        let _ = ctx.run_ui(frame(events), |ui| layer(ui, &mut g.world));
+        // No graphics card here: the fonts' pictures egui made are thrown away, on purpose.
+        let mut out = ctx.run_ui(frame(events), |ui| layer(ui, &mut g.world));
+        out.textures_delta.clear();
     }
     assert_eq!(g.world.resource::<CanvasEvents>().map(|e| e.0.clone()), Some(vec!["resume".to_string()]));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn steep_terrain_is_rock_and_gentle_ground_is_grass() {
+    use hearth_game::Terrain;
+    // A ramp picture: gentle on the left, a cliff in the middle.
+    let pic = hearth_game::terrain::HeightPicture { width: 3, height: 1, values: vec![0.0, 0.05, 1.0] };
+    let land = Terrain { size: 20.0, spacing: 1.0, height: 15.0, rock_slope: 35.0, ..Terrain::default() };
+    let layers = land.layered_chunks(Some(&pic), 64);
+    let (ground, rock) = (&layers[0].0, &layers[0].1);
+    assert!(!ground.indices.is_empty() && !rock.indices.is_empty(), "both kinds of ground");
+    let x_of = |m: &hearth_render::MeshData, t: &[u32]| t.iter().map(|&i| m.vertices[i as usize].pos[0]).sum::<f32>() / 3.0;
+    let rock_x = rock.indices.chunks(3).map(|t| x_of(rock, t)).sum::<f32>() / (rock.indices.len() / 3) as f32;
+    assert!(rock_x > 0.0, "the rock is on the cliff side: {rock_x}");
+    assert_eq!((ground.indices.len() + rock.indices.len()) / 3, 20 * 20 * 2, "every triangle is one or the other");
+    let never = Terrain { rock_slope: 90.0, ..land.clone() }.layered_chunks(Some(&pic), 64);
+    assert!(never[0].1.indices.is_empty(), "90 degrees: no rock");
 }

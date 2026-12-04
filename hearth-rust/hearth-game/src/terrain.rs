@@ -31,6 +31,8 @@ pub struct Terrain {
     /// Linear colour of the ground, and of steep slopes (rock).
     pub color: [f32; 4],
     pub slope_color: [f32; 4],
+    /// Ground steeper than this (degrees) is drawn as rock (`slope_color`); 90 = never.
+    pub rock_slope: f32,
     /// A greyscale picture of the heights (black low, white `height` metres up; 16-bit PNGs keep fine steps),
     /// from the project folder, stretched over the whole terrain. Empty: hills from noise.
     pub heightmap: String,
@@ -80,7 +82,7 @@ pub struct TerrainPicture {
 
 impl Default for Terrain {
     fn default() -> Terrain {
-        Terrain { size: 128.0, spacing: 1.0, height: 12.0, hill_size: 40.0, roughness: 0.5, seed: 1, color: [0.18, 0.26, 0.1, 1.0], slope_color: [0.3, 0.28, 0.25, 1.0], heightmap: String::new(), raised: Vec::new() }
+        Terrain { size: 128.0, spacing: 1.0, height: 12.0, hill_size: 40.0, roughness: 0.5, seed: 1, color: [0.18, 0.26, 0.1, 1.0], slope_color: [0.3, 0.28, 0.25, 1.0], rock_slope: 35.0, heightmap: String::new(), raised: Vec::new() }
     }
 }
 
@@ -238,6 +240,28 @@ impl Terrain {
         }
         out
     }
+
+    /// The chunks split into ground and rock (triangles steeper than `rock_slope`): (ground, rock) for each chunk,
+    /// either of which can be empty.
+    pub fn layered_chunks(&self, picture: Option<&HeightPicture>, chunk: usize) -> Vec<(MeshData, MeshData)> {
+        let steep = self.rock_slope.clamp(0.0, 90.0).to_radians().cos();
+        self.chunks_with(picture, chunk)
+            .into_iter()
+            .map(|m| {
+                let (mut ground, mut rock) = (MeshData { vertices: m.vertices.clone(), ..MeshData::default() }, MeshData { vertices: m.vertices.clone(), ..MeshData::default() });
+                for t in m.indices.chunks(3) {
+                    let p = |i: u32| Vec3::from(m.vertices[i as usize].pos);
+                    let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0])).normalize_or_zero();
+                    if self.rock_slope < 90.0 && n.z.abs() < steep {
+                        rock.indices.extend_from_slice(t);
+                    } else {
+                        ground.indices.extend_from_slice(t);
+                    }
+                }
+                (ground, rock)
+            })
+            .collect()
+    }
 }
 
 /// What a terrain was last built from (so it's rebuilt when its settings change).
@@ -276,18 +300,23 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
         }
         world.insert(e, BuiltTerrain(t.clone()));
         let at = world.get::<Transform>(e).copied().unwrap_or_default();
-        for (k, mesh) in t.chunks_with(picture.as_deref(), 64).into_iter().enumerate() {
-            let mesh_id = match renderer.add_mesh(&mesh) {
-                Ok(m) => m,
-                Err(err) => {
-                    notes.push(format!("terrain chunk {k}: {err}"));
+        for (k, (ground, rock)) in t.layered_chunks(picture.as_deref(), 64).into_iter().enumerate() {
+            for (mesh, name, color) in [(ground, "Terrain chunk", t.color), (rock, "Terrain rock", t.slope_color)] {
+                if mesh.indices.is_empty() {
                     continue;
                 }
-            };
-            let c = world.spawn_named(&format!("Terrain chunk {k}"), Transform::default());
-            world.insert(c, FromModel);
-            world.insert(c, Model { mesh: mesh_id, material: Material { color: t.color, roughness: 0.95, ..Material::default() } });
-            let _ = world.set_parent(c, Some(e));
+                let mesh_id = match renderer.add_mesh(&mesh) {
+                    Ok(m) => m,
+                    Err(err) => {
+                        notes.push(format!("terrain chunk {k}: {err}"));
+                        continue;
+                    }
+                };
+                let c = world.spawn_named(&format!("{name} {k}"), Transform::default());
+                world.insert(c, FromModel);
+                world.insert(c, Model { mesh: mesh_id, material: Material { color, roughness: 0.95, ..Material::default() } });
+                let _ = world.set_parent(c, Some(e));
+            }
         }
         // Solid ground: one grid of heights (physics bodies can't have parents, so it sits on its own, where the
         // terrain is). The same points as the drawn chunks.
