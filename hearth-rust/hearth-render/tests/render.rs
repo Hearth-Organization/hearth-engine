@@ -965,3 +965,38 @@ fn a_big_lamp_shines_on_a_smooth_floor_as_a_soft_wide_patch() {
     // Less peaked: the side is a bigger share of the middle with the big lamp.
     assert!((bs as f32 / bc.max(1) as f32) > (ps as f32 / pc.max(1) as f32) + 0.05, "a big lamp's spreads wider: {bs}/{bc} vs {ps}/{pc}");
 }
+
+#[test]
+fn the_graphics_card_times_its_frame() {
+    let mut r = match Renderer::headless(128, 96) {
+        Ok(r) => r,
+        Err(e) if std::env::var_os("HEARTH_NEED_GPU").is_none() => {
+            eprintln!("skipped: {e}");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    };
+    let floor = r.add_mesh(&shapes::plane(12.0)).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -5.0, 2.0), target: Vec3::ZERO, ..Camera::default() }, ..Scene::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material::default() });
+    if !r.gpu_timed() {
+        println!("::notice title=GPU timings::{} can't time inside a frame: no timings (as it should be)", r.adapter_name);
+        r.draw_offscreen(&scene).unwrap();
+        assert!(r.gpu_times().is_empty());
+        return;
+    }
+    // Read back a frame or two later, never waited for: a few frames bring them.
+    for _ in 0..20 {
+        r.draw_offscreen(&scene).unwrap();
+        if !r.gpu_times().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let t = r.gpu_times();
+    println!("::notice title=GPU timings::{}: {t:?}", r.adapter_name);
+    let names: Vec<&str> = t.iter().map(|p| p.0).collect();
+    assert_eq!(names.first(), Some(&"shadows"), "{names:?}");
+    assert_eq!(names.last(), Some(&"finishing (bloom, lens, colour)"));
+    assert!(t.iter().all(|p| p.1 >= 0.0 && p.1 < 10_000.0), "{t:?}");
+}

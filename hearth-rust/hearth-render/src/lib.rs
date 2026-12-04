@@ -10,6 +10,7 @@ pub mod shapes;
 mod ao;
 pub mod atmosphere;
 mod decals;
+pub mod gpu_times;
 mod particles;
 mod post;
 pub mod rt;
@@ -478,6 +479,9 @@ pub struct Renderer {
     details: HashMap<DetailId, GpuDetail>,
     /// Triangles drawn in the last frame (all objects and the detail models' chosen pieces).
     pub last_triangles: u64,
+    /// The graphics card's own timings of each part of the frame (cards that can stamp inside a frame).
+    /// (Behind a lock: marks are made while the frame's draw list still borrows the renderer.)
+    gpu_times: Option<std::sync::Mutex<gpu_times::GpuTimes>>,
     white: wgpu::TextureView,
     /// A flat normal map (no bumps).
     flat: wgpu::TextureView,
@@ -592,9 +596,11 @@ impl Renderer {
         let adapter_name = adapter.get_info().name;
         // Ray tracing when the card has it (it's still marked experimental in wgpu, so it's asked for only then).
         let rt_capable = adapter.features().contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY) && std::env::var_os("HEARTH_NO_RAY_TRACING").is_none();
+        // The card's own timings when it can stamp inside a frame (the Profiler's graphics part).
+        let timed = adapter.features().contains(gpu_times::GpuTimes::FEATURES);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("hearth"),
-            required_features: if rt_capable { wgpu::Features::EXPERIMENTAL_RAY_QUERY } else { wgpu::Features::empty() },
+            required_features: (if rt_capable { wgpu::Features::EXPERIMENTAL_RAY_QUERY } else { wgpu::Features::empty() }) | (if timed { gpu_times::GpuTimes::FEATURES } else { wgpu::Features::empty() }),
             required_limits: if rt_capable { wgpu::Limits::downlevel_defaults().using_acceleration_structure_values(adapter.limits()) } else { wgpu::Limits::downlevel_defaults() },
             experimental_features: if rt_capable { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { wgpu::ExperimentalFeatures::disabled() },
             memory_hints: wgpu::MemoryHints::Performance,
@@ -922,6 +928,7 @@ impl Renderer {
             line_view,
             adapter_name,
             ray_tracing_note: rt_note,
+            gpu_times: timed.then(|| std::sync::Mutex::new(gpu_times::GpuTimes::new(&device, &queue))),
             rt,
             rt_meshes: HashMap::new(),
             rt_shadow,
@@ -1445,6 +1452,9 @@ impl Renderer {
     /// Draws the scene into the renderer's picture.
     fn draw(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame_data(scene)));
+        if let Some(Ok(mut t)) = self.gpu_times.as_ref().map(|t| t.lock()) {
+            t.begin(&self.device, encoder);
+        }
         let items = self.items(scene)?;
         self.last_triangles = items.iter().map(|i| i.count as u64 / 3).sum();
         // The sun's shadow map first.
@@ -1489,6 +1499,7 @@ impl Renderer {
                 }
             }
         }
+        self.gpu_mark(encoder, "shadows");
         let frame_group = self.frame_group();
         let depth_view = self.depth.create_view(&wgpu::TextureViewDescriptor::default());
         let surface_view = self.ssr.surface.create_view(&wgpu::TextureViewDescriptor::default());
@@ -1515,6 +1526,7 @@ impl Renderer {
                 pass.draw_indexed(0..*count, 0, 0..1);
             }
         }
+        self.gpu_mark(encoder, "depth");
         // Ray-traced sun shadows (only with ray tracing hardware).
         if let (Some(rtx), true, true, Some(sun)) = (&self.rt, scene.ray_tracing, scene.shadows, scene.sun) {
             let placed: Vec<(&wgpu::Blas, Mat4)> = scene.objects.iter().chain(scene.skinned.iter().map(|s| &s.object)).filter_map(|o| self.rt_meshes.get(&o.mesh).map(|b| (&b.blas, o.transform))).collect();
@@ -1568,6 +1580,7 @@ impl Renderer {
             }
         }
         drop(pass);
+        self.gpu_mark(encoder, "ray traced shadows, sky and solid things");
         let cam = scene.camera;
         let textures = |t: Option<TextureId>| -> Option<wgpu::TextureView> {
             match t {
@@ -1585,6 +1598,7 @@ impl Renderer {
         if scene.post.reflections > 0.0 {
             self.ssr.run(&self.device, &self.queue, encoder, &self.depth, &self.post.hdr, vp, cam.eye, scene.post.reflections, scene.post.reflection_reach);
         }
+        self.gpu_mark(encoder, "decals, bounced light and reflections");
         // Particles and debug lines last, over everything solid (hidden behind walls by the depth picture).
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hearth over"),
@@ -1613,11 +1627,33 @@ impl Renderer {
             }
         }
         drop(pass);
+        self.gpu_mark(encoder, "particles and lines");
         // The finishing pass: from high range to the picture.
         let out = self.color.create_view(&wgpu::TextureViewDescriptor::default());
         let lens = post::LensView { view_proj: vp, eye: cam.eye, time: scene.time };
         self.post.run(&self.device, &self.queue, encoder, &scene.post, scene.exposure, &out, &self.depth, lens);
+        self.gpu_mark(encoder, "finishing (bloom, lens, colour)");
+        if let Some(Ok(mut t)) = self.gpu_times.as_ref().map(|t| t.lock()) {
+            t.end(encoder);
+        }
         Ok(())
+    }
+
+    fn gpu_mark(&self, encoder: &mut wgpu::CommandEncoder, name: &'static str) {
+        if let Some(Ok(mut t)) = self.gpu_times.as_ref().map(|t| t.lock()) {
+            t.mark(encoder, name);
+        }
+    }
+
+    /// The graphics card's own time for each part of a recent frame (milliseconds), newest read back; empty on cards
+    /// that can't time inside a frame.
+    pub fn gpu_times(&self) -> Vec<(&'static str, f32)> {
+        self.gpu_times.as_ref().and_then(|t| t.lock().ok().map(|t| t.last.clone())).unwrap_or_default()
+    }
+
+    /// Whether this card gives its own timings.
+    pub fn gpu_timed(&self) -> bool {
+        self.gpu_times.is_some()
     }
 
     /// Draws the scene and gives back the picture: RGBA, 8 bits a channel, sRGB, top row first.
@@ -1631,6 +1667,9 @@ impl Renderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hearth frame") });
         self.draw(scene, &mut encoder)?;
         self.queue.submit(Some(encoder.finish()));
+        if let Some(Ok(mut t)) = self.gpu_times.as_ref().map(|t| t.lock()) {
+            t.sent();
+        }
         Ok(())
     }
 

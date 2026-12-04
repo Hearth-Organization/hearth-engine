@@ -17,6 +17,7 @@ pub mod levelgen_pane;
 pub mod package_pane;
 pub mod project_pane;
 pub mod pathing_pane;
+pub mod particle_pane;
 pub mod blocks;
 pub mod graph;
 mod cine_pane;
@@ -154,6 +155,8 @@ pub struct Editor {
     renaming: Option<(files::File, String)>,
     /// The terrain paint brush, while it's on.
     pub brush: Option<TerrainBrush>,
+    /// The particle editor, open on this emitter.
+    pub particle_editor: Option<Entity>,
     /// Small pictures of the project's pictures (None: couldn't be read).
     thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
     /// The editor's own settings (File › Settings).
@@ -262,6 +265,7 @@ impl Editor {
             files_search: String::new(),
             renaming: None,
             brush: None,
+            particle_editor: None,
             thumbs: HashMap::new(),
             settings: settings::Settings::load(&settings::default_path()),
             show_settings: false,
@@ -810,6 +814,87 @@ impl Editor {
         b.ray(m.transform_point3(near), m.transform_vector3((far - near).normalize_or_zero())).map(|(f, _)| f)
     }
 
+    /// A handle on the picked grey box face, sticking out along it: drag it to pull the face out or push it in
+    /// (one Undo for each drag).
+    fn face_handle(&mut self, ui: &egui::Ui, rect: egui::Rect, renderer: &Renderer) {
+        let (Some(e), Some(f)) = (self.selected, self.picked_face) else { return };
+        let (Some(b), Some(g)) = (self.game.world.get::<hearth_game::WhiteBox>(e), self.game.world.get::<GlobalTransform>(e)) else { return };
+        if f >= b.faces.len() {
+            return;
+        }
+        let vp = self.scene.camera.view_proj(renderer.width as f32 / renderer.height.max(1) as f32) * g.0;
+        let screen = |p: Vec3| {
+            let c = vp * p.extend(1.0);
+            (c.w > 0.01).then(|| egui::pos2(rect.min.x + (c.x / c.w * 0.5 + 0.5) * rect.width(), rect.min.y + (0.5 - c.y / c.w * 0.5) * rect.height()))
+        };
+        let (mid, n) = (b.center(f), b.normal(f));
+        let painter = ui.painter().with_clip_rect(rect);
+        // The face's own handle (not when looking straight at it: it would be a dot).
+        let face_drag = match (screen(mid), screen(mid + n)) {
+            (Some(a), Some(tip)) if (tip - a).length() >= 2.0 => {
+                let per_metre = (tip - a).length();
+                let dir = (tip - a) / per_metre;
+                let end = a + dir * 60.0;
+                painter.line_segment([a, end], egui::Stroke::new(3.0, egui::Color32::from_rgb(255, 200, 90)));
+                let id = ui.scope_id().with(("grey box face handle", e.index, f));
+                let r = ui.interact(egui::Rect::from_center_size(end, egui::vec2(22.0, 22.0)), id, egui::Sense::drag());
+                painter.circle_filled(end, if r.hovered() || r.dragged() { 10.0 } else { 8.0 }, egui::Color32::from_rgb(255, 150, 40));
+                let r = r.on_hover_text("Drag to pull the face out or push it in");
+                let by = if r.dragged() { r.drag_delta().dot(dir) / per_metre } else { 0.0 };
+                Some((by, r.drag_stopped()))
+            }
+            _ => None,
+        };
+        if let Some((by, stopped)) = face_drag {
+            if by != 0.0 {
+                if let Some(b) = self.game.world.get_mut::<hearth_game::WhiteBox>(e) {
+                    b.push(f, by);
+                }
+            }
+            if stopped {
+                self.changed();
+            }
+        }
+        // A handle on each of the face's edges: drag one to raise or lower that edge along the face (a ramp, a sloped
+        // roof); with Shift, out or in across the face (a wider or narrower end).
+        let Some(b) = self.game.world.get::<hearth_game::WhiteBox>(e) else { return };
+        let Some(face) = b.faces.get(f).cloned() else { return };
+        let corners: Vec<Vec3> = face.iter().map(|&i| Vec3::from(b.points[i as usize])).collect();
+        let mut drag: Option<(usize, Vec3)> = None;
+        let mut stopped = false;
+        let shift = ui.input(|i| i.modifiers.shift);
+        for k in 0..corners.len() {
+            let mid = (corners[k] + corners[(k + 1) % corners.len()]) * 0.5;
+            let way = if shift { (mid - b.center(f)).normalize_or_zero() } else { n };
+            let (Some(at), Some(ahead)) = (screen(mid), screen(mid + way)) else { continue };
+            let along = ahead - at;
+            let per_metre = along.length();
+            if per_metre < 2.0 {
+                continue;
+            }
+            let id = ui.scope_id().with(("grey box edge handle", e.index, f, k));
+            let r = ui.interact(egui::Rect::from_center_size(at, egui::vec2(18.0, 18.0)), id, egui::Sense::drag());
+            let size = if r.hovered() || r.dragged() { 7.0 } else { 5.0 };
+            painter.rect_filled(egui::Rect::from_center_size(at, egui::vec2(size * 2.0, size * 2.0)), 2.0, egui::Color32::from_rgb(140, 200, 240));
+            let r = r.on_hover_text("Drag to raise or lower this edge (Shift: out or in across the face)");
+            if r.dragged() {
+                let by = r.drag_delta().dot(along / per_metre) / per_metre;
+                if by != 0.0 {
+                    drag = Some((k, way * by));
+                }
+            }
+            stopped |= r.drag_stopped();
+        }
+        if let Some((k, by)) = drag {
+            if let Some(b) = self.game.world.get_mut::<hearth_game::WhiteBox>(e) {
+                b.move_edge(f, k, by);
+            }
+        }
+        if stopped {
+            self.changed();
+        }
+    }
+
     fn draw_picked_face(&self, ui: &egui::Ui, rect: egui::Rect, renderer: &Renderer) {
         let (Some(e), Some(f)) = (self.selected, self.picked_face) else { return };
         let (Some(b), Some(g)) = (self.game.world.get::<hearth_game::WhiteBox>(e), self.game.world.get::<GlobalTransform>(e)) else { return };
@@ -896,6 +981,7 @@ impl Editor {
         self.package_box(ui);
         self.project_box(ui);
         self.pathing_box(ui);
+        self.particle_box(ui);
         if let Some(mut g) = self.graph.take() {
             let mut open = true;
             let folder = self.folder.clone();
@@ -1325,6 +1411,10 @@ impl Editor {
             Command::LevelGenerator => self.levelgen = Some(levelgen_pane::LevelGenPane::default()),
             Command::Package => self.package = Some(package_pane::PackagePane::new(&self.folder)),
             Command::Pathing => self.pathing = Some(pathing_pane::PathingPane::default()),
+            Command::ParticleEditor => match self.selected.filter(|&e| self.game.world.has::<hearth_game::ParticleEmitter>(e)) {
+                Some(e) => self.particle_editor = Some(e),
+                None => self.note("Pick something with particles first (Add › Particles makes some)."),
+            },
             Command::ProjectSettings => self.project_settings = Some(project_pane::ProjectPane::new(&self.folder)),
             Command::ScriptGraph => self.graph = Some(graph::GraphPane::new(&self.folder)),
             Command::Materials => self.materials = Some(material_pane::MaterialPane::new(&self.folder)),
@@ -1624,6 +1714,16 @@ impl Editor {
             if let Some(n) = note {
                 self.note(n);
             }
+            // The graphics card's own time for each part of the frame.
+            let gpu = renderer.gpu_times();
+            egui::CollapsingHeader::new(if gpu.is_empty() { "Graphics card: no timings".to_string() } else { format!("Graphics card: {:.2} ms a frame", gpu.iter().map(|g| g.1).sum::<f32>()) }).default_open(false).show(ui, |ui| {
+                if !renderer.gpu_timed() {
+                    ui.weak("This graphics card (or its driver) can't time the parts of a frame.");
+                }
+                for (name, ms) in &gpu {
+                    ui.label(format!("{name}: {ms:.2} ms"));
+                }
+            });
             if let Some(p) = self.game.world.resource::<hearth_game::profile::Profile>() {
                 egui::ScrollArea::vertical().show(ui, |ui| p.show(ui));
             }
@@ -2036,6 +2136,25 @@ impl Editor {
             });
         }
         let grey_name = w.get::<Name>(e).map(|n| n.0.clone()).unwrap_or_else(|| "grey box".into());
+        // The level's other grey boxes, each already moved into this one's space (turned and sized as they are), to
+        // join into it.
+        let others: Vec<(Entity, String, hearth_game::WhiteBox)> = if w.has::<hearth_game::WhiteBox>(e) {
+            let into = w.get::<GlobalTransform>(e).map(|g| g.0).unwrap_or(Mat4::IDENTITY).inverse();
+            w.query::<hearth_game::WhiteBox>()
+                .filter(|(o, _)| *o != e)
+                .map(|(o, ob)| {
+                    let m = into * w.get::<GlobalTransform>(o).map(|g| g.0).unwrap_or(Mat4::IDENTITY);
+                    let mut moved = ob.clone();
+                    for p in &mut moved.points {
+                        *p = m.transform_point3(Vec3::from(*p)).to_array();
+                    }
+                    (o, w.get::<Name>(o).map(|n| n.0.clone()).unwrap_or_else(|| "grey box".into()), moved)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let mut joined: Option<Entity> = None;
         if let Some(b) = w.get_mut::<hearth_game::WhiteBox>(e) {
             egui::CollapsingHeader::new("Grey box").default_open(true).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -2094,6 +2213,17 @@ impl Editor {
                         }
                     });
                 }
+                if !others.is_empty() {
+                    egui::ComboBox::from_id_salt("whitebox join").selected_text("Join another grey box into this one").show_ui(ui, |ui| {
+                        for (o, n, ob) in &others {
+                            if ui.selectable_label(false, n).on_hover_text("It becomes part of this one, where it is now").clicked() {
+                                b.join(ob, Vec3::ZERO);
+                                joined = Some(*o);
+                                done = true;
+                            }
+                        }
+                    });
+                }
                 let name = &grey_name;
                 if ui.button("Make a model file of it").on_hover_text("Written to models/ as a glTF file, to place like any model").clicked() {
                     let file = self.folder.join("models").join(format!("{}.gltf", name.to_lowercase().replace(' ', "-")));
@@ -2105,6 +2235,9 @@ impl Editor {
                     self.notes.push(said);
                 }
             });
+        }
+        if let Some(o) = joined {
+            w.despawn(o);
         }
         if let Some(t) = w.get_mut::<hearth_game::Terrain>(e) {
             egui::CollapsingHeader::new("Terrain").default_open(true).show(ui, |ui| {
@@ -2146,6 +2279,9 @@ impl Editor {
         }
         if let Some(p) = w.get_mut::<hearth_game::ParticleEmitter>(e) {
             egui::CollapsingHeader::new("Particles").default_open(true).show(ui, |ui| {
+                if ui.button("Open the particle editor").on_hover_text("Size and colour as curves over a particle's life").clicked() {
+                    self.particle_editor = Some(e);
+                }
                 done |= ui.checkbox(&mut p.on, "On").changed();
                 done |= finished(&ui.add(egui::Slider::new(&mut p.rate, 0.0..=1000.0).logarithmic(true).text("A second")));
                 done |= finished(&ui.add(egui::Slider::new(&mut p.speed[1], 0.0..=20.0).text("Speed")));
@@ -2628,6 +2764,7 @@ impl Editor {
             }
         }
         self.draw_picked_face(ui, response.rect, renderer);
+        self.face_handle(ui, response.rect, renderer);
         // A box around the chosen thing.
         if let Some(e) = self.selected {
             if let Some(m) = self.game.world.get::<Model>(e).copied().or_else(|| self.first_model_under(e).and_then(|c| self.game.world.get::<Model>(c).copied())) {

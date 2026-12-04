@@ -142,8 +142,11 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   bursts, cones, gravity, drag, size and colour over life) drawn by `hearth-render` (see-through sorted, or glowing;
   test `particles.png`), in levels and the editor; pictures on particles from files (`picture`), bumping into things
   and bouncing or ending there (`collide`, `bounce`, `die_on_hit`), lit by the lamps, sun and ambient light (`lit`)
-  (test `particles_bump_into_things_are_lit_by_lamps_and_wear_pictures`). Missing: the particle editor screen (its own
-  window with curves over life, like OpenParticleSystem's).
+  (test `particles_bump_into_things_are_lit_by_lamps_and_wear_pictures`); size and colour over life as curves
+  (`size_over_life`, `color_over_life`; test `curves_over_life_go_straight_between_their_points`) and the particle
+  editor (its own window: the curves drawn and dragged, points added and taken away, ready-made curves, the colour
+  along a life, the main settings, starting from sparks, dust, smoke or rain; test
+  `curve_points_stay_in_order_and_inside`). Missing: the approved look.
 - [~] Terrain (Terrain, GradientSignal, SurfaceData, FastNoise): `hearth-game::Terrain` (hills from layered noise,
   built in chunks, drawn and solid, saved as settings, rebuilt when they change; test `terrain.png`); heightmaps from
   pictures (16-bit PNGs too) and heights painted by hand (`Terrain::paint`, saved with the level; test
@@ -292,11 +295,17 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   face, then Pull out, Push in, Extrude, Smaller, Bigger); edges and corners moved, faces cut in two (the faces round
   them kept closed), boxes joined, a grey box written as a glTF model (test
   `grey_boxes_move_edges_and_corners_cut_join_and_become_models`; the editor's Cut in two and Make a model file of
-  it). Missing: dragging faces and edges with a handle in the view, joining boxes from the editor.
+  it, a handle on the picked face to drag it out or in, a handle on each of its edges to raise or lower it (ramps,
+  sloped roofs; Shift: out or in across the face), and Join another grey box into this one). Missing: the approved
+  look.
 - [~] Profiler (Profiler, ImGui's views): `hearth-game::profile::Profile` (each system, physics, walking, drawing;
   frame-time graph), recordings (every frame's parts kept, saved, and looked through: the slowest frames, each
   part's average and worst; the Profiler tab's Record and Look through; test
-  `a_profiler_recording_is_kept_saved_and_looked_through`). Missing: graphics card timings.
+  `a_profiler_recording_is_kept_saved_and_looked_through`); graphics card timings of each part of the frame
+  (`hearth-render::gpu_times`: shadows, depth, solid things, decals and reflections, particles and lines, the
+  finishing pass; read back without waiting; the Profiler tab's Graphics card; test
+  `parts_are_the_time_between_marks`, and `the_graphics_card_times_its_frame` where the card can). Missing: the
+  graphics card's parts in recordings.
 - [x] In-game debug views (ImGui): console `stats 1` (frames a second and the frame's parts over the game), console
   `world_view 1` (every thing in the world with its parts, and the picked one's settings, while playing; test
   `the_world_view_lists_things_with_their_parts`).

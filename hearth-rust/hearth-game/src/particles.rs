@@ -50,6 +50,26 @@ pub struct ParticleEmitter {
     /// Lit by the lamps, the sun and the ambient light around them (smoke, dust), instead of their own colour
     /// everywhere. Glowing ones are their own light, so this is for covering ones.
     pub lit: bool,
+    /// How the size goes from `size[0]` to `size[1]` over a particle's life: points of (life 0 to 1, how far along
+    /// 0 to 1), in order of life. Empty: evenly. (The particle editor's curve.)
+    pub size_over_life: Vec<[f32; 2]>,
+    /// The same for the colour, `color_start` to `color_end` (fade in and out, flash).
+    pub color_over_life: Vec<[f32; 2]>,
+}
+
+/// A curve's value at `t` (0 to 1): straight between its points, flat past the ends; `t` itself when it has none.
+pub fn curve_at(points: &[[f32; 2]], t: f32) -> f32 {
+    let Some(first) = points.first() else { return t };
+    if t <= first[0] {
+        return first[1];
+    }
+    for w in points.windows(2) {
+        let ([a, va], [b, vb]) = (w[0], w[1]);
+        if t <= b {
+            return if b > a { va + (vb - va) * (t - a) / (b - a) } else { vb };
+        }
+    }
+    points.last().map(|p| p[1]).unwrap_or(t)
 }
 
 impl Default for ParticleEmitter {
@@ -73,6 +93,8 @@ impl Default for ParticleEmitter {
             bounce: 0.3,
             die_on_hit: false,
             lit: false,
+            size_over_life: Vec::new(),
+            color_over_life: Vec::new(),
         }
     }
 }
@@ -288,16 +310,39 @@ pub fn batches(w: &World) -> Vec<ParticleBatch> {
             .iter()
             .map(|p| {
                 let t = (p.age / p.life).clamp(0.0, 1.0);
-                let mut color = mix(em.color_start, em.color_end, t);
+                let mut color = mix(em.color_start, em.color_end, curve_at(&em.color_over_life, t));
                 if let Some(l) = lights {
                     let here = l.at(p.pos);
                     color = [color[0] * here.x, color[1] * here.y, color[2] * here.z, color[3]];
                 }
-                Particle { position: p.pos, size: em.size[0] + (em.size[1] - em.size[0]) * t, color, rotation: p.rot }
+                Particle { position: p.pos, size: em.size[0] + (em.size[1] - em.size[0]) * curve_at(&em.size_over_life, t), color, rotation: p.rot }
             })
             .collect();
         let texture = w.get::<ParticlePicture>(e).filter(|pic| !em.picture.is_empty() && pic.file == em.picture).and_then(|pic| pic.texture);
         out.push(ParticleBatch { particles, texture, glow: em.glow });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::curve_at;
+
+    #[test]
+    fn curves_over_life_go_straight_between_their_points() {
+        assert_eq!(curve_at(&[], 0.3), 0.3, "no curve: evenly");
+        let pop = [[0.0, 0.0], [0.2, 1.0], [1.0, 0.0]];
+        assert_eq!(curve_at(&pop, 0.0), 0.0);
+        assert!((curve_at(&pop, 0.1) - 0.5).abs() < 1e-6);
+        assert_eq!(curve_at(&pop, 0.2), 1.0);
+        assert!((curve_at(&pop, 0.6) - 0.5).abs() < 1e-6);
+        assert_eq!(curve_at(&[[0.5, 0.7]], 0.9), 0.7, "flat past the ends");
+        assert_eq!(curve_at(&[[0.5, 0.2], [0.5, 0.9]], 0.5), 0.2);
+        // Saved with the level; older levels without curves still read.
+        let em = super::ParticleEmitter { size_over_life: pop.to_vec(), ..Default::default() };
+        let back: super::ParticleEmitter = serde_json::from_value(serde_json::to_value(&em).unwrap()).unwrap();
+        assert_eq!(back, em);
+        let old: super::ParticleEmitter = serde_json::from_value(serde_json::json!({ "rate": 5.0 })).unwrap();
+        assert!(old.size_over_life.is_empty() && old.color_over_life.is_empty());
+    }
 }
