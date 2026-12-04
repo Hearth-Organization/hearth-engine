@@ -108,3 +108,31 @@ fn picture_names_pick_the_texture_kind() {
     assert_eq!(Kind::of("x/y.GLB"), Some(Kind::Model));
     assert_eq!(Kind::of("x/y.blend"), None);
 }
+
+#[test]
+fn masks_go_to_bc4_packed_maps_to_bc7_and_skies_to_bc6h_cube_maps() {
+    let dir = project("presets");
+    png(&dir.join("textures/floor_rough.png"), 16, 16, false);
+    png(&dir.join("textures/floor_orm.png"), 16, 16, false);
+    // A small sky panorama (8-bit: made linear, kept as HDR).
+    png(&dir.join("textures/outside_sky.png"), 64, 32, false);
+    let mut p = Processor::for_project(&dir);
+    let plan = p.scan();
+    let s = p.run(&plan, 2, &|_| {});
+    assert!(s.failed.is_empty(), "{:?}", s.failed);
+    let cache = dir.join("Cache/linux/textures");
+    let read = |n: &str| std::fs::read(cache.join(n)).unwrap();
+    let rough = read("floor_rough.png.dds");
+    assert_eq!(&dds::read(&rough).unwrap().fourcc, b"ATI1");
+    let orm = read("floor_orm.png.dds");
+    let d = dds::read(&orm).unwrap();
+    assert_eq!((&d.fourcc, d.dxgi, d.cube), (b"DX10", Some(98), false), "BC7, linear");
+    let back = hearth_texture::decompress(&d.data[..16 * 16], 16, 16, hearth_texture::Bc::Bc7).unwrap();
+    let orig = image::open(dir.join("textures/floor_orm.png")).unwrap().to_rgba8().into_raw();
+    assert!(hearth_texture::psnr(&orig, &back, &[0, 1, 2]) > 24.0, "it reads back as the picture");
+    let sky = read("outside_sky.png.dds");
+    let d = dds::read(&sky).unwrap();
+    assert_eq!((d.dxgi, d.cube, d.width, d.height, d.mips), (Some(dds::BC6H_UF16), true, 16, 16, 3), "16, 8, 4 for each face");
+    assert_eq!(d.data.len(), 6 * (16 + 4 + 1) * 16, "six faces of blocks");
+    let _ = std::fs::remove_dir_all(&dir);
+}

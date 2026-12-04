@@ -1,0 +1,92 @@
+use glam::Vec3;
+use hearth_game::net::{Host, Join, NetEvent, NetId, Replicate};
+use hearth_game::{levels, Control, Input};
+use hearth_world::{Name, Transform, World};
+
+/// Runs both sides a few times (as frames would), gathering what happened on each.
+fn frames(host: &mut Host, hw: &World, join: &mut Join, jw: &mut World, n: usize) -> (Vec<NetEvent>, Vec<NetEvent>) {
+    let (mut h, mut j) = (Vec::new(), Vec::new());
+    for _ in 0..n {
+        h.extend(host.update(hw, 0.05));
+        j.extend(join.update(jw, 0.05));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    (h, j)
+}
+
+fn find(w: &World, name: &str) -> Option<hearth_world::Entity> {
+    w.query::<NetId>().map(|(e, _)| e).find(|&e| w.get::<Name>(e).is_some_and(|n| n.0 == name))
+}
+
+#[test]
+fn a_joined_game_sees_the_hosts_world_change_and_the_host_reads_its_player() {
+    let mut hw = World::new();
+    let crate_ = hw.spawn_named("Crate", Transform::at(Vec3::new(1.0, 2.0, 0.5)));
+    hw.insert(crate_, Replicate);
+    let lid = hw.spawn_named("Lid", Transform::at(Vec3::new(0.0, 0.0, 0.5)));
+    hw.insert(lid, Replicate);
+    hw.set_parent(lid, Some(crate_)).unwrap();
+    hw.spawn_named("Host only", Transform::default());
+    // A long note, so the messages are big enough to be deflated.
+    let sign = hw.spawn_named(&"A very long sign. ".repeat(60), Transform::default());
+    hw.insert(sign, Replicate);
+    let mut host = Host::listen_on("127.0.0.1:0".parse().unwrap(), "secret", levels::registry()).unwrap();
+    let addr = format!("127.0.0.1:{}", host.port());
+
+    let mut jw = World::new();
+    jw.insert_resource(Input::game_defaults());
+    let mut join = Join::connect(&addr, "Ally", "secret", levels::registry()).unwrap();
+    let (h, j) = frames(&mut host, &hw, &mut join, &mut jw, 20);
+    assert!(h.iter().any(|e| matches!(e, NetEvent::Joined(_, n) if n == "Ally")), "{h:?}");
+    assert!(j.iter().filter(|e| matches!(e, NetEvent::Spawned(_))).count() == 3, "{j:?}");
+    let c = find(&jw, "Crate").expect("the crate came over");
+    assert_eq!(jw.get::<Transform>(c).unwrap().translation, Vec3::new(1.0, 2.0, 0.5));
+    let l = find(&jw, "Lid").unwrap();
+    assert_eq!(jw.get::<hearth_world::Parent>(l).map(|p| p.0), Some(c), "the lid is on the crate here too");
+    assert!(find(&jw, "Host only").is_none(), "only what's marked to share comes over");
+    assert!(find(&jw, &"A very long sign. ".repeat(60)).is_some(), "the big (deflated) one came through whole");
+
+    // The host moves the crate: here it glides there.
+    hw.get_mut::<Transform>(crate_).unwrap().translation = Vec3::new(5.0, 2.0, 0.5);
+    frames(&mut host, &hw, &mut join, &mut jw, 30);
+    let at = jw.get::<Transform>(c).unwrap().translation;
+    assert!(at.distance(Vec3::new(5.0, 2.0, 0.5)) < 0.01, "{at}");
+
+    // The player jumps here; the host reads it.
+    let me = join.me.expect("let in");
+    jw.resource_mut::<Input>().unwrap().set(Control::Key(hearth_game::input::KeyCode::Space), true);
+    frames(&mut host, &hw, &mut join, &mut jw, 10);
+    assert!(host.held(me, "jump") && !host.held(me, "fire"));
+    // Messages both ways.
+    join.say("door", serde_json::json!({ "open": true }));
+    host.say("chat", serde_json::json!("hello"));
+    let (h, j) = frames(&mut host, &hw, &mut join, &mut jw, 10);
+    assert!(h.iter().any(|e| matches!(e, NetEvent::Said(p, k, v) if *p == me && k == "door" && v["open"] == true)), "{h:?}");
+    assert!(j.iter().any(|e| matches!(e, NetEvent::Said(0, k, v) if k == "chat" && v == "hello")), "{j:?}");
+
+    // Gone on the host: gone here.
+    hw.despawn(lid);
+    frames(&mut host, &hw, &mut join, &mut jw, 10);
+    assert!(find(&jw, "Lid").is_none());
+    // The player leaves: the host is told.
+    drop(join);
+    let mut left = Vec::new();
+    for _ in 0..20 {
+        left.extend(host.update(&hw, 0.05));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(left.iter().any(|e| matches!(e, NetEvent::Left(p, n) if *p == me && n == "Ally")), "{left:?}");
+    assert!(host.players().is_empty());
+}
+
+#[test]
+fn the_wrong_password_is_turned_away() {
+    let hw = World::new();
+    let mut host = Host::listen_on("127.0.0.1:0".parse().unwrap(), "secret", levels::registry()).unwrap();
+    let mut jw = World::new();
+    let mut join = Join::connect(&format!("127.0.0.1:{}", host.port()), "Stranger", "guess", levels::registry()).unwrap();
+    let (h, j) = frames(&mut host, &hw, &mut join, &mut jw, 20);
+    assert!(j.iter().any(|e| matches!(e, NetEvent::Refused(why) if why.contains("password"))), "{j:?}");
+    assert!(join.me.is_none() && host.players().is_empty() && !h.iter().any(|e| matches!(e, NetEvent::Joined(..))));
+    assert!(Join::connect("127.0.0.1:1", "x", "y", levels::registry()).unwrap_err().contains("can't reach"));
+}

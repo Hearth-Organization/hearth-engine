@@ -13,8 +13,8 @@ path = "src/bin/hearth-processor.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# Pictures in (PNG, JPEG), the same image crate the rest of the engine uses.
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Pictures in (PNG, JPEG, Radiance HDR for skies), the same image crate the rest of the engine uses.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "hdr"] }
 hearth-texture = { path = "../hearth-texture" }
 hearth-assets = { path = "../hearth-assets" }
 hearth-import = { path = "../hearth-import" }

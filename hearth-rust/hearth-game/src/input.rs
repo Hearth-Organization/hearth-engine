@@ -351,6 +351,22 @@ impl Input {
         self.bindings(action).iter().any(|c| self.pressed.contains(c))
     }
 
+    /// Every action held now, by name (what a co-op client sends its host).
+    pub fn held_actions(&self) -> Vec<String> {
+        let mut names: Vec<&String> = self.actions.keys().chain(self.context_actions.values().flat_map(|m| m.keys())).collect();
+        names.sort();
+        names.dedup();
+        names.into_iter().filter(|n| self.held(n)).cloned().collect()
+    }
+
+    /// Every axis that isn't at rest now, by name (keys and sticks; the mouse's movement is added in).
+    pub fn moving_axes(&self) -> Vec<(String, f32)> {
+        let mut names: Vec<&String> = self.axes.keys().chain(self.context_axes.values().flat_map(|m| m.keys())).collect();
+        names.sort();
+        names.dedup();
+        names.into_iter().map(|n| (n.clone(), self.axis(n))).filter(|(_, v)| *v != 0.0).collect()
+    }
+
     /// The action was let go this frame.
     pub fn released(&self, action: &str) -> bool {
         self.bindings(action).iter().any(|c| self.released.contains(c))

@@ -23,12 +23,14 @@ pub mod ui;
 pub mod walker;
 pub mod levels;
 pub mod materials;
+pub mod net;
 pub mod particles;
 pub mod popups;
 pub mod prefabs;
 pub mod ragdoll;
 pub mod profile;
 pub mod states;
+pub mod streaming;
 pub mod stains;
 pub mod terrain;
 pub mod whitebox;
@@ -98,6 +100,7 @@ impl Game {
         world.insert_resource(popups::Popups::default());
         world.insert_resource(profile::Profile::default());
         world.insert_resource(cameras::Cameras::default());
+        world.insert_resource(streaming::Streaming::default());
         let mut update = Schedule::default();
         update.add("animation", Animator::system);
         update.add("ragdolls", ragdoll::system);
@@ -107,6 +110,7 @@ impl Game {
         update.add("cinematics", cinematics::system);
         update.add("cameras", cameras::system);
         update.add("key binds", console::binds_system);
+        update.add("streaming", streaming::system);
         Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
     }
 
@@ -134,7 +138,8 @@ impl Game {
     /// Lets the editor or a terminal type console lines into this game while it runs (this computer only).
     /// Returns the port (0: any free one).
     pub fn listen_remote(&mut self, port: u16) -> Result<u16, String> {
-        let port = remote::listen(&mut self.world, port)?;
+        let title = self.title.clone();
+        let port = remote::listen_named(&mut self.world, port, &title)?;
         if !self.update.names().contains(&"remote console") {
             self.update.add("remote console", remote::system);
         }
@@ -145,6 +150,17 @@ impl Game {
     /// back what was remembered. A file that can't be read is never written over; the reason is given back.
     pub fn remember_console(&mut self, path: &std::path::Path) -> Result<(), String> {
         self.world.resource_mut::<console::Console>().ok_or("the game has no console")?.remember_in(path)
+    }
+
+    /// Like `listen_remote`, but other computers on the network can type into the game too, with `password`
+    /// (and the editor finds it with `remote::find_on_network`).
+    pub fn listen_remote_open(&mut self, port: u16, password: &str) -> Result<u16, String> {
+        let title = self.title.clone();
+        let port = remote::listen_open(&mut self.world, port, password, &title)?;
+        if !self.update.names().contains(&"remote console") {
+            self.update.add("remote console", remote::system);
+        }
+        Ok(port)
     }
 
     /// Adds an interface layer (drawn every frame, over the 3D view and the layers added before it).
@@ -224,6 +240,12 @@ impl Game {
     }
 
     pub fn note(&mut self, mut problems: Vec<String>) {
+        // Anyone watching through the remote console sees them as they happen.
+        if let Some(r) = self.world.resource::<remote::RemoteConsole>() {
+            for p in &problems {
+                r.tell_watchers(p);
+            }
+        }
         self.notes.append(&mut problems);
         let len = self.notes.len();
         if len > 200 {

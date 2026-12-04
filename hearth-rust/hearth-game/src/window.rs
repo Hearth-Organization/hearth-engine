@@ -116,7 +116,7 @@ impl Screen {
     pub fn resolutions(&self, monitor: &str) -> Vec<(u32, u32)> {
         let Some(m) = self.monitors.iter().find(|m| m.name == monitor).or(self.monitors.first()) else { return Vec::new() };
         let mut sizes: Vec<(u32, u32)> = m.modes.iter().map(|m| (m.width, m.height)).collect();
-        sizes.sort_by(|a, b| (b.0 * b.1, b.0).cmp(&(a.0 * a.1, a.0)));
+        sizes.sort_by_key(|s| std::cmp::Reverse((s.0 * s.1, s.0)));
         sizes.dedup();
         sizes
     }
@@ -125,7 +125,8 @@ impl Screen {
     pub fn refresh_rates(&self, monitor: &str, width: u32, height: u32) -> Vec<u32> {
         let Some(m) = self.monitors.iter().find(|m| m.name == monitor).or(self.monitors.first()) else { return Vec::new() };
         let mut r: Vec<u32> = m.modes.iter().filter(|m| m.width == width && m.height == height).map(|m| m.refresh_mhz).collect();
-        r.sort_by(|a, b| b.cmp(a));
+        r.sort_unstable();
+        r.reverse();
         r.dedup();
         r
     }
@@ -307,6 +308,13 @@ impl App {
         self.read_pads();
         self.apply_screen();
         self.game.tick(dt);
+        // Parts of the world that streamed in: their models onto the graphics card.
+        if let Some(folder) = self.game.world.resource_mut::<crate::streaming::Pending>().and_then(|p| p.0.take()) {
+            if let Some(r) = &mut self.renderer {
+                let notes = crate::resolve(&mut self.game.world, r, &folder);
+                self.game.note(notes);
+            }
+        }
         if let Some(audio) = &mut self.audio {
             let problems = audio.update(&self.game.world, Some(&self.game.physics), dt);
             self.game.note(problems);

@@ -1,7 +1,7 @@
 [package]
 name = "hearth-texture"
 version = "0.0.0"  # the owner picks version numbers; this one isn't shipped on its own
-description = "Hearth Engine's texture compression in Rust (BC1, BC1a, BC3, BC4, BC5), replacing libsquish in the image processor"
+description = "Hearth Engine's texture compression in Rust (BC1, BC1a, BC3, BC4, BC5, BC6H, BC7, cube maps), replacing libsquish in the image processor"
 edition.workspace = true
 license.workspace = true
 publish = false
@@ -9,3 +9,5 @@ publish = false
 [dependencies]
 # MIT: a Rust port of libsquish (the same algorithms the engine used through CryTextureSquisher).
 texpresso = { version = "2", default-features = false }
+# MIT: reading BC6H and BC7 back (a Rust port of bcdec); Hearth's own encoders write them.
+bcdec_rs = "0.2"

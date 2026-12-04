@@ -44,6 +44,33 @@ impl Registry {
         self.kinds.iter().map(|(n, _, _)| n.as_str()).collect()
     }
 
+    /// One entity's components as JSON (name to value), as a level saves them.
+    pub fn save_one(&self, world: &World, e: Entity) -> Map<String, Value> {
+        let mut comps = Map::new();
+        for (name, save, _) in &self.kinds {
+            if let Some(v) = save(world, e) {
+                comps.insert(name.clone(), v);
+            }
+        }
+        comps
+    }
+
+    /// Puts components (as `save_one` gives them) onto an entity. Unknown or broken ones are notes.
+    pub fn load_some(&self, world: &mut World, e: Entity, comps: &Map<String, Value>) -> Vec<String> {
+        let mut notes = Vec::new();
+        for (name, value) in comps {
+            match self.kinds.iter().find(|(n, _, _)| n == name) {
+                Some((_, _, load)) => {
+                    if let Err(err) = load(world, e, value) {
+                        notes.push(format!("its {name} is broken: {err}"));
+                    }
+                }
+                None => notes.push(format!("\"{name}\" isn't a component this game has, so it was left out")),
+            }
+        }
+        notes
+    }
+
     /// The level as JSON: `{"format": 1, "entities": [{"id": 3, "parent": 1, "components": {...}}]}`.
     pub fn save(&self, world: &World) -> Value {
         self.save_where(world, |_| true)

@@ -21,6 +21,7 @@ pub fn registry() -> Registry {
     r.add::<crate::Walker>("Walker");
     r.add::<crate::ParticleEmitter>("Particles");
     r.add::<crate::Terrain>("Terrain");
+    r.add::<crate::streaming::StreamedLevel>("StreamedLevel");
     r.add::<crate::WhiteBox>("WhiteBox");
     r.add::<crate::materials::UseMaterial>("UseMaterial");
     r.add::<crate::Stain>("Stain");

@@ -1,0 +1,424 @@
+//! Co-op over the network (O3DE's Multiplayer, AzNetworking and MultiplayerCompression): one copy of the game is
+//! the host and decides everything; others join and see its world as it changes, sending what their players press.
+//! For games where every computer runs everything from the same inputs (RTS), `hearth-net`'s rollback is lighter.
+//!
+//! - The host replicates every entity with `Replicate`: its name, place, parent and the components in the
+//!   registry it's given (the level registry, usually), as they change, 20 times a second.
+//! - A joining game gets those entities (marked `NetId`), places moving things smoothly between updates, and sends
+//!   its held actions and moving axes. The host reads them per player (`Host::held`, `Host::axis`).
+//! - Either side can send the other a message of its own (`say`: "opened the door", a chat line).
+//! - Joining takes the host's password. Messages are length-prefixed JSON, the larger ones deflated. The link
+//!   itself isn't encrypted: play over Tailscale (Hearth's own devices list) or another VPN across the internet.
+
+use std::collections::{HashMap, HashSet};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+
+use hearth_world::scene::Registry;
+use hearth_world::{Entity, Parent, Transform, World};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+/// The version of what travels; a host and a joining game must have the same.
+pub const PROTOCOL: u32 = 1;
+const COMPRESS_OVER: usize = 512;
+const MAX_FRAME: usize = 16 << 20;
+
+/// On the host's entities that others should see.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Replicate;
+
+/// On a joining game's copies: the host's number for the entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NetId(pub u64);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct NetEntity {
+    id: u64,
+    parent: Option<u64>,
+    components: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+enum ToHost {
+    Hello { name: String, password: String, protocol: u32 },
+    Input { held: Vec<String>, axes: Vec<(String, f32)> },
+    Say { kind: String, data: Value },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+enum ToJoiner {
+    Welcome { you: u32 },
+    Refused { why: String },
+    Snapshot { tick: u64, changed: Vec<NetEntity>, removed: Vec<u64> },
+    Say { kind: String, data: Value },
+}
+
+/// What happened on the network since the last update.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NetEvent {
+    /// A player joined (the host's number for them, their name).
+    Joined(u32, String),
+    Left(u32, String),
+    /// A message: from which player (0: the host), its kind and data.
+    Said(u32, String, Value),
+    /// The host's entity appeared here (a joining game: load its model with `resolve`).
+    Spawned(Entity),
+    /// The joining game was turned away, or lost the host.
+    Refused(String),
+    Disconnected(String),
+    /// Something the host sent couldn't be used here (a component this game doesn't have).
+    Problem(String),
+}
+
+/// A link to one other computer: whole messages in and out over a non-blocking TCP stream.
+struct Link {
+    stream: TcpStream,
+    inbox: Vec<u8>,
+    outbox: Vec<u8>,
+    closed: Option<String>,
+    /// Close once what's queued has gone (a refusal).
+    closing: bool,
+}
+
+impl Link {
+    fn new(stream: TcpStream) -> std::io::Result<Link> {
+        stream.set_nonblocking(true)?;
+        let _ = stream.set_nodelay(true);
+        Ok(Link { stream, inbox: Vec::new(), outbox: Vec::new(), closed: None, closing: false })
+    }
+
+    fn send<T: Serialize>(&mut self, msg: &T) {
+        let Ok(json) = serde_json::to_vec(msg) else { return };
+        let (bytes, flag) = if json.len() > COMPRESS_OVER {
+            let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            match z.write_all(&json).and_then(|_| z.finish()) {
+                Ok(b) if b.len() < json.len() => (b, 1u32 << 31),
+                _ => (json, 0),
+            }
+        } else {
+            (json, 0)
+        };
+        self.outbox.extend_from_slice(&(bytes.len() as u32 | flag).to_le_bytes());
+        self.outbox.extend_from_slice(&bytes);
+    }
+
+    /// Sends what it can of what's queued (and closes after a refusal has gone).
+    fn flush(&mut self) {
+        while !self.outbox.is_empty() && self.closed.is_none() {
+            match self.stream.write(&self.outbox) {
+                Ok(0) => self.closed = Some("the other side stopped".into()),
+                Ok(n) => {
+                    self.outbox.drain(..n);
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => self.closed = Some(format!("the connection broke ({e})")),
+            }
+        }
+        if self.closing && self.outbox.is_empty() && self.closed.is_none() {
+            self.closed = Some("refused".into());
+        }
+    }
+
+    /// Sends what it can and reads what has come; gives back whole messages.
+    fn pump<T: for<'de> Deserialize<'de>>(&mut self) -> Vec<T> {
+        self.flush();
+        let mut buf = [0u8; 64 * 1024];
+        while self.closed.is_none() {
+            match self.stream.read(&mut buf) {
+                Ok(0) => self.closed = Some("the other side closed the connection".into()),
+                Ok(n) => self.inbox.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => self.closed = Some(format!("the connection broke ({e})")),
+            }
+        }
+        let mut out = Vec::new();
+        loop {
+            let Some(head) = self.inbox.get(..4) else { break };
+            let word = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
+            let (len, zipped) = ((word & !(1 << 31)) as usize, word & (1 << 31) != 0);
+            if len > MAX_FRAME {
+                self.closed = Some("the other side sent something far too big".into());
+                break;
+            }
+            if self.inbox.len() < 4 + len {
+                break;
+            }
+            let body: Vec<u8> = self.inbox.drain(..4 + len).skip(4).collect();
+            let json = if zipped {
+                let mut text = Vec::new();
+                if std::io::Read::read_to_end(&mut flate2::read::DeflateDecoder::new(&body[..]).take(MAX_FRAME as u64), &mut text).is_err() {
+                    continue;
+                }
+                text
+            } else {
+                body
+            };
+            if let Ok(m) = serde_json::from_slice(&json) {
+                out.push(m);
+            }
+        }
+        out
+    }
+}
+
+struct Player {
+    id: u32,
+    name: String,
+    link: Link,
+    joined: bool,
+    sent: HashMap<u64, NetEntity>,
+    held: HashSet<String>,
+    axes: HashMap<String, f32>,
+}
+
+/// The host: the game everyone else joins.
+pub struct Host {
+    listener: TcpListener,
+    players: Vec<Player>,
+    password: String,
+    pub registry: Registry,
+    /// Updates sent a second.
+    pub rate: f32,
+    since: f32,
+    tick: u64,
+    next_player: u32,
+    ids: HashMap<Entity, u64>,
+    next_id: u64,
+}
+
+impl Host {
+    /// Opens for joining on `port` (0: any free one; see `port`), every network the computer is on.
+    pub fn listen(port: u16, password: &str, registry: Registry) -> Result<Host, String> {
+        Host::listen_on(SocketAddr::from(([0, 0, 0, 0], port)), password, registry)
+    }
+
+    pub fn listen_on(addr: SocketAddr, password: &str, registry: Registry) -> Result<Host, String> {
+        let listener = TcpListener::bind(addr).map_err(|e| format!("can't host on {addr}: {e} (is another game using that port?)"))?;
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        Ok(Host { listener, players: Vec::new(), password: password.to_string(), registry, rate: 20.0, since: 0.0, tick: 0, next_player: 1, ids: HashMap::new(), next_id: 1 })
+    }
+
+    pub fn port(&self) -> u16 {
+        self.listener.local_addr().map(|a| a.port()).unwrap_or(0)
+    }
+
+    /// The players joined: their numbers and names.
+    pub fn players(&self) -> Vec<(u32, String)> {
+        self.players.iter().filter(|p| p.joined).map(|p| (p.id, p.name.clone())).collect()
+    }
+
+    /// A joined player holds this action.
+    pub fn held(&self, player: u32, action: &str) -> bool {
+        self.players.iter().any(|p| p.id == player && p.held.contains(action))
+    }
+
+    /// A joined player's axis.
+    pub fn axis(&self, player: u32, name: &str) -> f32 {
+        self.players.iter().find(|p| p.id == player).and_then(|p| p.axes.get(name)).copied().unwrap_or(0.0)
+    }
+
+    /// A message to every joined player.
+    pub fn say(&mut self, kind: &str, data: Value) {
+        for p in self.players.iter_mut().filter(|p| p.joined) {
+            p.link.send(&ToJoiner::Say { kind: kind.to_string(), data: data.clone() });
+        }
+    }
+
+    fn id_of(&mut self, e: Entity) -> u64 {
+        if let Some(id) = self.ids.get(&e) {
+            return *id;
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        self.ids.insert(e, id);
+        id
+    }
+
+    /// Lets new players in, reads what they sent and, `rate` times a second, sends each what changed.
+    pub fn update(&mut self, w: &World, dt: f32) -> Vec<NetEvent> {
+        let mut events = Vec::new();
+        while let Ok((stream, _)) = self.listener.accept() {
+            if let Ok(link) = Link::new(stream) {
+                let id = self.next_player;
+                self.next_player += 1;
+                self.players.push(Player { id, name: String::new(), link, joined: false, sent: HashMap::new(), held: HashSet::new(), axes: HashMap::new() });
+            }
+        }
+        for p in &mut self.players {
+            for m in p.link.pump::<ToHost>() {
+                match m {
+                    ToHost::Hello { name, password, protocol } => {
+                        if protocol != PROTOCOL {
+                            p.link.send(&ToJoiner::Refused { why: format!("the host runs a different version of this game's co-op ({PROTOCOL}, yours {protocol})") });
+                            p.link.closing = true;
+                        } else if password != self.password {
+                            p.link.send(&ToJoiner::Refused { why: "that isn't the host's password".into() });
+                            p.link.closing = true;
+                        } else if !p.joined {
+                            p.joined = true;
+                            p.name = if name.trim().is_empty() { format!("Player {}", p.id) } else { name.trim().chars().take(32).collect() };
+                            p.link.send(&ToJoiner::Welcome { you: p.id });
+                            events.push(NetEvent::Joined(p.id, p.name.clone()));
+                        }
+                    }
+                    ToHost::Input { held, axes } if p.joined => {
+                        p.held = held.into_iter().collect();
+                        p.axes = axes.into_iter().filter(|(_, v)| v.is_finite()).collect();
+                    }
+                    ToHost::Say { kind, data } if p.joined => events.push(NetEvent::Said(p.id, kind, data)),
+                    _ => {}
+                }
+            }
+        }
+        self.since += dt;
+        if self.since >= 1.0 / self.rate.max(1.0) {
+            self.since = 0.0;
+            self.tick += 1;
+            self.send_changes(w);
+        }
+        // Send what's queued (a refusal included) before letting go of closed links.
+        for p in &mut self.players {
+            p.link.flush();
+        }
+        let (gone, kept): (Vec<Player>, Vec<Player>) = std::mem::take(&mut self.players).into_iter().partition(|p| p.link.closed.is_some());
+        self.players = kept;
+        for p in gone.into_iter().filter(|p| p.joined) {
+            events.push(NetEvent::Left(p.id, p.name));
+        }
+        events
+    }
+
+    fn send_changes(&mut self, w: &World) {
+        let shared: Vec<Entity> = w.query::<Replicate>().map(|(e, _)| e).collect();
+        self.ids.retain(|e, _| w.is_alive(*e) && w.has::<Replicate>(*e));
+        let mut now: HashMap<u64, NetEntity> = HashMap::new();
+        for e in shared {
+            let id = self.id_of(e);
+            let parent = w.get::<Parent>(e).map(|p| p.0).filter(|p| w.has::<Replicate>(*p)).map(|p| self.id_of(p));
+            now.insert(id, NetEntity { id, parent, components: self.registry.save_one(w, e) });
+        }
+        let tick = self.tick;
+        for p in self.players.iter_mut().filter(|p| p.joined) {
+            let mut changed: Vec<NetEntity> = now.values().filter(|n| p.sent.get(&n.id) != Some(*n)).cloned().collect();
+            // Parents before children, so a child always finds its parent.
+            changed.sort_by_key(|n| (n.parent.is_some(), n.id));
+            let mut removed: Vec<u64> = p.sent.keys().filter(|id| !now.contains_key(id)).copied().collect();
+            removed.sort();
+            if changed.is_empty() && removed.is_empty() {
+                continue;
+            }
+            p.link.send(&ToJoiner::Snapshot { tick, changed, removed });
+            p.sent = now.clone();
+        }
+    }
+}
+
+/// A game joined to a host.
+pub struct Join {
+    link: Link,
+    pub registry: Registry,
+    /// The host's number for this player, once let in.
+    pub me: Option<u32>,
+    map: HashMap<u64, Entity>,
+    /// Where moving things are heading (they glide there between updates).
+    heading: HashMap<Entity, Transform>,
+    since_input: f32,
+    name: String,
+    password: String,
+    hello: bool,
+}
+
+impl Join {
+    /// Connects to a host (an address like "100.64.0.7:47900" or "pc-name:47900").
+    pub fn connect(addr: &str, name: &str, password: &str, registry: Registry) -> Result<Join, String> {
+        use std::net::ToSocketAddrs;
+        let target = addr.to_socket_addrs().map_err(|e| format!("can't find {addr}: {e}"))?.next().ok_or_else(|| format!("can't find {addr}"))?;
+        let stream = TcpStream::connect_timeout(&target, std::time::Duration::from_secs(5)).map_err(|e| format!("can't reach the host at {addr}: {e} (is it hosting, and on the same network or Tailscale?)"))?;
+        let link = Link::new(stream).map_err(|e| e.to_string())?;
+        Ok(Join { link, registry, me: None, map: HashMap::new(), heading: HashMap::new(), since_input: 0.0, name: name.to_string(), password: password.to_string(), hello: false })
+    }
+
+    /// A message to the host.
+    pub fn say(&mut self, kind: &str, data: Value) {
+        self.link.send(&ToHost::Say { kind: kind.to_string(), data });
+    }
+
+    /// The local copy of one of the host's entities.
+    pub fn entity(&self, host_id: u64) -> Option<Entity> {
+        self.map.get(&host_id).copied()
+    }
+
+    /// Sends this player's input (30 times a second), takes in the host's changes and glides moving things.
+    pub fn update(&mut self, w: &mut World, dt: f32) -> Vec<NetEvent> {
+        let mut events = Vec::new();
+        if !self.hello {
+            self.hello = true;
+            self.link.send(&ToHost::Hello { name: self.name.clone(), password: self.password.clone(), protocol: PROTOCOL });
+        }
+        self.since_input += dt;
+        if self.me.is_some() && self.since_input >= 1.0 / 30.0 {
+            self.since_input = 0.0;
+            if let Some(input) = w.resource::<crate::Input>() {
+                self.link.send(&ToHost::Input { held: input.held_actions(), axes: input.moving_axes() });
+            }
+        }
+        for m in self.link.pump::<ToJoiner>() {
+            match m {
+                ToJoiner::Welcome { you } => self.me = Some(you),
+                ToJoiner::Refused { why } => events.push(NetEvent::Refused(why)),
+                ToJoiner::Say { kind, data } => events.push(NetEvent::Said(0, kind, data)),
+                ToJoiner::Snapshot { changed, removed, .. } => {
+                    for id in removed {
+                        if let Some(e) = self.map.remove(&id) {
+                            self.heading.remove(&e);
+                            w.despawn(e);
+                        }
+                    }
+                    for n in changed {
+                        let (e, new) = match self.map.get(&n.id).filter(|e| w.is_alive(**e)) {
+                            Some(e) => (*e, false),
+                            None => {
+                                let e = w.spawn();
+                                w.insert(e, NetId(n.id));
+                                self.map.insert(n.id, e);
+                                (e, true)
+                            }
+                        };
+                        let mut comps = n.components.clone();
+                        // A thing already here glides to its new place instead of jumping.
+                        let target = comps.get("Transform").and_then(|t| serde_json::from_value::<Transform>(t.clone()).ok());
+                        if let (false, Some(t)) = (new, target) {
+                            comps.remove("Transform");
+                            self.heading.insert(e, t);
+                        }
+                        for note in self.registry.load_some(w, e, &comps) {
+                            events.push(NetEvent::Problem(note));
+                        }
+                        let parent = n.parent.and_then(|p| self.map.get(&p).copied());
+                        if w.get::<Parent>(e).map(|p| p.0) != parent {
+                            let _ = w.set_parent(e, parent);
+                        }
+                        if new {
+                            events.push(NetEvent::Spawned(e));
+                        }
+                    }
+                }
+            }
+        }
+        let k = 1.0 - (-dt * 15.0).exp();
+        self.heading.retain(|e, to| {
+            let Some(t) = w.get_mut::<Transform>(*e) else { return false };
+            t.translation = t.translation.lerp(to.translation, k);
+            t.rotation = t.rotation.slerp(to.rotation, k);
+            t.scale = t.scale.lerp(to.scale, k);
+            t.translation.distance(to.translation) > 1e-4 || t.rotation.angle_between(to.rotation) > 1e-4
+        });
+        if let Some(why) = self.link.closed.take() {
+            events.push(NetEvent::Disconnected(why));
+        }
+        events
+    }
+}

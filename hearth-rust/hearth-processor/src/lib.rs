@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 pub mod dds;
 
 /// Raised whenever a builder makes something different, so everything is built again.
-pub const BUILDERS: u32 = 1;
+pub const BUILDERS: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
@@ -36,7 +36,7 @@ impl Kind {
         let lower = rel.to_lowercase();
         let ext = lower.rsplit('.').next().unwrap_or("");
         Some(match ext {
-            "png" | "jpg" | "jpeg" => Kind::Texture,
+            "png" | "jpg" | "jpeg" | "hdr" => Kind::Texture,
             "glb" | "gltf" => Kind::Model,
             "json" | "level" | "hs" | "hscript" | "lua" | "detail" | "ogg" | "wav" | "mp3" | "flac" | "ttf" | "otf" | "dds" | "ktx2" | "bin" | "txt" => Kind::Copy,
             _ => return None,
@@ -336,20 +336,18 @@ pub fn texture_kind(rel: &str) -> (bool, bool) {
 }
 
 fn build_texture(bytes: &[u8], rel: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let preset = hearth_texture::Preset::for_file(rel);
+    if preset == hearth_texture::Preset::Skybox {
+        return build_sky(bytes, rel);
+    }
     let img = image::load_from_memory(bytes).map_err(|e| format!("not a picture it can read: {e}"))?.to_rgba8();
     let (w, h) = (img.width() as usize, img.height() as usize);
     if w < 4 || h < 4 {
         return Err(format!("{w}x{h} is too small for a texture (4x4 at least)"));
     }
-    let (normal, srgb) = texture_kind(rel);
+    let (normal, srgb) = (preset == hearth_texture::Preset::Normals, preset.srgb());
     let has_alpha = !normal && img.pixels().any(|p| p[3] < 250);
-    let bc = if normal {
-        hearth_texture::Bc::Bc5
-    } else if has_alpha {
-        hearth_texture::Bc::Bc3
-    } else {
-        hearth_texture::Bc::Bc1
-    };
+    let bc = preset.bc(has_alpha);
     let top = hearth_texture::mips::Image { width: w, height: h, pixels: img.pixels().map(|p| [p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, p[3] as f32 / 255.0]).collect() };
     let options = hearth_texture::mips::Options { srgb, normal_map: normal, smallest: 4, ..Default::default() };
     let chain = hearth_texture::mips::chain(&top, &options);
@@ -362,7 +360,40 @@ fn build_texture(bytes: &[u8], rel: &str) -> Result<Vec<(String, Vec<u8>)>, Stri
         levels.push(hearth_texture::compress(&rgba, m.width, m.height, bc, 2, [1.0, 1.0, 1.0]));
     }
     let out = format!("{}.dds", rel);
-    Ok(vec![(out, dds::write(w as u32, h as u32, bc, &levels))])
+    let file = if bc == hearth_texture::Bc::Bc7 { dds::write_dx10(w as u32, h as u32, dds::dxgi(bc, srgb), false, levels.len() as u32, &levels) } else { dds::write(w as u32, h as u32, bc, &levels) };
+    Ok(vec![(out, file)])
+}
+
+/// A sky or reflection panorama: a BC6H cube map with mipmaps (HDR kept), faces a quarter of its width.
+fn build_sky(bytes: &[u8], rel: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("not a picture it can read: {e}"))?;
+    let hdr = matches!(img, image::DynamicImage::ImageRgb32F(_) | image::DynamicImage::ImageRgba32F(_));
+    let f = img.to_rgb32f();
+    let (w, h) = (f.width() as usize, f.height() as usize);
+    if w < 8 || h < 4 {
+        return Err(format!("{w}x{h} is too small for a sky (a panorama, twice as wide as high)"));
+    }
+    // An 8-bit picture is sRGB: made linear, like the HDR ones are.
+    let pano: Vec<f32> = f.into_raw().into_iter().map(|c| if hdr { c } else { hearth_texture::mips::srgb_to_linear(c) }).collect();
+    let size = (w / 4).next_power_of_two().clamp(16, 1024);
+    let faces = hearth_texture::cube::from_panorama(&pano, w, h, size);
+    let mut mips = 0;
+    let mut data = Vec::new();
+    for face in faces {
+        let (mut img, mut s) = (face, size);
+        let mut n = 0;
+        loop {
+            data.push(hearth_texture::bc6h::compress(&img, s, s));
+            n += 1;
+            if s <= 4 {
+                break;
+            }
+            img = hearth_texture::cube::half(&img, s);
+            s /= 2;
+        }
+        mips = n;
+    }
+    Ok(vec![(format!("{rel}.dds"), dds::write_dx10(size as u32, size as u32, dds::BC6H_UF16, true, mips, &data))])
 }
 
 fn build_model(path: &Path, bytes: &[u8], rel: &str) -> Result<Vec<(String, Vec<u8>)>, String> {

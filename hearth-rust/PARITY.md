@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 17 done, 70 started, 15 not started, of 102.
+Count (Dec 4): 20 done, 67 started, 15 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -31,8 +31,11 @@ Count (Dec 4): 17 done, 70 started, 15 not started, of 102.
   resolutions and refresh rates (`Screen`), changed while playing (`Screen::request`); the game's settings file
   (`Settings::path`, `load`, `save`: only changes, the rest of the file kept, never over a broken file); tests in
   `hearth-game/tests/launch.rs`.
-- [~] File reading in the background and streaming (AZ::IO Streamer, Streamer gem): `ModelCache::preload` reads
-  models in the background. Missing: textures and levels streamed in and out as you move, priorities.
+- [x] File reading in the background and streaming (AZ::IO Streamer, Streamer gem): `ModelCache::preload` reads
+  models in the background; `hearth-game::streaming` (parts of the world in their own level files, read on another
+  thread when the camera comes near and added from their anchor, nearest and most important first, a few at a
+  time, taken away when far; their models loaded on the window's next frame; test
+  `parts_of_the_world_come_in_near_the_camera_and_go_far_from_it`).
 - [x] Archives and compression (Archive, Compression): `hearth-vfs` reads a game's files out of .pak archives (zip,
   as O3DE's) at run time: every pak next to the game mounted in name order, later paks win, loose files win over paks,
   models load from them (`hearth-assets::load`), `hearth-pack pak FOLDER OUT.pak` makes one (already-compressed files
@@ -47,9 +50,10 @@ Count (Dec 4): 17 done, 70 started, 15 not started, of 102.
   help, history; ` opens it); settings and keys bound to commands (`bind F5 quicksave`, `unbind`, `binds`)
   remembered in the game's file (`Game::remember_console`: only what was changed, defaults taken out, merged,
   atomic with a backup, never over a file that can't be read); tests in `hearth-game/tests/console.rs`.
-- [~] Remote tools and remote console (RemoteTools, RemoteConsole): `hearth-game::remote` (`Game::listen_remote`: a
-  running game takes console lines from this computer only) and the editor's Remote console window. Missing: other
-  computers on the network (with a password), the logs coming back as they happen, the editor finding running games.
+- [x] Remote tools and remote console (RemoteTools, RemoteConsole): `hearth-game::remote` (`Game::listen_remote`:
+  console lines from this computer; `listen_remote_open`: other computers too, with a password, and a beacon on the
+  network; `watch`: the game's notes as they happen; `running` and `find_on_network`: the editor finds games) and
+  the editor's Remote console window; tests `the_remote_console_runs_lines...`, `hearth-game/tests/remote.rs`.
 - [x] Save data (SaveData): `hearth-save` (atomic writes, backup, slots; tests in `hearth-save/tests`).
 
 ## Assets
@@ -60,8 +64,11 @@ Count (Dec 4): 17 done, 70 started, 15 not started, of 102.
   window (File › Asset Processor: progress bar, what failed and why, keep watching; `asset-processor.png`).
 - [~] Model import (SceneAPI, SceneProcessing): `hearth-assets` (glTF, GLB), `hearth-import` (checks). Missing: FBX,
   skinned meshes and animations from files, LODs, import settings saved per file.
-- [~] Textures (ImageProcessingAtom): `hearth-texture` (BC1–BC5, mips, normal maps). Missing: BC6H and BC7, presets
-  per texture kind, cube maps.
+- [x] Textures (ImageProcessingAtom): `hearth-texture` (BC1–BC5, mips, normal maps; BC7 and HDR BC6H by
+  Hearth's own encoders, read back by an independent reader in the tests; cube maps from panoramas; presets per
+  kind of picture: albedo, normals, greyscale masks, packed maps, emissive, skies), used by `hearth-processor`
+  (DX10 DDS for BC7, sRGB and cube maps; Radiance .hdr skies); tests in `hearth-texture/tests` and
+  `masks_go_to_bc4_packed_maps_to_bc7_and_skies_to_bc6h_cube_maps`.
 - [ ] Shaders and their compiler (ShaderCompiler, AZSL): hearth-render's shaders are fixed WGSL; missing material
   shaders made from material files.
 - [~] Asset bundles and packaging (AssetBundler, BundleLauncher, DeltaCataloger): `hearth-pack`. Missing: bundles
@@ -189,8 +196,11 @@ Count (Dec 4): 17 done, 70 started, 15 not started, of 102.
   and a folder; atomic, a backup, never over a broken file), "Achievement unlocked" notes, console commands, and
   presence written for Hearth OS. Missing: in-app purchases, Steam achievements, the list screen in the game.
 - [~] Multiplayer (Multiplayer, MultiplayerCompression, AzNetworking, CertificateManager): `hearth-net` (GGRS rollback
-  for order-based games). Missing: server and clients with replicated entities (for co-op Noclip Protocol),
-  encryption, compression.
+  for order-based games) and `hearth-game::net` (a host and joining games: entities marked `Replicate` sent as they
+  change with their components, parents and removal, moving things gliding between updates, each player's held
+  actions and axes read by the host, messages both ways, a password, larger messages deflated; tests in
+  `hearth-game/tests/net.rs`). Missing: encryption of the link itself (Tailscale or a VPN does it today),
+  prediction for the joining player's own movement, the co-op lobby screen.
 - [x] Genre kits (Hearth's): `hearth-rts`, `hearth-kits`, `hearth-levelgen` (tests in each crate).
 
 ## The editor (O3DE's editor and tools)

@@ -229,7 +229,7 @@ pub fn layer(ui: &mut egui::Ui, w: &mut World) {
     }
     let screen = ui.ctx().content_rect();
     let (sw, sh) = (screen.width(), screen.height());
-    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("virtual pad")));
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("virtual pad")));
     let faint = egui::Color32::from_white_alpha(40);
     let line = egui::Stroke::new(2.0, egui::Color32::from_white_alpha(110));
     // Pixels from the window are physical; egui's are points.

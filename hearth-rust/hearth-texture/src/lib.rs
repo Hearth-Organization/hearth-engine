@@ -1,9 +1,14 @@
 //! Texture compression for the asset pipeline: the BC formats the engine compressed with libsquish (through
-//! CryTextureSquisher), now in Rust through texpresso, the same algorithms with the same quality.
+//! CryTextureSquisher), now in Rust through texpresso, the same algorithms with the same quality; BC7 and BC6H
+//! (`bc7`, `bc6h`: Hearth's own encoders), cube maps from panoramas (`cube`), and the presets that pick a format
+//! for each kind of picture (`Preset`, as O3DE's image processing presets).
 //!
 //! In: rows of pixels (8-bit RGBA, 8-bit single channel, or 32-bit float RGBA), with any row pitch.
 //! Out: tightly packed blocks, the way the engine's image objects store compressed mips.
 
+pub mod bc6h;
+pub mod bc7;
+pub mod cube;
 pub mod mips;
 
 use texpresso::{Algorithm, Format, Params};
@@ -20,6 +25,8 @@ pub enum Bc {
     Bc4,
     /// Two channels (red, green): normal maps.
     Bc5,
+    /// Colour and smooth alpha at much higher quality (16 bytes a block).
+    Bc7,
 }
 
 impl Bc {
@@ -30,19 +37,25 @@ impl Bc {
             3 => Bc::Bc3,
             4 => Bc::Bc4,
             5 => Bc::Bc5,
+            7 => Bc::Bc7,
             _ => return None,
         })
     }
-    fn format(self) -> Format {
-        match self {
+    /// texpresso's format (None: BC7, which Hearth encodes itself).
+    fn format(self) -> Option<Format> {
+        Some(match self {
             Bc::Bc1 | Bc::Bc1a => Format::Bc1,
             Bc::Bc3 => Format::Bc3,
             Bc::Bc4 => Format::Bc4,
             Bc::Bc5 => Format::Bc5,
-        }
+            Bc::Bc7 => return None,
+        })
     }
     pub fn compressed_size(self, width: usize, height: usize) -> usize {
-        self.format().compressed_size(width, height)
+        match self.format() {
+            Some(f) => f.compressed_size(width, height),
+            None => width.div_ceil(4) * height.div_ceil(4) * 16,
+        }
     }
 }
 
@@ -121,9 +134,10 @@ pub fn to_rgba8(src: &[u8], source: Source, width: usize, height: usize, pitch: 
 
 /// Compresses one mip. `weights`: how much red, green and blue matter (the engine's rgbWeight).
 pub fn compress(rgba8: &[u8], width: usize, height: usize, bc: Bc, quality: u32, weights: [f32; 3]) -> Vec<u8> {
+    let Some(format) = bc.format() else { return bc7::compress(rgba8, width, height) };
     let params = Params { algorithm: algorithm(quality), weights, weigh_colour_by_alpha: bc == Bc::Bc3 };
     let mut out = vec![0u8; bc.compressed_size(width, height)];
-    bc.format().compress(rgba8, width, height, params, &mut out);
+    format.compress(rgba8, width, height, params, &mut out);
     out
 }
 
@@ -132,8 +146,9 @@ pub fn decompress(data: &[u8], width: usize, height: usize, bc: Bc) -> Result<Ve
     if data.len() < bc.compressed_size(width, height) {
         return Err(format!("the compressed data is too small for {width} x {height}"));
     }
+    let Some(format) = bc.format() else { return Ok(bc7::decompress(data, width, height)) };
     let mut out = vec![0u8; width * height * 4];
-    bc.format().decompress(data, width, height, &mut out);
+    format.decompress(data, width, height, &mut out);
     if matches!(bc, Bc::Bc4 | Bc::Bc5) {
         for p in out.as_chunks_mut::<4>().0.iter_mut() {
             if bc == Bc::Bc4 {
@@ -162,4 +177,60 @@ pub fn psnr(a: &[u8], b: &[u8], channels: &[usize]) -> f64 {
         return f64::INFINITY;
     }
     10.0 * (255.0f64 * 255.0 / (sum / n as f64)).log10()
+}
+
+/// What a picture is for, and so how it's stored (O3DE's image processing presets). `for_file` picks one from the
+/// file's name the way artists name them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Preset {
+    /// Colour (sRGB): BC1, or BC3 when it has see-through parts.
+    Albedo,
+    /// Normal maps (linear, two channels): BC5.
+    Normals,
+    /// One linear channel (roughness, metalness, height, ambient occlusion): BC4.
+    Greyscale,
+    /// Several linear channels packed together (a mask, occlusion-roughness-metal): BC7, linear.
+    Packed,
+    /// Light the picture gives off (sRGB colour): BC7.
+    Emissive,
+    /// A sky or reflection panorama (HDR): BC6H cube map.
+    Skybox,
+}
+
+impl Preset {
+    pub fn for_file(name: &str) -> Preset {
+        let lower = name.rsplit(['/', '\\']).next().unwrap_or(name).to_lowercase();
+        let (stem, ext) = lower.rsplit_once('.').unwrap_or((lower.as_str(), ""));
+        let ends = |list: &[&str]| list.iter().any(|s| stem.ends_with(s));
+        if ext == "hdr" || ext == "exr" || ends(&["_sky", "_skybox", "_cubemap", "_cm", "_env", "_hdri"]) {
+            Preset::Skybox
+        } else if ends(&["_n", "_normal", "_nrm", "_norm", "_ddn"]) {
+            Preset::Normals
+        } else if ends(&["_rough", "_roughness", "_metal", "_metallic", "_ao", "_height", "_disp", "_gloss", "_spec"]) {
+            Preset::Greyscale
+        } else if ends(&["_orm", "_mask", "_arm", "_rma"]) {
+            Preset::Packed
+        } else if ends(&["_emissive", "_emit", "_glow", "_e"]) {
+            Preset::Emissive
+        } else {
+            Preset::Albedo
+        }
+    }
+
+    /// Stored as sRGB colour (else linear numbers).
+    pub fn srgb(self) -> bool {
+        matches!(self, Preset::Albedo | Preset::Emissive)
+    }
+
+    /// The format for an 8-bit picture of this kind (Skybox: see `bc6h` and `cube`).
+    pub fn bc(self, has_alpha: bool) -> Bc {
+        match self {
+            // As O3DE's AlbedoWithGenericAlpha: BC3.
+            Preset::Albedo if has_alpha => Bc::Bc3,
+            Preset::Albedo => Bc::Bc1,
+            Preset::Normals => Bc::Bc5,
+            Preset::Greyscale => Bc::Bc4,
+            Preset::Packed | Preset::Emissive | Preset::Skybox => Bc::Bc7,
+        }
+    }
 }
