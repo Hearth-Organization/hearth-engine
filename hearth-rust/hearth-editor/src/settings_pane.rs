@@ -119,7 +119,7 @@ impl Editor {
                                 look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     let (cpu, cores, gpu, mem) = this_computer(&graphics);
-                                    ui.label(look::heading(&format!("This {kind}"), 15.0));
+                                    ui.label(look::heading(format!("This {kind}"), 15.0));
                                     ui.label(egui::RichText::new(format!("{cpu} · {cores} cores · {gpu} · {mem:.1} GB memory")).color(look::DIM));
                                     ui.add_space(6.0);
                                     ui.columns(3, |cols| {

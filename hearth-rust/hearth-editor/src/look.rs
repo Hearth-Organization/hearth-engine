@@ -303,37 +303,6 @@ pub fn icon(p: &egui::Painter, c: egui::Pos2, size: f32, which: Icon, colour: Co
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hearths_look_loads_its_fonts_and_colours() {
-        let f = fonts();
-        assert!(f.font_data.contains_key("Geist") && f.font_data.contains_key("Geist Mono"));
-        assert_eq!(f.families[&FontFamily::Proportional][0], "Geist");
-        assert_eq!(f.families[&FontFamily::Monospace][0], "Geist Mono");
-        assert!(GEIST.len() > 10_000 && GEIST[..4] == [0, 1, 0, 0], "a real font, not a placeholder");
-        let v = visuals();
-        assert_eq!((v.panel_fill, v.window_fill, v.widgets.active.bg_fill), (BACK, PANEL, EMBER));
-        // Everything draws with it.
-        let ctx = egui::Context::default();
-        apply(&ctx);
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            flame_tile(ui, 30.0);
-            ui.label(heading("Hearth Engine", 22.0));
-            ui.add(ember_button("Open editor"));
-            ui.add(pill_button("Build"));
-            chip(ui, "Build OK", GOOD);
-            for i in [Icon::Move, Icon::Turn, Icon::Size, Icon::Search, Icon::Down, Icon::Lamp, Icon::Sun, Icon::Camera, Icon::Shape, Icon::Ground, Icon::Sparkle, Icon::Sound, Icon::Solid, Icon::Empty, Icon::Pointer, Icon::Brush] {
-                icon(ui.painter(), egui::pos2(20.0, 20.0), 16.0, i, TEXT);
-            }
-            card().show(ui, |ui| ui.monospace("60 fps"));
-        });
-        out.textures_delta.clear();
-    }
-}
-
 /// The approved slider: a thin track, filled in ember up to a small round knob (drag or click it; arrow keys move
 /// it when it has focus, and focus shows as a ring). Changed when the value changed.
 pub fn track(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::Response {
@@ -389,4 +358,35 @@ pub fn setting_slider(ui: &mut egui::Ui, name: &str, v: &mut f32, range: std::op
         });
     });
     track(ui, v, range).changed()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hearths_look_loads_its_fonts_and_colours() {
+        let f = fonts();
+        assert!(f.font_data.contains_key("Geist") && f.font_data.contains_key("Geist Mono"));
+        assert_eq!(f.families[&FontFamily::Proportional][0], "Geist");
+        assert_eq!(f.families[&FontFamily::Monospace][0], "Geist Mono");
+        assert!(GEIST.len() > 10_000 && GEIST[..4] == [0, 1, 0, 0], "a real font, not a placeholder");
+        let v = visuals();
+        assert_eq!((v.panel_fill, v.window_fill, v.widgets.active.bg_fill), (BACK, PANEL, EMBER));
+        // Everything draws with it.
+        let ctx = egui::Context::default();
+        apply(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            flame_tile(ui, 30.0);
+            ui.label(heading("Hearth Engine", 22.0));
+            ui.add(ember_button("Open editor"));
+            ui.add(pill_button("Build"));
+            chip(ui, "Build OK", GOOD);
+            for i in [Icon::Move, Icon::Turn, Icon::Size, Icon::Search, Icon::Down, Icon::Lamp, Icon::Sun, Icon::Camera, Icon::Shape, Icon::Ground, Icon::Sparkle, Icon::Sound, Icon::Solid, Icon::Empty, Icon::Pointer, Icon::Brush] {
+                icon(ui.painter(), egui::pos2(20.0, 20.0), 16.0, i, TEXT);
+            }
+            card().show(ui, |ui| ui.monospace("60 fps"));
+        });
+        out.textures_delta.clear();
+    }
 }
