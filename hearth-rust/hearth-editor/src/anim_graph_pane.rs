@@ -178,7 +178,56 @@ impl Editor {
                             let r = ui.add(egui::Slider::new(&mut s.speed, -3.0..=3.0).text("Speed"));
                             changed |= r.changed();
                             finished |= fin(&r);
-                            let here = s.name.clone();
+                            // A blend tree instead of one clip.
+                            let values: Vec<String> = g.numbers.keys().cloned().collect();
+                            let s = &mut g.states[k];
+                            egui::CollapsingHeader::new(if s.blend.len() >= 2 { "Blend tree (on)" } else { "Blend tree" }).id_salt(("blend tree", k)).show(ui, |ui| {
+                                ui.weak("Clips along a value, mixed by where it is (walk at 1, run at 4). Two or more turn it on.");
+                                egui::ComboBox::from_label("By").selected_text(if s.blend_by.is_empty() { "pick a value".to_string() } else { s.blend_by.clone() }).show_ui(ui, |ui| {
+                                    for v in &values {
+                                        if ui.selectable_label(&s.blend_by == v, v).clicked() {
+                                            s.blend_by = v.clone();
+                                            changed = true;
+                                            finished = true;
+                                        }
+                                    }
+                                });
+                                if values.is_empty() {
+                                    ui.weak("Add a number value below first.");
+                                }
+                                let mut gone = None;
+                                for (i, (at, clip)) in s.blend.iter_mut().enumerate() {
+                                    ui.horizontal(|ui| {
+                                        let r = ui.add(egui::DragValue::new(at).speed(0.05).prefix("at "));
+                                        changed |= r.changed();
+                                        finished |= fin(&r);
+                                        egui::ComboBox::from_id_salt(("blend clip", k, i)).selected_text(clip.clone()).show_ui(ui, |ui| {
+                                            for c in &clips {
+                                                if ui.selectable_label(*clip == *c, c).clicked() {
+                                                    *clip = c.clone();
+                                                    changed = true;
+                                                    finished = true;
+                                                }
+                                            }
+                                        });
+                                        if ui.small_button("✕").clicked() {
+                                            gone = Some(i);
+                                        }
+                                    });
+                                }
+                                if let Some(i) = gone {
+                                    s.blend.remove(i);
+                                    changed = true;
+                                    finished = true;
+                                }
+                                if ui.add_enabled(!clips.is_empty(), egui::Button::new("Add a clip to it")).clicked() {
+                                    let at = s.blend.last().map(|b| b.0 + 1.0).unwrap_or(0.0);
+                                    s.blend.push((at, clips.first().cloned().unwrap_or_default()));
+                                    changed = true;
+                                    finished = true;
+                                }
+                            });
+                            let here = g.states[k].name.clone();
                             let others: Vec<String> = g.states.iter().map(|s| s.name.clone()).filter(|n| *n != here).collect();
                             egui::ComboBox::from_id_salt("rule to").selected_text("A rule from here to…").show_ui(ui, |ui| {
                                 for o in &others {

@@ -213,7 +213,8 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   from any state, only at a clip's end, blended with the crossfade; console `anim_value`; saved in levels; tests
   `the_graph_follows_its_rules_and_tells_the_animator`, `a_broken_graph_says_what_is_wrong`) and the editor's
   Animation graph window (boxes and arrows, dragged and picked, values tried while playing; test
-  `states_are_made_renamed_and_taken_away_with_their_rules`). Missing: blend trees inside a state.
+  `states_are_made_renamed_and_taken_away_with_their_rules`), blend trees inside a state (clips along a value, in
+  the window too). Missing: the approved look of the window.
 - [x] Motion matching (MotionMatching): `hearth-game::motion_matching` (every moment of every clip described by the
   root's speed and where it's heading; a few times a second the best match for how the game wants the body to move
   is blended to; test `the_moment_that_matches_how_the_player_moves_is_played`).
@@ -367,7 +368,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   changed in place kept as its own. Missing: the approved look.
 - [~] Animation editor (HearthAnimationPane): the editor's Animation window: the picked model's clips, a timeline with
   every animated part's keys, play, pause, frame steps, dragging through it, speed and loop (saved in the level).
-  State machines on the screen (the Animation graph window). Missing: editing keys, making clips, blend trees.
+  State machines and blend trees on the screen (the Animation graph window). Missing: editing keys, making clips.
 - [~] Cinematics (HearthCinematicsPane): the editor's Cinematics window: camera shots, a row of keys for each thing,
   moments (console lines), drag through it, look through the shot's camera, cut here, key the picked thing here.
   Render a movie; any number of any thing as a track (lights, colours; "Key … here"). Missing: dragging keys.

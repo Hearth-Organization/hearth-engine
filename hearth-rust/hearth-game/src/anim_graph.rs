@@ -22,11 +22,22 @@ pub struct GraphState {
     pub speed: f32,
     /// Where its box is in the editor's window.
     pub at: [f32; 2],
+    /// A blend tree instead of one clip: clips placed along a value (walk at 1, run at 4), mixed by where the
+    /// value `blend_by` is. Empty: just `clip`.
+    pub blend: Vec<(f32, String)>,
+    pub blend_by: String,
 }
 
 impl Default for GraphState {
     fn default() -> GraphState {
-        GraphState { name: "Idle".into(), clip: String::new(), looping: true, speed: 1.0, at: [40.0, 40.0] }
+        GraphState { name: "Idle".into(), clip: String::new(), looping: true, speed: 1.0, at: [40.0, 40.0], blend: Vec::new(), blend_by: String::new() }
+    }
+}
+
+impl GraphState {
+    /// The blend tree as the Animator's blend space, at the graph's value (None: one clip).
+    pub fn blend_space(&self, g: &AnimGraph) -> Option<crate::animation::BlendSpace> {
+        (self.blend.len() >= 2).then(|| crate::animation::BlendSpace { value: g.numbers.get(&self.blend_by).copied().unwrap_or(0.0), clips: self.blend.clone() })
     }
 }
 
@@ -180,21 +191,37 @@ pub fn system(w: &mut World) {
             }
         };
         let enter = enter.or_else(|| g.next(finished).and_then(|r| g.state(&r.to).map(|s| (s.clone(), r.blend))));
+        // A blend tree in the state it stays in follows its value.
+        let space = g.state(&g.current).and_then(|s| s.blend_space(g));
+        let entering = enter.as_ref().map(|(s, _)| s.blend_space(g));
         let Some(g) = w.get_mut::<AnimGraph>(e) else { continue };
         g.time += dt;
-        let Some((to, blend)) = enter else { continue };
+        let Some((to, blend)) = enter else {
+            if let (Some(space), Some(a)) = (space, w.get_mut::<Animator>(e)) {
+                match &mut a.blend {
+                    Some(b) => b.value = space.value,
+                    None => a.blend = Some(space),
+                }
+            }
+            continue;
+        };
+        let space = entering.flatten();
         let first = g.current.is_empty();
         g.current = to.name.clone();
         g.time = 0.0;
         match w.get_mut::<Animator>(e) {
             Some(a) => {
-                a.crossfade(&to.clip, if first { 0.0 } else { blend });
+                // Out of a blend tree, or into one: no crossfade (the blend space keeps clips in step itself).
+                let fade = if first || a.blend.is_some() || space.is_some() { 0.0 } else { blend };
+                a.blend = None;
+                a.crossfade(&to.clip, fade);
+                a.blend = space;
                 a.looping = to.looping;
                 a.speed = to.speed;
                 a.playing = true;
             }
             None => {
-                w.insert(e, Animator { clip: to.clip.clone(), looping: to.looping, speed: to.speed, playing: true, ..Animator::default() });
+                w.insert(e, Animator { clip: to.clip.clone(), looping: to.looping, speed: to.speed, playing: true, blend: space, ..Animator::default() });
             }
         }
     }
@@ -264,6 +291,16 @@ mod tests {
         system(&mut w);
         assert_eq!(w.get::<AnimGraph>(e).unwrap().current, "Jump");
         assert!(!w.get::<Animator>(e).unwrap().looping);
+        // A blend tree: walk and run mixed by speed, following the value while it stays there.
+        w.get_mut::<AnimGraph>(e).unwrap().states.push(GraphState { name: "Move".into(), blend: vec![(1.0, "walk".into()), (4.0, "run".into())], blend_by: "speed".into(), ..GraphState::default() });
+        w.get_mut::<AnimGraph>(e).unwrap().rules.push(GraphRule { from: "Jump".into(), to: "Move".into(), when: vec!["not jumping".into()], ..GraphRule::default() });
+        console_value(&mut w, &["Guard", "jumping", "off"]);
+        system(&mut w);
+        assert_eq!(w.get::<AnimGraph>(e).unwrap().current, "Move");
+        assert_eq!(w.get::<Animator>(e).unwrap().blend.as_ref().map(|b| b.value), Some(2.5));
+        console_value(&mut w, &["Guard", "speed", "3.5"]);
+        system(&mut w);
+        assert_eq!(w.get::<Animator>(e).unwrap().blend.as_ref().map(|b| b.value), Some(3.5), "follows the value");
         assert!(console_value(&mut w, &["Nobody", "x", "1"]).contains("nothing called"));
         assert!(console_value(&mut w, &["Guard", "x", "lots"]).contains("isn't a number"));
     }
