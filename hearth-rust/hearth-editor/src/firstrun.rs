@@ -55,6 +55,9 @@ impl Editor {
         let mut finish = false;
         let mut changed = false;
         let step = self.setup_step.min(STEPS.len() - 1);
+        // Setting up stands on its own page (as approved): the editor behind it is covered.
+        let page = ui.ctx().content_rect();
+        ui.ctx().layer_painter(egui::LayerId::background()).rect_filled(page, 0.0, egui::Color32::from_rgb(0x0E, 0x0D, 0x0C));
         egui::Window::new("Setting up Hearth Engine").title_bar(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).frame(egui::Frame::new()).fade_in(false).show(ui.ctx(), |ui| {
             ui.horizontal_top(|ui| {
                 // The steps.

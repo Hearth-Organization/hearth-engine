@@ -47,9 +47,12 @@ fn row(ui: &mut egui::Ui, name: &str, about: &str, control: &mut dyn FnMut(&mut 
 fn segmented(ui: &mut egui::Ui, value: &mut u32, choices: &[(u32, &str)]) -> bool {
     let mut changed = false;
     egui::Frame::new().fill(look::CARD).corner_radius(egui::CornerRadius::same(14)).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        // Laid out from the right in a settings row, so the choices go in backwards to read left to right.
+        let backwards = ui.layout().main_dir() == egui::Direction::RightToLeft;
+        ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (v, label) in choices {
+            let order: Vec<&(u32, &str)> = if backwards { choices.iter().rev().collect() } else { choices.iter().collect() };
+            for (v, label) in order {
                 let on = *value == *v;
                 let b = egui::Button::new(egui::RichText::new(*label).color(if on { look::ON_EMBER } else { look::SOFT })).fill(if on { look::TEXT } else { egui::Color32::TRANSPARENT }).corner_radius(egui::CornerRadius::same(12));
                 if ui.add(b).clicked() && !on {
