@@ -21,6 +21,8 @@ pub enum Kind {
     Bar { value: String, max: f32 },
     /// Pressed: the game hears `event`.
     Button { text: String, event: String },
+    /// A picture file (PNG or JPEG, from the canvas's folder), stretched over its box and tinted by its colour.
+    Picture { file: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -61,12 +63,17 @@ impl Element {
 #[serde(default)]
 pub struct Canvas {
     pub elements: Vec<Element>,
+    /// Where its pictures are found from (the canvas file's folder; not saved).
+    #[serde(skip)]
+    pub folder: std::path::PathBuf,
 }
 
 impl Canvas {
     pub fn load(path: &Path) -> Result<Canvas, String> {
         match hearth_save::load(path) {
-            hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => serde_json::from_value(v).map_err(|e| format!("the canvas {} is broken: {e}", path.display())),
+            hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => serde_json::from_value::<Canvas>(v)
+                .map(|c| Canvas { folder: path.parent().map(Path::to_path_buf).unwrap_or_default(), ..c })
+                .map_err(|e| format!("the canvas {} is broken: {e}", path.display())),
             hearth_save::Loaded::Missing => Err(format!("there's no canvas at {}", path.display())),
             hearth_save::Loaded::Broken(why) => Err(why),
         }
@@ -151,9 +158,33 @@ pub fn draw(ui: &mut egui::Ui, canvas: &Canvas, values: &CanvasValues) -> Vec<St
                     pressed.push(event.clone());
                 }
             }
+            Kind::Picture { file } => match picture(ui.ctx(), &canvas.folder.join(file)) {
+                Some(t) => {
+                    p.image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), colour(el.color));
+                }
+                None => {
+                    // Said on the screen, not a blank: which picture is missing.
+                    p.rect_stroke(r, 2.0, egui::Stroke::new(1.0, egui::Color32::from_rgb(0xFF, 0x8F, 0x7F)), egui::StrokeKind::Inside);
+                    p.text(r.center(), egui::Align2::CENTER_CENTER, format!("no picture: {file}"), egui::FontId::proportional(11.0), egui::Color32::from_rgb(0xFF, 0x8F, 0x7F));
+                }
+            },
         }
     }
     pressed
+}
+
+/// A picture file as a texture, read once and kept (in egui's memory, by its path); None if it can't be read.
+pub fn picture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+    let id = egui::Id::unique(("canvas picture", path));
+    if let Some(t) = ctx.data(|d| d.get_temp::<Option<egui::TextureHandle>>(id)) {
+        return t;
+    }
+    let t = image::open(path).ok().map(|img| {
+        let img = img.to_rgba8();
+        ctx.load_texture(path.to_string_lossy(), egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw()), egui::TextureOptions::LINEAR)
+    });
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    t
 }
 
 /// The "canvases" interface layer: draws the shown canvases, and tells the game which buttons were pressed.

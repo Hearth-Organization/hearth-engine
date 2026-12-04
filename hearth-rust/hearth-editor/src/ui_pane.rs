@@ -42,6 +42,7 @@ fn kind_name(k: &Kind) -> &'static str {
         Kind::Text { .. } => "Text",
         Kind::Bar { .. } => "Bar",
         Kind::Button { .. } => "Button",
+        Kind::Picture { .. } => "Picture",
     }
 }
 
@@ -98,6 +99,7 @@ impl Editor {
                         ("Text", Kind::Text { text: "Text".into(), size: 18.0 }),
                         ("Bar", Kind::Bar { value: "health".into(), max: 100.0 }),
                         ("Button", Kind::Button { text: "Button".into(), event: "pressed".into() }),
+                        ("Picture", Kind::Picture { file: String::new() }),
                     ] {
                         if ui.button(format!("Add {label}")).clicked() {
                             let n = pane.canvas.elements.len() + 1;
@@ -160,6 +162,9 @@ impl Editor {
                             changed |= ui.add(egui::TextEdit::singleline(text).hint_text("words")).changed();
                             changed |= ui.add(egui::TextEdit::singleline(event).hint_text("what the game hears")).changed();
                         }
+                        Kind::Picture { file } => {
+                            changed |= ui.add(egui::TextEdit::singleline(file).hint_text("a picture beside the canvas: ui/crosshair.png")).changed();
+                        }
                     }
                     let mut pair = |ui: &mut egui::Ui, label: &str, v: &mut [f32; 2], speed: f64| {
                         ui.horizontal(|ui| {
@@ -192,6 +197,10 @@ impl Editor {
                 let (rect, screen) = ui.allocate_exact_size(egui::vec2(width, width * 9.0 / 16.0), egui::Sense::click_and_drag());
                 ui.painter().rect_filled(rect, 4.0, egui::Color32::from_rgb(0x20, 0x24, 0x2A));
                 let values = samples(&pane.samples);
+                // Pictures are found from the canvas file's folder (the level's for one not saved yet).
+                if pane.canvas.folder.as_os_str().is_empty() {
+                    pane.canvas.folder = self.ui_path(&pane.file).parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| self.folder.clone());
+                }
                 let mut preview = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 preview.set_clip_rect(rect);
                 let _ = draw(&mut preview, &pane.canvas, &values);

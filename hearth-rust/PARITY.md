@@ -267,8 +267,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   pictures packed into one texture with bleed-free borders, found by name, an index kept beside it; test
   `pictures_pack_into_one_texture_and_are_found_again`), UI canvases in files (`hearth-game::canvas`: panels, text
   with the game's values, bars, buttons the game hears, placed by anchors at any window size, the "canvases" layer;
-  test `canvases_from_files_place_their_parts_show_values_and_hear_buttons`). Missing: the UI editor that makes
-  canvases (see Game UI editor), pictures on canvases, the military HUD look.
+  test `canvases_from_files_place_their_parts_show_values_and_hear_buttons`). Pictures on canvases (`Kind::Picture`,
+  from the canvas file's folder, tinted; a missing one said on the screen), made in the Game UI editor. Missing: the
+  military HUD look.
 - [x] Game states (GameState, GameStateSamples): `hearth-game::states::GameStates` (a stack; pausing states stop
   gameplay while menus still run).
 - [x] Message popups (MessagePopup): `hearth-game::popups::Popups` (title, message, buttons, answers by id).
@@ -284,8 +285,8 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   actions and axes read by the host, messages both ways, a password, larger messages deflated; tests in
   `hearth-game/tests/net.rs`), the joining player's own movement predicted (`ControlledBy`, `Predicted`: moved by
   their input at once, eased back only when it drifts from the host; test
-  `the_joining_players_own_thing_moves_at_once_and_is_only_corrected_when_it_drifts`). Missing: encryption of the
-  link itself (Tailscale or a VPN does it today), the co-op lobby screen.
+  `the_joining_players_own_thing_moves_at_once_and_is_only_corrected_when_it_drifts`). The co-op lobby is the editor's Co-op window.
+  Missing: encryption of the link itself (Tailscale or a VPN does it today).
 - [x] Genre kits (Hearth's): `hearth-rts`, `hearth-kits`, `hearth-levelgen` (tests in each crate).
 
 ## The editor (O3DE's editor and tools)
@@ -368,7 +369,8 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   when it changes) and the editor's Materials window with a preview ball. Missing: the material canvas (node
   graphs), a preview drawn by the real renderer, dragging pictures in.
 - [~] Physics settings (HearthPhysicsPane): editor's Physics and Collision shape. Missing: the approved screen.
-- [~] Audio and mixing (HearthAudioPane): missing the screen and mixing.
+- [~] Audio and mixing (HearthAudioPane): the editor's Mixing and Music settings (buses, ducking, songs) and the
+  Audio controls window (banks and events, Try it). Missing: the approved screen.
 - [~] Prefab editing (HearthPrefabPane): `hearth-editor::prefab_pane`: Edit the prefab opens it on its own (the
   level waits, with its undo), Save the prefab (Ctrl+S), Back to the level (every copy made again from the file); a
   copy's own changes listed, each can be put back, or made the file's (`prefabs::apply_to_file`, Make these the
@@ -420,8 +422,8 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `--host` / `--join`. Missing: the approved look.
 - [~] Game UI editor (HearthUiEditor): the editor's Game UI window (File › Game UI…: a canvas file's parts listed,
   added, reordered and removed; each one's kind, words, value, place and colour; a preview with sample values;
-  saved as `.uicanvas.json`). Parts picked, moved and sized by dragging them on the preview. Missing: the
-  approved screen's look, pictures.
+  saved as `.uicanvas.json`). Parts picked, moved and sized by dragging them on the preview. Pictures on parts. Missing:
+  the approved screen's look.
 - [~] Voice Studio (HearthVoiceStudio): `hearth-helper` has the Voice Studio link. Missing: the screen.
 - [ ] Claude in the editor (HearthClaudePane).
 - [~] The Hearth Engine agent (HearthAgentClient, `scripts/hearth/agent`): `hearth-helper`. Missing: the agent

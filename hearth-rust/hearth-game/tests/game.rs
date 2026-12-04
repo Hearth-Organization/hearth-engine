@@ -1127,9 +1127,20 @@ fn canvases_from_files_place_their_parts_show_values_and_hear_buttons() {
     // Saved and read back; a broken file is said.
     let dir = std::env::temp_dir().join(format!("hearth-canvas-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let canvas = Canvas { elements: vec![bar, button, Element { name: "ammo".into(), kind: Kind::Text { text: "Ammo {ammo}".into(), size: 18.0 }, anchor: [1.0, 1.0], offset: [-20.0, -20.0], pivot: [1.0, 1.0], ..Element::default() }] };
+    let canvas = Canvas { elements: vec![bar, button, Element { name: "ammo".into(), kind: Kind::Text { text: "Ammo {ammo}".into(), size: 18.0 }, anchor: [1.0, 1.0], offset: [-20.0, -20.0], pivot: [1.0, 1.0], ..Element::default() }], ..Canvas::default() };
     canvas.save(&dir.join("hud.uicanvas.json")).unwrap();
-    assert_eq!(Canvas::load(&dir.join("hud.uicanvas.json")).unwrap(), canvas);
+    let back = Canvas::load(&dir.join("hud.uicanvas.json")).unwrap();
+    assert_eq!((back.elements.clone(), back.folder.clone()), (canvas.elements.clone(), dir.clone()), "pictures are found from its folder");
+    // Pictures: one that's there is drawn from a texture; one that isn't is said on the screen.
+    image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])).save(dir.join("crosshair.png")).unwrap();
+    let pctx = egui::Context::default();
+    assert!(hearth_game::canvas::picture(&pctx, &dir.join("crosshair.png")).is_some());
+    assert!(hearth_game::canvas::picture(&pctx, &dir.join("none.png")).is_none());
+    let pictured = Canvas { elements: vec![Element { kind: Kind::Picture { file: "crosshair.png".into() }, ..Element::default() }, Element { kind: Kind::Picture { file: "gone.png".into() }, ..Element::default() }], folder: dir.clone() };
+    let mut out = pctx.run_ui(egui::RawInput::default(), |ui| {
+        let _ = hearth_game::canvas::draw(ui, &pictured, &CanvasValues::default());
+    });
+    out.textures_delta.clear();
     std::fs::write(dir.join("bad.uicanvas.json"), r#"{ "elements": [ { "kind": "Wobble" } ] }"#).unwrap();
     assert!(Canvas::load(&dir.join("bad.uicanvas.json")).unwrap_err().contains("broken"));
     assert!(Canvas::load(&dir.join("none.json")).unwrap_err().contains("no canvas"));
