@@ -48,7 +48,7 @@ impl GpuTimes {
                 1 => {
                     let n = marks.len() as u64 * 8;
                     let ticks: Vec<u64> = match self.read.slice(..n).get_mapped_range() {
-                        Ok(view) => view.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect(),
+                        Ok(view) => view.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect(),
                         Err(_) => Vec::new(),
                     };
                     self.read.unmap();
