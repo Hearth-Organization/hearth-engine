@@ -106,6 +106,118 @@ impl WhiteBox {
         }
     }
 
+    /// Moves one edge of a face (its `k`th, from corner k to the next) by `by`; the faces round it follow.
+    pub fn move_edge(&mut self, face: usize, k: usize, by: Vec3) {
+        let Some(f) = self.faces.get(face) else { return };
+        if f.is_empty() {
+            return;
+        }
+        let (a, b) = (f[k % f.len()], f[(k + 1) % f.len()]);
+        for i in [a, b] {
+            let p = self.point(i) + by;
+            self.points[i as usize] = p.into();
+        }
+    }
+
+    /// Moves one corner (a point) by `by`.
+    pub fn move_corner(&mut self, point: u32, by: Vec3) {
+        if let Some(p) = self.points.get_mut(point as usize) {
+            *p = (Vec3::from(*p) + by).into();
+        }
+    }
+
+    /// A point on the edge from `a` to `b` at `t` of the way, put into every face that has that edge (so no gap
+    /// opens). Gives the new point.
+    fn split_edge(&mut self, a: u32, b: u32, t: f32) -> u32 {
+        self.points.push(self.point(a).lerp(self.point(b), t).into());
+        let p = (self.points.len() - 1) as u32;
+        for f in &mut self.faces {
+            let n = f.len();
+            if let Some(k) = (0..n).find(|&k| (f[k] == a && f[(k + 1) % n] == b) || (f[k] == b && f[(k + 1) % n] == a)) {
+                f.insert(k + 1, p);
+            }
+        }
+        p
+    }
+
+    /// Cuts a four-cornered face in two, across from its first edge to its third (`t` of the way along each), so
+    /// part of a wall can be pulled out on its own. Gives the two faces (the first keeps the face's number).
+    pub fn cut(&mut self, face: usize, t: f32) -> Option<(usize, usize)> {
+        let f = self.faces.get(face)?.clone();
+        if f.len() != 4 {
+            return None;
+        }
+        let t = t.clamp(0.05, 0.95);
+        let p = self.split_edge(f[0], f[1], t);
+        let q = self.split_edge(f[2], f[3], 1.0 - t);
+        self.faces[face] = vec![f[0], p, q, f[3]];
+        self.faces.push(vec![p, f[1], f[2], q]);
+        Some((face, self.faces.len() - 1))
+    }
+
+    /// Joins another grey box into this one (`at`: where its middle goes in this one's space): one shape after.
+    pub fn join(&mut self, other: &WhiteBox, at: Vec3) {
+        let base = self.points.len() as u32;
+        self.points.extend(other.points.iter().map(|p| (Vec3::from(*p) + at).into()));
+        self.faces.extend(other.faces.iter().map(|f| f.iter().map(|i| i + base).collect()));
+    }
+
+    /// Writes it as a model file (glTF, `path` ending .gltf, with its .bin beside it), to use like any model.
+    pub fn save_model(&self, path: &std::path::Path) -> Result<(), String> {
+        let m = self.mesh();
+        if m.indices.is_empty() {
+            return Err("the grey box has no faces to make a model of".into());
+        }
+        let mut bin: Vec<u8> = Vec::new();
+        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+        // glTF is Y-up: Hearth's Z-up turned back (x, z, -y).
+        let up = |p: [f32; 3]| [p[0], p[2], -p[1]];
+        for v in &m.vertices {
+            let p = up(v.pos);
+            lo = lo.min(Vec3::from(p));
+            hi = hi.max(Vec3::from(p));
+            bin.extend(p.iter().flat_map(|c| c.to_le_bytes()));
+        }
+        let normals_at = bin.len();
+        for v in &m.vertices {
+            bin.extend(up(v.normal).iter().flat_map(|c| c.to_le_bytes()));
+        }
+        let uvs_at = bin.len();
+        for v in &m.vertices {
+            bin.extend(v.uv.iter().flat_map(|c| c.to_le_bytes()));
+        }
+        let indices_at = bin.len();
+        for i in &m.indices {
+            bin.extend(i.to_le_bytes());
+        }
+        let n = m.vertices.len();
+        let bin_name = path.with_extension("bin").file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "model.bin".into());
+        let c = self.color;
+        let gltf = serde_json::json!({
+            "asset": { "version": "2.0", "generator": "Hearth Engine grey box" },
+            "scene": 0,
+            "scenes": [{ "nodes": [0] }],
+            "nodes": [{ "name": "Grey box", "mesh": 0 }],
+            "meshes": [{ "name": "Grey box", "primitives": [{ "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 }, "indices": 3, "material": 0 }] }],
+            "materials": [{ "name": "Grey box", "pbrMetallicRoughness": { "baseColorFactor": c, "metallicFactor": 0.0, "roughnessFactor": 0.9 } }],
+            "buffers": [{ "uri": bin_name, "byteLength": bin.len() }],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": normals_at },
+                { "buffer": 0, "byteOffset": normals_at, "byteLength": uvs_at - normals_at },
+                { "buffer": 0, "byteOffset": uvs_at, "byteLength": indices_at - uvs_at },
+                { "buffer": 0, "byteOffset": indices_at, "byteLength": bin.len() - indices_at }
+            ],
+            "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": n, "type": "VEC3", "min": lo.to_array(), "max": hi.to_array() },
+                { "bufferView": 1, "componentType": 5126, "count": n, "type": "VEC3" },
+                { "bufferView": 2, "componentType": 5126, "count": n, "type": "VEC2" },
+                { "bufferView": 3, "componentType": 5125, "count": m.indices.len(), "type": "SCALAR" }
+            ]
+        });
+        hearth_save::write_atomic(&path.with_extension("bin"), &bin)?;
+        hearth_save::write_atomic(path, serde_json::to_string_pretty(&gltf).map_err(|e| e.to_string())?.as_bytes())
+    }
+
     /// Triangles to draw: each face flat, with a box-projected pattern (one tile a metre).
     pub fn mesh(&self) -> MeshData {
         let mut m = MeshData::default();

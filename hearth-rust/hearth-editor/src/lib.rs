@@ -1760,6 +1760,7 @@ impl Editor {
                 done |= finished(&ui.add(egui::Slider::new(&mut s.max_angle, 0.0..=180.0).text("Paints surfaces up to (°)")));
             });
         }
+        let grey_name = w.get::<Name>(e).map(|n| n.0.clone()).unwrap_or_else(|| "grey box".into());
         if let Some(b) = w.get_mut::<hearth_game::WhiteBox>(e) {
             egui::CollapsingHeader::new("Grey box").default_open(true).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -1813,7 +1814,22 @@ impl Editor {
                             b.scale_face(f, 1.25);
                             done = true;
                         }
+                        if ui.button("Cut in two").on_hover_text("Halves of a four-cornered face, to pull out one part of a wall").clicked() {
+                            if b.cut(f, 0.5).is_some() {
+                                done = true;
+                            }
+                        }
                     });
+                }
+                let name = &grey_name;
+                if ui.button("Make a model file of it").on_hover_text("Written to models/ as a glTF file, to place like any model").clicked() {
+                    let file = self.folder.join("models").join(format!("{}.gltf", name.to_lowercase().replace(' ', "-")));
+                    let _ = std::fs::create_dir_all(file.parent().unwrap_or(&self.folder));
+                    let said = match b.save_model(&file) {
+                        Ok(()) => format!("made {}", file.display()),
+                        Err(err) => err,
+                    };
+                    self.notes.push(said);
                 }
             });
         }

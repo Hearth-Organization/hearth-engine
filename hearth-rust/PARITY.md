@@ -276,8 +276,10 @@ Count (Dec 4): 36 done, 59 started, 7 not started, of 102.
   Missing: stepping through a script while the game runs (the debugger), finding where a name is used.
 - [~] Grey-box modelling (WhiteBox): editing shapes' faces and edges: `hearth-game::whitebox` (faces pushed, pulled,
   extruded, made smaller or bigger; drawn and solid; saved in levels) and the editor's Add › Grey box (Alt+click a
-  face, then Pull out, Push in, Extrude, Smaller, Bigger). Missing: dragging faces with a handle, edges and corners,
-  cutting faces, joining boxes, turning a grey box into a model.
+  face, then Pull out, Push in, Extrude, Smaller, Bigger); edges and corners moved, faces cut in two (the faces round
+  them kept closed), boxes joined, a grey box written as a glTF model (test
+  `grey_boxes_move_edges_and_corners_cut_join_and_become_models`; the editor's Cut in two and Make a model file of
+  it). Missing: dragging faces and edges with a handle in the view, joining boxes from the editor.
 - [~] Profiler (Profiler, ImGui's views): `hearth-game::profile::Profile` (each system, physics, walking, drawing;
   frame-time graph), recordings (every frame's parts kept, saved, and looked through: the slowest frames, each
   part's average and worst; the Profiler tab's Record and Look through; test

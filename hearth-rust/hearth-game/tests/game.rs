@@ -1219,3 +1219,44 @@ fn the_world_view_lists_things_with_their_parts() {
     let c = g.world.resource::<hearth_game::console::Console>().unwrap();
     assert!(!c.switch("world_view"));
 }
+
+#[test]
+fn grey_boxes_move_edges_and_corners_cut_join_and_become_models() {
+    use hearth_game::WhiteBox;
+    let mut b = WhiteBox::cube(Vec3::new(2.0, 2.0, 2.0));
+    // The top's first edge raised: a slope.
+    let top = 1;
+    b.move_edge(top, 0, Vec3::new(0.0, 0.0, 1.0));
+    let (lo, hi) = b.bounds();
+    assert!((hi.z - 3.0).abs() < 1e-5 && lo.z.abs() < 1e-5, "{lo} {hi}");
+    b.move_corner(0, Vec3::new(-0.5, 0.0, 0.0));
+    assert_eq!(b.points[0], [-1.5, -1.0, 0.0]);
+    // A side cut in two: both halves are faces of four corners, and the faces round it share the new points.
+    let mut c = WhiteBox::cube(Vec3::ONE * 2.0);
+    let before = c.faces.len();
+    let (a, d) = c.cut(4, 0.5).expect("a four-cornered face");
+    assert_eq!(c.faces.len(), before + 1);
+    assert!(c.faces[a].len() == 4 && c.faces[d].len() == 4);
+    let corners: usize = c.faces.iter().map(|f| f.len()).sum();
+    assert_eq!(corners, 6 * 4 + 4 + 2, "the two new points went into the neighbouring faces too (no gaps)");
+    assert!(c.cut(99, 0.5).is_none());
+    // Pull out one half: only that half moves.
+    c.extrude(d, 1.0);
+    assert!(c.bounds().1.x > 1.9);
+    // Joined with another box: one shape.
+    let mut j = WhiteBox::cube(Vec3::ONE);
+    j.join(&WhiteBox::cube(Vec3::ONE), Vec3::new(3.0, 0.0, 0.0));
+    assert_eq!((j.points.len(), j.faces.len()), (16, 12));
+    assert!((j.bounds().1.x - 3.5).abs() < 1e-5);
+    // A model file that reads back with the same triangles.
+    let dir = std::env::temp_dir().join(format!("hearth-greybox-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("ramp.gltf");
+    b.save_model(&file).unwrap();
+    assert!(dir.join("ramp.bin").is_file());
+    let m = hearth_assets::load(&file).unwrap();
+    let tris: usize = m.meshes.iter().flat_map(|mesh| mesh.parts.iter()).map(|(d, _)| d.indices.len() / 3).sum();
+    assert_eq!(tris, b.mesh().indices.len() / 3);
+    assert!(WhiteBox { faces: Vec::new(), ..WhiteBox::cube(Vec3::ONE) }.save_model(&dir.join("empty.gltf")).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
