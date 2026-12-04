@@ -19,7 +19,7 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45  # a build with nothing kept from before takes longer
     env:
       # No incremental build files: they made the kept build parts too big to keep (over the 10 GB limit).
       CARGO_INCREMENTAL: "0"
