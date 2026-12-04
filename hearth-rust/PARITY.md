@@ -223,8 +223,12 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   script events (ScriptEvents: `send`, `when`), expression evaluation (ExpressionEvaluation: `evaluate`, `eval`);
   tests in `hearth-game/tests/scripting.rs`. Missing: Lua (the game's existing Lua).
 - [~] Script Canvas (visual scripting: ScriptCanvas, ScriptCanvasPhysics, ScriptCanvasDeveloper, ScriptCanvasTesting):
-  started as script blocks (stacks that become Hearth Script). Missing: node graphs with wires, physics nodes,
-  stepping through a graph while it runs, graph tests.
+  started as script blocks (stacks that become Hearth Script); node graphs with wires (`hearth-editor::graph`: When,
+  Say, Set, Change, If with yes and no, Repeat, Do boxes; wires followed into blocks and Hearth Script; circles and
+  boxes nothing reaches said; the editor's Script graph window: drag boxes, click a way out then a box to wire;
+  saved as `.graph.json` beside the `.hs`; graph tests `a_graph_follows_its_wires_into_a_script_that_runs`,
+  `circles_and_boxes_nothing_reaches_are_said`), physics boxes through the game's events (`touched`) and actions
+  (`push`). Missing: stepping through a graph while it runs.
 - [ ] Python in the editor (EditorPythonBindings, QtForPython) and automation (ScriptAutomation).
 
 ## Game systems

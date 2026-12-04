@@ -15,6 +15,7 @@ pub mod ui_pane;
 pub mod import_pane;
 pub mod levelgen_pane;
 pub mod blocks;
+pub mod graph;
 mod cine_pane;
 pub mod material_pane;
 pub mod prefab_pane;
@@ -153,6 +154,8 @@ pub struct Editor {
     pub import: Option<import_pane::ImportPane>,
     /// The Level Generator window, when open.
     pub levelgen: Option<levelgen_pane::LevelGenPane>,
+    /// The Script graph window, when open.
+    pub graph: Option<graph::GraphPane>,
     /// The cinematics tool, while it's open.
     pub cine: Option<cine_pane::CinePane>,
     /// The script blocks window, while it's open.
@@ -237,6 +240,7 @@ impl Editor {
             ui_editor: None,
             import: None,
             levelgen: None,
+            graph: None,
             cine: None,
             blocks: None,
             materials: None,
@@ -842,6 +846,14 @@ impl Editor {
         self.ui_box(ui);
         self.import_box(ui, renderer);
         self.levelgen_box(ui);
+        if let Some(mut g) = self.graph.take() {
+            let mut open = true;
+            let folder = self.folder.clone();
+            egui::Window::new("Script graph").open(&mut open).default_size([820.0, 520.0]).fade_in(false).show(ui.ctx(), |ui| g.ui(ui, &folder));
+            if open {
+                self.graph = Some(g);
+            }
+        }
         self.cinematics_box(ui, renderer);
         self.blocks_box(ui);
         self.material_box(ui);
@@ -1256,6 +1268,7 @@ impl Editor {
             Command::GameUi => self.ui_editor = Some(ui_pane::UiPane::default()),
             Command::Import => self.import = Some(import_pane::ImportPane::default()),
             Command::LevelGenerator => self.levelgen = Some(levelgen_pane::LevelGenPane::default()),
+            Command::ScriptGraph => self.graph = Some(graph::GraphPane::new(&self.folder)),
             Command::Materials => self.materials = Some(material_pane::MaterialPane::new(&self.folder)),
             Command::MaterialLibrary => {
                 let said = match hearth_game::materials::write_library(&self.folder) {
@@ -1310,6 +1323,7 @@ impl Editor {
                 self.item(ui, Command::GameUi, "Game UI…", renderer);
                 self.item(ui, Command::Import, "Import a model…", renderer);
                 self.item(ui, Command::LevelGenerator, "Level Generator…", renderer);
+                self.item(ui, Command::ScriptGraph, "Script graph…", renderer);
                 ui.separator();
                 for (c, n) in [(Command::NewLevel, "New level"), (Command::Open, "Open…"), (Command::Save, "Save"), (Command::SaveAs, "Save as…")] {
                     self.item(ui, c, n, renderer);

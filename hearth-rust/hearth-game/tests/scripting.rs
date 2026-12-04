@@ -169,3 +169,28 @@ fn only_the_tests_a_change_touches_run_again() {
     assert_eq!(ran, 1, "the failure is tried again");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_script_pushes_a_crate() {
+    let dir = std::env::temp_dir().join(format!("hearth-push-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("kick.hs"), "when start() {\n    push(\"Crate\", 0, 0, 3)\n    push(\"Nobody\", 1, 0, 0)\n}\n").unwrap();
+    let mut g = Game::new("push");
+    g.world.resource_mut::<Scripts>().unwrap().folder = dir.clone();
+    let floor = g.world.spawn_named("Floor", Transform::at(Vec3::new(0.0, 0.0, -0.5)));
+    g.world.insert(floor, Body::Fixed);
+    g.world.insert(floor, Shape::new(ShapeKind::Box { half: Vec3::new(10.0, 10.0, 0.5) }));
+    let crate_ = g.world.spawn_named("Crate", Transform::at(Vec3::new(0.0, 0.0, 0.5)));
+    g.world.insert(crate_, Body::Dynamic);
+    g.world.insert(crate_, Shape::new(ShapeKind::Box { half: Vec3::splat(0.5) }));
+    let kicker = g.world.spawn_named("Kicker", Transform::default());
+    g.world.insert(kicker, Script { file: "kick.hs".into() });
+    let mut highest = 0.5f32;
+    for _ in 0..30 {
+        g.tick(1.0 / 60.0);
+        highest = highest.max(g.world.get::<Transform>(crate_).unwrap().translation.z);
+    }
+    assert!(highest > 0.7, "the crate was shoved up: {highest}");
+    assert!(g.notes.iter().any(|n| n.contains("nothing called \"Nobody\"")), "{:?}", g.notes);
+    let _ = std::fs::remove_dir_all(&dir);
+}

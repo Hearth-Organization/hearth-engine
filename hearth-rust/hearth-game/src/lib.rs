@@ -237,6 +237,11 @@ impl Game {
         if !paused {
             particles::bump(&mut self.world, &self.physics);
         }
+        // Shoves scripts asked for.
+        let pushes = self.world.resource_mut::<scripting::Pushes>().map(|p| std::mem::take(&mut p.0)).unwrap_or_default();
+        for (e, v) in pushes {
+            self.physics.push(e, v);
+        }
         self.world.update_transforms();
         // What the network did (joins, leaves, refusals) is told as notes; the list starts fresh each frame.
         let net_events = self.world.resource_mut::<net::NetEvents>().map(|n| std::mem::take(&mut n.0)).unwrap_or_default();

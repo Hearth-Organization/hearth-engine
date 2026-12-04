@@ -33,6 +33,7 @@ enum Cmd {
     Turn(String, f32),
     Hide(String, bool),
     Destroy(String),
+    Push(String, Vec3),
     Console(String),
     Send(String, Vec<Value>),
     After(f64, Entity, String, Vec<Value>),
@@ -71,6 +72,11 @@ impl Default for Scripts {
         Scripts { folder: PathBuf::from("."), loaded: HashMap::new(), shared: Rc::new(RefCell::new(Shared::default())), timers: Vec::new(), notes: Vec::new() }
     }
 }
+
+/// Pushes scripts asked for this frame (`push("Crate", x, y, z)`: a shove, as an impulse); the game gives them
+/// to physics after the frame's systems.
+#[derive(Clone, Debug, Default)]
+pub struct Pushes(pub Vec<(Entity, Vec3)>);
 
 /// The physics touches of this frame (Game::tick puts them here).
 #[derive(Clone, Debug, Default)]
@@ -142,6 +148,13 @@ fn game_functions(engine: &mut Engine, shared: &Rc<RefCell<Shared>>) {
             Ok(Value::Nil)
         });
     }
+    let s = shared.clone();
+    engine.register("push", move |a| {
+        let name = text_arg(a, 0, "push")?;
+        let v = Vec3::new(num_arg(a, 1, "push")? as f32, num_arg(a, 2, "push")? as f32, num_arg(a, 3, "push")? as f32);
+        s.borrow_mut().commands.push(Cmd::Push(name, v));
+        Ok(Value::Nil)
+    });
     let s = shared.clone();
     engine.register("turn_to", move |a| {
         let name = text_arg(a, 0, "turn_to")?;
@@ -340,6 +353,17 @@ pub fn system(w: &mut World) {
                 Cmd::Move(name, v, relative) => match find(w, &name).and_then(|e| w.get_mut::<Transform>(e)) {
                     Some(t) => t.translation = if relative { t.translation + v } else { v },
                     None => s.notes.push(format!("a script moved \"{name}\", but nothing has that name")),
+                },
+                Cmd::Push(name, v) => match find(w, &name) {
+                    Some(e) => {
+                        if w.resource::<Pushes>().is_none() {
+                            w.insert_resource(Pushes::default());
+                        }
+                        if let Some(p) = w.resource_mut::<Pushes>() {
+                            p.0.push((e, v));
+                        }
+                    }
+                    None => s.notes.push(format!("push: there's nothing called \"{name}\"")),
                 },
                 Cmd::Turn(name, deg) => {
                     if let Some(t) = find(w, &name).and_then(|e| w.get_mut::<Transform>(e)) {
