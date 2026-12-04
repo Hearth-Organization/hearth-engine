@@ -227,6 +227,8 @@ pub struct Editor {
     pub crash_report: Option<(PathBuf, String)>,
     /// The crash screen's note ("What were you doing?") and what sending said (sent on its own thread).
     crash_note: String,
+    /// The bottom panel shows the Build tab.
+    show_build_tab: bool,
     /// The Hub's Build, and the standalone game it started (its memory measured while it runs).
     pub hub_build: std::sync::Arc<std::sync::Mutex<hub::BuildState>>,
     pub standalone: Option<std::process::Child>,
@@ -319,6 +321,7 @@ impl Editor {
             show_welcome: false,
             crash_report: None,
             crash_note: String::new(),
+            show_build_tab: false,
             hub_build: Default::default(),
             standalone: None,
             game_mb: None,
@@ -991,7 +994,12 @@ impl Editor {
             self.about_box(ui, renderer);
             return;
         }
-        egui::Panel::bottom("notes").resizable(true).default_size(96.0).show(ui, |ui| self.notes_panel(ui, renderer));
+        egui::Panel::bottom("notes").resizable(true).default_size(170.0).frame(egui::Frame::new().fill(look::BACK).inner_margin(egui::Margin { left: 0, right: 0, top: 0, bottom: 10 })).show(ui, |ui| {
+            look::card().show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                self.notes_panel(ui, renderer);
+            });
+        });
         // The approved editor: cards on the dark window (the Scene and Assets on the left, the thing's settings on the
         // right).
         let side = egui::Frame::new().fill(look::BACK).inner_margin(egui::Margin::same(10));
@@ -1854,24 +1862,50 @@ impl Editor {
     }
 
     fn notes_panel(&mut self, ui: &mut egui::Ui, renderer: &Renderer) {
+        // The tabs (the approved editor: Console, Build, Tests; then the Profiler and the system order).
         ui.horizontal(|ui| {
-            let fps = if self.frame_time > 0.0 { 1.0 / self.frame_time } else { 0.0 };
-            ui.label(format!("{} things · {} triangles drawn · {:.0} frames a second · {} · {}", self.game.world.query::<Name>().count(), renderer.last_triangles, fps, renderer.adapter_name, renderer.ray_tracing_note));
+            let tab = |ui: &mut egui::Ui, on: bool, text: &str| {
+                let b = egui::Button::new(egui::RichText::new(text).color(if on { look::TEXT } else { look::DIM })).fill(if on { look::RAISED } else { egui::Color32::TRANSPARENT }).corner_radius(egui::CornerRadius::same(8));
+                ui.add(b).clicked()
+            };
+            let notes = !self.show_profiler && !self.show_order && !self.show_build_tab;
+            if tab(ui, notes, "Console") {
+                (self.show_profiler, self.show_order, self.show_build_tab) = (false, false, false);
+            }
+            if tab(ui, self.show_build_tab, "Build") {
+                (self.show_profiler, self.show_order, self.show_build_tab) = (false, false, true);
+            }
+            if tab(ui, false, "Tests") {
+                self.tests = Some(tests_pane::TestsPane::default());
+            }
+            if tab(ui, self.show_profiler && !self.show_order, "Profiler") {
+                (self.show_profiler, self.show_order, self.show_build_tab) = (true, false, false);
+            }
+            if tab(ui, self.show_order, "System order") {
+                (self.show_profiler, self.show_order, self.show_build_tab) = (false, true, false);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(egui::RichText::new(format!("{} · {}", renderer.adapter_name, renderer.ray_tracing_note)).color(look::FAINT).small());
+            });
         });
-        ui.horizontal(|ui| {
-            if ui.selectable_label(!self.show_profiler && !self.show_order, "Notes").clicked() {
-                self.show_profiler = false;
-                self.show_order = false;
+        ui.add_space(4.0);
+        if self.show_build_tab {
+            let built = self.hub_build.lock().map(|b| b.clone()).unwrap_or_default();
+            ui.label(egui::RichText::new(built.line()).color(if built.stopped.is_some() { look::BAD } else { look::SOFT }));
+            for (k, step) in hub::BUILD_STEPS.iter().enumerate() {
+                let (mark, colour) = match &built.stopped {
+                    Some((at, _)) if *at == k => ("✗", look::BAD),
+                    _ if k < built.done => ("✓", look::GOOD_TEXT),
+                    _ => ("·", look::FAINT),
+                };
+                ui.label(egui::RichText::new(format!("{mark}  {step}")).color(colour).monospace());
             }
-            if ui.selectable_label(self.show_profiler && !self.show_order, "Profiler").clicked() {
-                self.show_profiler = true;
-                self.show_order = false;
+            if ui.add_enabled(!built.running, look::pill_button("Build now")).clicked() {
+                let (state, project) = (self.hub_build.clone(), hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone()));
+                std::thread::spawn(move || hub::build_project(&project, &state));
             }
-            if ui.selectable_label(self.show_order, "System order").clicked() {
-                self.show_order = true;
-            }
-        });
-        ui.separator();
+            return;
+        }
         if self.show_order {
             let order = self.game.frame_order();
             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -3095,6 +3129,21 @@ impl Editor {
             if r.on_hover_text(tip).clicked() {
                 self.tool = t;
             }
+        }
+        // The status chips, bottom left of the view (the approved editor): frames a second, what's drawn, memory.
+        let fps = if self.frame_time > 0.0 { 1.0 / self.frame_time } else { 0.0 };
+        let things = self.game.world.query::<Name>().filter(|(e, _)| !self.game.world.has::<FromModel>(*e)).count();
+        let mut chips = vec![format!("{fps:.0} fps"), format!("{things} things · {} triangles", renderer.last_triangles)];
+        if let Some(mb) = hub::memory_mb() {
+            chips.push(format!("{mb} MB"));
+        }
+        let mut x = response.rect.left() + 14.0;
+        for c in chips {
+            let g = ui.painter().layout_no_wrap(c, egui::FontId::monospace(11.5), look::SOFT);
+            let r = egui::Rect::from_min_size(egui::pos2(x, response.rect.bottom() - 36.0), g.size() + egui::vec2(18.0, 10.0));
+            ui.painter().rect_filled(r, egui::CornerRadius::same(8), egui::Color32::from_rgba_unmultiplied(0x17, 0x15, 0x13, 225));
+            x = r.right() + 8.0;
+            ui.painter().galley(r.min + egui::vec2(9.0, 5.0), g, look::SOFT);
         }
         self.face_handle(ui, response.rect, renderer);
         // A box around the chosen thing.
