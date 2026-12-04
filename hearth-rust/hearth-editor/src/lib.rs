@@ -860,6 +860,10 @@ impl Editor {
         let Some(sc) = &mut self.scripts else { return };
         let mut open = true;
         egui::Window::new("Scripts").open(&mut open).default_width(760.0).fade_in(false).show(ui.ctx(), |ui| sc.ui(ui));
+        if let Some(line) = sc.to_level.take() {
+            let said = scripts::send_to_level(&mut self.game.world, &self.folder, &line);
+            sc.output.extend(said);
+        }
         if !open {
             if sc.unsaved() {
                 if let Err(e) = sc.save() {

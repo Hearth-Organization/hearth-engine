@@ -17,6 +17,52 @@ pub struct Scripts {
     pub console: String,
     pub output: Vec<String>,
     pub new_name: String,
+    /// A line to send to the level that's open (every script on its things hears it), picked up by the editor.
+    pub to_level: Option<String>,
+}
+
+/// An event and its values from a console line ("picked_up Gym key": one text value unless all are numbers).
+pub fn parse_line(line: &str) -> Option<(String, Vec<hearth_script::Value>)> {
+    let mut words = line.split_whitespace();
+    let event = words.next()?.to_string();
+    let rest: Vec<&str> = words.collect();
+    let values = if !rest.is_empty() && rest.iter().all(|w| w.parse::<f64>().is_ok()) {
+        rest.iter().map(|w| hearth_script::Value::Num(w.parse().unwrap_or(0.0))).collect()
+    } else if rest.is_empty() {
+        Vec::new()
+    } else {
+        vec![hearth_script::Value::text(&rest.join(" "))]
+    };
+    Some((event, values))
+}
+
+/// Sends an event to every script in a level's world (loading them first if they aren't yet), and gives what they
+/// said and what went wrong.
+pub fn send_to_level(world: &mut hearth_world::World, folder: &Path, line: &str) -> Vec<String> {
+    let Some((event, values)) = parse_line(line) else { return vec!["type an event first".into()] };
+    if world.resource::<hearth_game::scripting::Scripts>().is_none() {
+        let mut s = hearth_game::scripting::Scripts::default();
+        s.folder = folder.to_path_buf();
+        world.insert_resource(s);
+    }
+    // Loaded (and started) as the game would; then the event.
+    hearth_game::scripting::system(world);
+    let mut out = Vec::new();
+    if let Some(mut s) = world.remove_resource::<hearth_game::scripting::Scripts>() {
+        out.append(&mut s.notes);
+        s.send(world, &event, &values);
+        out.append(&mut s.notes);
+        world.insert_resource(s);
+    }
+    // What the scripts asked for (moving, hiding...) happens now.
+    hearth_game::scripting::system(world);
+    if let Some(s) = world.resource_mut::<hearth_game::scripting::Scripts>() {
+        out.append(&mut s.notes);
+    }
+    if out.is_empty() {
+        out.push(format!("sent {event} to the level (nothing said anything)"));
+    }
+    out
 }
 
 /// Script files: .hs (and the older .hscript).
@@ -130,7 +176,7 @@ pub fn colour(src: &str, mistake_line: Option<u32>, font: egui::FontId) -> egui:
 
 impl Scripts {
     pub fn new(folder: &Path) -> Scripts {
-        let mut s = Scripts { folder: folder.to_path_buf(), open: None, text: String::new(), saved_text: String::new(), mistake: None, console: String::new(), output: Vec::new(), new_name: "door.hs".into() };
+        let mut s = Scripts { folder: folder.to_path_buf(), open: None, text: String::new(), saved_text: String::new(), mistake: None, console: String::new(), output: Vec::new(), new_name: "door.hs".into(), to_level: None };
         if let Some(first) = list(folder).into_iter().next() {
             s.open_file(&first);
         }
@@ -238,6 +284,10 @@ impl Scripts {
                         let said = run(&name, &self.text, &self.console);
                         self.output.extend(said);
                     }
+                    if ui.button("Send to the level").on_hover_text("Every script on the open level's things hears it, and does what it does there").clicked() {
+                        self.output.push(format!("> (level) {}", self.console));
+                        self.to_level = Some(self.console.clone());
+                    }
                 });
                 egui::ScrollArea::vertical().id_salt("script output").max_height(120.0).stick_to_bottom(true).show(ui, |ui| {
                     for l in self.output.iter().rev().take(200).rev() {
@@ -275,5 +325,23 @@ mod tests {
         let job = colour(ok, Some(2), egui::FontId::monospace(12.0));
         assert!(job.sections.len() > 10);
         assert_eq!(job.text, ok);
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    #[test]
+    fn a_console_line_reaches_the_scripts_in_the_open_level() {
+        let dir = std::env::temp_dir().join(format!("hearth-console-level-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("door.hs"), "when opened(by) { say(by) }\n").unwrap();
+        let mut w = hearth_world::World::new();
+        let door = w.spawn_named("Door", hearth_world::Transform::default());
+        w.insert(door, hearth_game::scripting::Script { file: "door.hs".into() });
+        let said = super::send_to_level(&mut w, &dir, "opened the janitor");
+        assert!(said.iter().any(|l| l.contains("the janitor")), "{said:?}");
+        assert_eq!(super::parse_line("score 3 4").map(|(e, v)| (e, v.len())), Some(("score".to_string(), 2)));
+        assert!(super::parse_line("   ").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

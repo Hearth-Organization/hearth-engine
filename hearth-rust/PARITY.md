@@ -343,7 +343,8 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   repeat and do blocks, turned into Hearth Script as you go (checked, tried, saved as name.blocks.json and name.hs).
   Missing: dragging blocks, the approved look, blocks for every game action with their choices listed.
 - [~] Script console (HearthScriptConsole): `hearth-script` CLI and the Scripts window's "Try it" (fire an event with
-  a value, see what the script says). Missing: the approved screen, running against the level that's open.
+  a value, see what the script says), and Send to the level (every script on the open level's things hears it and
+  does what it does; test `a_console_line_reaches_the_scripts_in_the_open_level`). Missing: the approved screen.
 - [~] Console and logs (HearthConsolePane): editor notes. Missing: the approved screen.
 - [~] Settings (HearthSettingsPane): `hearth-editor::settings`, Edit › Settings: flying and turning speed, text
   size, vsync, opening the last level, recent levels; saved with `hearth-save` (atomic, a backup, only changed keys,
