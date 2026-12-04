@@ -67,7 +67,11 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [x] The Asset Processor (watches files, builds them for the game, keeps a cache, shows progress):
   `hearth-processor` (pictures to DDS textures with mipmaps, BC1/BC3/BC5 by kind; models checked; the rest copied;
   only changed files built again; `hearth-processor --watch`; tests in `hearth-processor/tests`) and its editor
-  window (File › Asset Processor: progress bar, what failed and why, keep watching; `asset-processor.png`).
+  window, laid out as approved (File › Asset Processor: Working · N at a time, Pause, Process changed files now;
+  Done, Left to do with the time left, Failed, Memory used against the safe limit; the queue with each file's kind,
+  bar and state (Working, Waiting, Done, Failed: `run_watched` says when each starts); the failed file with why, how
+  many times in a row it failed (`Database::tries`), what needs it, Open its log, Try again; keep watching; failures
+  go in Console and logs; `asset-processor.png`). Missing: Let Claude fix it (greyed until Claude is in the editor).
 - [~] Model import (SceneAPI, SceneProcessing): `hearth-assets` (glTF, GLB, with skins and animations), `hearth-import`
   (checks), import settings saved per file (`ImportSettings` in `<file>.import.json`: size, Z-up, turn, lights; the
   editor's Import settings, Save and bring it in again; test `model_files_keep_their_import_settings_next_to_them`).
@@ -323,6 +327,13 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [x] In-game debug views (ImGui): console `stats 1` (frames a second and the frame's parts over the game), console
   `world_view 1` (every thing in the world with its parts, and the picked one's settings, while playing; test
   `the_world_view_lists_things_with_their_parts`).
+- [x] The debug overlay (HearthDebugOverlay), as approved: `hearth-game::debug_overlay`, F3 over any game: frames a
+  second (smooth, uneven, slow) with the last frames drawn, frame, graphics card, memory, lights on screen and the
+  game's own numbers; the game's values (`DebugOverlay::set`) and debug switches (each a console setting,
+  `DebugOverlay::switch`); Fly (noclip, F4: the playtest's free camera, or its own); Save a bug report (F8: the values,
+  how it runs, the camera, the switches and the console's last lines to a file, and a screenshot in a playtest); test
+  `the_debug_overlay_shows_how_it_runs_and_the_games_values` (picture `debug-overlay.png`) and
+  `the_overlay_reads_how_it_runs_and_saves_a_report`.
 - [x] The system order viewer (TickBusOrderViewer): `Game::frame_order` and the editor's System order tab: every
   system in the order it runs (fixed steps, once a frame, interface layers) with last frame's time.
 - [x] Tests runner (AzTestRunner, TestImpactFramework) as an editor tool: `hearth-game::testing` (the project's

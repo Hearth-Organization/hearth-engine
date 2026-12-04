@@ -385,6 +385,53 @@ fn the_interface_draws_over_the_game() {
     assert!(cube_px[0] > cube_px[2], "the 3D view shows behind the interface: {cube_px:?}");
 }
 
+/// The debug overlay (F3) as approved: how it runs top left, the game's values and switches top right, the keys.
+#[test]
+fn the_debug_overlay_shows_how_it_runs_and_the_games_values() {
+    use hearth_game::debug_overlay::DebugOverlay;
+    use hearth_game::{BasicShape, Primitive};
+    let mut r = match hearth_render::Renderer::headless(1600, 1000) {
+        Ok(r) => r,
+        Err(e) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{e}");
+            return;
+        }
+    };
+    let mut g = Game::new("debug overlay");
+    let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(0.0, -6.0, 1.6)));
+    g.world.insert(cam, View::default());
+    let cube = g.world.spawn_named("Box", Transform::at(Vec3::new(0.0, 0.0, 1.0)));
+    g.world.insert(cube, Primitive { color: [0.55, 0.5, 0.35, 1.0], ..Primitive::new(BasicShape::Cube) });
+    for x in [-1.5, 0.0, 1.5] {
+        let l = g.world.spawn_named("Ceiling light", Transform::at(Vec3::new(x, 0.0, 2.5)));
+        g.world.insert(l, Lamp { color: [1.0, 0.95, 0.8], intensity: 4.0, range: 8.0, cone: None, shadows: false, size: 0.6 });
+    }
+    hearth_game::resolve(&mut g.world, &mut r, std::path::Path::new("."));
+    DebugOverlay::switch(&mut g.world, "Show chunk borders", "debug_chunk_borders", "draw where chunks meet");
+    DebugOverlay::switch(&mut g.world, "All lights on", "debug_all_lights", "every light on");
+    if let Some(d) = g.world.resource_mut::<DebugOverlay>() {
+        d.shown = true;
+        d.title = "Level 0".into();
+        d.set("Seed", "12418885858717404463", false);
+        d.set("Chunk", "0, 0 · forward base", false);
+        d.set("Steps heard", "0 of 19", true);
+        d.stat("Chunks loaded", "9");
+    }
+    let _ = g.world.resource_mut::<hearth_game::console::Console>().map(|c| c.change("debug_chunk_borders", "1"));
+    for _ in 0..90 {
+        g.tick(1.0 / 60.0);
+        if let Some(p) = g.world.resource_mut::<hearth_game::profile::Profile>() {
+            p.add("drawing", 12.8);
+            p.end_frame(17.2);
+        }
+    }
+    let img = hearth_game::ui::screenshot(&mut g, &mut r, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/debug-overlay.png");
+    hearth_render::save_png(&out, &img, 1600, 1000).unwrap();
+    g.world.update_transforms();
+    assert_eq!(hearth_game::debug_overlay::lights_on_screen(&g.world, 1.6), 3, "the three ceiling lights are in view");
+}
+
 #[test]
 fn particles_come_out_fall_fade_and_glow() {
     use hearth_game::{ParticleEmitter, ParticleState};

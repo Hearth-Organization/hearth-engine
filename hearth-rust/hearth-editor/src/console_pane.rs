@@ -434,7 +434,7 @@ impl Editor {
                     egui::Frame::new().fill(look::PANEL).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                         ui.horizontal(|ui| {
                             ui.label(egui::RichText::new(">").monospace().color(look::EMBER));
-                            let r = ui.add(egui::TextEdit::singleline(&mut pane.command).hint_text("Console command, for example r_fullscreen 1 (help lists them)").font(egui::TextStyle::Monospace).frame(false).desired_width(ui.available_width()));
+                            let r = ui.add(egui::TextEdit::singleline(&mut pane.command).hint_text("Console command, for example r_fullscreen 1 (help lists them)").font(egui::TextStyle::Monospace).frame(egui::Frame::NONE).desired_width(ui.available_width()));
                             if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !pane.command.trim().is_empty() {
                                 run_line = Some(std::mem::take(&mut pane.command));
                                 r.request_focus();

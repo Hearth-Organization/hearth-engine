@@ -151,6 +151,13 @@ fn failed_files_are_tried_again_and_say_what_they_hold_up() {
     assert_eq!(p.retry_failed(), 1);
     let again = p.update(2, &|_| {}).expect("tried again");
     assert_eq!(again.failed.len(), 1);
+    assert_eq!(p.db.tries.get("broken.glb"), Some(&2), "how many times in a row it failed");
+    std::fs::write(dir.join("broken.glb"), hearth_assets::sample_gltf()).unwrap();
+    let started = std::sync::Mutex::new(Vec::new());
+    let plan = p.scan();
+    p.run_watched(&plan, 1, &|f| started.lock().unwrap().push(f.to_string()), &|_| {});
+    assert_eq!(started.into_inner().unwrap(), vec!["broken.glb".to_string()], "each file says when it starts");
+    assert!(p.failures().is_empty() && p.db.tries.is_empty(), "built: its tries are gone");
     assert_eq!(hearth_processor::needed_by(&dir, "broken.glb"), vec!["levels/first.json".to_string()], "whole names only");
     assert!(hearth_processor::needed_by(&dir, "nothing.png").is_empty());
     let _ = std::fs::remove_dir_all(&dir);

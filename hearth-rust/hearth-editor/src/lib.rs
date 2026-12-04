@@ -262,6 +262,8 @@ pub struct Editor {
     pub full_screen: Option<std::process::Child>,
     /// The Asset Processor was paused because a game runs (carried on when it stops).
     paused_for_game: bool,
+    /// The Asset Processor's runs whose failures are in the log.
+    processor_logged: usize,
 }
 
 const MAX_UNDO: usize = 200;
@@ -364,6 +366,7 @@ impl Editor {
             setup_step: 0,
             full_screen: None,
             paused_for_game: false,
+            processor_logged: 0,
         };
         if let Some(n) = e.settings.note.take() {
             e.notes.push(n);

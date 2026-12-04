@@ -706,7 +706,7 @@ fn the_asset_processor_builds_the_projects_files_and_shows_what_failed() {
     assert_eq!(failed[0].0, "half-downloaded.glb");
     assert!(dir.join("Cache/linux/textures/wall.png.dds").exists());
     assert!(dir.join("Cache/linux/door.hs").exists());
-    let size = [1280, 800];
+    let size = [1600, 1000];
     let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/asset-processor.png");
     hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();

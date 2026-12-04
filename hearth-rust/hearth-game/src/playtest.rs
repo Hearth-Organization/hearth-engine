@@ -48,31 +48,13 @@ pub fn toggle_free_camera(w: &mut World) {
     let Some(p) = w.resource::<Playtest>().cloned() else { return };
     match p.free_camera {
         Some(e) => {
-            w.despawn(e);
+            end_flying(w, e);
             if let Some(p) = w.resource_mut::<Playtest>() {
                 p.free_camera = None;
             }
-            // Back to the game's own camera (the first one).
-            let first = w.query::<View>().map(|(e, _)| e).next();
-            if let (Some(c), Some(cams)) = (first, w.resource_mut::<crate::cameras::Cameras>()) {
-                cams.cut_to(c);
-            }
         }
         None => {
-            let from = crate::cameras::final_camera(w);
-            let eye = from.map(|c| c.eye).unwrap_or(Vec3::new(0.0, -5.0, 2.0));
-            let look = from.map(|c| (c.target - c.eye).normalize_or(Vec3::Y)).unwrap_or(Vec3::Y);
-            let yaw = (-look.x).atan2(look.y).to_degrees();
-            let pitch = look.z.clamp(-1.0, 1.0).asin().to_degrees();
-            let e = w.spawn_named("Playtest free camera", Transform::at(eye));
-            w.insert(e, View::default());
-            w.insert(e, Fly { yaw, pitch, ..Fly::default() });
-            if w.resource::<crate::cameras::Cameras>().is_none() {
-                w.insert_resource(crate::cameras::Cameras::default());
-            }
-            if let Some(cams) = w.resource_mut::<crate::cameras::Cameras>() {
-                cams.cut_to(e);
-            }
+            let e = start_flying(w);
             if let Some(p) = w.resource_mut::<Playtest>() {
                 p.free_camera = Some(e);
             }
@@ -80,10 +62,42 @@ pub fn toggle_free_camera(w: &mut World) {
     }
 }
 
+/// A flying camera where the game's camera is now, shown instead of it (the playtest's free camera, the debug
+/// overlay's Fly).
+pub fn start_flying(w: &mut World) -> hearth_world::Entity {
+    let from = crate::cameras::final_camera(w);
+    let eye = from.map(|c| c.eye).unwrap_or(Vec3::new(0.0, -5.0, 2.0));
+    let look = from.map(|c| (c.target - c.eye).normalize_or(Vec3::Y)).unwrap_or(Vec3::Y);
+    let yaw = (-look.x).atan2(look.y).to_degrees();
+    let pitch = look.z.clamp(-1.0, 1.0).asin().to_degrees();
+    let e = w.spawn_named("Free camera", Transform::at(eye));
+    w.insert(e, View::default());
+    w.insert(e, Fly { yaw, pitch, ..Fly::default() });
+    if w.resource::<crate::cameras::Cameras>().is_none() {
+        w.insert_resource(crate::cameras::Cameras::default());
+    }
+    if let Some(cams) = w.resource_mut::<crate::cameras::Cameras>() {
+        cams.cut_to(e);
+    }
+    e
+}
+
+/// Back to the game's own camera (the first one).
+pub fn end_flying(w: &mut World, e: hearth_world::Entity) {
+    w.despawn(e);
+    let first = w.query::<View>().map(|(e, _)| e).next();
+    if let (Some(c), Some(cams)) = (first, w.resource_mut::<crate::cameras::Cameras>()) {
+        cams.cut_to(c);
+    }
+}
+
 /// The overlay (a ui layer): reads its keys and draws the bars.
 pub fn layer(ui: &mut egui::Ui, w: &mut World) {
     let keys = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::F8), i.key_pressed(egui::Key::F9), i.key_pressed(egui::Key::F10), i.key_pressed(egui::Key::F11), i.stable_dt));
     let (esc, f8, f9, f10, f11, dt) = keys;
+    // The debug overlay (F3) takes F8 for its bug report and covers the bars while it's shown.
+    let debug = w.resource::<crate::debug_overlay::DebugOverlay>().is_some_and(|d| d.shown);
+    let f8 = f8 && !debug;
     if f10 {
         toggle_free_camera(w);
     }
@@ -102,6 +116,9 @@ pub fn layer(ui: &mut egui::Ui, w: &mut World) {
         }
     }
     let p = p.clone();
+    if debug {
+        return;
+    }
     let bar = egui::Color32::from_rgba_unmultiplied(16, 12, 10, 215);
     let text = egui::Color32::from_rgb(0xEC, 0xE6, 0xDE);
     let ember = egui::Color32::from_rgb(0xF0, 0x8C, 0x3C);

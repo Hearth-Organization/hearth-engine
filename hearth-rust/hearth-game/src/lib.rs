@@ -20,6 +20,7 @@ pub mod cloth;
 pub mod hair;
 pub mod console;
 pub mod debug;
+pub mod debug_overlay;
 pub mod input;
 pub mod jobs;
 pub mod launch;
@@ -104,6 +105,7 @@ impl Game {
         world.insert_resource(ModelCache::default());
         world.insert_resource(ui::Pointer::default());
         world.insert_resource(debug::DebugDraw::default());
+        world.insert_resource(debug_overlay::DebugOverlay { reports: debug_overlay::default_reports(), ..Default::default() });
         let mut console = console::Console::default();
         console.var("stats", console::Value::Switch(false), "show frames a second and what each part of a frame takes");
         console.var("camera_shake", console::Value::Number(1.0), "how much cameras shake, 0 (never) to 1");
@@ -128,12 +130,13 @@ impl Game {
         update.add("tweens", tweens::system);
         update.add("scripts", scripting::system);
         update.add("cinematics", cinematics::system);
+        update.add("debug fly", debug_overlay::fly_system);
         update.add("cameras", cameras::system);
         update.add("key binds", console::binds_system);
         update.add("streaming", streaming::system);
         update.add("hosting", net::host_system);
         update.add("joined", net::join_system);
-        Game { title: title.to_string(), world, update, fixed: Schedule::fixed_step(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("debug text".to_string(), Box::new(debug::text_layer) as ui::Layer), ("canvases".to_string(), Box::new(canvas::layer) as ui::Layer), ("world view".to_string(), Box::new(debug::world_layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
+        Game { title: title.to_string(), world, update, fixed: Schedule::fixed_step(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("debug text".to_string(), Box::new(debug::text_layer) as ui::Layer), ("canvases".to_string(), Box::new(canvas::layer) as ui::Layer), ("world view".to_string(), Box::new(debug::world_layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("debug overlay".to_string(), Box::new(debug_overlay::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
     }
 
     /// The order everything runs in each frame (the system order viewer, TickBusOrderViewer), with how long each

@@ -72,6 +72,9 @@ pub struct Record {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Database {
     pub files: BTreeMap<String, Record>,
+    /// How many times in a row each failing file has failed (gone when it builds).
+    #[serde(default)]
+    pub tries: BTreeMap<String, u32>,
 }
 
 /// What needs doing.
@@ -210,6 +213,11 @@ impl Processor {
 
     /// Builds what the plan says on `threads` threads, telling `progress` after each file, then saves the record.
     pub fn run(&mut self, plan: &Plan, threads: usize, progress: &(dyn Fn(Progress) + Sync)) -> Summary {
+        self.run_watched(plan, threads, &|_| {}, progress)
+    }
+
+    /// `run`, also telling `started` as each file starts building (what's being worked on now).
+    pub fn run_watched(&mut self, plan: &Plan, threads: usize, started: &(dyn Fn(&str) + Sync), progress: &(dyn Fn(Progress) + Sync)) -> Summary {
         let mut summary = Summary { kept: plan.kept, ..Default::default() };
         for rel in &plan.remove {
             if let Some(r) = self.db.files.remove(rel) {
@@ -232,6 +240,7 @@ impl Processor {
                     }
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some((rel, kind)) = plan.build.get(i) else { break };
+                    started(rel);
                     let rec = build(source, cache, rel, *kind);
                     let n = done.fetch_add(1, Ordering::SeqCst) + 1;
                     progress(Progress { done: n, total, file: rel.clone(), error: rec.error.clone() });
@@ -241,8 +250,14 @@ impl Processor {
         });
         for (rel, rec) in results.into_inner().unwrap() {
             match &rec.error {
-                Some(e) => summary.failed.push((rel.clone(), e.clone())),
-                None => summary.built += 1,
+                Some(e) => {
+                    summary.failed.push((rel.clone(), e.clone()));
+                    *self.db.tries.entry(rel.clone()).or_insert(0) += 1;
+                }
+                None => {
+                    summary.built += 1;
+                    self.db.tries.remove(&rel);
+                }
             }
             if let Some(old) = self.db.files.get(&rel) {
                 for p in &old.products {

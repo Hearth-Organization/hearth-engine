@@ -219,6 +219,11 @@ impl Console {
         self.get(name).map(|v| v.to_string())
     }
 
+    /// Changes a setting from typed text without remembering it (the debug overlay's switches).
+    pub fn change(&mut self, name: &str, raw: &str) -> Result<Value, String> {
+        self.apply(name, raw)
+    }
+
     /// Changes a setting from typed text, without remembering it.
     fn apply(&mut self, name: &str, raw: &str) -> Result<Value, String> {
         let Some((v, _)) = self.vars.get_mut(name) else { return Err(format!("there's no setting called {name} (type help)")) };
