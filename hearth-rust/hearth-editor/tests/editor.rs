@@ -208,7 +208,7 @@ fn the_command_palette_does_what_the_menus_do() {
     assert!(names(ed.world()).contains_key("Spot light"));
 
     // Open, type, Enter.
-    ed.palette = Some(Palette { text: "add cub".into(), picked: 0 });
+    ed.palette = Some(Palette { text: "add cub".into(), picked: 0, files: None });
     let size = [1280, 800];
     let mut d = hearth_editor::Driver::new(&r, size);
     let mut img = Vec::new();
