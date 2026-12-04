@@ -165,6 +165,8 @@ fn part_of_the_map_is_rebuilt_when_a_door_shuts_and_opens() {
     for _ in 0..3 {
         g.tick(1.0 / 60.0);
     }
+    let hit = g.physics.ray(Vec3::new(7.0, 0.0, 5.0), -Vec3::Z, 10.0, None).map(|(_, d)| d);
+    assert!(hit.is_some_and(|d| (d - 2.0).abs() < 0.05), "physics sees the door's top 2 m below: {hit:?}");
     let changed = map.rebuild(&g.physics, Vec3::new(6.0, -0.2, 0.0), Vec3::new(8.0, 0.2, 3.0));
     assert!(changed > 0, "the cells under the door changed");
     assert!(map.path(south, north).is_none(), "shut: no way through");

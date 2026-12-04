@@ -47,6 +47,7 @@ pub fn registry() -> Registry {
     r.add::<hearth_physics::ForceRegion>("ForceRegion");
     r.add::<hearth_audio::Emitter>("Sound");
     r.add::<hearth_audio::Listener>("Listener");
+    r.add::<crate::net::ControlledBy>("ControlledBy");
     r.add::<crate::animation::TwoBoneIk>("TwoBoneIk");
     r.add::<crate::animation::ChainIk>("ChainIk");
     r.add::<crate::animation::LookAt>("LookAt");

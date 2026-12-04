@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 
+use glam::Vec3;
 use hearth_world::scene::Registry;
 use hearth_world::{Entity, Parent, Transform, World};
 use serde::{Deserialize, Serialize};
@@ -27,6 +28,20 @@ const MAX_FRAME: usize = 16 << 20;
 /// On the host's entities that others should see.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Replicate;
+
+/// Which player controls this thing (their host number): sent with it. On that player's own game it's predicted:
+/// it moves from their input at once, and the host's word only corrects it when they've drifted apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlledBy(pub u32);
+
+/// On a joining game: this is the player's own (predicted) thing. Games move only these from local input.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Predicted;
+
+/// How far a predicted thing may drift from the host before it's eased back (metres), and how far before it's put
+/// straight there.
+pub const DRIFT: f32 = 0.35;
+pub const TOO_FAR: f32 = 2.0;
 
 /// On a joining game's copies: the host's number for the entity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -324,6 +339,8 @@ pub struct Join {
     map: HashMap<u64, Entity>,
     /// Where moving things are heading (they glide there between updates).
     heading: HashMap<Entity, Transform>,
+    /// The player's own things that drifted from the host: eased back there.
+    nudge: HashMap<Entity, Vec3>,
     since_input: f32,
     name: String,
     password: String,
@@ -337,7 +354,7 @@ impl Join {
         let target = addr.to_socket_addrs().map_err(|e| format!("can't find {addr}: {e}"))?.next().ok_or_else(|| format!("can't find {addr}"))?;
         let stream = TcpStream::connect_timeout(&target, std::time::Duration::from_secs(5)).map_err(|e| format!("can't reach the host at {addr}: {e} (is it hosting, and on the same network or Tailscale?)"))?;
         let link = Link::new(stream).map_err(|e| e.to_string())?;
-        Ok(Join { link, registry, me: None, map: HashMap::new(), heading: HashMap::new(), since_input: 0.0, name: name.to_string(), password: password.to_string(), hello: false })
+        Ok(Join { link, registry, me: None, map: HashMap::new(), heading: HashMap::new(), nudge: HashMap::new(), since_input: 0.0, name: name.to_string(), password: password.to_string(), hello: false })
     }
 
     /// A message to the host.
@@ -387,11 +404,29 @@ impl Join {
                             }
                         };
                         let mut comps = n.components.clone();
+                        let mine = self.me.is_some() && comps.get("ControlledBy").and_then(|c| serde_json::from_value::<ControlledBy>(c.clone()).ok()).map(|c| c.0) == self.me;
                         // A thing already here glides to its new place instead of jumping.
                         let target = comps.get("Transform").and_then(|t| serde_json::from_value::<Transform>(t.clone()).ok());
                         if let (false, Some(t)) = (new, target) {
                             comps.remove("Transform");
-                            self.heading.insert(e, t);
+                            if mine {
+                                // The player's own: it's where their input put it, unless the host says it's far off.
+                                let here = w.get::<Transform>(e).map(|x| x.translation).unwrap_or(t.translation);
+                                let off = here.distance(t.translation);
+                                if off > TOO_FAR {
+                                    if let Some(x) = w.get_mut::<Transform>(e) {
+                                        x.translation = t.translation;
+                                    }
+                                    self.nudge.remove(&e);
+                                } else if off > DRIFT {
+                                    self.nudge.insert(e, t.translation);
+                                }
+                            } else {
+                                self.heading.insert(e, t);
+                            }
+                        }
+                        if mine && !w.has::<Predicted>(e) {
+                            w.insert(e, Predicted);
                         }
                         for note in self.registry.load_some(w, e, &comps) {
                             events.push(NetEvent::Problem(note));
@@ -407,6 +442,13 @@ impl Join {
                 }
             }
         }
+        // Own things that drifted: eased back towards the host's word, gently (the player keeps moving meanwhile).
+        let slow = 1.0 - (-dt * 4.0).exp();
+        self.nudge.retain(|e, to| {
+            let Some(t) = w.get_mut::<Transform>(*e) else { return false };
+            t.translation = t.translation.lerp(*to, slow);
+            t.translation.distance(*to) > DRIFT * 0.5
+        });
         let k = 1.0 - (-dt * 15.0).exp();
         self.heading.retain(|e, to| {
             let Some(t) = w.get_mut::<Transform>(*e) else { return false };

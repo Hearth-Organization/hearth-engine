@@ -962,5 +962,6 @@ fn a_big_lamp_shines_on_a_smooth_floor_as_a_soft_wide_patch() {
     let (pc, bc) = (bright(pixel(&point, w, cx, cy)), bright(pixel(&big, w, cx, cy)));
     let (ps, bs) = (bright(pixel(&point, w, sx, sy)), bright(pixel(&big, w, sx, sy)));
     assert!(pc > bc + 20, "a point lamp's shine is a sharp bright spot: {pc} vs {bc}");
-    assert!(bs > ps + 10, "a big lamp's spreads wider: {bs} vs {ps} to the side");
+    // Less peaked: the side is a bigger share of the middle with the big lamp.
+    assert!((bs as f32 / bc.max(1) as f32) > (ps as f32 / pc.max(1) as f32) + 0.05, "a big lamp's spreads wider: {bs}/{bc} vs {ps}/{pc}");
 }

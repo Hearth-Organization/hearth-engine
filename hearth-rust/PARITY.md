@@ -254,8 +254,10 @@ Count (Dec 4): 32 done, 62 started, 8 not started, of 102.
   for order-based games) and `hearth-game::net` (a host and joining games: entities marked `Replicate` sent as they
   change with their components, parents and removal, moving things gliding between updates, each player's held
   actions and axes read by the host, messages both ways, a password, larger messages deflated; tests in
-  `hearth-game/tests/net.rs`). Missing: encryption of the link itself (Tailscale or a VPN does it today),
-  prediction for the joining player's own movement, the co-op lobby screen.
+  `hearth-game/tests/net.rs`), the joining player's own movement predicted (`ControlledBy`, `Predicted`: moved by
+  their input at once, eased back only when it drifts from the host; test
+  `the_joining_players_own_thing_moves_at_once_and_is_only_corrected_when_it_drifts`). Missing: encryption of the
+  link itself (Tailscale or a VPN does it today), the co-op lobby screen.
 - [x] Genre kits (Hearth's): `hearth-rts`, `hearth-kits`, `hearth-levelgen` (tests in each crate).
 
 ## The editor (O3DE's editor and tools)

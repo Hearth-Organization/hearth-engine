@@ -91,3 +91,43 @@ fn the_wrong_password_is_turned_away() {
     let Err(why) = Join::connect("127.0.0.1:1", "x", "y", levels::registry()) else { panic!("nothing is hosting there") };
     assert!(why.contains("can't reach"), "{why}");
 }
+
+#[test]
+fn the_joining_players_own_thing_moves_at_once_and_is_only_corrected_when_it_drifts() {
+    use hearth_game::net::{ControlledBy, Predicted, DRIFT};
+    let mut hw = World::new();
+    let mut host = Host::listen_on("127.0.0.1:0".parse().unwrap(), "pw12", levels::registry()).unwrap();
+    let mut jw = World::new();
+    jw.insert_resource(Input::game_defaults());
+    let mut join = Join::connect(&format!("127.0.0.1:{}", host.port()), "Runner", "pw12", levels::registry()).unwrap();
+    frames(&mut host, &hw, &mut join, &mut jw, 10);
+    let me = join.me.expect("let in");
+    // The host makes the player's body and another player's.
+    let mine = hw.spawn_named("Runner's body", Transform::at(Vec3::ZERO));
+    hw.insert(mine, Replicate);
+    hw.insert(mine, ControlledBy(me));
+    let theirs = hw.spawn_named("Someone else", Transform::at(Vec3::new(5.0, 0.0, 0.0)));
+    hw.insert(theirs, Replicate);
+    hw.insert(theirs, ControlledBy(me + 1));
+    frames(&mut host, &hw, &mut join, &mut jw, 10);
+    let (m, t) = (find(&jw, "Runner's body").unwrap(), find(&jw, "Someone else").unwrap());
+    assert!(jw.has::<Predicted>(m) && !jw.has::<Predicted>(t), "only the player's own is predicted");
+    // The player moves it here first (as their input does); the host's older word doesn't pull it back.
+    jw.get_mut::<Transform>(m).unwrap().translation = Vec3::new(0.2, 0.0, 0.0);
+    hw.get_mut::<Transform>(mine).unwrap().translation = Vec3::new(0.05, 0.0, 0.0);
+    frames(&mut host, &hw, &mut join, &mut jw, 10);
+    assert_eq!(jw.get::<Transform>(m).unwrap().translation, Vec3::new(0.2, 0.0, 0.0), "within the drift: left where the player put it");
+    // The host says it's well off (it was blocked there): eased back.
+    hw.get_mut::<Transform>(mine).unwrap().translation = Vec3::new(1.2, 0.0, 0.0);
+    frames(&mut host, &hw, &mut join, &mut jw, 30);
+    let at = jw.get::<Transform>(m).unwrap().translation;
+    assert!(at.distance(Vec3::new(1.2, 0.0, 0.0)) <= DRIFT, "eased back near the host's place: {at}");
+    // Far off (a teleport): put straight there.
+    hw.get_mut::<Transform>(mine).unwrap().translation = Vec3::new(20.0, 0.0, 0.0);
+    frames(&mut host, &hw, &mut join, &mut jw, 5);
+    assert_eq!(jw.get::<Transform>(m).unwrap().translation, Vec3::new(20.0, 0.0, 0.0));
+    // Someone else's glides as before.
+    hw.get_mut::<Transform>(theirs).unwrap().translation = Vec3::new(6.0, 0.0, 0.0);
+    frames(&mut host, &hw, &mut join, &mut jw, 30);
+    assert!(jw.get::<Transform>(t).unwrap().translation.distance(Vec3::new(6.0, 0.0, 0.0)) < 0.01);
+}
