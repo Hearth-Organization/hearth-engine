@@ -126,7 +126,7 @@ impl Editor {
         for (k, s) in c.shots.iter().enumerate() {
             let end = c.shots.get(k + 1).map(|n| n.at).unwrap_or(len);
             let r = egui::Rect::from_min_max(egui::pos2(x_of(s.at) + 1.0, row_y(0) - 8.0), egui::pos2(x_of(end) - 1.0, row_y(0) + 8.0));
-            p.rect_filled(r, 4.0, if k % 2 == 0 { egui::Color32::from_rgb(0x5A, 0x3A, 0x22) } else { egui::Color32::from_rgb(0x3E, 0x2C, 0x20) });
+            p.rect_filled(r, 4.0, if k.is_multiple_of(2) { egui::Color32::from_rgb(0x5A, 0x3A, 0x22) } else { egui::Color32::from_rgb(0x3E, 0x2C, 0x20) });
             p.text(r.left_center() + egui::vec2(5.0, 0.0), egui::Align2::LEFT_CENTER, &s.camera, egui::FontId::proportional(11.0), text);
         }
         // Moments.

@@ -1750,6 +1750,14 @@ impl Editor {
                     ui.label("Ground");
                     done |= ui.color_edit_button_rgba_unmultiplied(&mut t.color).changed();
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Heightmap");
+                    done |= finished(&ui.add(egui::TextEdit::singleline(&mut t.heightmap).hint_text("none: hills from noise").desired_width(160.0)));
+                });
+                if !t.raised.is_empty() && ui.button("Clear the painted heights").clicked() {
+                    t.raised.clear();
+                    done = true;
+                }
             });
         }
         if let Some(p) = w.get_mut::<hearth_game::ParticleEmitter>(e) {
@@ -1909,9 +1917,15 @@ impl Editor {
                 done |= ui.checkbox(&mut j.bump_each_other, "The two can bump into each other").changed();
             });
         }
+        let bus_names: Vec<String> = w.resource::<hearth_audio::Mixer>().map(|m| m.buses.iter().map(|b| b.name.clone()).collect()).unwrap_or_default();
         if let Some(s) = w.get_mut::<hearth_audio::Emitter>(e) {
             egui::CollapsingHeader::new("Sound").default_open(true).show(ui, |ui| {
                 done |= ui.text_edit_singleline(&mut s.sound).lost_focus();
+                egui::ComboBox::from_id_salt("sound bus").selected_text(format!("Through {}", s.bus)).show_ui(ui, |ui| {
+                    for n in &bus_names {
+                        done |= ui.selectable_value(&mut s.bus, n.clone(), n).clicked();
+                    }
+                });
                 done |= finished(&ui.add(egui::Slider::new(&mut s.volume, -40.0..=12.0).text("Volume (dB)")));
                 done |= ui.checkbox(&mut s.looping, "Loops").changed();
                 done |= finished(&ui.add(egui::Slider::new(&mut s.range, 1.0..=200.0).logarithmic(true).text("Heard to (m)")));
@@ -1943,7 +1957,7 @@ impl Editor {
                 done = true;
             }
             if !w.has::<hearth_audio::Emitter>(e) && ui.button("A sound").clicked() {
-                w.insert(e, hearth_audio::Emitter { sound: "sound name".into(), volume: 0.0, looping: true, range: 30.0 });
+                w.insert(e, hearth_audio::Emitter { sound: "sound name".into(), ..hearth_audio::Emitter::default() });
                 done = true;
             }
             if !w.has::<Hidden>(e) && ui.button("Hide it").clicked() {
@@ -2081,6 +2095,60 @@ impl Editor {
                 });
             }
         });
+        if let Some(music) = self.game.world.resource_mut::<hearth_audio::Music>() {
+            egui::CollapsingHeader::new("Music").default_open(false).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Song");
+                    done |= finished(&ui.add(egui::TextEdit::singleline(&mut music.song).hint_text("none").desired_width(160.0)));
+                });
+                done |= finished(&ui.add(egui::Slider::new(&mut music.volume, -40.0..=12.0).text("Volume (dB)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut music.fade, 0.0..=10.0).text("Fades across (s)")));
+                done |= ui.checkbox(&mut music.looping, "Loops").changed();
+            });
+        }
+        if let Some(mixer) = self.game.world.resource_mut::<hearth_audio::Mixer>() {
+            egui::CollapsingHeader::new("Mixing").default_open(false).show(ui, |ui| {
+                done |= finished(&ui.add(egui::Slider::new(&mut mixer.master, -40.0..=12.0).text("Everything (dB)")));
+                for b in &mut mixer.buses {
+                    ui.horizontal(|ui| {
+                        done |= ui.checkbox(&mut b.muted, "").on_hover_text("Muted").changed();
+                        done |= finished(&ui.add(egui::Slider::new(&mut b.volume, -40.0..=12.0).text(b.name.clone())));
+                    });
+                }
+                ui.label("Ducking: while one plays, another is turned down");
+                let names: Vec<String> = mixer.buses.iter().map(|b| b.name.clone()).collect();
+                let mut gone = None;
+                for (i, d) in mixer.ducks.iter_mut().enumerate() {
+                    ui.horizontal(|ui| {
+                        ui.label("While");
+                        egui::ComboBox::from_id_salt(("duck when", i)).selected_text(d.when.clone()).show_ui(ui, |ui| {
+                            for n in &names {
+                                done |= ui.selectable_value(&mut d.when, n.clone(), n).clicked();
+                            }
+                        });
+                        ui.label("plays, lower");
+                        egui::ComboBox::from_id_salt(("duck lower", i)).selected_text(d.lower.clone()).show_ui(ui, |ui| {
+                            for n in &names {
+                                done |= ui.selectable_value(&mut d.lower, n.clone(), n).clicked();
+                            }
+                        });
+                        done |= finished(&ui.add(egui::DragValue::new(&mut d.by).range(0.0..=40.0).suffix(" dB")));
+                        done |= finished(&ui.add(egui::DragValue::new(&mut d.fade).range(0.0..=5.0).speed(0.05).suffix(" s")));
+                        if ui.small_button("✕").on_hover_text("Stop this ducking").clicked() {
+                            gone = Some(i);
+                        }
+                    });
+                }
+                if let Some(i) = gone {
+                    mixer.ducks.remove(i);
+                    done = true;
+                }
+                if ui.button("Add ducking").clicked() {
+                    mixer.ducks.push(hearth_audio::Duck::default());
+                    done = true;
+                }
+            });
+        }
         if done {
             self.changed();
         }

@@ -8,18 +8,21 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 27 done, 67 started, 8 not started, of 102.
+Count (Dec 4): 28 done, 66 started, 8 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
-- [~] Entities, components, parents, systems (AzCore, AzFramework entity contexts): `hearth-world`. Missing: events
-  between components (EBus), component dependencies and activation order, jobs on many cores.
-- [~] Saving and loading the world (serialize context): `hearth-world::scene`, `hearth-game::levels`. Missing: older
-  file versions brought up to date (version converters).
+- [~] Entities, components, parents, systems (AzCore, AzFramework entity contexts): `hearth-world`; events between
+  components (EBus: queued `send`/`send_to`/`read`, and `listen`/`notify` heard at once), components needing others
+  (`require`) and starting and stopping in order (`on_add`, `on_remove`; test
+  `components_talk_through_events_need_each_other_and_start_in_order`). Missing: systems on many cores (see Jobs).
+- [x] Saving and loading the world (serialize context): `hearth-world::scene`, `hearth-game::levels`; older saves
+  brought up to date (version converters: `Registry::upgrade` steps per component, levels record each component's
+  version, a newer save is refused rather than read wrong; test `older_levels_are_brought_up_to_date_and_newer_ones_refused`).
 - [~] Prefabs (Prefab, PrefabBuilder): `hearth-game::prefabs` (groups saved as files, copies that follow the file,
   changes per copy, prefabs in prefabs, unpacking; editor Edit › Save as a prefab, Add › Prefab; test
-  `prefabs_place_copies_...`). Missing: editing a copy's parts in place with the changes recorded for you, copies
-  updating the moment their file is saved.
+  `prefabs_place_copies_...`); copies remade the moment their file is saved (from anywhere; `PrefabWatch`). Missing:
+  editing a copy's parts in place with the changes recorded for you.
 - [~] Input (keyboard, mouse, controllers; StartingPointInput): `hearth-game::input`; input contexts (a context's
   own bindings win while it's on, one can block what's below: menus, driving), touch with gestures (tap, double tap,
   long press, swipe, pinch, two-finger drag; Gestures) and an on-screen controller (stick and buttons;
@@ -40,8 +43,10 @@ Count (Dec 4): 27 done, 67 started, 8 not started, of 102.
   as O3DE's) at run time: every pak next to the game mounted in name order, later paks win, loose files win over paks,
   models load from them (`hearth-assets::load`), `hearth-pack pak FOLDER OUT.pak` makes one (already-compressed files
   stored, the rest deflated); test `paks_read_like_a_folder`.
-- [~] Jobs and task graph (many cores): `hearth-game::jobs::par_map` (navigation maps build on every core). Missing:
-  systems running side by side, a task graph.
+- [~] Jobs and task graph (many cores): `hearth-game::jobs::par_map` (navigation maps build on every core) and
+  `jobs::Graph` (jobs that wait for others, side by side on the cores, a failed one skipping what waits for it; test
+  `jobs_wait_for_the_ones_they_need_run_side_by_side_and_skip_after_a_failure`). Missing: the game's own systems
+  running side by side (the world is kept on one thread).
 - [x] Logs and crash reports (CrashReporting, CrashHandler): `hearth-logs` reads them; `hearth-game::crash`
   writes a report when a game or the editor panics (message, where, thread, the steps) or crashes outside Rust's
   checks (a driver's memory fault, an abort: a signal handler writes what's safe, then the crash goes on as before),
@@ -127,9 +132,11 @@ Count (Dec 4): 27 done, 67 started, 8 not started, of 102.
   (test `particles_bump_into_things_are_lit_by_lamps_and_wear_pictures`). Missing: the particle editor screen (its own
   window with curves over life, like OpenParticleSystem's).
 - [~] Terrain (Terrain, GradientSignal, SurfaceData, FastNoise): `hearth-game::Terrain` (hills from layered noise,
-  built in chunks, drawn and solid, saved as settings, rebuilt when they change; test `terrain.png`). Missing:
-  painting heights by hand, heightmaps from pictures, texture layers (grass, rock, mud by slope and paint), distant
-  detail for huge terrains; vegetation (Vegetation, LandscapeCanvas).
+  built in chunks, drawn and solid, saved as settings, rebuilt when they change; test `terrain.png`); heightmaps from
+  pictures (16-bit PNGs too) and heights painted by hand (`Terrain::paint`, saved with the level; test
+  `terrain_comes_from_a_heightmap_and_can_be_painted_by_hand`). Missing: a paint brush in the editor's view, texture
+  layers (grass, rock, mud by slope and paint), distant detail for huge terrains; vegetation (Vegetation,
+  LandscapeCanvas).
 - [x] Video playback (VideoPlaybackFramework): `hearth-video` (H.264 films, raw or in .mp4, played at their own
   speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
   and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test
@@ -159,8 +166,10 @@ Count (Dec 4): 27 done, 67 started, 8 not started, of 102.
 
 ## Sound
 
-- [~] Sound (AudioSystem, MiniAudio): `hearth-audio` (3D sound on entities, muffled behind walls, room echo).
-  Missing: the audio controls editor's events and banks, music and mixing buses, ducking.
+- [~] Sound (AudioSystem, MiniAudio): `hearth-audio` (3D sound on entities, muffled behind walls, room echo);
+  mixing (`hearth-audio::mixer`: buses with their own loudness and mute, ducking, music fading from song to song;
+  saved in levels; the editor's Mixing and Music settings and each sound's bus; test
+  `buses_mix_duck_and_music_fades_from_song_to_song`). Missing: the audio controls editor's events and banks.
 - [x] Microphone (Microphone): `hearth-audio::microphone` (the default input device as mono samples, how loud it is
   now, the last ten seconds kept; no microphone is a plain reason; test `the_microphone_is_heard_or_its_absence...`).
 
@@ -170,7 +179,9 @@ Count (Dec 4): 27 done, 67 started, 8 not started, of 102.
   clips played on the bones, saved in levels), crossfades between clips, blend spaces on real bones (clips along a
   value, kept in step), root motion (the clip walks the model, feet planted), two-bone IK (`TwoBoneIk`: a foot or
   hand reaching a point, bending towards a pole), the ragdoll link (`hearth-game::ragdoll`); tests in
-  `hearth-game/tests/animation.rs`. Missing: look-at and longer IK chains, the animation editor's graphs.
+  `hearth-game/tests/animation.rs`; longer IK chains (`ChainIk`, FABRIK: spines, tails, cables) and look-at
+  (`LookAt`, turning a head at most so far), saved in levels (test `chains_reach_and_heads_look_within_their_limit`).
+  Missing: the animation editor's graphs.
 - [x] Motion matching (MotionMatching): `hearth-game::motion_matching` (every moment of every clip described by the
   root's speed and where it's heading; a few times a second the best match for how the game wants the body to move
   is blended to; test `the_moment_that_matches_how_the_player_moves_is_played`).

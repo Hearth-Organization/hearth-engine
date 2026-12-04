@@ -608,9 +608,11 @@ fn prefabs_place_copies_that_follow_the_file_change_parts_nest_and_unpack() {
     // Change the prefab file: every copy follows.
     g.world.get_mut::<Lamp>(bulb).unwrap().intensity = 50.0;
     prefabs::save(&g.world, post, &here("lamp-post.prefab.json")).unwrap();
-    for (e, _) in l.world.query::<Prefab>().map(|(e, p)| (e, p.clone())).collect::<Vec<_>>() {
-        l.world.remove::<hearth_game::prefabs::BuiltPrefab>(e);
-    }
+    // Seen the moment it's saved (the file's time moved on; checked at once here instead of a few times a second).
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    std::fs::File::options().write(true).open(here("lamp-post.prefab.json")).unwrap().set_modified(later).unwrap();
+    l.world.insert_resource(prefabs::PrefabWatch::every(std::time::Duration::ZERO));
+    resolve(&mut l.world, &mut r, &dir);
     resolve(&mut l.world, &mut r, &dir);
     let strong = l.world.query::<Lamp>().filter(|(_, lamp)| lamp.intensity == 50.0).count();
     assert_eq!(strong, 3, "the copies without a change follow the file (the red one keeps its own lamp)");
@@ -868,5 +870,120 @@ fn particles_bump_into_things_are_lit_by_lamps_and_wear_pictures() {
     assert!(hearth_game::resolve(&mut g.world, &mut r, &dir).is_empty(), "told once, not every frame");
     extract(&g.world, &mut scene);
     assert!(scene.particles[0].texture.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jobs_wait_for_the_ones_they_need_run_side_by_side_and_skip_after_a_failure() {
+    use hearth_game::jobs::{par_map, Graph};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    // A panic in par_map comes back out, not a shorter list.
+    let caught = std::panic::catch_unwind(|| par_map(&(0..64).collect::<Vec<i32>>(), |&x| if x == 40 { panic!("bad item") } else { x }));
+    assert!(caught.is_err());
+
+    // Load the level's parts, then build the nav map and the lighting from them, then start: in that order.
+    let log = Mutex::new(Vec::new());
+    let at_once = AtomicUsize::new(0);
+    let most = AtomicUsize::new(0);
+    let busy = |name: &'static str| {
+        let now = at_once.fetch_add(1, Ordering::SeqCst) + 1;
+        most.fetch_max(now, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        log.lock().unwrap().push(name);
+        at_once.fetch_sub(1, Ordering::SeqCst);
+    };
+    let mut g = Graph::new();
+    let a = g.add("rooms", &[], || busy("rooms"));
+    let b = g.add("models", &[], || busy("models"));
+    let nav = g.add("nav map", &[a], || busy("nav map"));
+    let light = g.add("lighting", &[a, b], || busy("lighting"));
+    g.add("start", &[nav, light], || busy("start"));
+    assert_eq!(g.len(), 5);
+    let ran = g.run(4);
+    assert!(ran.ok(), "{ran:?}");
+    let order = log.lock().unwrap().clone();
+    let pos = |n: &str| order.iter().position(|x| *x == n).unwrap();
+    assert!(pos("rooms") < pos("nav map") && pos("rooms") < pos("lighting") && pos("models") < pos("lighting"));
+    assert_eq!(pos("start"), 4, "start waits for everything: {order:?}");
+    assert!(most.load(Ordering::SeqCst) >= 2, "jobs that don't wait for each other run side by side");
+    assert_eq!(ran.finished.len(), 5);
+
+    // One goes wrong: what waits for it (and for those) is skipped; the rest still run.
+    let mut g = Graph::new();
+    let bad = g.add("broken", &[], || panic!("the file was missing"));
+    let fine = g.add("fine", &[], || {});
+    let after = g.add("after broken", &[bad], || {});
+    g.add("after that", &[after, fine], || {});
+    g.add("only fine", &[fine], || {});
+    let ran = g.run(2);
+    assert_eq!(ran.failed, vec![("broken".to_string(), "the file was missing".to_string())]);
+    let mut skipped = ran.skipped.clone();
+    skipped.sort();
+    assert_eq!(skipped, vec!["after broken".to_string(), "after that".to_string()]);
+    let mut finished = ran.finished.clone();
+    finished.sort();
+    assert_eq!(finished, vec!["fine".to_string(), "only fine".to_string()]);
+    assert!(Graph::new().run(4).ok(), "nothing to do is fine");
+}
+
+#[test]
+fn terrain_comes_from_a_heightmap_and_can_be_painted_by_hand() {
+    use hearth_game::terrain::{HeightPicture, TerrainPicture};
+    use hearth_game::Terrain;
+    // A 16-bit picture: a ramp from black on the left (west, -x) to white on the right, a white dot top-middle.
+    let dir = std::env::temp_dir().join(format!("hearth-heightmap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut img = image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::new(65, 65);
+    for (x, _, p) in img.enumerate_pixels_mut() {
+        p.0[0] = (x as u32 * 65535 / 64) as u16;
+    }
+    img.save(dir.join("ramp.png")).unwrap();
+    let pic = HeightPicture::load(&dir.join("ramp.png")).unwrap();
+    assert_eq!((pic.width, pic.height), (65, 65));
+    assert!(pic.at(0.0, 0.5) < 1e-4 && (pic.at(1.0, 0.5) - 1.0).abs() < 1e-4 && (pic.at(0.5, 0.2) - 0.5).abs() < 1e-3);
+    assert!(HeightPicture::load(&dir.join("none.png")).unwrap_err().contains("can't read the heightmap"));
+
+    let mut land = Terrain { size: 64.0, spacing: 1.0, height: 20.0, heightmap: "ramp.png".into(), ..Terrain::default() };
+    assert!((land.ground_at(Some(&pic), -32.0, 0.0)).abs() < 1e-3, "low in the west");
+    assert!((land.ground_at(Some(&pic), 32.0, 5.0) - 20.0).abs() < 1e-3, "20 m up in the east");
+    assert!((land.ground_at(Some(&pic), 0.0, 0.0) - 10.0).abs() < 0.01);
+    // Painted: a mound 3 m high, fading out by 4 m away; nothing far off.
+    land.paint(10.0, 10.0, 4.0, 3.0);
+    assert!((land.ground_at(Some(&pic), 10.0, 10.0) - (land.ground_at(Some(&pic), 10.0, 0.0) + 3.0)).abs() < 0.05, "a 3 m mound on the slope");
+    assert!((land.ground_at(Some(&pic), -20.0, -20.0) - pic.at(12.0 / 64.0, 0.5 + 20.0 / 64.0) * 20.0).abs() < 1e-3);
+    land.paint(10.0, 10.0, 4.0, -3.0);
+    assert!(land.raised.iter().all(|r| r.abs() < 1e-4), "lowered back");
+    // Saved with the level and read back the same.
+    let back: Terrain = serde_json::from_value(serde_json::to_value(&land).unwrap()).unwrap();
+    assert_eq!(back, land);
+    let old: Terrain = serde_json::from_value(serde_json::json!({ "size": 32.0 })).unwrap();
+    assert!(old.heightmap.is_empty() && old.raised.is_empty(), "older levels still read");
+
+    // Built: the ground follows the picture, solid to physics too.
+    let mut r = match hearth_render::Renderer::headless(64, 64) {
+        Ok(r) => r,
+        Err(err) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{err}");
+            return;
+        }
+    };
+    let mut g = Game::new("ramp");
+    land.paint(-20.0, 0.0, 3.0, 5.0);
+    let e = g.world.spawn_named("Terrain", Transform::default());
+    g.world.insert(e, land.clone());
+    let notes = hearth_game::resolve(&mut g.world, &mut r, &dir);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert!(g.world.get::<TerrainPicture>(e).unwrap().picture.is_some());
+    g.tick(1.0 / 60.0);
+    let down = |g: &Game, x: f32, y: f32| g.physics.ray_hit(Vec3::new(x, y, 100.0), -Vec3::Z, 200.0, &[], u32::MAX).map(|h| h.point.z);
+    let east = down(&g, 25.0, 0.0).unwrap();
+    assert!((east - land.ground_at(Some(&pic), 25.0, 0.0)).abs() < 0.1, "the solid ground follows the picture: {east}");
+    let mound = down(&g, -20.0, 0.0).unwrap();
+    assert!((mound - land.ground_at(Some(&pic), -20.0, 0.0)).abs() < 0.1 && mound > 4.0, "and the painted mound: {mound}");
+    // A missing picture: told, and the hills come from noise.
+    g.world.get_mut::<Terrain>(e).unwrap().heightmap = "gone.png".into();
+    let notes = hearth_game::resolve(&mut g.world, &mut r, &dir);
+    assert!(notes.iter().any(|n| n.contains("gone.png")), "{notes:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

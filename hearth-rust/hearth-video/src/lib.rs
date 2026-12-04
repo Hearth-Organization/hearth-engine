@@ -156,13 +156,21 @@ impl Video {
         }
         self.time += dt.max(0.0);
         let mut changed = false;
-        // The picture for now (catching up whole frames if the game was slow, at most a second's worth).
-        let mut budget = self.fps.ceil() as u32;
-        while (self.frames as f64) <= self.time * self.fps && budget > 0 {
-            budget -= 1;
+        // The picture for now (catching up whole frames if the game was slow, at most two seconds' worth; further
+        // behind than that, the film carries on from where it is rather than racing).
+        let mut budget = (self.fps * 2.0).ceil() as u32;
+        let mut restarts = 0;
+        while (self.frames as f64) <= self.time * self.fps {
+            if budget == 0 {
+                self.time = self.frames as f64 / self.fps;
+                break;
+            }
             if self.decode_next()? {
+                budget -= 1;
                 changed = true;
-            } else if self.looping {
+            } else if self.looping && restarts < 2 {
+                // Starting again doesn't use up the catching up (twice at most: a film with no pictures left).
+                restarts += 1;
                 self.next = 0;
                 self.sent_headers = false;
                 self.decoder = decoder()?;
@@ -205,7 +213,7 @@ pub struct Recorder {
 
 impl Recorder {
     pub fn new(width: usize, height: usize) -> Result<Recorder, String> {
-        if width < 16 || height < 16 || width % 2 != 0 || height % 2 != 0 {
+        if width < 16 || height < 16 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return Err(format!("a film's size must be even and at least 16 (not {width} x {height})"));
         }
         let encoder = Encoder::new().map_err(|e| format!("the video encoder wouldn't start: {e}"))?;

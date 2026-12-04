@@ -375,7 +375,7 @@ pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec
         }
     }
     world.insert_resource(cache);
-    notes.append(&mut crate::terrain::build(world, renderer));
+    notes.append(&mut crate::terrain::build(world, renderer, folder));
     notes.append(&mut crate::whitebox::build(world, renderer));
     notes.append(&mut crate::materials::apply(world, renderer, folder));
     notes

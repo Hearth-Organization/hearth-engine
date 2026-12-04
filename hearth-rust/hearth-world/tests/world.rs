@@ -111,3 +111,149 @@ fn levels_save_and_load_with_their_parents_and_components() {
     assert!(plain.load(&mut World::new(), &serde_json::json!({"format": 9})).unwrap_err().contains("isn't a Hearth level"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn older_levels_are_brought_up_to_date_and_newer_ones_refused() {
+    // Version 0 of the game saved a lamp's brightness in "watts"; version 1 calls it "brightness"; version 2 adds a
+    // colour.
+    #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+    struct Bulb {
+        brightness: f32,
+        color: [f32; 3],
+    }
+    let old_level = serde_json::json!({ "format": 1, "entities": [
+        { "id": 0, "components": { "Name": "Hall lamp", "Bulb": { "watts": 60.0 } } },
+        { "id": 1, "components": { "Name": "Porch lamp", "Bulb": { "watts": 40.0 } } }
+    ] });
+    let mut reg = Registry::new();
+    reg.add::<Bulb>("Bulb");
+    assert_eq!(reg.version("Bulb"), Some(0));
+    assert!(reg.upgrade("Bulb", 1, |v| {
+        let watts = v.get("watts").and_then(|w| w.as_f64()).ok_or("no watts")?;
+        *v = serde_json::json!({ "brightness": watts / 10.0 });
+        Ok(())
+    }));
+    assert!(reg.upgrade("Bulb", 2, |v| {
+        v["color"] = serde_json::json!([1.0, 0.9, 0.7]);
+        Ok(())
+    }));
+    assert!(!reg.upgrade("Bulb", 2, |_| Ok(())), "a step must go past the last one");
+    assert!(!reg.upgrade("Nothing", 3, |_| Ok(())), "there's no component saved as Nothing");
+    assert_eq!(reg.version("Bulb"), Some(2));
+
+    let mut w = World::new();
+    let (_, notes) = reg.load(&mut w, &old_level).unwrap();
+    assert_eq!(notes, vec!["Bulb brought up from version 0 to 2".to_string()], "said once for the level");
+    let hall = w.find("Hall lamp").unwrap();
+    assert_eq!(w.get::<Bulb>(hall), Some(&Bulb { brightness: 6.0, color: [1.0, 0.9, 0.7] }));
+
+    // Saved now: it says its versions, and reads back without steps.
+    let saved = reg.save(&w);
+    assert_eq!(saved["versions"]["Bulb"], 2);
+    let mut again = World::new();
+    let (_, notes) = reg.load(&mut again, &saved).unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(again.get::<Bulb>(again.find("Porch lamp").unwrap()), Some(&Bulb { brightness: 4.0, color: [1.0, 0.9, 0.7] }));
+
+    // Saved by a newer game: refused before anything is added, rather than read wrong.
+    let mut newer = saved.clone();
+    newer["versions"]["Bulb"] = serde_json::json!(3);
+    let mut fresh = World::new();
+    let err = reg.load(&mut fresh, &newer).unwrap_err();
+    assert!(err.contains("newer version of the game"), "{err}");
+    assert_eq!(fresh.entities().len(), 0);
+    // A step that can't do it says why.
+    let broken = serde_json::json!({ "format": 1, "entities": [{ "id": 0, "components": { "Bulb": { "volts": 1 } } }] });
+    assert!(reg.load(&mut World::new(), &broken).unwrap_err().contains("couldn't be brought up to version 1: no watts"));
+    // One entity onto another (prefab copies) is brought up too.
+    let one = serde_json::json!({ "format": 1, "entities": [{ "id": 0, "components": { "Bulb": { "watts": 100.0 } } }] });
+    let target = w.spawn();
+    reg.load_onto(&mut w, &one, target).unwrap();
+    assert_eq!(w.get::<Bulb>(target).map(|b| b.brightness), Some(10.0));
+}
+
+#[test]
+fn components_talk_through_events_need_each_other_and_start_in_order() {
+    #[derive(Debug, PartialEq)]
+    struct Opened {
+        by: &'static str,
+    }
+    #[derive(Default)]
+    struct Collider;
+    #[derive(Default)]
+    struct Hinge;
+    #[derive(Default)]
+    struct DoorPart;
+
+    let mut w = World::new();
+    // Queued events: read this frame and the next, then gone; some for one entity only.
+    let a = w.spawn();
+    let b = w.spawn();
+    w.send(Opened { by: "everyone" });
+    w.send_to(a, Opened { by: "a" });
+    assert_eq!(w.read::<Opened>().count(), 2);
+    assert_eq!(w.read_for::<Opened>(a).map(|o| o.by).collect::<Vec<_>>(), vec!["everyone", "a"]);
+    assert_eq!(w.read_for::<Opened>(b).map(|o| o.by).collect::<Vec<_>>(), vec!["everyone"]);
+    assert_eq!(w.read::<Health>().count(), 0, "a type never sent reads as none");
+    let mut s = Schedule::default();
+    let seen = Rc::new(RefCell::new(0));
+    let seen2 = seen.clone();
+    s.add("reader", move |w: &mut World| *seen2.borrow_mut() += w.read::<Opened>().count());
+    s.run(&mut w, 0.016);
+    assert_eq!(*seen.borrow(), 2, "a system reads last frame's events");
+    s.run(&mut w, 0.016);
+    assert_eq!(*seen.borrow(), 2, "and they're gone the frame after");
+    // A fixed-step schedule (run several times a frame) keeps them.
+    w.send(Opened { by: "fixed" });
+    let mut fixed = Schedule { keeps_events: true, ..Schedule::default() };
+    fixed.run(&mut w, 0.01);
+    fixed.run(&mut w, 0.01);
+    fixed.run(&mut w, 0.01);
+    assert_eq!(w.read::<Opened>().count(), 1);
+
+    // Handlers hear at once, and can change the world.
+    let heard = Rc::new(RefCell::new(Vec::new()));
+    let h = heard.clone();
+    w.listen::<Opened>(move |w, to, ev| {
+        h.borrow_mut().push((to, ev.by));
+        if let Some(e) = to {
+            w.insert(e, Health(1.0));
+        }
+    });
+    assert_eq!(w.notify(&Opened { by: "all" }), 1);
+    assert_eq!(w.notify_to(b, &Opened { by: "b" }), 1);
+    assert_eq!(*heard.borrow(), vec![(None, "all"), (Some(b), "b")]);
+    assert_eq!(w.get::<Health>(b), Some(&Health(1.0)));
+    assert_eq!(w.notify(&Door { locked: false }), 0, "nobody listens for doors");
+
+    // Needs: a door part needs a hinge, a hinge needs a collider; they start needed-first, once.
+    w.require::<DoorPart, Hinge>();
+    w.require::<Hinge, Collider>();
+    let order = Rc::new(RefCell::new(Vec::new()));
+    for (name, o) in [("collider", order.clone()), ("hinge", order.clone()), ("door part", order.clone())] {
+        let push = move |_: &mut World, _: Entity| o.borrow_mut().push(name);
+        match name {
+            "collider" => w.on_add::<Collider>(push),
+            "hinge" => w.on_add::<Hinge>(push),
+            _ => w.on_add::<DoorPart>(push),
+        }
+    }
+    let door = w.spawn();
+    w.insert(door, DoorPart);
+    assert!(w.has::<Hinge>(door) && w.has::<Collider>(door));
+    assert_eq!(*order.borrow(), vec!["collider", "hinge", "door part"]);
+    w.insert(door, DoorPart);
+    assert_eq!(order.borrow().len(), 3, "replacing one doesn't start it again");
+    // Taken off: the hook runs with it still on; despawning runs them too.
+    let gone = Rc::new(RefCell::new(Vec::new()));
+    let g1 = gone.clone();
+    w.on_remove::<Hinge>(move |w, e| g1.borrow_mut().push(("hinge", w.has::<Hinge>(e))));
+    let g2 = gone.clone();
+    w.on_remove::<Collider>(move |w, e| g2.borrow_mut().push(("collider", w.has::<Collider>(e))));
+    w.remove::<Hinge>(door);
+    assert_eq!(*gone.borrow(), vec![("hinge", true)]);
+    assert!(w.remove::<Hinge>(door).is_none());
+    assert_eq!(gone.borrow().len(), 1, "taking off what isn't there runs nothing");
+    w.despawn(door);
+    assert_eq!(*gone.borrow(), vec![("hinge", true), ("collider", true)]);
+}

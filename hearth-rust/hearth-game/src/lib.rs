@@ -94,6 +94,8 @@ impl Game {
         let mut world = World::new();
         world.insert_resource(Input::game_defaults());
         world.insert_resource(Environment::default());
+        world.insert_resource(hearth_audio::Mixer::default());
+        world.insert_resource(hearth_audio::Music::default());
         world.insert_resource(ModelCache::default());
         world.insert_resource(ui::Pointer::default());
         world.insert_resource(debug::DebugDraw::default());
@@ -124,7 +126,7 @@ impl Game {
         update.add("streaming", streaming::system);
         update.add("hosting", net::host_system);
         update.add("joined", net::join_system);
-        Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("debug text".to_string(), Box::new(debug::text_layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
+        Game { title: title.to_string(), world, update, fixed: Schedule { keeps_events: true, ..Schedule::default() }, physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("debug text".to_string(), Box::new(debug::text_layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
     }
 
     /// The order everything runs in each frame (the system order viewer, TickBusOrderViewer), with how long each

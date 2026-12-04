@@ -213,6 +213,7 @@ impl Animator {
             apply(w, &nodes, &pose);
         }
         ik_system(w);
+        chain_and_look(w);
     }
 }
 
@@ -263,6 +264,143 @@ pub struct TwoBoneIk {
 impl Default for TwoBoneIk {
     fn default() -> TwoBoneIk {
         TwoBoneIk { upper: String::new(), lower: String::new(), end: glam::Vec3::Y, target: glam::Vec3::ZERO, pole: glam::Vec3::new(0.0, 1.0, 0.0), weight: 1.0 }
+    }
+}
+
+/// Longer IK chains (FABRIK, like EMotionFX's IK for spines, tails, tentacles, cables): the bones from the root to
+/// the tip bend together so the tip's end reaches a point; bones keep their length. On the model's top entity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChainIk {
+    /// The bones by name, root first.
+    pub bones: Vec<String>,
+    /// Where the end is on the last bone, in its own space.
+    pub end: glam::Vec3,
+    pub target: glam::Vec3,
+    /// More bends closer for long chains (10 is plenty).
+    pub rounds: u32,
+    pub weight: f32,
+}
+
+impl Default for ChainIk {
+    fn default() -> ChainIk {
+        ChainIk { bones: Vec::new(), end: glam::Vec3::Y, target: glam::Vec3::ZERO, rounds: 10, weight: 1.0 }
+    }
+}
+
+/// Look-at (EMotionFX's LookAt node): turns a bone (a head, eyes, a camera on a pole) so it faces a point, never
+/// more than `limit` degrees from where the animation has it. Applied after the IK, so the head turns last.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LookAt {
+    pub bone: String,
+    /// The way the bone faces, in its own space.
+    pub forward: glam::Vec3,
+    pub target: glam::Vec3,
+    /// Degrees it may turn at most.
+    pub limit: f32,
+    pub weight: f32,
+}
+
+impl Default for LookAt {
+    fn default() -> LookAt {
+        LookAt { bone: String::new(), forward: glam::Vec3::Y, target: glam::Vec3::ZERO, limit: 70.0, weight: 1.0 }
+    }
+}
+
+/// Turns a bone by `turn` in the world (mixed in by `k`), keeping its place.
+fn turn_bone(w: &mut World, bone: Entity, turn: glam::Quat, k: f32) {
+    let g = |e: Entity| w.get::<GlobalTransform>(e).map(|g| g.0).unwrap_or(glam::Mat4::IDENTITY);
+    let (_, r, _) = g(bone).to_scale_rotation_translation();
+    let (_, rp, _) = w.get::<Parent>(bone).map(|p| g(p.0)).unwrap_or(glam::Mat4::IDENTITY).to_scale_rotation_translation();
+    if let Some(t) = w.get_mut::<Transform>(bone) {
+        t.rotation = t.rotation.slerp((rp.inverse() * turn * r).normalize(), k.clamp(0.0, 1.0));
+    }
+    w.update_transforms();
+}
+
+/// FABRIK: the joints moved so the last one reaches `target` from the fixed first one, lengths kept.
+pub fn fabrik(joints: &mut [glam::Vec3], target: glam::Vec3, rounds: u32) {
+    let n = joints.len();
+    if n < 2 {
+        return;
+    }
+    let lengths: Vec<f32> = joints.windows(2).map(|p| p[0].distance(p[1])).collect();
+    let root = joints[0];
+    let reach: f32 = lengths.iter().sum();
+    if root.distance(target) >= reach {
+        // Too far: straight out towards it.
+        let dir = (target - root).normalize_or(glam::Vec3::Z);
+        for i in 1..n {
+            joints[i] = joints[i - 1] + dir * lengths[i - 1];
+        }
+        return;
+    }
+    for _ in 0..rounds.max(1) {
+        joints[n - 1] = target;
+        for i in (0..n - 1).rev() {
+            let d = (joints[i] - joints[i + 1]).normalize_or(glam::Vec3::Z);
+            joints[i] = joints[i + 1] + d * lengths[i];
+        }
+        joints[0] = root;
+        for i in 0..n - 1 {
+            let d = (joints[i + 1] - joints[i]).normalize_or(glam::Vec3::Z);
+            joints[i + 1] = joints[i] + d * lengths[i];
+        }
+        if joints[n - 1].distance(target) < 1e-4 {
+            break;
+        }
+    }
+}
+
+fn chain_and_look(w: &mut World) {
+    let chains: Vec<(Entity, ChainIk)> = w.query::<ChainIk>().map(|(e, k)| (e, k.clone())).collect();
+    let looks: Vec<(Entity, LookAt)> = w.query::<LookAt>().map(|(e, k)| (e, k.clone())).collect();
+    if chains.is_empty() && looks.is_empty() {
+        return;
+    }
+    let ragdolled = |w: &World, e: Entity| w.get::<crate::ragdoll::Ragdoll>(e).is_some_and(|r| r.active);
+    w.update_transforms();
+    for (model, ik) in chains {
+        if ik.weight <= 0.0 || ragdolled(w, model) {
+            continue;
+        }
+        let Some(bones) = ik.bones.iter().map(|n| named_bone(w, model, n)).collect::<Option<Vec<Entity>>>() else { continue };
+        let Some(&last) = bones.last() else { continue };
+        let g = |w: &World, e: Entity| w.get::<GlobalTransform>(e).map(|g| g.0).unwrap_or(glam::Mat4::IDENTITY);
+        let mut joints: Vec<glam::Vec3> = bones.iter().map(|&b| g(w, b).w_axis.truncate()).collect();
+        joints.push(g(w, last).transform_point3(ik.end));
+        let mut wanted = joints.clone();
+        fabrik(&mut wanted, ik.target, ik.rounds);
+        // Each bone turned (root first) so the next joint is where FABRIK put it.
+        for (i, &b) in bones.iter().enumerate() {
+            let here = g(w, b).w_axis.truncate();
+            let next = if i + 1 < bones.len() { g(w, bones[i + 1]).w_axis.truncate() } else { g(w, last).transform_point3(ik.end) };
+            let (now, want) = ((next - here).normalize_or_zero(), (wanted[i + 1] - here).normalize_or_zero());
+            if now == glam::Vec3::ZERO || want == glam::Vec3::ZERO {
+                continue;
+            }
+            turn_bone(w, b, glam::Quat::from_rotation_arc(now, want), ik.weight);
+        }
+    }
+    for (model, look) in looks {
+        if look.weight <= 0.0 || ragdolled(w, model) {
+            continue;
+        }
+        let Some(b) = named_bone(w, model, &look.bone) else { continue };
+        let m = w.get::<GlobalTransform>(b).map(|g| g.0).unwrap_or(glam::Mat4::IDENTITY);
+        let now = m.transform_vector3(look.forward).normalize_or_zero();
+        let want = (look.target - m.w_axis.truncate()).normalize_or_zero();
+        if now == glam::Vec3::ZERO || want == glam::Vec3::ZERO {
+            continue;
+        }
+        let angle = now.angle_between(want);
+        let mut q = glam::Quat::from_rotation_arc(now, want);
+        let limit = look.limit.max(0.0).to_radians();
+        if angle > limit {
+            q = glam::Quat::IDENTITY.slerp(q, limit / angle);
+        }
+        turn_bone(w, b, q, look.weight);
     }
 }
 

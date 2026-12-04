@@ -56,9 +56,9 @@ fn emitters_play_follow_their_entities_and_stop() {
     let ear = w.spawn_named("Ear", Transform::at(Vec3::new(0.0, 0.0, 1.0)));
     w.insert(ear, Listener);
     let hum = w.spawn_named("Hum", Transform::at(Vec3::new(5.0, 0.0, 1.0)));
-    w.insert(hum, Emitter { sound: "hum".into(), volume: 0.0, looping: true, range: 30.0 });
+    w.insert(hum, Emitter { sound: "hum".into(), volume: 0.0, looping: true, range: 30.0, ..Emitter::default() });
     let lost = w.spawn_named("Lost", Transform::at(Vec3::ZERO));
-    w.insert(lost, Emitter { sound: "nothing".into(), volume: 0.0, looping: false, range: 10.0 });
+    w.insert(lost, Emitter { sound: "nothing".into(), volume: 0.0, looping: false, range: 10.0, ..Emitter::default() });
     let mut p = Physics::new();
     p.step(&mut w, 1.0 / 60.0);
     w.update_transforms();
@@ -92,4 +92,73 @@ fn the_microphone_is_heard_or_its_absence_explained() {
         }
         Err(why) => assert!(why.contains("microphone"), "{why}"),
     }
+}
+
+#[test]
+fn buses_mix_duck_and_music_fades_from_song_to_song() {
+    use hearth_audio::{Mixer, Music};
+    // The mixer on its own: levels, muting, ducking.
+    let mut m = Mixer::default();
+    let quiet = |_: &str| false;
+    let talking = |b: &str| b == "voice";
+    assert_eq!(m.level("music", &quiet), 0.0);
+    assert_eq!(m.level("music", &talking), -9.0, "music dips while someone talks");
+    assert_eq!(m.level("ambience", &talking), -4.0);
+    assert_eq!(m.level("effects", &talking), 0.0, "effects aren't ducked");
+    assert_eq!(m.level("voice", &talking), 0.0, "voice doesn't duck itself");
+    m.master = -6.0;
+    m.bus_mut("music").volume = -3.0;
+    assert_eq!(m.level("music", &quiet), -9.0);
+    m.bus_mut("music").muted = true;
+    assert_eq!(m.level("music", &quiet), hearth_audio::mixer::SILENT);
+    assert_eq!(m.level("footsteps", &quiet), -6.0, "a bus it doesn't list plays at the master level");
+    assert!((m.fade("music") - 0.3).abs() < 1e-6 && (m.fade("effects") - 0.12).abs() < 1e-6);
+    // Saved and read back, and an old level without new parts still reads.
+    let back: Mixer = serde_json::from_value(serde_json::to_value(&m).unwrap()).unwrap();
+    assert_eq!(back, m);
+    let old: Emitter = serde_json::from_value(serde_json::json!({ "sound": "hum", "volume": 0.0, "looping": true, "range": 5.0 })).unwrap();
+    assert_eq!(old.bus, "effects");
+
+    // Played: sounds go through their buses; a voice ducks the music; songs change.
+    let Ok(mut audio) = Audio::<MockBackend>::new(AudioManagerSettings { backend_settings: MockBackendSettings::default(), ..Default::default() }) else {
+        panic!("the test sound device wouldn't start");
+    };
+    audio.add_frames("hum", 48_000, vec![kira::Frame { left: 0.1, right: 0.1 }; 4800]);
+    audio.add_frames("song a", 48_000, vec![kira::Frame { left: 0.1, right: 0.1 }; 4800]);
+    audio.add_frames("song b", 48_000, vec![kira::Frame { left: 0.1, right: 0.1 }; 4800]);
+    let mut w = World::new();
+    w.insert_resource(Mixer::default());
+    w.insert_resource(Music { song: "song a".into(), ..Music::default() });
+    let ear = w.spawn_named("Ear", Transform::at(Vec3::ZERO));
+    w.insert(ear, Listener);
+    let hum = w.spawn_named("Hum", Transform::at(Vec3::new(2.0, 0.0, 0.0)));
+    w.insert(hum, Emitter { sound: "hum".into(), ..Emitter::default() });
+    w.update_transforms();
+    let problems = audio.update(&w, None, 1.0 / 60.0);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(audio.music(), Some("song a"));
+    assert_eq!(audio.bus_level("effects"), Some(0.0));
+    assert_eq!(audio.bus_level("music"), Some(0.0));
+    let talk = w.spawn_named("Talk", Transform::at(Vec3::new(0.0, 1.0, 0.0)));
+    w.insert(talk, Emitter { sound: "hum".into(), bus: "voice".into(), looping: false, ..Emitter::default() });
+    w.update_transforms();
+    audio.update(&w, None, 1.0 / 60.0);
+    assert_eq!(audio.playing(), 2);
+    assert_eq!(audio.bus_level("music"), Some(-9.0), "the music dips under the voice");
+    w.despawn(talk);
+    audio.update(&w, None, 1.0 / 60.0);
+    assert_eq!(audio.bus_level("music"), Some(0.0), "and comes back after");
+    w.resource_mut::<Mixer>().unwrap().bus_mut("effects").muted = true;
+    audio.update(&w, None, 1.0 / 60.0);
+    assert_eq!(audio.bus_level("effects"), Some(hearth_audio::mixer::SILENT));
+    w.resource_mut::<Music>().unwrap().song = "song b".into();
+    audio.update(&w, None, 1.0 / 60.0);
+    assert_eq!(audio.music(), Some("song b"));
+    w.resource_mut::<Music>().unwrap().song = "no such song".into();
+    let problems = audio.update(&w, None, 1.0 / 60.0);
+    assert!(problems.iter().any(|p| p.contains("no song called")), "{problems:?}");
+    assert_eq!(audio.music(), None);
+    assert!(audio.update(&w, None, 1.0 / 60.0).is_empty(), "a missing song is told once, not every frame");
+    w.resource_mut::<Music>().unwrap().song.clear();
+    assert!(audio.update(&w, None, 1.0 / 60.0).is_empty(), "no song is quiet");
 }

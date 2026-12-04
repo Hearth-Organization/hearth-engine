@@ -47,6 +47,9 @@ pub fn registry() -> Registry {
     r.add::<hearth_physics::ForceRegion>("ForceRegion");
     r.add::<hearth_audio::Emitter>("Sound");
     r.add::<hearth_audio::Listener>("Listener");
+    r.add::<crate::animation::TwoBoneIk>("TwoBoneIk");
+    r.add::<crate::animation::ChainIk>("ChainIk");
+    r.add::<crate::animation::LookAt>("LookAt");
     r
 }
 
@@ -55,6 +58,10 @@ pub fn save(world: &World, registry: &Registry) -> Value {
     let mut level = registry.save_where(world, |e| !world.has::<FromModel>(e));
     if let Some(env) = world.resource::<Environment>() {
         level["environment"] = serde_json::to_value(env).unwrap_or(Value::Null);
+    }
+    // The mixer and the music.
+    if let (Some(m), Some(music)) = (world.resource::<hearth_audio::Mixer>(), world.resource::<hearth_audio::Music>()) {
+        level["sound"] = serde_json::json!({ "mixer": m, "music": music });
     }
     level
 }
@@ -82,6 +89,16 @@ pub fn load_ids(world: &mut World, renderer: &mut Renderer, registry: &Registry,
         match serde_json::from_value::<Environment>(env.clone()) {
             Ok(env) => world.insert_resource(env),
             Err(e) => notes.push(format!("the level's look (sky, light) is broken ({e}); the usual one is used")),
+        }
+    }
+    if let Some(sound) = level.get("sound").filter(|v| !v.is_null()) {
+        match serde_json::from_value::<hearth_audio::Mixer>(sound.get("mixer").cloned().unwrap_or_else(|| serde_json::json!({}))) {
+            Ok(m) => world.insert_resource(m),
+            Err(e) => notes.push(format!("the level's mixing is broken ({e}); the usual one is used")),
+        }
+        match serde_json::from_value::<hearth_audio::Music>(sound.get("music").cloned().unwrap_or_else(|| serde_json::json!({}))) {
+            Ok(m) => world.insert_resource(m),
+            Err(e) => notes.push(format!("the level's music is broken ({e}); none plays")),
         }
     }
     notes.append(&mut resolve(world, renderer, folder));

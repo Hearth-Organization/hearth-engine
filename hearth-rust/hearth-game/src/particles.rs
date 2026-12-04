@@ -231,7 +231,15 @@ pub struct ParticlePicture {
 struct LightHere {
     ambient: Vec3,
     sun: Vec3,
-    lamps: Vec<(Vec3, Vec3, f32, Option<(Vec3, f32, f32)>)>,
+    lamps: Vec<LampHere>,
+}
+
+struct LampHere {
+    at: Vec3,
+    color: Vec3,
+    range: f32,
+    /// A spot's way and its inner and outer cosines.
+    cone: Option<(Vec3, f32, f32)>,
 }
 
 impl LightHere {
@@ -243,7 +251,7 @@ impl LightHere {
             .map(|(e, l)| {
                 let m = crate::view::world_matrix(w, e);
                 let cone = l.cone.map(|[inner, outer]| (m.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z), inner.to_radians().cos(), outer.to_radians().cos()));
-                (m.transform_point3(Vec3::ZERO), Vec3::from(l.color) * l.intensity, l.range, cone)
+                LampHere { at: m.transform_point3(Vec3::ZERO), color: Vec3::from(l.color) * l.intensity, range: l.range, cone }
             })
             .collect();
         LightHere { ambient, sun, lamps }
@@ -252,7 +260,7 @@ impl LightHere {
     fn at(&self, p: Vec3) -> Vec3 {
         // Lit from every side alike (a puff has no one way it faces): a surface's light over pi.
         let mut c = self.sun;
-        for (at, color, range, cone) in &self.lamps {
+        for LampHere { at, color, range, cone } in &self.lamps {
             let d = *at - p;
             let dist = d.length();
             let mut fall = (1.0 - (dist / range.max(1e-3)).powi(4)).clamp(0.0, 1.0).powi(2) / (dist * dist).max(0.01);

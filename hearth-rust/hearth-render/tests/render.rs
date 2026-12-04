@@ -756,7 +756,7 @@ fn depth_of_field_motion_blur_and_the_eye_getting_used_to_the_dark() {
 #[test]
 fn the_built_in_shapes_are_closed_face_outward_and_fit_a_metre() {
     for (name, m) in [("cylinder", shapes::cylinder(24)), ("cone", shapes::cone(24)), ("capsule", shapes::capsule(24, 12)), ("torus", shapes::torus(32, 12, 0.25)), ("wedge", shapes::wedge()), ("cube", shapes::cube())] {
-        assert!(!m.indices.is_empty() && m.indices.len() % 3 == 0, "{name}");
+        assert!(!m.indices.is_empty() && m.indices.len().is_multiple_of(3), "{name}");
         assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()), "{name}: indices in range");
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         let mut volume = 0.0f32;

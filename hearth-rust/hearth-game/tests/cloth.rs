@@ -39,7 +39,7 @@ fn a_curtain_hangs_blows_in_the_wind_and_drapes_over_things() {
     assert!(out > 0.3, "blown out: the bottom is {out} m along");
     // Links keep their length (no stretching like rubber).
     let step = 2.0 / 11.0;
-    let longest = p.windows(2).enumerate().filter(|(k, _)| (k + 1) % 12 != 0).map(|(_, w)| w[0].distance(w[1])).fold(0.0f32, f32::max);
+    let longest = p.windows(2).enumerate().filter(|(k, _)| !(k + 1).is_multiple_of(12)).map(|(_, w)| w[0].distance(w[1])).fold(0.0f32, f32::max);
     assert!(longest < step * 1.15, "stretched at most 15%: {longest} against {step}");
     g.world.despawn(fan);
 

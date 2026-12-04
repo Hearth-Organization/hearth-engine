@@ -1,9 +1,11 @@
 //! Prefabs: a group of things saved in its own file (a lamp post, a furnished room, a barricade) and placed as many
 //! times as wanted. Each copy follows the file (change the file, every copy changes), can change parts of itself
-//! (`overrides`), can hold other prefabs, and can be unpacked into ordinary things to edit freely.
+//! (`overrides`), can hold other prefabs, and can be unpacked into ordinary things to edit freely. Copies are remade
+//! the moment their file is saved (from anywhere: the editor, another program), checked a few times a second.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use hearth_world::{Children, Entity, Name, Parent, Transform, World};
 use serde::{Deserialize, Serialize};
@@ -30,6 +32,60 @@ pub struct BuiltPrefab(pub String, pub BTreeMap<String, Value>);
 pub struct PrefabDepth(pub u8);
 
 const MAX_DEPTH: u8 = 8;
+
+/// When a copy's file was last changed, as it was made from it (not saved).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PrefabFileTime(pub Option<SystemTime>);
+
+/// Watching prefab files for changes (a world resource; `build` makes it).
+#[derive(Clone, Debug)]
+pub struct PrefabWatch {
+    /// How often files are looked at.
+    pub every: Duration,
+    last: Option<Instant>,
+}
+
+impl Default for PrefabWatch {
+    fn default() -> PrefabWatch {
+        PrefabWatch { every: Duration::from_millis(500), last: None }
+    }
+}
+
+impl PrefabWatch {
+    /// Looking at files this often.
+    pub fn every(every: Duration) -> PrefabWatch {
+        PrefabWatch { every, last: None }
+    }
+}
+
+fn file_time(p: &Path) -> Option<SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+fn path_of(folder: &Path, file: &str) -> PathBuf {
+    if Path::new(file).is_absolute() {
+        PathBuf::from(file)
+    } else {
+        folder.join(file)
+    }
+}
+
+/// Copies whose file changed since they were made are made again (a few times a second at most).
+fn watch(world: &mut World, folder: &Path) {
+    let mut w = world.remove_resource::<PrefabWatch>().unwrap_or_default();
+    if w.last.is_none_or(|t| t.elapsed() >= w.every) {
+        w.last = Some(Instant::now());
+        let mut times: HashMap<String, Option<SystemTime>> = HashMap::new();
+        let copies: Vec<(Entity, String)> = world.query::<Prefab>().filter(|(e, _)| world.has::<BuiltPrefab>(*e)).map(|(e, p)| (e, p.file.clone())).collect();
+        for (e, file) in copies {
+            let now = *times.entry(file.clone()).or_insert_with(|| file_time(&path_of(folder, &file)));
+            if world.get::<PrefabFileTime>(e).is_some_and(|t| t.0 != now) {
+                world.remove::<BuiltPrefab>(e);
+            }
+        }
+    }
+    world.insert_resource(w);
+}
 
 /// Saves `root` and everything under it (that isn't from a file) as a prefab file, `root` placed at the middle.
 pub fn save(world: &World, root: Entity, path: &Path) -> Result<(), String> {
@@ -69,6 +125,7 @@ pub fn save(world: &World, root: Entity, path: &Path) -> Result<(), String> {
 pub fn build(world: &mut World, folder: &Path) -> Vec<String> {
     let mut notes = Vec::new();
     let reg = crate::levels::registry();
+    watch(world, folder);
     for _round in 0..MAX_DEPTH {
         let todo: Vec<(Entity, Prefab)> = world.query::<Prefab>().filter(|(e, p)| world.get::<BuiltPrefab>(*e).is_none_or(|b| b.0 != p.file || b.1 != p.overrides)).map(|(e, p)| (e, p.clone())).collect();
         if todo.is_empty() {
@@ -91,7 +148,8 @@ pub fn build(world: &mut World, folder: &Path) -> Vec<String> {
                 notes.push(format!("{}: prefabs inside prefabs too deep (does it hold itself?)", p.file));
                 continue;
             }
-            let path = if Path::new(&p.file).is_absolute() { PathBuf::from(&p.file) } else { folder.join(&p.file) };
+            let path = path_of(folder, &p.file);
+            world.insert(e, PrefabFileTime(file_time(&path)));
             let level = match hearth_save::load(&path) {
                 hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => v,
                 hearth_save::Loaded::Missing => {
@@ -129,7 +187,8 @@ pub fn build(world: &mut World, folder: &Path) -> Vec<String> {
                     notes.push(format!("{}: there's no part called \"{part}\"", p.file));
                     continue;
                 };
-                let one = serde_json::json!({ "format": 1, "entities": [{ "id": 0, "components": { component: value } }] });
+                // Overrides are kept as the components are now (a Prefab saved by an older game is brought up as a whole).
+                let one = serde_json::json!({ "format": 1, "versions": reg.versions(), "entities": [{ "id": 0, "components": { component: value } }] });
                 match reg.load_onto(world, &one, target) {
                     Ok(mut n) => notes.append(&mut n),
                     Err(err) => notes.push(format!("{}: the change to {key} is broken: {err}", p.file)),
@@ -144,6 +203,7 @@ pub fn build(world: &mut World, folder: &Path) -> Vec<String> {
 pub fn unpack(world: &mut World, e: Entity) {
     world.remove::<Prefab>(e);
     world.remove::<BuiltPrefab>(e);
+    world.remove::<PrefabFileTime>(e);
     let mut todo: Vec<Entity> = world.get::<Children>(e).map(|c| c.0.clone()).unwrap_or_default();
     while let Some(x) = todo.pop() {
         if world.has::<PrefabDepth>(x) {

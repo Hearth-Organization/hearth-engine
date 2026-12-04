@@ -5,9 +5,14 @@
 //!   wall cuts the high sounds and the loudness, so a monster behind a door sounds behind a door.
 //! - **Echoes that fit the room**: rays out from the listener measure the space; a big empty hall echoes long,
 //!   a small room barely, outdoors not at all.
+//! - **Mixing** (`mixer`): every sound goes through a bus with its own loudness; ducking turns music down while
+//!   someone talks; music fades from song to song.
 
 pub mod acoustics;
 pub mod microphone;
+pub mod mixer;
+
+pub use mixer::{Bus, Duck, Mixer, Music};
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -20,7 +25,8 @@ use kira::effect::filter::{FilterBuilder, FilterHandle};
 use kira::effect::reverb::{ReverbBuilder, ReverbHandle};
 use kira::listener::ListenerHandle;
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
-use kira::track::{SendTrackBuilder, SendTrackHandle, SpatialTrackBuilder, SpatialTrackHandle};
+use kira::sound::PlaybackState;
+use kira::track::{SendTrackBuilder, SendTrackHandle, SpatialTrackBuilder, SpatialTrackHandle, TrackBuilder, TrackHandle};
 use kira::{AudioManager, AudioManagerSettings, Tween};
 use serde::{Deserialize, Serialize};
 
@@ -30,6 +36,7 @@ pub struct Listener;
 
 /// A sound coming from an entity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Emitter {
     /// A name in the sound library.
     pub sound: String,
@@ -38,6 +45,14 @@ pub struct Emitter {
     pub looping: bool,
     /// Heard out to this many metres.
     pub range: f32,
+    /// The mixer's bus it goes through (effects, voice, ambience...).
+    pub bus: String,
+}
+
+impl Default for Emitter {
+    fn default() -> Emitter {
+        Emitter { sound: String::new(), volume: 0.0, looping: true, range: 30.0, bus: mixer::EFFECTS.into() }
+    }
 }
 
 struct Playing {
@@ -45,6 +60,12 @@ struct Playing {
     filter: FilterHandle,
     sound: StaticSoundHandle,
     walls: u32,
+    bus: String,
+}
+
+struct BusTrack {
+    track: TrackHandle,
+    level: f32,
 }
 
 pub struct Audio<B: Backend> {
@@ -57,6 +78,10 @@ pub struct Audio<B: Backend> {
     /// How walls muffle and echoes work (a game can change these).
     pub acoustics: acoustics::Settings,
     since_room: f32,
+    buses: HashMap<String, BusTrack>,
+    /// The song asked for last (tried once, even if it wasn't in the library) and its sound if it plays.
+    song: String,
+    music: Option<StaticSoundHandle>,
 }
 
 fn smooth() -> Tween {
@@ -71,7 +96,7 @@ impl<B: Backend> Audio<B> {
         let mut room_builder = SendTrackBuilder::new();
         let reverb = room_builder.add_effect(ReverbBuilder::new().mix(1.0f32).feedback(0.0).damping(0.6));
         let room = manager.add_send_track(room_builder).map_err(|e| format!("{e:?}"))?;
-        Ok(Audio { manager, listener, library: HashMap::new(), playing: HashMap::new(), room, reverb, acoustics: acoustics::Settings::default(), since_room: 1.0 })
+        Ok(Audio { manager, listener, library: HashMap::new(), playing: HashMap::new(), room, reverb, acoustics: acoustics::Settings::default(), since_room: 1.0, buses: HashMap::new(), song: String::new(), music: None })
     }
 
     /// Adds a sound file (wav, ogg, mp3, flac) to the library under a name.
@@ -90,10 +115,20 @@ impl<B: Backend> Audio<B> {
         self.library.contains_key(name)
     }
 
+    /// The bus's track, made (at the mixer's level for it) the first time a sound goes through it.
+    fn bus(&mut self, name: &str, level: f32) -> Result<&mut TrackHandle, String> {
+        if !self.buses.contains_key(name) {
+            let track = self.manager.add_sub_track(TrackBuilder::new().volume(level)).map_err(|e| format!("too many buses: {e:?}"))?;
+            self.buses.insert(name.to_string(), BusTrack { track, level });
+        }
+        Ok(&mut self.buses.get_mut(name).expect("just made").track)
+    }
+
     /// Brings the sound in step with the world: new emitters start, removed ones stop, everything moves with its
     /// entity, and the acoustics follow (walls between, the room's size). Needs `update_transforms` first.
     pub fn update(&mut self, w: &World, physics: Option<&Physics>, dt: f32) -> Vec<String> {
         let mut problems = Vec::new();
+        let mixer = w.resource::<Mixer>().cloned().unwrap_or_default();
         let ear = w.query::<Listener>().next().and_then(|(e, _)| w.get::<GlobalTransform>(e).map(|g| (e, g.0)));
         let ear_pos = ear.map(|(_, m)| m.transform_point3(Vec3::ZERO)).unwrap_or(Vec3::ZERO);
         if let Some((_, m)) = ear {
@@ -115,22 +150,33 @@ impl<B: Backend> Audio<B> {
                     problems.push(format!("{e:?}: there's no sound called \"{}\" in the library", em.sound));
                     continue;
                 };
+                let data = data.clone();
                 let mut builder = SpatialTrackBuilder::new().distances((1.0, em.range.max(1.1))).volume(em.volume).with_send(&self.room, -12.0f32);
                 let filter = builder.add_effect(FilterBuilder::new().cutoff(20_000.0));
-                let mut track = match self.manager.add_spatial_sub_track(&self.listener, pos, builder) {
+                let bus_name = if em.bus.is_empty() { mixer::EFFECTS } else { em.bus.as_str() };
+                let listener: kira::listener::ListenerId = (&self.listener).into();
+                let level = mixer.level(bus_name, &|_| false);
+                let bus = match self.bus(bus_name, level) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        problems.push(e);
+                        continue;
+                    }
+                };
+                let mut track = match bus.add_spatial_sub_track(listener, pos, builder) {
                     Ok(t) => t,
                     Err(e) => {
                         problems.push(format!("too many sounds at once: {e:?}"));
                         continue;
                     }
                 };
-                let mut data = data.clone();
+                let mut data = data;
                 if em.looping {
                     data = data.loop_region(..);
                 }
                 match track.play(data) {
                     Ok(sound) => {
-                        self.playing.insert(e, Playing { track, filter, sound, walls: 0 });
+                        self.playing.insert(e, Playing { track, filter, sound, walls: 0, bus: bus_name.to_string() });
                     }
                     Err(err) => problems.push(format!("{e:?}: the sound wouldn't play: {err:?}")),
                 }
@@ -148,6 +194,40 @@ impl<B: Backend> Audio<B> {
                 }
             }
         }
+        // Music: a new song fades in as the old one fades out.
+        let wanted = w.resource::<Music>().filter(|m| !m.song.is_empty()).cloned();
+        if wanted.as_ref().map(|m| m.song.as_str()).unwrap_or("") != self.song {
+            let fade = Tween { duration: std::time::Duration::from_secs_f32(wanted.as_ref().map(|m| m.fade).unwrap_or(1.0).max(0.0)), ..Tween::default() };
+            if let Some(mut old) = self.music.take() {
+                old.stop(fade);
+            }
+            self.song = wanted.as_ref().map(|m| m.song.clone()).unwrap_or_default();
+            if let Some(m) = wanted {
+                match self.library.get(&m.song).cloned() {
+                    None => problems.push(format!("there's no song called \"{}\" in the library", m.song)),
+                    Some(mut data) => {
+                        if m.looping {
+                            data = data.loop_region(..);
+                        }
+                        data = data.volume(m.volume).fade_in_tween(fade);
+                        let level = mixer.level(mixer::MUSIC, &|_| false);
+                        match self.bus(mixer::MUSIC, level).and_then(|b| b.play(data).map_err(|e| format!("the music wouldn't play: {e:?}"))) {
+                            Ok(h) => self.music = Some(h),
+                            Err(e) => problems.push(e),
+                        }
+                    }
+                }
+            }
+        }
+        // The mixer: each bus at its level, lowered while the buses that duck it are busy.
+        let busy: std::collections::HashSet<String> = self.playing.values().filter(|p| p.sound.state() != PlaybackState::Stopped).map(|p| p.bus.clone()).chain(self.music.as_ref().filter(|h| h.state() != PlaybackState::Stopped).map(|_| mixer::MUSIC.to_string())).collect();
+        for (name, b) in self.buses.iter_mut() {
+            let level = mixer.level(name, &|bus| busy.contains(bus));
+            if (level - b.level).abs() > 0.01 {
+                b.level = level;
+                b.track.set_volume(level, Tween { duration: std::time::Duration::from_secs_f32(mixer.fade(name)), ..Tween::default() });
+            }
+        }
         // The room's echo, a few times a second.
         self.since_room += dt;
         if let (Some(ph), true) = (physics, self.since_room >= 0.25) {
@@ -161,6 +241,16 @@ impl<B: Backend> Audio<B> {
 
     pub fn playing(&self) -> usize {
         self.playing.len()
+    }
+
+    /// A bus's loudness as last set (decibels), once a sound has gone through it.
+    pub fn bus_level(&self, name: &str) -> Option<f32> {
+        self.buses.get(name).map(|b| b.level)
+    }
+
+    /// The song playing.
+    pub fn music(&self) -> Option<&str> {
+        self.music.as_ref().map(|_| self.song.as_str())
     }
 
     /// Walls between the listener and an entity's sound, as last worked out.

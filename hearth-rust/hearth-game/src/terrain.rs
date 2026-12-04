@@ -1,5 +1,9 @@
-//! Terrain: hills and valleys from noise (or set by hand), built in chunks that draw and collide like any floor.
-//! Saved in levels as its settings; the chunks are made when the level loads (and again when the settings change).
+//! Terrain: hills and valleys from noise or from a heightmap picture, with heights painted by hand on top, built in
+//! chunks that draw and collide like any floor. Saved in levels as its settings (and the painted heights); the
+//! chunks are made when the level loads (and again when the settings change).
+
+use std::path::Path;
+use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
 use hearth_physics::{Body, Shape, ShapeKind};
@@ -27,11 +31,56 @@ pub struct Terrain {
     /// Linear colour of the ground, and of steep slopes (rock).
     pub color: [f32; 4],
     pub slope_color: [f32; 4],
+    /// A greyscale picture of the heights (black low, white `height` metres up; 16-bit PNGs keep fine steps),
+    /// from the project folder, stretched over the whole terrain. Empty: hills from noise.
+    pub heightmap: String,
+    /// Heights painted by hand (metres added at each point of the grid, row by row; `paint` makes it). Empty: none.
+    pub raised: Vec<f32>,
+}
+
+/// A heightmap picture, read (0 low to 1 high).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeightPicture {
+    pub width: u32,
+    pub height: u32,
+    pub values: Vec<f32>,
+}
+
+impl HeightPicture {
+    pub fn load(path: &Path) -> Result<HeightPicture, String> {
+        let img = image::open(path).map_err(|e| format!("can't read the heightmap {}: {e}", path.display()))?.into_luma16();
+        let (width, height) = img.dimensions();
+        Ok(HeightPicture { width, height, values: img.pixels().map(|p| p.0[0] as f32 / 65535.0).collect() })
+    }
+
+    /// The height (0 to 1) at u, v across the picture (0 to 1; v = 0 is the picture's top, the terrain's far, +y
+    /// side), smoothly between pixels.
+    pub fn at(&self, u: f32, v: f32) -> f32 {
+        if self.width == 0 || self.height == 0 {
+            return 0.0;
+        }
+        let x = (u.clamp(0.0, 1.0) * (self.width - 1) as f32).max(0.0);
+        let y = (v.clamp(0.0, 1.0) * (self.height - 1) as f32).max(0.0);
+        let (x0, y0) = (x.floor() as u32, y.floor() as u32);
+        let (x1, y1) = ((x0 + 1).min(self.width - 1), (y0 + 1).min(self.height - 1));
+        let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+        let p = |x: u32, y: u32| self.values[(y * self.width + x) as usize];
+        let top = p(x0, y0) + (p(x1, y0) - p(x0, y0)) * fx;
+        let bottom = p(x0, y1) + (p(x1, y1) - p(x0, y1)) * fx;
+        top + (bottom - top) * fy
+    }
+}
+
+/// A terrain's heightmap, as last read (made by `build`; not saved).
+#[derive(Clone, Debug)]
+pub struct TerrainPicture {
+    pub file: String,
+    pub picture: Option<Arc<HeightPicture>>,
 }
 
 impl Default for Terrain {
     fn default() -> Terrain {
-        Terrain { size: 128.0, spacing: 1.0, height: 12.0, hill_size: 40.0, roughness: 0.5, seed: 1, color: [0.18, 0.26, 0.1, 1.0], slope_color: [0.3, 0.28, 0.25, 1.0] }
+        Terrain { size: 128.0, spacing: 1.0, height: 12.0, hill_size: 40.0, roughness: 0.5, seed: 1, color: [0.18, 0.26, 0.1, 1.0], slope_color: [0.3, 0.28, 0.25, 1.0], heightmap: String::new(), raised: Vec::new() }
     }
 }
 
@@ -57,8 +106,65 @@ fn noise(seed: u32, p: Vec2) -> f32 {
 }
 
 impl Terrain {
-    /// The ground's height at a place (relative to the entity, x and y from its middle).
+    /// Points a side of the grid, less one.
+    fn cells(&self) -> usize {
+        ((self.size / self.spacing.max(0.05)).round() as usize).max(1)
+    }
+
+    /// The ground's height at a place (relative to the entity, x and y from its middle), with no heightmap.
     pub fn height_at(&self, x: f32, y: f32) -> f32 {
+        self.ground_at(None, x, y)
+    }
+
+    /// The ground's height at a place: the heightmap (or noise without one), plus what's painted.
+    pub fn ground_at(&self, picture: Option<&HeightPicture>, x: f32, y: f32) -> f32 {
+        let base = match picture {
+            Some(p) => p.at(x / self.size + 0.5, 0.5 - y / self.size) * self.height,
+            None => self.noise_at(x, y),
+        };
+        base + self.raised_at(x, y)
+    }
+
+    /// What's painted at a place, smoothly between the grid's points.
+    fn raised_at(&self, x: f32, y: f32) -> f32 {
+        let n = self.cells();
+        if self.raised.len() != (n + 1) * (n + 1) {
+            return 0.0;
+        }
+        let step = self.size / n as f32;
+        let gx = ((x + self.size * 0.5) / step).clamp(0.0, n as f32);
+        let gy = ((y + self.size * 0.5) / step).clamp(0.0, n as f32);
+        let (i0, j0) = (gx.floor() as usize, gy.floor() as usize);
+        let (i1, j1) = ((i0 + 1).min(n), (j0 + 1).min(n));
+        let (fx, fy) = (gx - i0 as f32, gy - j0 as f32);
+        let r = |i: usize, j: usize| self.raised[j * (n + 1) + i];
+        let a = r(i0, j0) + (r(i1, j0) - r(i0, j0)) * fx;
+        let b = r(i0, j1) + (r(i1, j1) - r(i0, j1)) * fx;
+        a + (b - a) * fy
+    }
+
+    /// Paints heights by hand: raises the ground (lowers it, with a negative `amount`) by up to `amount` metres
+    /// around a place, fading to nothing at `radius`.
+    pub fn paint(&mut self, x: f32, y: f32, radius: f32, amount: f32) {
+        let n = self.cells();
+        if self.raised.len() != (n + 1) * (n + 1) {
+            self.raised = vec![0.0; (n + 1) * (n + 1)];
+        }
+        let step = self.size / n as f32;
+        let half = self.size * 0.5;
+        let radius = radius.max(1e-3);
+        for j in 0..=n {
+            for i in 0..=n {
+                let d = Vec2::new(-half + i as f32 * step - x, -half + j as f32 * step - y).length();
+                if d < radius {
+                    let t = 1.0 - d / radius;
+                    self.raised[j * (n + 1) + i] += amount * t * t * (3.0 - 2.0 * t);
+                }
+            }
+        }
+    }
+
+    fn noise_at(&self, x: f32, y: f32) -> f32 {
         let mut p = Vec2::new(x, y) / self.hill_size.max(0.1);
         let mut amp = 1.0;
         let mut total = 0.0;
@@ -74,13 +180,17 @@ impl Terrain {
 
     /// The ground as a grid of heights for physics: the same points the meshes are made of.
     pub fn heights(&self) -> ShapeKind {
-        let n = ((self.size / self.spacing.max(0.05)).round() as usize).max(1);
+        self.heights_with(None)
+    }
+
+    pub fn heights_with(&self, picture: Option<&HeightPicture>) -> ShapeKind {
+        let n = self.cells();
         let half = self.size * 0.5;
         let step = self.size / n as f32;
         let mut heights = Vec::with_capacity((n + 1) * (n + 1));
         for j in 0..=n {
             for i in 0..=n {
-                heights.push(self.height_at(-half + i as f32 * step, -half + j as f32 * step));
+                heights.push(self.ground_at(picture, -half + i as f32 * step, -half + j as f32 * step));
             }
         }
         ShapeKind::Heights { columns: n as u32 + 1, rows: n as u32 + 1, heights, size: Vec2::splat(self.size) }
@@ -88,7 +198,12 @@ impl Terrain {
 
     /// The meshes, a chunk at a time (`chunk` points a side): each mesh's vertices are relative to the entity.
     pub fn chunks(&self, chunk: usize) -> Vec<MeshData> {
-        let n = ((self.size / self.spacing.max(0.05)).round() as usize).max(1);
+        self.chunks_with(None, chunk)
+    }
+
+    pub fn chunks_with(&self, picture: Option<&HeightPicture>, chunk: usize) -> Vec<MeshData> {
+        let h = |x: f32, y: f32| self.ground_at(picture, x, y);
+        let n = self.cells();
         let half = self.size * 0.5;
         let step = self.size / n as f32;
         let mut out = Vec::new();
@@ -101,9 +216,9 @@ impl Terrain {
                 for j in 0..=h {
                     for i in 0..=w {
                         let (x, y) = (-half + (cx + i) as f32 * step, -half + (cy + j) as f32 * step);
-                        let z = self.height_at(x, y);
+                        let z = h(x, y);
                         let e = step * 0.5;
-                        let normal = Vec3::new(self.height_at(x - e, y) - self.height_at(x + e, y), self.height_at(x, y - e) - self.height_at(x, y + e), 2.0 * e).normalize();
+                        let normal = Vec3::new(h(x - e, y) - h(x + e, y), h(x, y - e) - h(x, y + e), 2.0 * e).normalize();
                         m.vertices.push(Vertex { pos: [x, y, z], normal: normal.to_array(), uv: [x / 4.0, y / 4.0] });
                     }
                 }
@@ -129,14 +244,26 @@ impl Terrain {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BuiltTerrain(pub Terrain);
 
-/// Builds (or rebuilds) every terrain's chunks: drawn, and solid to physics. `resolve` calls this.
-pub fn build(world: &mut World, renderer: &mut Renderer) -> Vec<String> {
+/// Builds (or rebuilds) every terrain's chunks: drawn, and solid to physics. `resolve` calls this (heightmaps
+/// from `folder`).
+pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<String> {
     let mut notes = Vec::new();
     let terrains: Vec<(Entity, Terrain)> = world.query::<Terrain>().map(|(e, t)| (e, t.clone())).collect();
     for (e, t) in terrains {
         if world.get::<BuiltTerrain>(e).is_some_and(|b| b.0 == t) {
             continue;
         }
+        // The heightmap, read again only when its file name changes.
+        if world.get::<TerrainPicture>(e).is_none_or(|p| p.file != t.heightmap) {
+            let picture = if t.heightmap.is_empty() {
+                None
+            } else {
+                let path = if Path::new(&t.heightmap).is_absolute() { Path::new(&t.heightmap).to_path_buf() } else { folder.join(&t.heightmap) };
+                HeightPicture::load(&path).map_err(|e| notes.push(e)).ok().map(Arc::new)
+            };
+            world.insert(e, TerrainPicture { file: t.heightmap.clone(), picture });
+        }
+        let picture = world.get::<TerrainPicture>(e).and_then(|p| p.picture.clone());
         let old: Vec<Entity> = world.get::<Children>(e).map(|c| c.0.clone()).unwrap_or_default();
         for c in old {
             if world.has::<FromModel>(c) {
@@ -149,7 +276,7 @@ pub fn build(world: &mut World, renderer: &mut Renderer) -> Vec<String> {
         }
         world.insert(e, BuiltTerrain(t.clone()));
         let at = world.get::<Transform>(e).copied().unwrap_or_default();
-        for (k, mesh) in t.chunks(64).into_iter().enumerate() {
+        for (k, mesh) in t.chunks_with(picture.as_deref(), 64).into_iter().enumerate() {
             let mesh_id = match renderer.add_mesh(&mesh) {
                 Ok(m) => m,
                 Err(err) => {
@@ -168,7 +295,7 @@ pub fn build(world: &mut World, renderer: &mut Renderer) -> Vec<String> {
         world.insert(solid, FromModel);
         world.insert(solid, TerrainGround(e));
         world.insert(solid, Body::Fixed);
-        world.insert(solid, Shape::new(t.heights()));
+        world.insert(solid, Shape::new(t.heights_with(picture.as_deref())));
     }
     // Ground pieces whose terrain went away go too.
     let orphans: Vec<Entity> = world.query::<TerrainGround>().filter(|(_, g)| !world.is_alive(g.0) || !world.has::<Terrain>(g.0) || world.get::<BuiltTerrain>(g.0).is_none_or(|b| world.get::<Terrain>(g.0) != Some(&b.0))).map(|(e, _)| e).collect();

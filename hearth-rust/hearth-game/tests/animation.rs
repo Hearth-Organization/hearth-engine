@@ -96,3 +96,57 @@ fn two_bone_ik_reaches_a_point() {
     assert!((m(b[1]).w_axis.truncate().distance(m(b[0]).w_axis.truncate()) - 1.0).abs() < 1e-3, "bones keep their length");
     assert!(m(b[1]).w_axis.x > 0.0, "the knee bends towards the pole");
 }
+
+#[test]
+fn chains_reach_and_heads_look_within_their_limit() {
+    use hearth_game::animation::{fabrik, ChainIk, LookAt};
+    // FABRIK on its own: a four-joint arm reaches a point it can, keeping every length; one too far, straight out.
+    let mut arm = vec![Vec3::ZERO, Vec3::Y, Vec3::Y * 2.0, Vec3::Y * 3.0];
+    let target = Vec3::new(1.5, 1.5, 0.5);
+    fabrik(&mut arm, target, 20);
+    assert!(arm[3].distance(target) < 1e-3, "{arm:?}");
+    assert_eq!(arm[0], Vec3::ZERO, "the root stays");
+    for p in arm.windows(2) {
+        assert!((p[0].distance(p[1]) - 1.0).abs() < 1e-3, "lengths kept: {arm:?}");
+    }
+    let mut far = vec![Vec3::ZERO, Vec3::Y, Vec3::Y * 2.0];
+    fabrik(&mut far, Vec3::X * 10.0, 10);
+    assert!(far[2].distance(Vec3::X * 2.0) < 1e-4, "straight out towards it: {far:?}");
+
+    // On the sample leg: the chain reaches like the two-bone IK does.
+    let Some((mut g, leg)) = leg() else { return };
+    g.world.insert(leg, Animator::play("Straight"));
+    g.tick(1.0 / 60.0);
+    let b = bones(&g.world, leg);
+    let name = |g: &Game, e| g.world.get::<hearth_world::Name>(e).unwrap().0.clone();
+    let target = Vec3::new(0.8, 0.0, 1.2);
+    let names = vec![name(&g, b[0]), name(&g, b[1])];
+    g.world.insert(leg, ChainIk { bones: names.clone(), end: Vec3::Y, target, ..ChainIk::default() });
+    g.tick(1.0 / 60.0);
+    let m = |g: &Game, e| g.world.get::<GlobalTransform>(e).unwrap().0;
+    let tip = m(&g, b[1]).transform_point3(Vec3::Y);
+    assert!(tip.distance(target) < 0.02, "the chain's end reaches the point: {tip}");
+    assert!((m(&g, b[1]).w_axis.truncate().distance(m(&g, b[0]).w_axis.truncate()) - 1.0).abs() < 1e-3, "bones keep their length");
+    g.world.remove::<ChainIk>(leg);
+
+    // Look-at: the lower bone faces a point beside it, but no more than its limit away from the animation.
+    let low = name(&g, b[1]);
+    g.tick(1.0 / 60.0);
+    let before = m(&g, b[1]).transform_vector3(Vec3::Y).normalize();
+    let pos = m(&g, b[1]).w_axis.truncate();
+    let side = pos + Vec3::X * 3.0;
+    g.world.insert(leg, LookAt { bone: low.clone(), forward: Vec3::Y, target: side, limit: 90.0, weight: 1.0 });
+    g.tick(1.0 / 60.0);
+    let facing = m(&g, b[1]).transform_vector3(Vec3::Y).normalize();
+    assert!(facing.dot(Vec3::X) > 0.99, "it faces the point: {facing}");
+    let full = before.angle_between(Vec3::X).to_degrees();
+    assert!(full > 10.0 && full < 90.0, "{full}");
+    g.world.insert(leg, LookAt { bone: low, forward: Vec3::Y, target: side, limit: full / 2.0, weight: 1.0 });
+    g.tick(1.0 / 60.0);
+    let facing = m(&g, b[1]).transform_vector3(Vec3::Y).normalize();
+    let turned = before.angle_between(facing).to_degrees();
+    assert!((turned - full / 2.0).abs() < 1.5, "turned only as far as its limit ({}): {turned}", full / 2.0);
+    // Saved with the level.
+    let saved = hearth_game::levels::save(&g.world, &hearth_game::levels::registry()).to_string();
+    assert!(saved.contains("\"LookAt\""));
+}
