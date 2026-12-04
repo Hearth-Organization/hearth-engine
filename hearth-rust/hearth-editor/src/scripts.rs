@@ -19,6 +19,36 @@ pub struct Scripts {
     pub new_name: String,
     /// A line to send to the level that's open (every script on its things hears it), picked up by the editor.
     pub to_level: Option<String>,
+    /// Finding where a name is used: what's typed, and what was found (file, line, the line's text).
+    pub find: String,
+    pub found: Option<Vec<(PathBuf, u32, String)>>,
+    /// The line to show after opening a file from what was found.
+    pub at_line: Option<u32>,
+}
+
+/// Every line of the folder's scripts where `name` is used as a whole word (never inside a longer name; in strings
+/// too, since events are named there): (file, line from 1, the line).
+pub fn uses(folder: &Path, name: &str) -> Vec<(PathBuf, u32, String)> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Vec::new();
+    }
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for f in list(folder) {
+        let Ok(text) = std::fs::read_to_string(&f) else { continue };
+        for (k, line) in text.lines().enumerate() {
+            let found = line.match_indices(name).any(|(i, _)| {
+                let before = line[..i].chars().next_back();
+                let after = line[i + name.len()..].chars().next();
+                !before.is_some_and(word) && !after.is_some_and(word)
+            });
+            if found {
+                out.push((f.clone(), k as u32 + 1, line.trim().to_string()));
+            }
+        }
+    }
+    out
 }
 
 /// An event and its values from a console line ("picked_up Gym key": one text value unless all are numbers).
@@ -176,7 +206,7 @@ pub fn colour(src: &str, mistake_line: Option<u32>, font: egui::FontId) -> egui:
 
 impl Scripts {
     pub fn new(folder: &Path) -> Scripts {
-        let mut s = Scripts { folder: folder.to_path_buf(), open: None, text: String::new(), saved_text: String::new(), mistake: None, console: String::new(), output: Vec::new(), new_name: "door.hs".into(), to_level: None };
+        let mut s = Scripts { folder: folder.to_path_buf(), open: None, text: String::new(), saved_text: String::new(), mistake: None, console: String::new(), output: Vec::new(), new_name: "door.hs".into(), to_level: None, find: String::new(), found: None, at_line: None };
         if let Some(first) = list(folder).into_iter().next() {
             s.open_file(&first);
         }
@@ -221,10 +251,32 @@ impl Scripts {
                     let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     if ui.selectable_label(self.open.as_deref() == Some(f.as_path()), name).clicked() {
                         pick = Some(f.clone());
+                        self.at_line = None;
                     }
                 }
                 ui.separator();
                 ui.add(egui::TextEdit::singleline(&mut self.new_name).desired_width(160.0));
+                ui.separator();
+                ui.strong("Where is it used?");
+                let r = ui.add(egui::TextEdit::singleline(&mut self.find).hint_text("a name: picked_up, door_open").desired_width(160.0));
+                if ui.button("Find").clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                    self.found = Some(uses(&self.folder, &self.find));
+                }
+                if let Some(found) = &self.found {
+                    if found.is_empty() {
+                        ui.weak("Not used in any script here.");
+                    }
+                    egui::ScrollArea::vertical().id_salt("found uses").max_height(180.0).show(ui, |ui| {
+                        for (f, line, text) in found {
+                            let file = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            if ui.selectable_label(false, format!("{file}:{line}")).on_hover_text(text).clicked() {
+                                pick = Some(f.clone());
+                                self.at_line = Some(*line);
+                            }
+                        }
+                    });
+                }
+                ui.separator();
                 if ui.button("New script").clicked() {
                     let name = if self.new_name.ends_with(".hs") { self.new_name.clone() } else { format!("{}.hs", self.new_name) };
                     let p = self.folder.join(&name);
@@ -247,6 +299,9 @@ impl Scripts {
                 };
                 ui.horizontal(|ui| {
                     ui.strong(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                    if let Some(l) = self.at_line {
+                        ui.colored_label(egui::Color32::from_rgb(0xF0, 0x8C, 0x3C), format!("line {l}"));
+                    }
                     if self.unsaved() {
                         ui.weak("(not saved)");
                     }
@@ -325,6 +380,28 @@ mod tests {
         let job = colour(ok, Some(2), egui::FontId::monospace(12.0));
         assert!(job.sections.len() > 10);
         assert_eq!(job.text, ok);
+    }
+
+    #[test]
+    fn a_name_is_found_where_it_is_used_as_a_whole_word() {
+        let dir = std::env::temp_dir().join(format!("hearth-script-uses-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("door.hs"), "when picked_up(item) {
+    say("picked_up_twice")
+}
+when opened() { picked_up_count = 1 }
+").unwrap();
+        std::fs::write(dir.join("gym.hs"), "when level_started() {
+    send("picked_up", "Gym key")
+}
+").unwrap();
+        let found = uses(&dir, "picked_up");
+        let lines: Vec<(String, u32)> = found.iter().map(|(f, l, _)| (f.file_name().unwrap().to_string_lossy().into_owned(), *l)).collect();
+        assert_eq!(lines, vec![("door.hs".to_string(), 1), ("gym.hs".to_string(), 2)], "not inside picked_up_twice or picked_up_count");
+        assert!(uses(&dir, "  ").is_empty());
+        assert!(uses(&dir, "nothing_here").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

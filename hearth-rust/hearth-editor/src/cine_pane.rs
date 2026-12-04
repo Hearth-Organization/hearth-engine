@@ -162,7 +162,78 @@ impl Editor {
         }
         let x = x_of(c.time);
         p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(2.0, egui::Color32::from_rgb(0xFF, 0xC8, 0x5A)));
-        if response.dragged() || response.clicked() {
+        // Keys, cuts and moments dragged along the time (right-click one to take it away).
+        // (row: 0 shots, 1 moments, 2.. things' keys, then numbers' keys; index in the row; where it is)
+        let mut handles: Vec<(usize, usize, f32)> = Vec::new();
+        handles.extend(c.shots.iter().enumerate().map(|(i, s)| (0, i, s.at)));
+        handles.extend(c.moments.iter().enumerate().map(|(i, m)| (1, i, m.at)));
+        for (k, tr) in c.tracks.iter().enumerate() {
+            handles.extend(tr.keys.iter().enumerate().map(|(i, key)| (2 + k, i, key.at)));
+        }
+        for (k, vt) in c.values.iter().enumerate() {
+            handles.extend(vt.keys.iter().enumerate().map(|(i, key)| (2 + c.tracks.len() + k, i, key.at)));
+        }
+        let mut moved: Option<(usize, usize, f32)> = None;
+        let mut gone: Option<(usize, usize)> = None;
+        let mut dropped = false;
+        for (row, i, at) in handles {
+            let centre = egui::pos2(x_of(at), if row == 0 { row_y(0) } else { row_y(row) });
+            let r = ui.interact(egui::Rect::from_center_size(if row == 0 { centre - egui::vec2(-3.0, 0.0) } else { centre }, egui::vec2(12.0, 16.0)), ui.scope_id().with(("cine handle", row, i)), egui::Sense::click_and_drag());
+            if r.hovered() || r.dragged() {
+                p.circle_stroke(centre, 8.0, egui::Stroke::new(1.5, egui::Color32::WHITE));
+            }
+            if r.dragged() {
+                if let Some(pos) = r.interact_pointer_pos() {
+                    moved = Some((row, i, ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0) * len));
+                }
+            }
+            dropped |= r.drag_stopped();
+            if r.secondary_clicked() {
+                gone = Some((row, i));
+            }
+            r.on_hover_text(format!("{at:.2} s: drag it along; right-click to take it away"));
+        }
+        let tracks = c.tracks.len();
+        if let Some((row, i, to)) = moved {
+            match row {
+                0 => c.shots[i].at = to,
+                1 => c.moments[i].at = to,
+                r if r < 2 + tracks => c.tracks[r - 2].keys[i].at = to,
+                r => c.values[r - 2 - tracks].keys[i].at = to,
+            }
+            c.playing = false;
+        }
+        if let Some((row, i)) = gone {
+            match row {
+                0 => {
+                    c.shots.remove(i);
+                }
+                1 => {
+                    c.moments.remove(i);
+                }
+                r if r < 2 + tracks => {
+                    c.tracks[r - 2].keys.remove(i);
+                }
+                r => {
+                    c.values[r - 2 - tracks].keys.remove(i);
+                }
+            }
+            edited = true;
+        }
+        if dropped {
+            // Back in time order once it's let go.
+            c.shots.sort_by(|a, b| a.at.total_cmp(&b.at));
+            c.moments.sort_by(|a, b| a.at.total_cmp(&b.at));
+            for t in &mut c.tracks {
+                t.keys.sort_by(|a, b| a.at.total_cmp(&b.at));
+            }
+            for t in &mut c.values {
+                t.keys.sort_by(|a, b| a.at.total_cmp(&b.at));
+            }
+            edited = true;
+        }
+        let on_handle = moved.is_some() || dropped || gone.is_some();
+        if !on_handle && (response.dragged() || response.clicked()) {
             if let Some(pos) = response.interact_pointer_pos() {
                 c.time = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0) * len;
                 c.playing = false;

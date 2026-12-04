@@ -117,7 +117,7 @@ pub fn level_files(project: &Path) -> Vec<String> {
                 if !name.starts_with('.') && !SKIPPED.contains(&name.as_str()) {
                     stack.push(p);
                 }
-            } else if name.ends_with(".json") && !name.ends_with(".prefab.json") && !name.contains(".uicanvas") && looks_like_level(&p) {
+            } else if !name.starts_with('.') && name.ends_with(".json") && !name.ends_with(".prefab.json") && !name.contains(".uicanvas") && looks_like_level(&p) {
                 if let Ok(rel) = p.strip_prefix(project) {
                     out.push(rel.to_string_lossy().into_owned());
                 }

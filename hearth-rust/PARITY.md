@@ -297,7 +297,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `a_project_comes_off_the_list_and_its_folder_stays`). Missing: the approved look.
 - [~] Lua editor (LuaIDE): the editor's Scripts window for Hearth Script (Hearth's Lua): the folder's scripts,
   colours, checked as you type with the mistake's line underlined and how to fix it, saved atomically, new scripts.
-  Missing: stepping through a script while the game runs (the debugger), finding where a name is used.
+  Finding where a name is used (whole words, across the folder's scripts; click to open; test
+  `a_name_is_found_where_it_is_used_as_a_whole_word`). Missing: stepping through a script while the game runs (the
+  debugger).
 - [~] Grey-box modelling (WhiteBox): editing shapes' faces and edges: `hearth-game::whitebox` (faces pushed, pulled,
   extruded, made smaller or bigger; drawn and solid; saved in levels) and the editor's Add › Grey box (Alt+click a
   face, then Pull out, Push in, Extrude, Smaller, Bigger); edges and corners moved, faces cut in two (the faces round
@@ -371,7 +373,8 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   State machines and blend trees on the screen (the Animation graph window). Missing: editing keys, making clips.
 - [~] Cinematics (HearthCinematicsPane): the editor's Cinematics window: camera shots, a row of keys for each thing,
   moments (console lines), drag through it, look through the shot's camera, cut here, key the picked thing here.
-  Render a movie; any number of any thing as a track (lights, colours; "Key … here"). Missing: dragging keys.
+  Render a movie; any number of any thing as a track (lights, colours; "Key … here"); keys, cuts and moments
+  dragged along the time, right-click to take one away. Missing: the approved look.
 - [~] Script blocks (HearthScriptBlocksPane): `hearth-editor::blocks`: When stacks of say, set, change, if/else,
   repeat and do blocks, turned into Hearth Script as you go (checked, tried, saved as name.blocks.json and name.hs).
   Missing: dragging blocks, the approved look, blocks for every game action with their choices listed.
@@ -399,7 +402,8 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [~] Profiler (HearthProfilerPane): the editor's Profiler tab. Missing: the approved Profiler screen.
 - [~] Tests (HearthTestsPane): the editor's Tests window. Missing: the approved look.
 - [~] Full-screen playtest and its overlay (HearthPlaytestOverlay): `hearth-playtest` reports, `hearth-game::run`.
-  Missing: Play full screen from the editor, the overlay.
+  Play full screen from the editor (F11 or Game › Full screen: the level as it is, in the game launcher's own
+  window, nothing in the editor changed). Missing: the overlay.
 - [~] Co-op test lobby (HearthCoopPane): the editor's Co-op window (host the playtest with a port and password, who's
   in, open a joined window on this computer; test `the_co_op_lobby_hosts_the_playtest...`), and the launcher's
   `--host` / `--join`. Missing: the approved look.

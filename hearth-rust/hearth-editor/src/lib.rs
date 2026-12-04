@@ -586,6 +586,21 @@ impl Editor {
         Ok(())
     }
 
+    /// Plays the level as it is now in its own full-screen window, the way the finished game runs (the game
+    /// launcher next to the editor): the level is written beside the open one as `.playtest-level.json` (hidden from
+    /// the file lists), so its models and scripts are found the same way. Nothing in the editor changes.
+    pub fn play_full_screen(&mut self) -> Result<std::process::Child, String> {
+        let launcher = crate::package_pane::launcher();
+        if !launcher.is_file() {
+            return Err(format!("the game launcher isn't next to the editor ({})", launcher.display()));
+        }
+        let folder = self.path.as_ref().and_then(|p| p.parent().map(Path::to_path_buf)).unwrap_or_else(|| self.folder.clone());
+        let file = folder.join(".playtest-level.json");
+        levels::save_file(&self.game.world, &self.registry, &file)?;
+        let title = self.path.as_ref().and_then(|p| p.file_stem()).map(|n| format!("{} (playtest)", n.to_string_lossy())).unwrap_or_else(|| "Playtest".into());
+        std::process::Command::new(&launcher).arg(&file).args(["--fullscreen", "--title", &title]).spawn().map_err(|e| format!("couldn't start the game launcher: {e}"))
+    }
+
     pub fn open(&mut self, path: &Path, renderer: &mut Renderer) -> Result<(), String> {
         let level = match hearth_save::load(path) {
             hearth_save::Loaded::Good(v) => v,
@@ -1196,6 +1211,9 @@ impl Editor {
         if self.palette.is_some() || ui.ctx().egui_wants_keyboard_input() {
             return;
         }
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+            self.run(Command::PlayFullScreen, renderer);
+        }
         use egui::{Key, Modifiers};
         let tool = ui.input(|i| {
             if i.key_pressed(Key::Num1) {
@@ -1397,6 +1415,10 @@ impl Editor {
             Command::ToolTurn => self.tool = Tool::Turn,
             Command::ToolSize => self.tool = Tool::Size,
             Command::Play => self.play(),
+            Command::PlayFullScreen => match self.play_full_screen() {
+                Ok(_) => self.note("playing full screen in its own window (Esc or Alt+F4 to come back)"),
+                Err(e) => self.note(e),
+            },
             Command::Stop => self.stop(renderer),
             Command::ShowNotes => {
                 self.show_profiler = false;
@@ -1558,6 +1580,7 @@ impl Editor {
             } else if ui.button("Stop").clicked() {
                 self.stop(renderer);
             }
+            self.item(ui, Command::PlayFullScreen, "Full screen (F11)", renderer);
             self.item(ui, Command::CoopTest, "Co-op…", renderer);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let name = self.path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "new level".into());
