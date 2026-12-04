@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 29 done, 65 started, 8 not started, of 102.
+Count (Dec 4): 30 done, 64 started, 8 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -67,8 +67,10 @@ Count (Dec 4): 29 done, 65 started, 8 not started, of 102.
   `hearth-processor` (pictures to DDS textures with mipmaps, BC1/BC3/BC5 by kind; models checked; the rest copied;
   only changed files built again; `hearth-processor --watch`; tests in `hearth-processor/tests`) and its editor
   window (File › Asset Processor: progress bar, what failed and why, keep watching; `asset-processor.png`).
-- [~] Model import (SceneAPI, SceneProcessing): `hearth-assets` (glTF, GLB), `hearth-import` (checks). Missing: FBX,
-  skinned meshes and animations from files, LODs, import settings saved per file.
+- [~] Model import (SceneAPI, SceneProcessing): `hearth-assets` (glTF, GLB, with skins and animations), `hearth-import`
+  (checks), import settings saved per file (`ImportSettings` in `<file>.import.json`: size, Z-up, turn, lights; the
+  editor's Import settings, Save and bring it in again; test `model_files_keep_their_import_settings_next_to_them`).
+  Missing: FBX, LODs made on import.
 - [x] Textures (ImageProcessingAtom): `hearth-texture` (BC1–BC5, mips, normal maps; BC7 and HDR BC6H by
   Hearth's own encoders, read back by an independent reader in the tests; cube maps from panoramas; presets per
   kind of picture: albedo, normals, greyscale masks, packed maps, emissive, skies), used by `hearth-processor`
@@ -106,8 +108,8 @@ Count (Dec 4): 29 done, 65 started, 8 not started, of 102.
   picture's brightness over time, within limits; `eye-adapted.png`); in the editor's Finish. Missing: TAA, motion
   blur from things moving on their own.
 - [~] Lights: `hearth-render` spot lights with shadows (up to 4 at once; render test `spot-shadow.png`), shadows from
-  all-round lamps (up to 2 at once; `lamp-shadows.png`). Missing: area lights, cascaded sun shadows for big outdoor
-  levels.
+  all-round lamps (up to 2 at once; `lamp-shadows.png`), cascaded sun shadows (a second, sharper map round the
+  camera in big places, moved in whole pixels; render test `near-shadow.png`). Missing: area lights.
 - [~] Materials: `hearth-render` normal, rough-and-metal and glow maps (from glTF too; render test `normal-map.png`),
   material files (`hearth-game::materials`), see-through things drawn after solid ones, farthest first, without
   hiding each other (render test `see-through.png`), baked occlusion from packed occlusion-rough-metal pictures
@@ -157,7 +159,7 @@ Count (Dec 4): 29 done, 65 started, 8 not started, of 102.
 
 ## Physics (PhysX)
 
-- [~] Physics (PhysX Common, Core): `hearth-physics` (Rapier: bodies, balls, boxes, capsules, meshes, rays, pushes,
+- [x] Physics (PhysX Common, Core): `hearth-physics` (Rapier: bodies, balls, boxes, capsules, meshes, rays, pushes,
   touches, a character controller: `Physics::walk`; collision layers, each shape on one and bumping into the ones it
   picks, followed when they change; joints (weld, hinge with stops and a motor, ball, slider, rope, spring) to another
   body by name or to the world, that can break, saved in levels and set in the editor; heightfield ground, which
@@ -165,8 +167,11 @@ Count (Dec 4): 29 done, 65 started, 8 not started, of 102.
   tests `layers_say_what_bumps_into_what...`, `sweeps_and_overlaps...`, `joints_hinge_hang_weld_and_break`,
   `a_grid_of_heights_is_solid_ground...`); force regions (wind, fans, a push out from a middle, water's drag;
   test `force_regions_blow_push_out_and_slow_things`); ragdolls (`hearth-game::ragdoll`: a capsule per bone,
-  ball joints, the bones following them, the animation waiting; test `a_ragdolled_leg_falls_over...`). Missing:
-  named collision groups in a project file, joint limits on ragdolls (how far an elbow bends).
+  ball joints, the bones following them, the animation waiting; test `a_ragdolled_leg_falls_over...`); ball joints
+  held within a swing limit, which ragdolls use for how far each joint bends (`Joint::swing`, `Ragdoll::bend`; test
+  `ball_joints_swing_only_as_far_as_their_limit`); a project's own collision layer names (`collision-layers.json`,
+  `layers::Names`, shown in the editor; tests `projects_name_their_own_collision_layers`,
+  `a_projects_layer_names_come_from_its_folder`).
 - [x] Physics debug view (PhysX Debug): `DebugDraw::draw_physics`, console `physics_view 1` (test `physics-view.png`).
 
 ## Sound
@@ -221,11 +226,14 @@ Count (Dec 4): 29 done, 65 started, 8 not started, of 102.
   platformer.
 - [~] Navigation (RecastNavigation): `hearth-nav` (maps built from levels with physics rays, stacked floors, kept
   from walls, no ledges; A* straightened; `Navigator` walks monsters there: test `a_monster_walks_itself_through_
-  the_doorway`), `hearth-rts` flow fields. Missing: rebuilding parts of the map as things move, jump and ladder
-  links, walkers steering round each other.
+  the_doorway`), `hearth-rts` flow fields, walkers steering round each other (`Navigator::room`; test
+  `walkers_coming_at_each_other_steer_round_and_both_arrive`). Missing: rebuilding parts of the map as things move,
+  jump and ladder links.
 - [~] Game UI (LyShine, LyShineExamples, UiBasics, TextureAtlas): `hearth-game::ui` (interface layers over the game,
-  the pointer freed for menus, HUD bars, crosshair, prompts; test `hud.png`). Missing: UI files made in a UI editor
-  (LyShine canvases), the military HUD look, texture atlases.
+  the pointer freed for menus, HUD bars, crosshair, prompts; test `hud.png`), texture atlases (`hearth-texture::atlas`:
+  pictures packed into one texture with bleed-free borders, found by name, an index kept beside it; test
+  `pictures_pack_into_one_texture_and_are_found_again`). Missing: UI files made in a UI editor (LyShine canvases),
+  the military HUD look.
 - [x] Game states (GameState, GameStateSamples): `hearth-game::states::GameStates` (a stack; pausing states stop
   gameplay while menus still run).
 - [x] Message popups (MessagePopup): `hearth-game::popups::Popups` (title, message, buttons, answers by id).

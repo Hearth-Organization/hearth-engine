@@ -271,6 +271,9 @@ pub struct Scene {
     pub fog: Option<Fog>,
     /// Seconds the game has run (clouds drift with it).
     pub time: f32,
+    /// A second, sharper sun shadow close to the camera in big places (cascaded shadows); the whole place keeps
+    /// the first.
+    pub shadow_cascades: bool,
 }
 
 /// A decal: the unit box placed by `transform` paints the surfaces inside it (projected along the box's -Z).
@@ -343,7 +346,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0 }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true }
     }
 }
 
@@ -378,6 +381,9 @@ struct GpuFrame {
     fog: [f32; 4],
     fog_color: [f32; 4],
     sky_more: [f32; 4],
+    sun_near_view_proj: [[f32; 4]; 4],
+    /// The near sun shadow: on, its bias, how far from the camera it's used.
+    cascade: [f32; 4],
     spot_view_proj: [[[f32; 4]; 4]; SPOT_SHADOWS],
     point_view_proj: [[[f32; 4]; 4]; POINT_SHADOWS * 6],
     lights: [GpuLight; MAX_LIGHTS],
@@ -393,6 +399,10 @@ pub const SPOT_SHADOW_SIZE: u32 = 1024;
 pub const POINT_SHADOWS: usize = 2;
 pub const POINT_SHADOW_SIZE: u32 = 512;
 const SHADOW_VIEWS: usize = SPOT_SHADOWS + POINT_SHADOWS * 6;
+/// The near sun shadow's view, after the lights' ones.
+const SUN_NEAR_SLOT: usize = SHADOW_VIEWS;
+/// How far round the camera the near sun shadow reaches (metres).
+pub const NEAR_SHADOW_RADIUS: f32 = 24.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -602,7 +612,12 @@ impl Renderer {
             label: Some("frame"),
             entries: &[
                 uniform_entry(),
-                texture_entry(1, wgpu::TextureSampleType::Depth),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
+                    count: None,
+                },
                 sampler_entry(2, wgpu::SamplerBindingType::Comparison),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
@@ -750,7 +765,7 @@ impl Renderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let spot_views: Vec<wgpu::Buffer> = (0..SHADOW_VIEWS)
+        let spot_views: Vec<wgpu::Buffer> = (0..SHADOW_VIEWS + 1)
             .map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("spot view"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }))
             .collect();
         let spot_groups: Vec<wgpu::BindGroup> = spot_views
@@ -787,7 +802,8 @@ impl Renderer {
         });
         let shadow_map = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hearth shadow map"),
-            size: wgpu::Extent3d { width: SHADOW_SIZE, height: SHADOW_SIZE, depth_or_array_layers: 1 },
+            // The whole place, and near the camera.
+            size: wgpu::Extent3d { width: SHADOW_SIZE, height: SHADOW_SIZE, depth_or_array_layers: 2 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -795,7 +811,7 @@ impl Renderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let shadow_view = shadow_map.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_view = shadow_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("hearth shadow"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -1166,6 +1182,34 @@ impl Renderer {
         b
     }
 
+    /// The near sun shadow's view: a box round what's in front of the camera, moved only in whole shadow-map
+    /// pixels (so its edges don't crawl as the camera moves). None when the place is small enough for one.
+    fn sun_near_view(&self, scene: &Scene) -> Option<Mat4> {
+        if !scene.shadow_cascades || !scene.shadows {
+            return None;
+        }
+        let sun = scene.sun?;
+        let (lo, hi) = self.scene_bounds(scene)?;
+        let whole = (hi - lo).length() * 0.5;
+        if whole < NEAR_SHADOW_RADIUS * 2.5 {
+            return None;
+        }
+        let cam = scene.camera;
+        let ahead = (cam.target - cam.eye).normalize_or(Vec3::Y);
+        let centre = cam.eye + ahead * NEAR_SHADOW_RADIUS * 0.5;
+        let d = sun.direction.normalize_or(Vec3::NEG_Z);
+        let up = if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
+        // Back far enough to catch everything between the sun and here that can cast onto it.
+        let back = whole * 2.0;
+        let view = glam::camera::rh::view::look_at_mat4(centre - d * back, centre, up);
+        let r = NEAR_SHADOW_RADIUS;
+        let m = glam::camera::rh::proj::directx::orthographic(-r, r, -r, r, 0.01, back + whole * 2.0) * view;
+        let o = m * glam::Vec4::new(0.0, 0.0, 0.0, 1.0);
+        let texels = glam::Vec2::new(o.x, o.y) * (SHADOW_SIZE as f32 * 0.5);
+        let snap = (texels.round() - texels) / (SHADOW_SIZE as f32 * 0.5);
+        Some(Mat4::from_translation(Vec3::new(snap.x, snap.y, 0.0)) * m)
+    }
+
     /// The sun's view: an orthographic box around the whole scene, looking along the sun.
     fn sun_view(&self, scene: &Scene) -> Option<Mat4> {
         let sun = scene.sun?;
@@ -1226,6 +1270,7 @@ impl Renderer {
         let e = scene.camera.eye;
         let vp = scene.camera.view_proj(self.width as f32 / self.height as f32);
         let light = if scene.shadows { self.sun_view(scene) } else { None };
+        let near = if light.is_some() { self.sun_near_view(scene) } else { None };
         let sky = scene.sky;
         // The physical sky lights the scene with its own colours, straight up and at the horizon.
         let to_sun = scene.sun.map(|s| -s.direction.normalize_or(Vec3::NEG_Z)).unwrap_or(Vec3::new(0.3, 0.2, 0.9).normalize());
@@ -1265,6 +1310,12 @@ impl Renderer {
             fog: scene.fog.map(|f| [f.density.max(0.0), f.height_falloff.max(0.0), f.base_height, f.max.clamp(0.0, 1.0)]).unwrap_or([0.0; 4]),
             fog_color: scene.fog.map(|f| [f.color[0], f.color[1], f.color[2], f.sun_glow.max(0.0)]).unwrap_or([0.0; 4]),
             sky_more: [sky.map(|s| s.clouds.clamp(0.0, 1.0)).unwrap_or(0.0), scene.time, sky.map(|s| s.moon.max(0.0)).unwrap_or(0.0), 0.0],
+            sun_near_view_proj: near.unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
+            // The bias is in the box's depth: about 10 cm of it.
+            cascade: match (near, self.scene_bounds(scene)) {
+                (Some(_), Some((lo, hi))) => [1.0, 0.1 / ((hi - lo).length() * 2.0 + 0.01), NEAR_SHADOW_RADIUS * 1.4, 0.0],
+                _ => [0.0; 4],
+            },
             spot_view_proj,
             point_view_proj,
             lights,
@@ -1395,7 +1446,7 @@ impl Renderer {
         self.last_triangles = items.iter().map(|i| i.count as u64 / 3).sum();
         // The sun's shadow map first.
         {
-            let shadow_view = self.shadow_map.create_view(&wgpu::TextureViewDescriptor::default());
+            let shadow_view = self.shadow_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: 0, array_layer_count: Some(1), ..Default::default() });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hearth shadow"),
                 color_attachments: &[],
@@ -1419,6 +1470,10 @@ impl Renderer {
                     pass.draw_indexed(0..*count, 0, 0..1);
                 }
             }
+        }
+        // The near sun shadow, sharper, in the map's second layer.
+        if let Some(near) = self.sun_near_view(scene).filter(|_| self.sun_view(scene).is_some()) {
+            self.shadow_view(encoder, &self.shadow_map, 1, SUN_NEAR_SLOT, near, &items);
         }
         // Each shadowed spot light's view of the scene, then each shadowed lamp's six.
         if scene.shadows {

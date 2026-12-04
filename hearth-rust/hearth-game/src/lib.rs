@@ -54,7 +54,7 @@ pub use terrain::Terrain;
 pub use whitebox::WhiteBox;
 pub use tweens::{Ease, Tween, Tweens};
 pub use walker::{FirstPerson, Walker};
-pub use models::{load_model, resolve, spawn_model, BasicShape, Built, FromModel, ModelCache, ModelNodes, ModelRef, Primitive, Skinned};
+pub use models::{load_model, resolve, spawn_model, BasicShape, Built, FromModel, ImportSettings, ModelCache, ModelNodes, ModelRef, Primitive, Skinned};
 pub use input::{AxisSource, Control, Input, PadAxis, PadButton};
 pub use cameras::{Cameras, Follow, Orbit, Shake};
 pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, SunLight, View};
@@ -126,7 +126,7 @@ impl Game {
         update.add("streaming", streaming::system);
         update.add("hosting", net::host_system);
         update.add("joined", net::join_system);
-        Game { title: title.to_string(), world, update, fixed: Schedule { keeps_events: true, ..Schedule::default() }, physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("debug text".to_string(), Box::new(debug::text_layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
+        Game { title: title.to_string(), world, update, fixed: Schedule::fixed_step(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("debug text".to_string(), Box::new(debug::text_layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
     }
 
     /// The order everything runs in each frame (the system order viewer, TickBusOrderViewer), with how long each

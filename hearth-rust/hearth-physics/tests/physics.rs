@@ -278,3 +278,50 @@ fn force_regions_blow_push_out_and_slow_things() {
     let (vw, vd) = (p.velocity(wet).unwrap().z, p.velocity(dry).unwrap().z);
     assert!(vw < vd * 0.3 && vw >= 0.0, "the water slowed it: {vw} against {vd}");
 }
+
+#[test]
+fn ball_joints_swing_only_as_far_as_their_limit() {
+    use hearth_physics::{Joint, JointKind};
+    let mut w = World::new();
+    // Two rods hanging from points on ball joints, one free and one held within 20 degrees (an elbow, a neck); each
+    // weighs 10 g (Rapier's density of 1), so a 0.03 push sets it going at 3 m/s.
+    let rod = |w: &mut World, name: &str, x: f32, swing: f32| {
+        let r = ball(w, name, Vec3::new(x, 0.0, 4.0), Shape::new(ShapeKind::Box { half: Vec3::new(0.05, 0.05, 0.5) }));
+        w.insert(r, Joint { kind: JointKind::Ball, at: Vec3::new(0.0, 0.0, 0.5), swing, ..Default::default() });
+        r
+    };
+    let free = rod(&mut w, "Free", 0.0, 0.0);
+    let held = rod(&mut w, "Held", 3.0, 20.0);
+    let mut p = Physics::new();
+    run(&mut p, &mut w, 2);
+    p.push(free, Vec3::new(0.03, 0.0, 0.0));
+    p.push(held, Vec3::new(0.03, 0.0, 0.0));
+    let tilt = |w: &World, e| (w.get::<Transform>(e).unwrap().rotation * Vec3::Z).angle_between(Vec3::Z).to_degrees();
+    let (mut most_free, mut most_held) = (0.0f32, 0.0f32);
+    for _ in 0..90 {
+        run(&mut p, &mut w, 1);
+        most_free = most_free.max(tilt(&w, free));
+        most_held = most_held.max(tilt(&w, held));
+    }
+    assert!(most_free > 40.0, "the free one swings well out: {most_free}");
+    assert!(most_held < 26.0 && most_held > 10.0, "the held one stops at its limit: {most_held}");
+    // Saved levels from before the limit still read (free).
+    let old: Joint = serde_json::from_value(serde_json::json!({ "kind": "Ball" })).unwrap();
+    assert_eq!(old.swing, 0.0);
+}
+
+#[test]
+fn projects_name_their_own_collision_layers() {
+    use hearth_physics::layers::{self, Names};
+    let n: Names = serde_json::from_value(serde_json::json!({ "8": "Water", "9": " ", "2": "Not a monster" })).unwrap();
+    assert_eq!(n.name(8), "Water");
+    assert_eq!(n.name(2), "Monster", "Hearth's own seven keep their names");
+    assert_eq!(n.name(9), "Layer 9", "a blank name is no name");
+    assert_eq!(n.name(20), "Layer 20");
+    let named: Vec<u8> = n.named().into_iter().map(|(l, _)| l).collect();
+    assert_eq!(named, vec![0, 1, 2, 3, 4, 5, 6, 8]);
+    assert_eq!(n.layer("water"), Some(8));
+    assert_eq!(n.layer("Player"), Some(layers::PLAYER));
+    assert_eq!(n.layer("Lava"), None);
+    assert_eq!(Names::default().named().len(), 7);
+}

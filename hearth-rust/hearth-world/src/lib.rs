@@ -489,6 +489,11 @@ pub struct Schedule {
 }
 
 impl Schedule {
+    /// A schedule run several times a frame (fixed steps): it leaves the event queues for the frame's own.
+    pub fn fixed_step() -> Schedule {
+        Schedule { keeps_events: true, ..Schedule::default() }
+    }
+
     pub fn add(&mut self, name: &str, f: impl FnMut(&mut World) + 'static) -> &mut Schedule {
         self.systems.push((name.to_string(), Box::new(f)));
         self

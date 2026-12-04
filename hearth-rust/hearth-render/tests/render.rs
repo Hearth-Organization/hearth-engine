@@ -893,3 +893,43 @@ fn wet_decals_shine_and_floor_stains_stay_off_the_walls() {
     let (a, b) = (pixel(&wet, w, x, y), pixel(&floor_only, w, x, y));
     assert!(a[0] as i32 > b[0] as i32 + 20 && a[0] > a[2] + 15, "the wet floor reflects the block: {a:?} wet, {b:?} dry");
 }
+
+#[test]
+fn a_thin_post_still_casts_a_shadow_near_the_camera_in_a_huge_place() {
+    let (w, h) = (256, 192);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    // Two kilometres of ground (one shadow map pixel would be well over a metre) and a post a quarter of a metre
+    // thick, the sun behind the camera's left so the post's shadow runs away across the ground.
+    let floor = r.add_mesh(&shapes::plane(2000.0)).unwrap();
+    let block = r.add_mesh(&shapes::cube()).unwrap();
+    let mut scene = Scene {
+        camera: Camera { eye: Vec3::new(-2.5, -1.0, 2.5), target: Vec3::new(0.0, 3.75, 0.0), ..Camera::default() },
+        sun: Some(Sun { direction: Vec3::new(0.0, 0.5, -1.0), color: [1.0, 0.95, 0.9], intensity: 3.0 }),
+        ambient: [0.05; 3],
+        ..Scene::default()
+    };
+    scene.post.bloom = 0.0;
+    scene.post.ao = 0.0;
+    scene.post.reflections = 0.0;
+    scene.post.bounce = 0.0;
+    scene.ray_tracing = false;
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.7, 0.7, 0.7, 1.0], roughness: 0.9, ..Material::default() } });
+    scene.objects.push(Object { mesh: block, transform: Mat4::from_translation(Vec3::new(0.0, 3.0, 1.5)) * Mat4::from_scale(Vec3::new(0.25, 0.25, 3.0)), material: Material::default() });
+    let sharp = r.render(&scene).unwrap();
+    scene.shadow_cascades = false;
+    let one = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("near-shadow.png"), &sharp, w, h).unwrap();
+    save_png(&dir.join("near-shadow-one-map.png"), &one, w, h).unwrap();
+    // Halfway along the post's shadow, and a metre to its side (lit either way).
+    let (sx, sy) = on_screen(&scene, w, h, Vec3::new(0.0, 3.75, 0.0));
+    let (lx, ly) = on_screen(&scene, w, h, Vec3::new(1.0, 3.75, 0.0));
+    let (shade, lit) = (bright(pixel(&sharp, w, sx, sy)), bright(pixel(&sharp, w, lx, ly)));
+    assert!(lit > 150, "the ground is lit: {lit}");
+    assert!(shade * 2 < lit, "the near shadow map catches the thin post's shadow: {shade} vs {lit}");
+    let blurred = bright(pixel(&one, w, sx, sy));
+    assert!(blurred > shade + 30, "one map for the whole place nearly loses it: {blurred} vs {shade}");
+}

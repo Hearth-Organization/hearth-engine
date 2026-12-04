@@ -987,3 +987,69 @@ fn terrain_comes_from_a_heightmap_and_can_be_painted_by_hand() {
     assert!(notes.iter().any(|n| n.contains("gone.png")), "{notes:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn model_files_keep_their_import_settings_next_to_them() {
+    use hearth_game::{ImportSettings, ModelRef};
+    let dir = std::env::temp_dir().join(format!("hearth-import-settings-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("thing.gltf");
+    std::fs::write(&file, hearth_assets::sample_gltf()).unwrap();
+    // None yet: the usual ones; saved and read back; a broken file is a note and the usual ones are used.
+    assert_eq!(ImportSettings::for_model(&file), (ImportSettings::default(), None));
+    let s = ImportSettings { scale: 0.01, z_up: true, turn: 90.0, lights: false };
+    s.save_for(&file).unwrap();
+    assert!(dir.join("thing.gltf.import.json").is_file());
+    assert_eq!(ImportSettings::for_model(&file).0, s);
+    let old: ImportSettings = serde_json::from_value(serde_json::json!({ "scale": 2.0 })).unwrap();
+    assert!(old.lights && !old.z_up, "settings files from before a field was added still read");
+    let up = s.upright();
+    assert!((up.scale - Vec3::splat(0.01)).length() < 1e-6);
+    assert!((up.rotation * Vec3::X - Vec3::Y).length() < 1e-5, "turned a quarter round Z, not stood up (it's Z-up already)");
+    assert!((ImportSettings::default().upright().rotation * Vec3::Y - Vec3::Z).length() < 1e-5, "glTF's up becomes Hearth's up");
+
+    // Placed: the copy uses them; changed and brought in again, the copy follows.
+    let mut r = match hearth_render::Renderer::headless(64, 64) {
+        Ok(r) => r,
+        Err(err) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{err}");
+            return;
+        }
+    };
+    let mut g = Game::new("import");
+    let e = g.world.spawn_named("Thing", Transform::default());
+    g.world.insert(e, ModelRef { file: "thing.gltf".into() });
+    let notes = hearth_game::resolve(&mut g.world, &mut r, &dir);
+    assert!(notes.is_empty(), "{notes:?}");
+    let upright = |g: &Game| g.world.query::<hearth_world::Name>().find(|(_, n)| n.0 == "Upright").map(|(x, _)| *g.world.get::<Transform>(x).unwrap()).unwrap();
+    assert!((upright(&g).scale.x - 0.01).abs() < 1e-6);
+    ImportSettings { scale: 3.0, ..s.clone() }.save_for(&file).unwrap();
+    hearth_game::models::reimport(&mut g.world, &dir, "thing.gltf");
+    hearth_game::resolve(&mut g.world, &mut r, &dir);
+    assert_eq!(g.world.query::<hearth_world::Name>().filter(|(_, n)| n.0 == "Upright").count(), 1, "the old insides went");
+    assert!((upright(&g).scale.x - 3.0).abs() < 1e-6);
+    // Broken: told, and brought in the usual way.
+    std::fs::write(dir.join("thing.gltf.import.json"), "{ not json").unwrap();
+    let _ = std::fs::remove_file(dir.join("thing.gltf.import.json.bak"));
+    hearth_game::models::reimport(&mut g.world, &dir, "thing.gltf");
+    let notes = hearth_game::resolve(&mut g.world, &mut r, &dir);
+    assert!(notes.iter().any(|n| n.contains("import")), "{notes:?}");
+    assert!((upright(&g).scale.x - 1.0).abs() < 1e-6);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_projects_layer_names_come_from_its_folder() {
+    let dir = std::env::temp_dir().join(format!("hearth-layer-names-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (n, note) = hearth_game::levels::layer_names(&dir);
+    assert!(note.is_none() && n.named().len() == 7, "none there: Hearth's own");
+    std::fs::write(dir.join("collision-layers.json"), r#"{ "10": "Vehicle" }"#).unwrap();
+    assert_eq!(hearth_game::levels::layer_names(&dir).0.layer("vehicle"), Some(10));
+    std::fs::write(dir.join("collision-layers.json"), r#"{ "10": 5 }"#).unwrap();
+    let (n, note) = hearth_game::levels::layer_names(&dir);
+    assert!(note.is_some_and(|m| m.contains("layer names")) && n.named().len() == 7, "broken: told, and Hearth's names used");
+    let _ = std::fs::remove_dir_all(&dir);
+}

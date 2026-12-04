@@ -56,6 +56,32 @@ pub mod layers {
     pub fn name(layer: u8) -> String {
         NAMES.get(layer as usize).map(|n| n.to_string()).unwrap_or_else(|| format!("Layer {layer}"))
     }
+
+    /// A project's own names for the layers Hearth leaves free (7 to 31: "Water", "Vehicle"), kept in the
+    /// project's `collision-layers.json` as `{"8": "Water"}`. Hearth's own seven keep their names.
+    #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    #[serde(transparent)]
+    pub struct Names(pub std::collections::BTreeMap<String, String>);
+
+    impl Names {
+        /// A layer's name: Hearth's, the project's, or "Layer 9".
+        pub fn name(&self, layer: u8) -> String {
+            if (layer as usize) < NAMES.len() {
+                return name(layer);
+            }
+            self.0.get(&layer.to_string()).filter(|n| !n.trim().is_empty()).cloned().unwrap_or_else(|| name(layer))
+        }
+
+        /// The layers with names (Hearth's and the project's), in order, for lists to pick from.
+        pub fn named(&self) -> Vec<(u8, String)> {
+            (0..32u8).filter(|&l| (l as usize) < NAMES.len() || self.0.get(&l.to_string()).is_some_and(|n| !n.trim().is_empty())).map(|l| (l, self.name(l))).collect()
+        }
+
+        /// The layer with this name (any case), for scripts and settings that name layers.
+        pub fn layer(&self, name: &str) -> Option<u8> {
+            (0..32u8).find(|&l| self.name(l).eq_ignore_ascii_case(name.trim()))
+        }
+    }
 }
 
 fn all_layers() -> u32 {
@@ -225,11 +251,13 @@ pub struct Joint {
     pub breaks_at: f32,
     /// The two joined things can bump into each other (off by default: a door doesn't fight its frame).
     pub bump_each_other: bool,
+    /// A ball joint turns at most this many degrees from how it was joined, every way (an elbow, a neck; 0 = free).
+    pub swing: f32,
 }
 
 impl Default for Joint {
     fn default() -> Joint {
-        Joint { to: String::new(), kind: JointKind::Weld, at: Vec3::ZERO, breaks_at: 0.0, bump_each_other: false }
+        Joint { to: String::new(), kind: JointKind::Weld, at: Vec3::ZERO, breaks_at: 0.0, bump_each_other: false, swing: 0.0 }
     }
 }
 
@@ -502,7 +530,16 @@ impl Physics {
                     }
                     b.into()
                 }
-                JointKind::Ball => SphericalJointBuilder::new().into(),
+                JointKind::Ball => {
+                    let mut b = SphericalJointBuilder::new();
+                    if j.swing > 0.0 {
+                        let s = j.swing.min(180.0).to_radians();
+                        for axis in [rapier3d::prelude::JointAxis::AngX, rapier3d::prelude::JointAxis::AngY, rapier3d::prelude::JointAxis::AngZ] {
+                            b = b.limits(axis, [-s, s]);
+                        }
+                    }
+                    b.into()
+                }
                 JointKind::Slider { limits, .. } => {
                     let mut b = PrismaticJointBuilder::new(RVec::X);
                     if let Some([lo, hi]) = limits {

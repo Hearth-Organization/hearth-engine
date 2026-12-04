@@ -9,6 +9,7 @@
 pub mod bc6h;
 pub mod bc7;
 pub mod cube;
+pub mod atlas;
 pub mod mips;
 
 use texpresso::{Algorithm, Format, Params};

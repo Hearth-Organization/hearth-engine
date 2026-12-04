@@ -12,6 +12,62 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Lamp, Model, SunLight};
 
+/// How a model file is brought in (SceneAPI's per-file import settings), kept next to it as `<file>.import.json`
+/// so every level and every copy brings it in the same way.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ImportSettings {
+    /// Size (a model made in centimetres: 0.01).
+    pub scale: f32,
+    /// The file is already Z-up (made for Hearth or O3DE) instead of glTF's Y-up.
+    pub z_up: bool,
+    /// Turned round the up axis (degrees), so its front faces Hearth's front.
+    pub turn: f32,
+    /// Brings in the file's lights (lamps and suns).
+    pub lights: bool,
+}
+
+impl Default for ImportSettings {
+    fn default() -> ImportSettings {
+        ImportSettings { scale: 1.0, z_up: false, turn: 0.0, lights: true }
+    }
+}
+
+impl ImportSettings {
+    /// Where a model file's settings are kept.
+    pub fn file_for(model: &Path) -> PathBuf {
+        let mut name = model.as_os_str().to_owned();
+        name.push(".import.json");
+        PathBuf::from(name)
+    }
+
+    /// A model file's settings (the usual ones when it has none). A broken settings file is a note, and the usual
+    /// ones are used for now; the file is left as it is.
+    pub fn for_model(model: &Path) -> (ImportSettings, Option<String>) {
+        let file = ImportSettings::file_for(model);
+        match hearth_save::load(&file) {
+            hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => match serde_json::from_value(v) {
+                Ok(s) => (s, None),
+                Err(e) => (ImportSettings::default(), Some(format!("{}: the import settings are broken ({e}); the usual ones are used", file.display()))),
+            },
+            hearth_save::Loaded::Missing => (ImportSettings::default(), None),
+            hearth_save::Loaded::Broken(why) => (ImportSettings::default(), Some(why)),
+        }
+    }
+
+    /// Keeps them next to the model file (written safely, the old one kept as a backup).
+    pub fn save_for(&self, model: &Path) -> Result<(), String> {
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        hearth_save::write_atomic(&ImportSettings::file_for(model), text.as_bytes())
+    }
+
+    /// The turn and size the model's insides are placed with (under its top entity).
+    pub fn upright(&self) -> Transform {
+        let up = if self.z_up { glam::Quat::IDENTITY } else { ModelFile::UP_FIX };
+        Transform { rotation: glam::Quat::from_rotation_z(self.turn.to_radians()) * up, scale: glam::Vec3::splat(if self.scale > 0.0 { self.scale } else { 1.0 }), ..Transform::default() }
+    }
+}
+
 /// "Put this model file here": saved in levels; the model's insides are made when the level loads.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModelRef {
@@ -89,6 +145,8 @@ pub struct Uploaded {
     pub file: ModelFile,
     parts: Vec<Vec<Model>>,
     clips: std::sync::Arc<Vec<hearth_assets::AnimationAsset>>,
+    /// How it's brought in (from the file's `.import.json`).
+    pub settings: ImportSettings,
 }
 
 /// Puts a model's meshes and textures on the graphics card.
@@ -141,13 +199,13 @@ pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String
         parts.push(list);
     }
     let clips = std::sync::Arc::new(file.animations.clone());
-    (Uploaded { file, parts, clips }, notes)
+    (Uploaded { file, parts, clips, settings: ImportSettings::default() }, notes)
 }
 
 /// Makes the model's entities under `under` (marked FromModel). glTF is Y-up; an "Upright" entity turns it Z-up.
 pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result<Vec<String>, String> {
     let mut notes = Vec::new();
-    let upright = world.spawn_named("Upright", Transform { rotation: ModelFile::UP_FIX, ..Transform::default() });
+    let upright = world.spawn_named("Upright", model.settings.upright());
     world.insert(upright, FromModel);
     world.set_parent(upright, Some(under))?;
     let mut made: Vec<Option<Entity>> = vec![None; model.file.nodes.len()];
@@ -180,7 +238,7 @@ pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result
                 }
             }
         }
-        match node.light {
+        match node.light.filter(|_| model.settings.lights) {
             Some(LightAsset::Sun { color, intensity }) => world.insert(e, SunLight { color, intensity }),
             Some(LightAsset::Lamp { color, intensity, range, cone }) => world.insert(e, Lamp { color, intensity, range, cone, shadows: false }),
             None => {}
@@ -199,6 +257,19 @@ pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result
     }
     world.insert(under, ModelNodes { nodes: made, clips: model.clips.clone() });
     Ok(notes)
+}
+
+/// Brings a model file in again (after its import settings changed): every copy of it is made again on the next
+/// `resolve`.
+pub fn reimport(world: &mut World, folder: &Path, file: &str) {
+    let path = if Path::new(file).is_absolute() { PathBuf::from(file) } else { folder.join(file) };
+    if let Some(c) = world.resource_mut::<ModelCache>() {
+        c.forget(&path);
+    }
+    let copies: Vec<Entity> = world.query::<ModelRef>().filter(|(_, r)| r.file == file).map(|(e, _)| e).collect();
+    for e in copies {
+        world.remove::<Built>(e);
+    }
 }
 
 /// Model files already on the graphics card, by file (a world resource: `Game::new` adds it).
@@ -252,8 +323,11 @@ impl ModelCache {
                 Some(r) => r?,
                 None => hearth_assets::load(path)?,
             };
-            let (up, n) = upload(renderer, file);
+            let (mut up, n) = upload(renderer, file);
             notes = n;
+            let (settings, problem) = ImportSettings::for_model(path);
+            up.settings = settings;
+            notes.extend(problem);
             self.loaded.insert(key.clone(), up);
         }
         Ok((&self.loaded[&key], notes))
@@ -261,6 +335,14 @@ impl ModelCache {
 
     pub fn len(&self) -> usize {
         self.loaded.len()
+    }
+
+    /// Forgets a file (its import settings changed, or the file did): it's read again the next time it's asked
+    /// for. Copies in the world are made again when their `Built` is taken off.
+    pub fn forget(&mut self, path: &Path) {
+        let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        self.loaded.remove(&key);
+        self.read.remove(&key);
     }
 
     /// Starts reading a model file in the background (so a big level doesn't stop the game while it reads).

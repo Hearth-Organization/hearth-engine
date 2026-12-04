@@ -1622,10 +1622,31 @@ impl Editor {
                 });
             });
         }
+        let mut reimport = None;
         if let Some(m) = w.get_mut::<ModelRef>(e) {
             egui::CollapsingHeader::new("Model file").default_open(true).show(ui, |ui| {
                 done |= ui.text_edit_singleline(&mut m.file).lost_focus();
+                // How the file is brought in (kept next to it, for every level that uses it).
+                let path = if std::path::Path::new(&m.file).is_absolute() { PathBuf::from(&m.file) } else { self.folder.join(&m.file) };
+                let id = egui::Id::new(("import settings", &m.file));
+                let mut s: hearth_game::ImportSettings = ui.data_mut(|d| d.get_temp(id)).unwrap_or_else(|| hearth_game::ImportSettings::for_model(&path).0);
+                egui::CollapsingHeader::new("Import settings").id_salt(id).show(ui, |ui| {
+                    ui.add(egui::DragValue::new(&mut s.scale).range(0.0001..=1000.0).speed(0.01).prefix("Size ×"));
+                    ui.add(egui::DragValue::new(&mut s.turn).range(-360.0..=360.0).suffix("°").prefix("Turned "));
+                    ui.checkbox(&mut s.z_up, "Already Z-up (made for Hearth or O3DE)");
+                    ui.checkbox(&mut s.lights, "Bring in its lights");
+                    if ui.button("Save and bring it in again").clicked() {
+                        match s.save_for(&path) {
+                            Ok(()) => reimport = Some(m.file.clone()),
+                            Err(err) => self.notes.push(format!("{}: {err}", path.display())),
+                        }
+                    }
+                });
+                ui.data_mut(|d| d.insert_temp(id, s));
             });
+        }
+        if let Some(file) = reimport {
+            hearth_game::models::reimport(w, &self.folder, &file);
         }
         if let Some(l) = w.get_mut::<Lamp>(e) {
             egui::CollapsingHeader::new("Lamp").default_open(true).show(ui, |ui| {
@@ -1826,16 +1847,27 @@ impl Editor {
                         ui.label(format!("Ground from {columns} by {rows} heights over {:.0} by {:.0} m", size.x, size.y));
                     }
                 }
-                egui::ComboBox::from_label("Layer").selected_text(hearth_physics::layers::name(s.layer)).show_ui(ui, |ui| {
-                    for (k, _) in hearth_physics::layers::NAMES.iter().enumerate() {
-                        done |= ui.selectable_value(&mut s.layer, k as u8, hearth_physics::layers::name(k as u8)).clicked();
+                // The project's own layer names too (collision-layers.json), looked at again every couple of seconds.
+                let now = ui.input(|i| i.time);
+                let id = egui::Id::new("collision layer names");
+                let names = match ui.data_mut(|d| d.get_temp::<(f64, hearth_physics::layers::Names)>(id)) {
+                    Some((t, n)) if now - t < 2.0 => n,
+                    _ => {
+                        let n = levels::layer_names(&self.folder).0;
+                        ui.data_mut(|d| d.insert_temp(id, (now, n.clone())));
+                        n
+                    }
+                };
+                egui::ComboBox::from_label("Layer").selected_text(names.name(s.layer)).show_ui(ui, |ui| {
+                    for (k, n) in names.named() {
+                        done |= ui.selectable_value(&mut s.layer, k, n).clicked();
                     }
                 });
                 ui.menu_button("Bumps into…", |ui| {
-                    for (k, _) in hearth_physics::layers::NAMES.iter().enumerate() {
-                        let bit = hearth_physics::layers::bit(k as u8);
+                    for (k, n) in names.named() {
+                        let bit = hearth_physics::layers::bit(k);
                         let mut on = s.bumps & bit != 0;
-                        if ui.checkbox(&mut on, hearth_physics::layers::name(k as u8)).changed() {
+                        if ui.checkbox(&mut on, n).changed() {
                             s.bumps = if on { s.bumps | bit } else { s.bumps & !bit };
                             done = true;
                         }

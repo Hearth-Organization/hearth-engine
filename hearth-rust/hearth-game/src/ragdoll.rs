@@ -19,11 +19,13 @@ pub struct Ragdoll {
     pub active: bool,
     /// How thick each bone's capsule is, as a share of its length.
     pub thickness: f32,
+    /// How far each joint bends from the pose it fell from (degrees; 0 = loose as a puppet).
+    pub bend: f32,
 }
 
 impl Default for Ragdoll {
     fn default() -> Ragdoll {
-        Ragdoll { active: false, thickness: 0.15 }
+        Ragdoll { active: false, thickness: 0.15, bend: 70.0 }
     }
 }
 
@@ -54,7 +56,7 @@ pub fn parts(w: &World, model: Entity) -> Vec<Entity> {
     w.get::<RagdollParts>(model).map(|p| p.0.clone()).unwrap_or_default()
 }
 
-fn build(w: &mut World, model: Entity, thickness: f32) -> Vec<String> {
+fn build(w: &mut World, model: Entity, thickness: f32, bend: f32) -> Vec<String> {
     let bones = bones(w, model);
     if bones.is_empty() {
         w.insert(model, RagdollParts(Vec::new()));
@@ -90,7 +92,7 @@ fn build(w: &mut World, model: Entity, thickness: f32) -> Vec<String> {
     for i in 0..bones.len() {
         if let Some(p) = parent_bone[i] {
             let (part, _, len) = &made[i];
-            w.insert(*part, Joint { to: made[p].1.clone(), kind: JointKind::Ball, at: Vec3::new(0.0, 0.0, -len * 0.5), ..Joint::default() });
+            w.insert(*part, Joint { to: made[p].1.clone(), kind: JointKind::Ball, at: Vec3::new(0.0, 0.0, -len * 0.5), swing: bend, ..Joint::default() });
         }
     }
     w.insert(model, RagdollParts(made.into_iter().map(|(p, _, _)| p).collect()));
@@ -104,7 +106,7 @@ pub fn system(w: &mut World) {
     for (model, r) in &models {
         match (r.active, w.has::<RagdollParts>(*model)) {
             (true, false) => {
-                for note in build(w, *model, r.thickness) {
+                for note in build(w, *model, r.thickness, r.bend) {
                     eprintln!("{note}");
                 }
             }

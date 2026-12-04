@@ -205,7 +205,7 @@ fn components_talk_through_events_need_each_other_and_start_in_order() {
     assert_eq!(*seen.borrow(), 2, "and they're gone the frame after");
     // A fixed-step schedule (run several times a frame) keeps them.
     w.send(Opened { by: "fixed" });
-    let mut fixed = Schedule { keeps_events: true, ..Schedule::default() };
+    let mut fixed = Schedule::fixed_step();
     fixed.run(&mut w, 0.01);
     fixed.run(&mut w, 0.01);
     fixed.run(&mut w, 0.01);

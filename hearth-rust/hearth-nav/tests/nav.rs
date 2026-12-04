@@ -70,3 +70,37 @@ fn a_monster_walks_itself_through_the_doorway() {
     assert!(g.world.get::<Navigator>(m).unwrap().arrived(), "should have arrived within 15 s; at {at:?}");
     assert!((at.truncate() - glam::Vec2::new(0.0, 5.0)).length() < 0.6, "arrived at {at:?}");
 }
+
+#[test]
+fn walkers_coming_at_each_other_steer_round_and_both_arrive() {
+    let mut g = level();
+    let map = NavMap::build(&g.physics, Vec3::new(-10.0, -10.0, -1.0), Vec3::new(10.0, 10.0, 6.0), 0.25, Agent::default());
+    g.world.insert_resource(map);
+    g.update.add("navigate", Navigator::system);
+    let walker = |g: &mut Game, name: &str, from: f32, to: f32| {
+        let m = g.world.spawn_named(name, Transform::at(Vec3::new(from, -7.0, 0.95)));
+        g.world.insert(m, Body::Moved);
+        g.world.insert(m, Shape::new(ShapeKind::Capsule { half_height: 0.6, radius: 0.3 }));
+        g.world.insert(m, Walker::default());
+        let mut nav = Navigator::default();
+        nav.go_to(Vec3::new(to, -7.0, 0.0));
+        g.world.insert(m, nav);
+        m
+    };
+    let a = walker(&mut g, "A", -4.0, 4.0);
+    let b = walker(&mut g, "B", 4.0, -4.0);
+    let mut closest = f32::MAX;
+    for _ in 0..60 * 15 {
+        g.tick(1.0 / 60.0);
+        let (pa, pb) = (g.world.get::<Transform>(a).unwrap().translation, g.world.get::<Transform>(b).unwrap().translation);
+        closest = closest.min((pa - pb).truncate().length());
+        if g.world.get::<Navigator>(a).unwrap().arrived() && g.world.get::<Navigator>(b).unwrap().arrived() {
+            break;
+        }
+    }
+    assert!(closest > 0.45, "they kept apart: {closest} m at the closest");
+    for (m, x) in [(a, 4.0), (b, -4.0)] {
+        let at = g.world.get::<Transform>(m).unwrap().translation;
+        assert!(g.world.get::<Navigator>(m).unwrap().arrived() && (at.x - x).abs() < 0.7, "both get there: {at:?}");
+    }
+}

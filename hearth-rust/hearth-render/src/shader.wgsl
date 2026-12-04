@@ -21,6 +21,8 @@ struct Frame {
     fog: vec4<f32>,         // height fog: density, how fast it thins going up, base height, most it hides
     fog_color: vec4<f32>,   // colour, sun glow
     sky_more: vec4<f32>,    // cloud cover, time, moon brightness
+    sun_near_view_proj: mat4x4<f32>,
+    cascade: vec4<f32>,     // near sun shadow: on, bias, used within this far of the camera
     spot_view_proj: array<mat4x4<f32>, 4>,
     point_view_proj: array<mat4x4<f32>, 12>,
     lights: array<Light, 16>,
@@ -34,7 +36,7 @@ struct Object {
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
-@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(1) var shadow_map: texture_depth_2d_array;  // 0: the whole place, 1: near the camera
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(0) @binding(3) var spot_shadows: texture_depth_2d_array;
 @group(0) @binding(4) var ao_tex: texture_2d<f32>;
@@ -209,7 +211,20 @@ fn sun_visible(world: vec3<f32>, n: vec3<f32>, px: vec2<f32>) -> f32 {
     if (frame.shadow.x < 0.5) {
         return 1.0;
     }
-    let p = frame.light_view_proj * vec4<f32>(world + n * 0.02, 1.0);
+    let lifted = vec4<f32>(world + n * 0.02, 1.0);
+    var p = frame.light_view_proj * lifted;
+    var layer = 0;
+    var bias = frame.shadow.y;
+    // Close to the camera: the sharper near shadow, where it reaches.
+    if (frame.cascade.x > 0.5 && distance(world, frame.camera.xyz) < frame.cascade.z) {
+        let q = frame.sun_near_view_proj * lifted;
+        let qn = q.xyz / q.w;
+        if (abs(qn.x) < 0.98 && abs(qn.y) < 0.98 && qn.z <= 1.0) {
+            p = q;
+            layer = 1;
+            bias = frame.cascade.y;
+        }
+    }
     let ndc = p.xyz / p.w;
     let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0) {
@@ -220,7 +235,7 @@ fn sun_visible(world: vec3<f32>, n: vec3<f32>, px: vec2<f32>) -> f32 {
     let t = frame.shadow.z;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
-            lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * t, ndc.z - frame.shadow.y);
+            lit += textureSampleCompareLevel(shadow_map, shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * t, layer, ndc.z - bias);
         }
     }
     return lit / 9.0;
@@ -237,7 +252,7 @@ fn air_lit(p: vec3<f32>) -> f32 {
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || ndc.z > 1.0) {
         return 1.0;
     }
-    return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, ndc.z - frame.shadow.y);
+    return textureSampleCompareLevel(shadow_map, shadow_sampler, uv, 0, ndc.z - frame.shadow.y);
 }
 
 // God rays: sunlight scattered toward the camera by the air between the camera and `to`. Gives the light added

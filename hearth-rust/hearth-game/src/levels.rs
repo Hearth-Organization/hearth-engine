@@ -53,6 +53,20 @@ pub fn registry() -> Registry {
     r
 }
 
+/// The project's names for its own collision layers (`collision-layers.json` in its folder). None there: just
+/// Hearth's. A broken file is a note, and Hearth's names are used.
+pub fn layer_names(folder: &Path) -> (hearth_physics::layers::Names, Option<String>) {
+    let file = folder.join("collision-layers.json");
+    match hearth_save::load(&file) {
+        hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => match serde_json::from_value(v) {
+            Ok(n) => (n, None),
+            Err(e) => (Default::default(), Some(format!("{}: the layer names are broken ({e})", file.display()))),
+        },
+        hearth_save::Loaded::Missing => (Default::default(), None),
+        hearth_save::Loaded::Broken(why) => (Default::default(), Some(why)),
+    }
+}
+
 /// The world as a level (models' insides left out: they come from their files).
 pub fn save(world: &World, registry: &Registry) -> Value {
     let mut level = registry.save_where(world, |e| !world.has::<FromModel>(e));

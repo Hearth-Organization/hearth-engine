@@ -337,11 +337,13 @@ pub struct Navigator {
     /// No way there (cleared when the target changes).
     #[serde(skip)]
     pub stuck: bool,
+    /// Room kept round it (metres): walkers closer than this steer apart instead of walking into each other.
+    pub room: f32,
 }
 
 impl Default for Navigator {
     fn default() -> Navigator {
-        Navigator { target: None, speed: 3.0, arrive: 0.4, path: Vec::new(), planned_for: None, stuck: false }
+        Navigator { target: None, speed: 3.0, arrive: 0.4, path: Vec::new(), planned_for: None, stuck: false, room: 0.8 }
     }
 }
 
@@ -359,6 +361,7 @@ impl Navigator {
     pub fn system(w: &mut World) {
         let Some(map) = w.remove_resource::<NavMap>() else { return };
         let movers: Vec<Entity> = w.query::<Navigator>().map(|(e, _)| e).collect();
+        let mut wishes: Vec<(Entity, Vec3, Vec3, f32, f32)> = Vec::new();
         for e in movers {
             let Some(at) = w.get::<Transform>(e).map(|t| t.translation) else { continue };
             let feet = at - Vec3::Z * (map.agent.height * 0.5);
@@ -396,8 +399,32 @@ impl Navigator {
                     nav.planned_for = None;
                 }
             }
+            wishes.push((e, feet, wish, nav.room.max(0.0), nav.speed));
+        }
+        // Walkers steer round each other: each is pushed away from the others within its room, harder the closer
+        // they are (sideways when they meet head on, so they pass instead of pushing), never faster than it walks.
+        for (i, &(e, at, wish, room, speed)) in wishes.iter().enumerate() {
+            let mut away = Vec3::ZERO;
+            for (j, &(_, other, other_wish, other_room, _)) in wishes.iter().enumerate() {
+                let reach = room.max(other_room);
+                let d = (at - other).truncate();
+                let dist = d.length();
+                if i == j || reach <= 0.0 || dist >= reach || (at.z - other.z).abs() > 1.5 {
+                    continue;
+                }
+                let push = 1.0 - dist / reach;
+                let dir = if dist > 1e-3 { d / dist } else { glam::Vec2::new(1.0, 0.0) };
+                // Coming straight at each other: lean to the right (each its own right, so they pass).
+                let side = if wish.truncate().length() > 1e-3 && wish.truncate().normalize().dot(-dir) > 0.7 && other_wish.truncate().dot(dir) > 0.0 { glam::Vec2::new(dir.y, -dir.x) * 0.5 } else { glam::Vec2::ZERO };
+                away += ((dir + side) * push).extend(0.0);
+            }
+            let mut steer = wish + away * speed.max(0.5) * 1.5;
+            steer.z = 0.0;
+            if steer.length() > speed.max(0.5) {
+                steer = steer.normalize() * speed.max(0.5);
+            }
             if let Some(k) = w.get_mut::<Walker>(e) {
-                k.wish = wish;
+                k.wish = if away == Vec3::ZERO { wish } else { steer };
             }
         }
         w.insert_resource(map);
