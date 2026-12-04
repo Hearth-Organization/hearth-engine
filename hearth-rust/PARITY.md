@@ -411,7 +411,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [~] Package the game (HearthPackagePane): `hearth-pack`, and the editor's Package window (File › Package the game:
   name, the version the owner types, Hearth Store AppImage with SHA256SUMS.txt, Steam depot or a .tar.gz to try, the
   level it starts in, a picture; the project's files with the launcher, made on its own thread; test
-  `the_package_window_makes_a_game_to_try_from_the_project`). Missing: the approved look.
+  `the_package_window_makes_a_game_to_try_from_the_project`), laid out as approved (Where it's for as three cards,
+  What goes in with Levels, Starts in, Version ("Ask Dragongamer9"), Leave out editor-only files; Checks before
+  packaging; the Estimate and Last package). Build on GitHub (32-core) is shown greyed: packaging is on this computer,
+  and the paid machines need the owner's go-ahead. Missing: the estimate of time and cost on GitHub.
 - [~] Monster pathing (HearthPathingPane): `hearth-rts` flow fields, `hearth-nav` walk maps, and the editor's
   Monster pathing window (Game › Monster pathing: who walks (width, height, how high it climbs), build the walk map
   for the open level and see it in the view, try a way between two things and see it, with its length; test

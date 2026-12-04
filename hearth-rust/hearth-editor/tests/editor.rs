@@ -755,3 +755,26 @@ fn a_cinematic_renders_to_a_film_that_plays_back() {
     assert_eq!((r.width, r.height), (640, 400), "the editor's picture size is put back");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Pictures of the screens rebuilt to their approved mockups (looked at next to the mockups; Hearth's look on them).
+#[test]
+fn the_approved_screens_draw() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-screens-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("Levels")).unwrap();
+    std::fs::write(dir.join("project.json"), r#"{"project_name": "Noclip Protocol"}"#).unwrap();
+    std::fs::write(dir.join("Levels/level0.json"), r#"{"format": 1, "entities": []}"#).unwrap();
+    let mut ed = Editor::new(&mut r);
+    ed.folder = dir.join("Levels");
+    let size = [1600, 1000];
+    for (name, c) in [("package", Command::Package), ("hub", Command::Hub)] {
+        ed.package = None;
+        ed.show_hub = false;
+        ed.run(c, &mut r);
+        let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/renders/screen-{name}.png"));
+        hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
