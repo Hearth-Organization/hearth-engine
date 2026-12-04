@@ -231,17 +231,12 @@ pub fn add(w: &mut World, e: Entity, part: &Part) -> String {
     format!("gave it {}", part.name.to_lowercase())
 }
 
+#[derive(Default)]
 pub struct AddComponent {
     pub search: String,
     /// The kind shown (None: Suggested).
     pub kind: Option<String>,
     pub at: usize,
-}
-
-impl Default for AddComponent {
-    fn default() -> AddComponent {
-        AddComponent { search: String::new(), kind: None, at: 0 }
-    }
 }
 
 impl Editor {

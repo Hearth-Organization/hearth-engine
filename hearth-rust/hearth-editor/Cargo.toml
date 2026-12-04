@@ -40,6 +40,8 @@ hearth-nav = { path = "../hearth-nav" }
 kira = { version = "0.12", default-features = false, features = ["cpal"] }
 # image (MIT OR Apache-2.0): thumbnails of pictures in the Files tab.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# sha1_smol (BSD-3-Clause): knowing which Voice Studio lines changed, the way the Hearth helper does.
+sha1_smol = "1"
 
 [dev-dependencies]
 png = "0.17"

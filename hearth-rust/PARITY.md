@@ -448,9 +448,16 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   Show around it); the picked part in short (light, colour, flicker, sound, model), what changed here against the
   file (`prefab_pane::changed`), and what saving does; its settings below to change them. Test
   `what_changed_in_a_prefab_is_said_in_words`.
-- [~] Animation editor (HearthAnimationPane): the editor's Animation window: the picked model's clips, a timeline with
-  every animated part's keys, play, pause, frame steps, dragging through it, speed and loop (saved in the level).
-  State machines and blend trees on the screen (the Animation graph window). Missing: editing keys, making clips.
+- [~] Animation editor (HearthAnimationPane): the approved Animation screen (`hearth-editor::anim_pane`): the chosen
+  thing's clips with their lengths; the thing drawn by the engine playing the clip, as its mesh, its skeleton or
+  both (drag to turn, scroll to zoom); the timeline (play or pause, where it is, Speed and Loop, the body's and the
+  legs' keys, the clip's events: footstep sounds played as the clip passes them (`hearth-game::animation::AnimEvents`,
+  saved in levels; double-click the row to add one, change its sound, right-click to take it off); Space and the
+  arrows); What it does when (the animation graph's rules in words: "Run → Lunge within 3 m"; click one to see its
+  clip; Change the rules opens the graph); Import clips; Try it in the level. Describe a behaviour for Claude is
+  greyed until Claude is in the editor. Tests `the_animation_editor_shows_a_models_clips_and_moves_through_them`,
+  `rows_rules_and_parts_read_plainly`, `clip_events_play_as_the_clip_passes_them`, picture `screen-animation.png`.
+  Missing: editing keys, making clips.
 - [~] Cinematics (HearthCinematicsPane): the editor's Cinematics window: camera shots, a row of keys for each thing,
   moments (console lines), drag through it, look through the shot's camera, cut here, key the picked thing here.
   Render a movie; any number of any thing as a track (lights, colours; "Key … here"); keys, cuts and moments
@@ -549,7 +556,15 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   added, reordered and removed; each one's kind, words, value, place and colour; a preview with sample values;
   saved as `.uicanvas.json`). Parts picked, moved and sized by dragging them on the preview. Pictures on parts. Missing:
   the approved screen's look.
-- [~] Voice Studio (HearthVoiceStudio): `hearth-helper` has the Voice Studio link. Missing: the screen.
+- [x] Voice Studio (HearthVoiceStudio): `hearth-helper`'s voice ops and the approved screen (`hearth-editor::voice_pane`,
+  View › Voice Studio): the voices on the Hearth server (New voice designs one from a description), the lines by
+  scene with who says them, how, the words and whether they're made (Made 3.2 s, Changed, Not made yet: the helper's
+  own digest); the chosen line's recording (its waveform; click to play), words, mood (Calm, Urgent, Whisper, Over
+  radio), speed and room, subtitles, lip sync, where it's used; Generate again; Keep 3 takes, pick the best (each take
+  kept beside the line, Use this one); Generate changed lines (N); the server's state (Voice Studio on your Hearth
+  server · its graphics card, or what's wrong, click to ask again). The lines are `<project>/Voice/voice_lines.json`
+  (the helper's file), written atomically with a backup, everything else in it kept, never over one that can't be
+  read. Test `lines_are_kept_and_changed_ones_found`.
 - [ ] Claude in the editor (HearthClaudePane).
 - [~] The Hearth Engine agent (HearthAgentClient, `scripts/hearth/agent`): `hearth-helper`. Missing: the agent
   driving the Rust editor.

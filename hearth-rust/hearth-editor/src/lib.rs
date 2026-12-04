@@ -7,7 +7,7 @@
 //! The editor is plain data plus `ui()`, so it runs without a window too (the tests draw it into a picture).
 
 pub mod paint;
-mod anim_pane;
+pub mod anim_pane;
 pub mod processor_pane;
 pub mod coop_pane;
 pub mod tests_pane;
@@ -49,6 +49,7 @@ pub mod script_console;
 pub mod add_component;
 pub mod viewport;
 pub mod assets_pane;
+pub mod voice_pane;
 
 pub use palette::{Command, Palette};
 
@@ -309,6 +310,10 @@ pub struct Editor {
     pub viewport_pane: bool,
     /// The Assets window (View › Assets), when open.
     pub assets: Option<assets_pane::AssetsPane>,
+    /// The Animation window's preview (what it shows, its turn, its picture).
+    pub anim_view: anim_pane::AnimView,
+    /// Voice Studio, when open.
+    pub voice: Option<voice_pane::VoicePane>,
 }
 
 const MAX_UNDO: usize = 200;
@@ -429,6 +434,8 @@ impl Editor {
             can_wireframe: false,
             viewport_pane: false,
             assets: None,
+            anim_view: anim_pane::AnimView::default(),
+            voice: None,
             coop_logged: 0,
             full_screen: None,
             paused_for_game: false,
@@ -845,6 +852,7 @@ impl Editor {
         self.note_all(notes);
         // The material editor: the level shows its changes (Live), and its preview is drawn.
         self.material_frame(renderer);
+        self.anim_frame(renderer);
         // Lighting and look's before picture (the look it opened with), when it's wanted.
         self.lighting_before(renderer);
         if self.playing.is_some() {
@@ -926,6 +934,7 @@ impl Editor {
         }
         self.sync_split_textures(egui_renderer, renderer);
         self.sync_material_preview(egui_renderer, renderer);
+        self.sync_anim_preview(egui_renderer, renderer);
     }
 
     fn top_of_model(&self, mut e: Entity) -> Entity {
@@ -1219,6 +1228,7 @@ impl Editor {
         self.add_component_box(ui);
         self.viewport_options(ui);
         self.assets_box(ui, renderer);
+        self.voice_box(ui);
     }
 
     /// Settings › Pause asset processing while a game runs: paused while the level plays (in the view, full screen
@@ -1646,6 +1656,7 @@ impl Editor {
             Command::SplitFour => self.set_split(4),
             Command::ViewportOptions => self.viewport_pane = true,
             Command::Assets => self.assets = Some(assets_pane::AssetsPane::new(&self.folder)),
+            Command::VoiceStudio => self.voice = Some(voice_pane::VoicePane::new(&self.folder)),
             Command::ToolMove => self.tool = Tool::Move,
             Command::ToolTurn => self.tool = Tool::Turn,
             Command::ToolSize => self.tool = Tool::Size,
@@ -1897,6 +1908,7 @@ impl Editor {
             }
             ui.separator();
             self.item(ui, Command::Assets, "Assets…", renderer);
+            self.item(ui, Command::VoiceStudio, "Voice Studio…", renderer);
             self.item(ui, Command::ViewportOptions, "Viewport options…", renderer);
             ui.menu_button("Split the view", |ui| {
                 for (c, n) in [(Command::SplitOne, "One view"), (Command::SplitTwo, "Split 2 (a top view beside it)"), (Command::SplitFour, "Split 4 (top, front and side)")] {
@@ -3680,6 +3692,7 @@ pub fn screenshot(editor: &mut Editor, renderer: &mut Renderer, size: [u32; 2], 
     if let Some(m) = &mut editor.materials {
         m.picture = None;
     }
+    editor.anim_view.picture = None;
     let mut last = Vec::new();
     for _ in 0..frames.max(1) {
         last = d.frame(editor, renderer, Vec::new())?;

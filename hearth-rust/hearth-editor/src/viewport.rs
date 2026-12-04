@@ -197,7 +197,7 @@ impl Editor {
     }
 
     /// About how big a thing is across (its own model's box, or its children's), in metres.
-    fn size_of(&self, e: Entity, renderer: &Renderer) -> f32 {
+    pub(crate) fn size_of(&self, e: Entity, renderer: &Renderer) -> f32 {
         let mut todo = vec![e];
         let mut biggest: f32 = 0.0;
         let mut n = 0;

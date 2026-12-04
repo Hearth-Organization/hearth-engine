@@ -17,6 +17,7 @@ pub fn registry() -> Registry {
     r.add::<ModelRef>("Model");
     r.add::<Primitive>("Primitive");
     r.add::<crate::Animator>("Animator");
+    r.add::<crate::animation::AnimEvents>("AnimEvents");
     r.add::<crate::AnimGraph>("AnimGraph");
     r.add::<crate::motion_matching::MotionMatching>("MotionMatching");
     r.add::<crate::ragdoll::Ragdoll>("Ragdoll");

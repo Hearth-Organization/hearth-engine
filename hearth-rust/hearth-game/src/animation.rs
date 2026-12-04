@@ -6,6 +6,34 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::ModelNodes;
 
+/// Sounds at moments of a model's clips (footsteps as each foot lands): played as the clip passes them. Saved in
+/// levels, beside its Animator.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnimEvents {
+    pub events: Vec<AnimEvent>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnimEvent {
+    /// The clip (empty: the model's first).
+    pub clip: String,
+    /// Seconds into it.
+    pub at: f32,
+    /// The sound event to play (from the project's sound banks).
+    pub sound: String,
+}
+
+/// Did the clip pass `at` going from `before` to `now` (forwards; round the end when it looped)?
+pub fn passed(before: f32, now: f32, at: f32) -> bool {
+    if now >= before {
+        at > before && at <= now
+    } else {
+        at > before || at <= now
+    }
+}
+
 /// Plays a clip on a model (put it on the model's top entity, the one with the file). Saved in levels.
 ///
 /// Also: `crossfade` to another clip over some seconds; a blend space (`blend`: clips placed along a value, like
@@ -204,6 +232,18 @@ impl Animator {
             };
             let (time, root_motion, blend) = (a.time, a.root_motion, a.blend.is_some());
             let clip_name = a.clip.clone();
+            let moving = a.playing && a.speed > 0.0 && time != before;
+            // Its events (footsteps): the sounds the clip passed this frame.
+            if moving && !blend {
+                let first = nodes.clips.first().map(|c| c.name.clone()).unwrap_or_default();
+                let sounds: Vec<String> = w.get::<AnimEvents>(e).map(|ev| ev.events.iter().filter(|x| (x.clip == clip_name || (x.clip.is_empty() && clip_name == first) || (clip_name.is_empty() && x.clip == first)) && passed(before, time, x.at)).map(|x| x.sound.clone()).collect()).unwrap_or_default();
+                if !sounds.is_empty() {
+                    let at = w.get::<GlobalTransform>(e).map(|g| g.0.transform_point3(glam::Vec3::ZERO)).unwrap_or_default();
+                    for s in sounds {
+                        hearth_audio::events::play_later(w, &s, at);
+                    }
+                }
+            }
             let mut pose = pose;
             if root_motion && !blend {
                 if let Some(clip) = find(&nodes, &clip_name) {
@@ -456,4 +496,18 @@ fn ik_system(w: &mut World) {
 /// Sets the model's nodes to where the clip has them at `time`.
 pub fn pose(w: &mut World, nodes: &ModelNodes, clip: &AnimationAsset, time: f32) {
     apply(w, nodes, &sample_pose(clip, time));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clip_events_play_as_the_clip_passes_them() {
+        assert!(passed(0.4, 0.6, 0.5));
+        assert!(!passed(0.5, 0.6, 0.5), "only once: not again from where it played");
+        assert!(passed(2.3, 0.1, 2.35), "round the end of a looping clip");
+        assert!(passed(2.3, 0.1, 0.05));
+        assert!(!passed(2.3, 0.1, 1.0));
+    }
 }

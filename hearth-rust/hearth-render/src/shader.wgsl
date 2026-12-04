@@ -48,7 +48,7 @@ fn surface_uv(uv: vec2<f32>, world: vec3<f32>, normal: vec3<f32>) -> vec2<f32> {
     return select(uv, vec2<f32>(along.x, -along.y), scale > 0.0);
 }
 
-fn hash3(p: vec3<f32>) -> f32 {
+fn wear_hash(p: vec3<f32>) -> f32 {
     let q = fract(p * 0.1031);
     let r = q + dot(q, q.yzx + 33.33);
     return fract((r.x + r.y) * r.z);
@@ -63,10 +63,10 @@ fn damp_noise(p: vec3<f32>) -> f32 {
         let i = floor(q);
         let f = fract(q);
         let u = f * f * (3.0 - 2.0 * f);
-        let x00 = mix(hash3(i), hash3(i + vec3<f32>(1.0, 0.0, 0.0)), u.x);
-        let x10 = mix(hash3(i + vec3<f32>(0.0, 1.0, 0.0)), hash3(i + vec3<f32>(1.0, 1.0, 0.0)), u.x);
-        let x01 = mix(hash3(i + vec3<f32>(0.0, 0.0, 1.0)), hash3(i + vec3<f32>(1.0, 0.0, 1.0)), u.x);
-        let x11 = mix(hash3(i + vec3<f32>(0.0, 1.0, 1.0)), hash3(i + vec3<f32>(1.0, 1.0, 1.0)), u.x);
+        let x00 = mix(wear_hash(i), wear_hash(i + vec3<f32>(1.0, 0.0, 0.0)), u.x);
+        let x10 = mix(wear_hash(i + vec3<f32>(0.0, 1.0, 0.0)), wear_hash(i + vec3<f32>(1.0, 1.0, 0.0)), u.x);
+        let x01 = mix(wear_hash(i + vec3<f32>(0.0, 0.0, 1.0)), wear_hash(i + vec3<f32>(1.0, 0.0, 1.0)), u.x);
+        let x11 = mix(wear_hash(i + vec3<f32>(0.0, 1.0, 1.0)), wear_hash(i + vec3<f32>(1.0, 1.0, 1.0)), u.x);
         total += amp * mix(mix(x00, x10, u.y), mix(x01, x11, u.y), u.z);
         q = q * 2.03 + vec3<f32>(5.1, 1.7, 3.3);
         amp *= 0.5;

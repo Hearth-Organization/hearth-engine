@@ -506,6 +506,27 @@ fn the_animation_editor_shows_a_models_clips_and_moves_through_them() {
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/animation-editor.png");
     hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     assert!((ed.game.world.get::<hearth_game::Animator>(e).unwrap().time - 0.5).abs() < 1e-4, "paused: the time stays where it was put");
+    // The approved Animation screen: drawn by the engine, the skeleton too, an event (a footstep) on the clip.
+    assert!(ed.anim_view.picture.is_some(), "the preview is drawn by the engine");
+    ed.anim_view.show = hearth_editor::anim_pane::Show::Both;
+    let clip = ed.game.world.get::<hearth_game::ModelNodes>(e).unwrap().clips[0].name.clone();
+    ed.game.world.insert(e, hearth_game::animation::AnimEvents { events: vec![hearth_game::animation::AnimEvent { clip, at: 0.2, sound: "footstep".into() }] });
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 4).unwrap();
+    hearth_render::save_png(&out.with_file_name("screen-animation.png"), &img, 1600, 1000).unwrap();
+    // Playing passes the footstep: its sound is asked for.
+    ed.play();
+    if let Some(a) = ed.game.world.get_mut::<hearth_game::Animator>(e) {
+        a.time = 0.1;
+        a.playing = true;
+        a.speed = 1.0;
+    }
+    for _ in 0..12 {
+        ed.frame(&mut r, 1.0 / 60.0);
+    }
+    let asked = ed.game.world.resource::<hearth_audio::events::SoundQueue>().map(|q| q.0.iter().any(|(n, _)| n == "footstep")).unwrap_or(false);
+    let heard = ed.notes.iter().any(|n| n.contains("footstep"));
+    assert!(asked || heard, "the footstep is played as the clip passes it");
+    ed.stop(&mut r);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
