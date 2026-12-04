@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 26 done, 68 started, 8 not started, of 102.
+Count (Dec 4): 27 done, 67 started, 8 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -120,10 +120,12 @@ Count (Dec 4): 26 done, 68 started, 8 not started, of 102.
 - [x] Cloth (NvCloth): `hearth-game::cloth` (a grid of linked points: pinned by an edge, corners or not at all;
   gravity, wind and force regions; kept out of balls, capsules, cylinders and boxes; both sides drawn, its mesh moved
   each frame with `Renderer::update_mesh`; in levels, the editor and games; tests in `hearth-game/tests/cloth.rs`).
-- [~] Particles (OpenParticleSystem): `hearth-game::ParticleEmitter` (sparks, dust, smoke presets; rate, bursts,
-  cones, gravity, drag, size and colour over life) drawn by `hearth-render` (see-through sorted, or glowing; test
-  `particles.png`), in levels and the editor. Missing: pictures on particles from files, particles bumping into things,
-  particles lit by lamps, the particle editor screen.
+- [~] Particles (OpenParticleSystem): `hearth-game::ParticleEmitter` (sparks, dust, smoke, rain presets; rate,
+  bursts, cones, gravity, drag, size and colour over life) drawn by `hearth-render` (see-through sorted, or glowing;
+  test `particles.png`), in levels and the editor; pictures on particles from files (`picture`), bumping into things
+  and bouncing or ending there (`collide`, `bounce`, `die_on_hit`), lit by the lamps, sun and ambient light (`lit`)
+  (test `particles_bump_into_things_are_lit_by_lamps_and_wear_pictures`). Missing: the particle editor screen (its own
+  window with curves over life, like OpenParticleSystem's).
 - [~] Terrain (Terrain, GradientSignal, SurfaceData, FastNoise): `hearth-game::Terrain` (hills from layered noise,
   built in chunks, drawn and solid, saved as settings, rebuilt when they change; test `terrain.png`). Missing:
   painting heights by hand, heightmaps from pictures, texture layers (grass, rock, mud by slope and paint), distant
@@ -132,8 +134,9 @@ Count (Dec 4): 26 done, 68 started, 8 not started, of 102.
   speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
   and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test
   `a_film_plays_on_a_screen`).
-- [~] Debug drawing in the world (DebugDraw): `hearth-game::debug::DebugDraw` (lines, boxes, spheres, capsules,
-  arrows, for a frame or for a while, through walls or not). Missing: text in the world.
+- [x] Debug drawing in the world (DebugDraw): `hearth-game::debug::DebugDraw` (lines, boxes, spheres, capsules,
+  arrows, text at a place in the world, for a frame or for a while, through walls or not; test
+  `debug_text_sits_where_its_point_is_and_wears_off`).
 - [ ] Rendering on two graphics cards (AFR).
 - [~] Built-in shapes and textures (PrimitiveAssets, DevTextures, AtomContent): `hearth-render::shapes` (cube, ball,
   plane, cylinder, cone, capsule, ring, ramp; test `the_built_in_shapes_are_closed_face_outward...`), the editor's Add

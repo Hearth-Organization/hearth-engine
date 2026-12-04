@@ -25,7 +25,7 @@ fn pictures_make_a_film_and_the_film_plays_back_at_its_speed() {
         rec.add(&frame(w, h, k)).unwrap();
     }
     assert_eq!(rec.frames, 24);
-    assert!(Recorder::new(63, 48).unwrap_err().contains("even"));
+    assert!(Recorder::new(63, 48).err().expect("odd sizes are refused").contains("even"));
     let dir = std::env::temp_dir().join(format!("hearth-video-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -55,6 +55,6 @@ fn pictures_make_a_film_and_the_film_plays_back_at_its_speed() {
     assert!(!l.finished());
     let at = bright_column(l.rgba(), w, h);
     assert!(at < 20, "back near the start the second time round: column {at}");
-    assert!(Video::open(&dir.join("x.avi"), 24.0).unwrap_err().contains(".avi"));
+    assert!(Video::open(&dir.join("x.avi"), 24.0).err().expect(".avi is refused").contains(".avi"));
     let _ = std::fs::remove_dir_all(&dir);
 }

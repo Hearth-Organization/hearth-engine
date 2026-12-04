@@ -1,20 +1,38 @@
-//! Debug drawing: lines, boxes, spheres and arrows in the world for one frame (or for a while), and the physics
-//! view that draws every collision shape. A world resource: `world.resource_mut::<DebugDraw>()`.
+//! Debug drawing: lines, boxes, spheres, arrows and text in the world for one frame (or for a while), and the
+//! physics view that draws every collision shape. A world resource: `world.resource_mut::<DebugDraw>()`.
 
 use glam::{Mat4, Vec3};
 use hearth_physics::{Body, Shape, ShapeKind};
 use hearth_render::Line;
 use hearth_world::{GlobalTransform, Transform, World};
 
+/// Words at a place in the world (a monster's state over its head, a value at a point).
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorldText {
+    pub at: Vec3,
+    pub text: String,
+    pub color: [f32; 4],
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DebugDraw {
     /// Lines and how many more seconds they stay (0: this frame only).
     lines: Vec<(Line, f32)>,
+    texts: Vec<(WorldText, f32)>,
     /// Draw every physics shape (green: fixed, blue: moved by the game, orange: moved by physics, grey: sensors).
     pub physics: bool,
 }
 
 impl DebugDraw {
+    /// Words at a place, for this frame (`seconds` 0) or a while.
+    pub fn text(&mut self, at: Vec3, text: &str, color: [f32; 4], seconds: f32) {
+        self.texts.push((WorldText { at, text: text.to_string(), color }, seconds));
+    }
+
+    pub fn texts(&self) -> Vec<WorldText> {
+        self.texts.iter().map(|(t, _)| t.clone()).collect()
+    }
+
     pub fn line(&mut self, a: Vec3, b: Vec3, color: [f32; 4], on_top: bool, seconds: f32) {
         self.lines.push((Line { a, b, color, on_top }, seconds));
     }
@@ -84,6 +102,10 @@ impl DebugDraw {
             *left -= dt;
             *left > 0.0
         });
+        self.texts.retain_mut(|(_, left)| {
+            *left -= dt;
+            *left > 0.0
+        });
     }
 
     /// The physics view: every shape, as physics sees it.
@@ -135,5 +157,37 @@ impl DebugDraw {
                 }
             }
         }
+    }
+}
+
+/// Where a point in the world shows on screen (0 to 1 across and down), or None behind the camera or off screen.
+pub fn on_screen(camera: &hearth_render::Camera, aspect: f32, p: Vec3) -> Option<(f32, f32)> {
+    let clip = camera.view_proj(aspect) * p.extend(1.0);
+    if clip.w <= 0.0 {
+        return None;
+    }
+    let (x, y) = (clip.x / clip.w, clip.y / clip.w);
+    if !(-1.0..=1.0).contains(&x) || !(-1.0..=1.0).contains(&y) {
+        return None;
+    }
+    Some((x * 0.5 + 0.5, 0.5 - y * 0.5))
+}
+
+/// Draws the debug text over the game (an interface layer Game::new adds).
+pub fn text_layer(ui: &mut egui::Ui, w: &mut World) {
+    let Some(d) = w.resource::<DebugDraw>() else { return };
+    if d.texts.is_empty() {
+        return;
+    }
+    let Some(cam) = crate::cameras::final_camera(w) else { return };
+    let screen = ui.ctx().content_rect();
+    let aspect = screen.width() / screen.height().max(1.0);
+    let painter = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("debug text")));
+    for (t, _) in &d.texts {
+        let Some((x, y)) = on_screen(&cam, aspect, t.at) else { continue };
+        let c = t.color.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
+        let at = egui::pos2(screen.left() + x * screen.width(), screen.top() + y * screen.height());
+        painter.text(at + egui::vec2(1.0, 1.0), egui::Align2::CENTER_BOTTOM, &t.text, egui::FontId::monospace(13.0), egui::Color32::from_black_alpha(200));
+        painter.text(at, egui::Align2::CENTER_BOTTOM, &t.text, egui::FontId::monospace(13.0), egui::Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3]));
     }
 }

@@ -1189,10 +1189,11 @@ impl Editor {
                 self.rename(e, label);
                 self.changed();
             }
-            Command::AddSparks | Command::AddDust | Command::AddSmoke => {
+            Command::AddSparks | Command::AddDust | Command::AddSmoke | Command::AddRain => {
                 let (label, emitter) = match c {
                     Command::AddSparks => ("Sparks", hearth_game::ParticleEmitter::sparks()),
                     Command::AddDust => ("Dust in the air", hearth_game::ParticleEmitter::dust()),
+                    Command::AddRain => ("Rain", hearth_game::ParticleEmitter::rain()),
                     _ => ("Smoke", hearth_game::ParticleEmitter::smoke()),
                 };
                 let e = self.add_empty(renderer);
@@ -1315,7 +1316,7 @@ impl Editor {
                     }
                 });
                 ui.menu_button("Particles", |ui| {
-                    for (c, n) in [(Command::AddSparks, "Sparks"), (Command::AddDust, "Dust in the air"), (Command::AddSmoke, "Smoke")] {
+                    for (c, n) in [(Command::AddSparks, "Sparks"), (Command::AddDust, "Dust in the air"), (Command::AddSmoke, "Smoke"), (Command::AddRain, "Rain")] {
                         self.item(ui, c, n, renderer);
                     }
                 });
@@ -1768,6 +1769,18 @@ impl Editor {
                     done |= ui.color_edit_button_rgba_unmultiplied(&mut p.color_end).changed();
                 });
                 done |= ui.checkbox(&mut p.glow, "Glows (adds light)").changed();
+                ui.add_enabled_ui(!p.glow, |ui| done |= ui.checkbox(&mut p.lit, "Lit by lamps and the sun").changed());
+                ui.horizontal(|ui| {
+                    ui.label("Picture");
+                    done |= finished(&ui.add(egui::TextEdit::singleline(&mut p.picture).hint_text("none: soft dots").desired_width(160.0)));
+                });
+                done |= ui.checkbox(&mut p.collide, "Bump into things").changed();
+                if p.collide {
+                    done |= ui.checkbox(&mut p.die_on_hit, "End where they hit").changed();
+                    if !p.die_on_hit {
+                        done |= finished(&ui.add(egui::Slider::new(&mut p.bounce, 0.0..=1.0).text("Bounce")));
+                    }
+                }
             });
         }
         if let Some(b) = w.get_mut::<Body>(e) {

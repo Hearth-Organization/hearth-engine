@@ -132,6 +132,21 @@ pub fn apply(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
             }
         }
     }
+    // Particles' pictures, from the same pictures already loaded.
+    let wanting: Vec<(Entity, String)> = world
+        .query::<crate::ParticleEmitter>()
+        .filter(|(e, em)| world.get::<crate::ParticlePicture>(*e).map(|p| p.file.as_str()) != Some(em.picture.as_str()))
+        .map(|(e, em)| (e, em.picture.clone()))
+        .collect();
+    for (e, file) in wanting {
+        let texture = if file.is_empty() {
+            None
+        } else {
+            let path = if Path::new(&file).is_absolute() { PathBuf::from(&file) } else { folder.join(&file) };
+            picture(renderer, &mut cache.pictures, path, 0, &mut notes)
+        };
+        world.insert(e, crate::ParticlePicture { file, texture });
+    }
     world.insert_resource(cache);
     // A note once per problem, not every frame.
     notes.sort();

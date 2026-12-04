@@ -768,3 +768,105 @@ fn an_achievement_shows_when_it_unlocks() {
     let _ = img[i];
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn debug_text_sits_where_its_point_is_and_wears_off() {
+    use hearth_game::debug::{on_screen, DebugDraw};
+    let cam = hearth_render::Camera { eye: Vec3::ZERO, target: Vec3::new(0.0, 1.0, 0.0), ..hearth_render::Camera::default() };
+    let (x, y) = on_screen(&cam, 16.0 / 9.0, Vec3::new(0.0, 10.0, 0.0)).unwrap();
+    assert!((x - 0.5).abs() < 1e-4 && (y - 0.5).abs() < 1e-4, "straight ahead is the middle");
+    let (x, y) = on_screen(&cam, 16.0 / 9.0, Vec3::new(1.0, 10.0, 1.0)).unwrap();
+    assert!(x > 0.5 && y < 0.5, "right and up is right and up on screen");
+    assert!(on_screen(&cam, 16.0 / 9.0, Vec3::new(0.0, -10.0, 0.0)).is_none(), "behind: not shown");
+    let mut d = DebugDraw::default();
+    d.text(Vec3::Z, "Hunting", [1.0, 0.3, 0.3, 1.0], 0.0);
+    d.text(Vec3::Z, "Heard a step", [1.0, 1.0, 1.0, 1.0], 1.0);
+    assert_eq!(d.texts().len(), 2);
+    d.age(1.0 / 60.0);
+    assert_eq!(d.texts().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), vec!["Heard a step"]);
+    d.age(1.0);
+    assert!(d.texts().is_empty());
+}
+
+#[test]
+fn particles_bump_into_things_are_lit_by_lamps_and_wear_pictures() {
+    use hearth_game::{Environment, ParticleEmitter, ParticlePicture, ParticleState};
+    use hearth_physics::{Body, Shape, ShapeKind};
+    let mut g = Game::new("rain");
+    let floor = g.world.spawn_named("Floor", Transform::at(Vec3::new(0.0, 0.0, -0.05)));
+    g.world.insert(floor, Body::Fixed);
+    g.world.insert(floor, Shape::new(ShapeKind::Box { half: Vec3::new(20.0, 20.0, 0.05) }));
+    // Rain ends where it lands: never under the floor, and fewer alive than if it lived its whole life.
+    let rain = g.world.spawn_named("Rain", Transform::at(Vec3::new(0.0, 0.0, 3.0)));
+    g.world.insert(rain, ParticleEmitter::rain());
+    for _ in 0..120 {
+        g.tick(1.0 / 60.0);
+        assert!(g.world.get::<ParticleState>(rain).unwrap().positions().all(|p| p.z > -0.01), "rain went through the floor");
+    }
+    let n = g.world.get::<ParticleState>(rain).unwrap().count();
+    assert!(n > 20 && n < 400, "rain ends on the floor, not after its 1.5 seconds: {n} alive");
+    g.world.despawn(rain);
+    // Bouncing ones come to rest on it.
+    let balls = g.world.spawn_named("Bouncing", Transform::at(Vec3::new(0.0, 0.0, 1.0)));
+    g.world.insert(balls, ParticleEmitter { rate: 0.0, burst: 50, lifetime: [5.0, 5.0], speed: [1.0, 2.0], spread: 60.0, gravity: 9.8, drag: 0.0, collide: true, bounce: 0.4, ..ParticleEmitter::default() });
+    for _ in 0..180 {
+        g.tick(1.0 / 60.0);
+        assert!(g.world.get::<ParticleState>(balls).unwrap().positions().all(|p| p.z > -0.01), "a bouncing one went through the floor");
+    }
+    let st = g.world.get::<ParticleState>(balls).unwrap();
+    assert_eq!(st.count(), 50, "bouncing ones don't end at the floor");
+    assert!(st.positions().filter(|p| p.z < 0.1).count() > 25, "they come to rest on the floor");
+
+    // Lit smoke: dark with no light, lit near a lamp.
+    let mut g = Game::new("smoke");
+    if let Some(env) = g.world.resource_mut::<Environment>() {
+        env.ambient = [0.0; 3];
+    }
+    let smoke = g.world.spawn_named("Smoke", Transform::at(Vec3::ZERO));
+    g.world.insert(smoke, ParticleEmitter::smoke());
+    for _ in 0..30 {
+        g.tick(1.0 / 60.0);
+    }
+    let brightness = |g: &Game| {
+        let mut scene = Scene::default();
+        extract(&g.world, &mut scene);
+        scene.particles[0].particles.iter().map(|p| p.color[0] + p.color[1] + p.color[2]).sum::<f32>()
+    };
+    assert!(brightness(&g) < 1e-4, "no light, no colour: {}", brightness(&g));
+    let lamp = g.world.spawn_named("Lamp", Transform::at(Vec3::new(0.0, 0.0, 1.5)));
+    g.world.insert(lamp, Lamp { color: [1.0, 0.8, 0.6], intensity: 20.0, range: 10.0, cone: None, shadows: false });
+    g.tick(1.0 / 60.0);
+    assert!(brightness(&g) > 0.5, "lit by the lamp: {}", brightness(&g));
+    g.world.get_mut::<ParticleEmitter>(smoke).unwrap().lit = false;
+    let own = brightness(&g);
+    assert!(own > 0.5, "unlit smoke is its own colour: {own}");
+
+    // A picture from a file goes on them (loaded by resolve, once).
+    let mut r = match hearth_render::Renderer::headless(64, 64) {
+        Ok(r) => r,
+        Err(err) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{err}");
+            return;
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("hearth-particle-picture-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    image::RgbaImage::from_pixel(8, 8, image::Rgba([255, 255, 255, 128])).save(dir.join("puff.png")).unwrap();
+    g.world.get_mut::<ParticleEmitter>(smoke).unwrap().picture = "puff.png".into();
+    let notes = hearth_game::resolve(&mut g.world, &mut r, &dir);
+    assert!(notes.is_empty(), "{notes:?}");
+    let pic = g.world.get::<ParticlePicture>(smoke).unwrap().clone();
+    assert_eq!(pic.file, "puff.png");
+    let mut scene = Scene::default();
+    extract(&g.world, &mut scene);
+    assert!(pic.texture.is_some() && scene.particles[0].texture == pic.texture);
+    r.render(&scene).unwrap();
+    // A missing one: told once, drawn as dots.
+    g.world.get_mut::<ParticleEmitter>(smoke).unwrap().picture = "gone.png".into();
+    let notes = hearth_game::resolve(&mut g.world, &mut r, &dir);
+    assert!(notes.iter().any(|n| n.contains("gone.png")), "{notes:?}");
+    assert!(hearth_game::resolve(&mut g.world, &mut r, &dir).is_empty(), "told once, not every frame");
+    extract(&g.world, &mut scene);
+    assert!(scene.particles[0].texture.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
