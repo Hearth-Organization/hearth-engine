@@ -118,6 +118,19 @@ pub fn evaluate(expr: &str, names: &[(&str, f64)]) -> Result<f64, String> {
     }
 }
 
+/// The game's actions a script (or a "do" block) can take: (name, what it's given, what it does).
+pub const ACTIONS: &[(&str, &str, &str)] = &[
+    ("move_to", "thing, x, y, z", "puts the thing at a place"),
+    ("move_by", "thing, x, y, z", "moves the thing by so far"),
+    ("push", "thing, x, y, z", "a shove on something with physics"),
+    ("turn_to", "thing, degrees", "turns the thing to face that way"),
+    ("destroy", "thing", "takes the thing out of the level"),
+    ("console", "line", "runs a console line (play hum, open gym-door)"),
+    ("send", "event, values…", "every script in the level hears the event"),
+    ("after", "seconds, event", "this script hears the event later"),
+    ("say", "words", "shows the words"),
+];
+
 fn game_functions(engine: &mut Engine, shared: &Rc<RefCell<Shared>>) {
     let s = shared.clone();
     engine.register("me", move |_| Ok(Value::text(&s.borrow().my_name)));

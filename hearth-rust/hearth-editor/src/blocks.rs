@@ -174,6 +174,17 @@ enum Edit {
     Up(usize),
     Down(usize),
     Remove(usize),
+    /// Dragged by its grip from one place in the list to another.
+    Move(usize, usize),
+}
+
+/// Moves a block from one place in a list to another (where the other one was).
+pub fn move_block(blocks: &mut Vec<Block>, from: usize, to: usize) {
+    if from >= blocks.len() || from == to {
+        return;
+    }
+    let b = blocks.remove(from);
+    blocks.insert(to.min(blocks.len()), b);
 }
 
 /// Draws a list of blocks (nested ones inside If and Repeat); returns whether anything changed. `adding` is the kind
@@ -184,8 +195,11 @@ pub fn ui_blocks(ui: &mut egui::Ui, blocks: &mut Vec<Block>, adding: Option<&str
     let n = blocks.len();
     for (k, b) in blocks.iter_mut().enumerate() {
         let c = colour(b);
-        egui::Frame::new().fill(c.gamma_multiply(0.35)).stroke(egui::Stroke::new(1.5, c)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
+        let frame = egui::Frame::new().fill(c.gamma_multiply(0.35)).stroke(egui::Stroke::new(1.5, c)).corner_radius(6.0).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
             ui.horizontal(|ui| {
+                // Its grip: drag it onto another block in the same list to move it there.
+                let grip = ui.add(egui::Label::new(egui::RichText::new("⠿").strong()).sense(egui::Sense::drag())).on_hover_text("Drag to move it");
+                grip.dnd_set_drag_payload((id.to_string(), k));
                 let field = |ui: &mut egui::Ui, s: &mut String, w: f32| ui.add(egui::TextEdit::singleline(s).desired_width(w)).changed();
                 match b {
                     Block::Say { what } => {
@@ -215,9 +229,20 @@ pub fn ui_blocks(ui: &mut egui::Ui, blocks: &mut Vec<Block>, adding: Option<&str
                     }
                     Block::Do { action, args } => {
                         ui.strong("do");
-                        changed |= field(ui, action, 90.0);
+                        // Every game action, with what it's given; any other name can still be typed.
+                        let known = hearth_game::scripting::ACTIONS.iter().find(|a| a.0 == action.trim());
+                        egui::ComboBox::from_id_salt((id, k, "action")).selected_text(action.clone()).width(90.0).show_ui(ui, |ui| {
+                            for (name, needs, does) in hearth_game::scripting::ACTIONS {
+                                if ui.selectable_label(action.trim() == *name, *name).on_hover_text(format!("{does} (given {needs})")).clicked() {
+                                    *action = name.to_string();
+                                    changed = true;
+                                }
+                            }
+                            ui.separator();
+                            changed |= ui.add(egui::TextEdit::singleline(action).hint_text("or type one").desired_width(110.0)).changed();
+                        });
                         ui.label("with");
-                        changed |= field(ui, args, 160.0);
+                        changed |= ui.add(egui::TextEdit::singleline(args).desired_width(160.0).hint_text(known.map(|a| a.1).unwrap_or("values, with commas"))).changed();
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -244,8 +269,23 @@ pub fn ui_blocks(ui: &mut egui::Ui, blocks: &mut Vec<Block>, adding: Option<&str
                 _ => {}
             }
         });
+        // A block from this list dragged over this one: a line shows where it goes, and letting go puts it there.
+        if let Some(p) = frame.response.dnd_hover_payload::<(String, usize)>() {
+            if p.0 == id && p.1 != k {
+                let r = frame.response.rect;
+                let y = if p.1 < k { r.bottom() } else { r.top() };
+                ui.painter().hline(r.x_range(), y, egui::Stroke::new(2.5, egui::Color32::from_rgb(0xF0, 0x8C, 0x3C)));
+                if ui.input(|i| i.pointer.any_released()) {
+                    edit = Some(Edit::Move(p.1, k));
+                }
+            }
+        }
     }
     match edit {
+        Some(Edit::Move(from, to)) => {
+            move_block(blocks, from, to);
+            changed = true;
+        }
         Some(Edit::Up(k)) => {
             blocks.swap(k, k - 1);
             changed = true;
@@ -448,6 +488,19 @@ impl Pane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dragged_block_lands_where_it_is_let_go() {
+        let say = |w: &str| Block::Say { what: w.into() };
+        let mut list = vec![say("a"), say("b"), say("c"), say("d")];
+        move_block(&mut list, 0, 2);
+        assert_eq!(list, vec![say("b"), say("c"), say("a"), say("d")], "down onto c: after it");
+        move_block(&mut list, 3, 0);
+        assert_eq!(list, vec![say("d"), say("b"), say("c"), say("a")], "up onto the first: before it");
+        move_block(&mut list, 9, 0);
+        move_block(&mut list, 1, 1);
+        assert_eq!(list.len(), 4, "nothing lost");
+    }
 
     #[test]
     fn blocks_make_hearth_script_that_runs() {

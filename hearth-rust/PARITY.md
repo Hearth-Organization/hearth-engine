@@ -377,7 +377,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   dragged along the time, right-click to take one away. Missing: the approved look.
 - [~] Script blocks (HearthScriptBlocksPane): `hearth-editor::blocks`: When stacks of say, set, change, if/else,
   repeat and do blocks, turned into Hearth Script as you go (checked, tried, saved as name.blocks.json and name.hs).
-  Missing: dragging blocks, the approved look, blocks for every game action with their choices listed.
+  Blocks dragged by their grip to another place in their list (test `a_dragged_block_lands_where_it_is_let_go`).
+  Missing: dragging a block into another list, the approved look. The do block lists every game action with what
+  it's given (`hearth_game::scripting::ACTIONS`); any other name can be typed.
 - [~] Script console (HearthScriptConsole): `hearth-script` CLI and the Scripts window's "Try it" (fire an event with
   a value, see what the script says), and Send to the level (every script on the open level's things hears it and
   does what it does; test `a_console_line_reaches_the_scripts_in_the_open_level`). Missing: the approved screen.
