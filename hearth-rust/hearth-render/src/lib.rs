@@ -96,7 +96,7 @@ pub struct Sky {
 
 /// Fog that's thickest low down and thins with height (O3DE's height fog): mist in a valley, a flooded basement's
 /// haze. Distant things fade into its colour.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Fog {
     /// Linear colour.
@@ -898,7 +898,7 @@ impl Renderer {
             return Err(format!("a triangle uses vertex {bad}, but the mesh has {}", mesh.vertices.len()));
         }
         let rays = if self.rt.is_some() { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
-        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX | rays });
+        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | rays });
         let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("indices"), contents: bytemuck::cast_slice(&mesh.indices), usage: wgpu::BufferUsages::INDEX | rays });
         // Bones: four indices and four weights (0 to 255) a vertex; zeros for meshes that don't bend.
         let mut skin_bytes = vec![0u8; mesh.vertices.len() * 8];
@@ -965,6 +965,19 @@ impl Renderer {
         self.next_mesh += 1;
         self.textures.insert(id, view);
         Ok(id)
+    }
+
+    /// Moves a mesh's corners (cloth, water, anything that changes shape each frame): the same number of corners
+    /// and the same triangles as when it was added. (Ray traced shadows keep its first shape.)
+    pub fn update_mesh(&mut self, id: MeshId, vertices: &[Vertex]) -> Result<(), String> {
+        let m = self.meshes.get_mut(&id).ok_or("that mesh isn't on the graphics card")?;
+        let size = std::mem::size_of_val(vertices) as u64;
+        if size != m.vertices.size() {
+            return Err(format!("the mesh had {} corners, not {}", m.vertices.size() / std::mem::size_of::<Vertex>() as u64, vertices.len()));
+        }
+        self.queue.write_buffer(&m.vertices, 0, bytemuck::cast_slice(vertices));
+        m.bounds = vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(Vec3::from(v.pos)), hi.max(Vec3::from(v.pos))));
+        Ok(())
     }
 
     pub fn remove_mesh(&mut self, id: MeshId) {

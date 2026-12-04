@@ -308,6 +308,11 @@ impl App {
         self.read_pads();
         self.apply_screen();
         self.game.tick(dt);
+        // Cloth's new shapes onto the graphics card.
+        if let Some(r) = &mut self.renderer {
+            let notes = crate::cloth::upload(&mut self.game.world, r);
+            self.game.note(notes);
+        }
         // Parts of the world that streamed in: their models onto the graphics card.
         if let Some(folder) = self.game.world.resource_mut::<crate::streaming::Pending>().and_then(|p| p.0.take()) {
             if let Some(r) = &mut self.renderer {

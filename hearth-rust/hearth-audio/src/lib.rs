@@ -7,6 +7,7 @@
 //!   a small room barely, outdoors not at all.
 
 pub mod acoustics;
+pub mod microphone;
 
 use std::collections::HashMap;
 use std::sync::Arc;

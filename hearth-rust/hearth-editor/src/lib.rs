@@ -642,7 +642,11 @@ impl Editor {
             let t = self.game.world.resource::<hearth_world::Time>().copied().unwrap_or_default();
             self.game.world.insert_resource(hearth_world::Time { delta: dt, elapsed: t.elapsed + dt as f64, frame: t.frame + 1 });
             hearth_game::particles::system(&mut self.game.world);
+            // Cloth hangs in the editor too.
+            hearth_game::cloth::system(&mut self.game.world);
         }
+        let notes = hearth_game::cloth::upload(&mut self.game.world, renderer);
+        self.note_all(notes);
         let _ = extract(&self.game.world, &mut self.scene);
         if self.playing.is_none() || !self.game.world.query::<View>().any(|_| true) {
             self.scene.camera = self.camera.camera();

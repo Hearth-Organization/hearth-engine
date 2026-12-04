@@ -14,6 +14,7 @@ pub mod cameras;
 pub mod crash;
 pub mod animation;
 pub mod cinematics;
+pub mod cloth;
 pub mod console;
 pub mod debug;
 pub mod input;
@@ -29,6 +30,7 @@ pub mod popups;
 pub mod prefabs;
 pub mod ragdoll;
 pub mod profile;
+pub mod scripting;
 pub mod states;
 pub mod streaming;
 pub mod stains;
@@ -101,12 +103,16 @@ impl Game {
         world.insert_resource(profile::Profile::default());
         world.insert_resource(cameras::Cameras::default());
         world.insert_resource(streaming::Streaming::default());
+        world.insert_resource(scripting::Scripts::default());
+        world.insert_resource(scripting::FrameTouches::default());
         let mut update = Schedule::default();
         update.add("animation", Animator::system);
         update.add("ragdolls", ragdoll::system);
+        update.add("cloth", cloth::system);
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
         update.add("tweens", tweens::system);
+        update.add("scripts", scripting::system);
         update.add("cinematics", cinematics::system);
         update.add("cameras", cameras::system);
         update.add("key binds", console::binds_system);
@@ -209,10 +215,16 @@ impl Game {
             parts.push(("physics".into(), t0.elapsed().as_secs_f32() * 1000.0));
             self.note(problems);
         }
+        // This frame's touches, for scripts (and so they never pile up).
+        let touches = self.physics.take_touches();
+        self.world.insert_resource(scripting::FrameTouches(touches));
         self.world.update_transforms();
         self.update.run(&mut self.world, dt);
         parts.extend(self.update.timings().iter().cloned());
         self.world.update_transforms();
+        // What scripts said and got wrong.
+        let script_notes = self.world.resource_mut::<scripting::Scripts>().map(|s| std::mem::take(&mut s.notes)).unwrap_or_default();
+        self.note(script_notes);
         // Following and orbiting cameras go where their targets ended up this frame.
         let t0 = std::time::Instant::now();
         let notes = cameras::place(&mut self.world, &self.physics, dt);

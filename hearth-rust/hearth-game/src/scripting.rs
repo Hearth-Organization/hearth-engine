@@ -1,0 +1,374 @@
+//! Hearth Script in the running game (O3DE's Lua scripts on entities, ScriptEvents): put a `Script` on an entity and
+//! its file runs with the game. It hears what happens (`when start`, `when tick(dt)`, `when touched(other)`,
+//! `when pressed(action)`, events other scripts `send`), and changes the world through game functions (move, hide,
+//! play a console line, send an event, wait and then do something). Saving the file reloads it while the game
+//! runs; a script with a mistake keeps its last good version, and the mistake is a note, never a crash.
+//!
+//! Game functions a script gets, besides the language's own (GUIDE.md): `me()`, `where(name)` (a record with x, y,
+//! z, or nil), `distance(a, b)`, `time()`, `held(action)`, `move_to(name, x, y, z)`, `move_by(name, x, y, z)`,
+//! `turn_to(name, degrees)`, `hide(name)`, `show(name)`, `destroy(name)`, `console(line)`, `send(event, …)` (to
+//! every script), `after(seconds, event, …)` (to this script, later) and `eval(text)` (works out a sum).
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::SystemTime;
+
+use glam::{Quat, Vec3};
+use hearth_script::{Engine, Value};
+use hearth_world::{Entity, Name, Time, Transform, World};
+use serde::{Deserialize, Serialize};
+
+/// A script on an entity. Saved in levels.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Script {
+    /// The script file (relative to `Scripts::folder`).
+    pub file: String,
+}
+
+enum Cmd {
+    Move(String, Vec3, bool),
+    Turn(String, f32),
+    Hide(String, bool),
+    Destroy(String),
+    Console(String),
+    Send(String, Vec<Value>),
+    After(f64, Entity, String, Vec<Value>),
+}
+
+#[derive(Default)]
+struct Shared {
+    me: Option<Entity>,
+    my_name: String,
+    places: HashMap<String, Vec3>,
+    held: HashSet<String>,
+    now: f64,
+    commands: Vec<Cmd>,
+}
+
+struct Loaded {
+    engine: Engine,
+    file: String,
+    modified: Option<SystemTime>,
+    started: bool,
+}
+
+/// The game's scripts (a world resource).
+pub struct Scripts {
+    /// Where script files are.
+    pub folder: PathBuf,
+    loaded: HashMap<Entity, Loaded>,
+    shared: Rc<RefCell<Shared>>,
+    timers: Vec<(f64, Entity, String, Vec<Value>)>,
+    /// What went wrong and what scripts said, newest last (the game shows these as notes).
+    pub notes: Vec<String>,
+}
+
+impl Default for Scripts {
+    fn default() -> Scripts {
+        Scripts { folder: PathBuf::from("."), loaded: HashMap::new(), shared: Rc::new(RefCell::new(Shared::default())), timers: Vec::new(), notes: Vec::new() }
+    }
+}
+
+/// The physics touches of this frame (Game::tick puts them here).
+#[derive(Clone, Debug, Default)]
+pub struct FrameTouches(pub Vec<hearth_physics::Touch>);
+
+fn text_arg(args: &[Value], k: usize, what: &str) -> Result<String, String> {
+    match args.get(k) {
+        Some(Value::Text(t)) => Ok(t.to_string()),
+        Some(v) => Err(format!("{what} needs a name in quotes, not {}", v.kind())),
+        None => Err(format!("{what} needs a name")),
+    }
+}
+
+fn num_arg(args: &[Value], k: usize, what: &str) -> Result<f64, String> {
+    args.get(k).and_then(Value::as_num).ok_or_else(|| format!("{what} needs a number as its value {}", k + 1))
+}
+
+fn place(v: Vec3) -> Value {
+    Value::record(vec![("x", Value::Num(v.x as f64)), ("y", Value::Num(v.y as f64)), ("z", Value::Num(v.z as f64))])
+}
+
+/// Works out a sum like "2 * (x + 1)" with the numbers given for its names (O3DE's ExpressionEvaluation).
+pub fn evaluate(expr: &str, names: &[(&str, f64)]) -> Result<f64, String> {
+    let mut e = Engine::new("sum");
+    e.step_limit = 100_000;
+    let mut src = String::new();
+    for (n, v) in names {
+        if !n.chars().all(|c| c.is_alphanumeric() || c == '_') || n.is_empty() {
+            return Err(format!("\"{n}\" can't be a name in a sum"));
+        }
+        src.push_str(&format!("let {n} = {v:?}\n"));
+    }
+    src.push_str(&format!("let result__ = ({})\n", expr.replace('\n', " ")));
+    e.load(&src).map_err(|err| err.to_string())?;
+    match e.get("result__") {
+        Some(Value::Num(n)) => Ok(n),
+        Some(v) => Err(format!("that works out to {}, not a number", v.kind())),
+        None => Err("that doesn't work out to anything".into()),
+    }
+}
+
+fn game_functions(engine: &mut Engine, shared: &Rc<RefCell<Shared>>) {
+    let s = shared.clone();
+    engine.register("me", move |_| Ok(Value::text(&s.borrow().my_name)));
+    let s = shared.clone();
+    engine.register("where", move |a| {
+        let name = text_arg(a, 0, "where")?;
+        Ok(s.borrow().places.get(&name).map(|p| place(*p)).unwrap_or(Value::Nil))
+    });
+    let s = shared.clone();
+    engine.register("distance", move |a| {
+        let (x, y) = (text_arg(a, 0, "distance")?, text_arg(a, 1, "distance")?);
+        let sh = s.borrow();
+        match (sh.places.get(&x), sh.places.get(&y)) {
+            (Some(p), Some(q)) => Ok(Value::Num(p.distance(*q) as f64)),
+            _ => Ok(Value::Nil),
+        }
+    });
+    let s = shared.clone();
+    engine.register("time", move |_| Ok(Value::Num(s.borrow().now)));
+    let s = shared.clone();
+    engine.register("held", move |a| Ok(Value::Bool(s.borrow().held.contains(&text_arg(a, 0, "held")?))));
+    for (fname, relative) in [("move_to", false), ("move_by", true)] {
+        let s = shared.clone();
+        engine.register(fname, move |a| {
+            let name = text_arg(a, 0, fname)?;
+            let v = Vec3::new(num_arg(a, 1, fname)? as f32, num_arg(a, 2, fname)? as f32, num_arg(a, 3, fname)? as f32);
+            s.borrow_mut().commands.push(Cmd::Move(name, v, relative));
+            Ok(Value::Nil)
+        });
+    }
+    let s = shared.clone();
+    engine.register("turn_to", move |a| {
+        let name = text_arg(a, 0, "turn_to")?;
+        let deg = num_arg(a, 1, "turn_to")? as f32;
+        s.borrow_mut().commands.push(Cmd::Turn(name, deg));
+        Ok(Value::Nil)
+    });
+    for (fname, hide) in [("hide", true), ("show", false)] {
+        let s = shared.clone();
+        engine.register(fname, move |a| {
+            let name = text_arg(a, 0, fname)?;
+            s.borrow_mut().commands.push(Cmd::Hide(name, hide));
+            Ok(Value::Nil)
+        });
+    }
+    let s = shared.clone();
+    engine.register("destroy", move |a| {
+        let name = text_arg(a, 0, "destroy")?;
+        s.borrow_mut().commands.push(Cmd::Destroy(name));
+        Ok(Value::Nil)
+    });
+    let s = shared.clone();
+    engine.register("console", move |a| {
+        let line = text_arg(a, 0, "console")?;
+        s.borrow_mut().commands.push(Cmd::Console(line));
+        Ok(Value::Nil)
+    });
+    let s = shared.clone();
+    engine.register("send", move |a| {
+        let event = text_arg(a, 0, "send")?;
+        s.borrow_mut().commands.push(Cmd::Send(event, a[1..].to_vec()));
+        Ok(Value::Nil)
+    });
+    let s = shared.clone();
+    engine.register("after", move |a| {
+        let secs = num_arg(a, 0, "after")?.max(0.0);
+        let event = text_arg(a, 1, "after")?;
+        let mut sh = s.borrow_mut();
+        let (Some(me), now) = (sh.me, sh.now) else { return Err("after only works in a script on something".into()) };
+        sh.commands.push(Cmd::After(now + secs, me, event, a.get(2..).map(|x| x.to_vec()).unwrap_or_default()));
+        Ok(Value::Nil)
+    });
+    engine.register("eval", move |a| {
+        let text = text_arg(a, 0, "eval")?;
+        evaluate(&text, &[]).map(Value::Num)
+    });
+}
+
+impl Scripts {
+    /// Fires an event on one script, noting a mistake.
+    fn fire(&mut self, e: Entity, my_name: &str, event: &str, args: &[Value]) {
+        let Some(l) = self.loaded.get_mut(&e) else { return };
+        if !l.engine.listens(event) {
+            return;
+        }
+        {
+            let mut sh = self.shared.borrow_mut();
+            sh.me = Some(e);
+            sh.my_name = my_name.to_string();
+        }
+        if let Err(err) = l.engine.fire(event, args) {
+            self.notes.push(err.to_string());
+        }
+        for line in l.engine.take_output() {
+            self.notes.push(format!("{}: {line}", l.file));
+        }
+    }
+
+    /// Fires an event on every script (a script event).
+    pub fn send(&mut self, w: &World, event: &str, args: &[Value]) {
+        let mut all: Vec<Entity> = self.loaded.keys().copied().collect();
+        all.sort();
+        for e in all {
+            let name = w.get::<Name>(e).map(|n| n.0.clone()).unwrap_or_default();
+            self.fire(e, &name, event, args);
+        }
+    }
+
+    /// The script on this entity's value of a top-level name (for tests and the editor).
+    pub fn value(&self, e: Entity, name: &str) -> Option<Value> {
+        self.loaded.get(&e).and_then(|l| l.engine.get(name))
+    }
+}
+
+fn find(w: &World, name: &str) -> Option<Entity> {
+    w.find(name)
+}
+
+/// The `scripts` system (each frame): loads and reloads script files, fires start, tick, touches, presses, timers and
+/// script events, then does what the scripts asked.
+pub fn system(w: &mut World) {
+    let Some(mut s) = w.remove_resource::<Scripts>() else { return };
+    let dt = w.resource::<Time>().map(|t| t.delta).unwrap_or(0.0);
+    let now = w.resource::<Time>().map(|t| t.elapsed).unwrap_or(0.0);
+    // What scripts can see this frame.
+    {
+        let mut sh = s.shared.borrow_mut();
+        sh.now = now;
+        sh.places = w.query::<Name>().map(|(e, n)| (n.0.clone(), crate::view::world_matrix(w, e).w_axis.truncate())).collect();
+        sh.held = w.resource::<crate::Input>().map(|i| i.held_actions().into_iter().collect()).unwrap_or_default();
+    }
+    // Load new scripts, reload changed files, drop the ones whose entity or script went.
+    let want: Vec<(Entity, String)> = w.query::<Script>().map(|(e, sc)| (e, sc.file.clone())).collect();
+    s.loaded.retain(|e, l| want.iter().any(|(x, f)| x == e && *f == l.file));
+    for (e, file) in &want {
+        if file.is_empty() {
+            continue;
+        }
+        let path = s.folder.join(file);
+        let modified = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        let fresh = match s.loaded.get(e) {
+            Some(l) => l.modified != modified,
+            None => true,
+        };
+        if !fresh {
+            continue;
+        }
+        let src = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(err) => {
+                if !s.loaded.contains_key(e) {
+                    s.notes.push(format!("{file}: can't read it ({err})"));
+                    // Remembered as tried, so it's not tried every frame; a change to the file tries again.
+                    let mut engine = Engine::new(file);
+                    game_functions(&mut engine, &s.shared);
+                    s.loaded.insert(*e, Loaded { engine, file: file.clone(), modified, started: true });
+                }
+                continue;
+            }
+        };
+        let shared = s.shared.clone();
+        let l = s.loaded.entry(*e).or_insert_with(|| {
+            let mut engine = Engine::new(file);
+            game_functions(&mut engine, &shared);
+            Loaded { engine, file: file.clone(), modified: None, started: false }
+        });
+        l.modified = modified;
+        {
+            let mut sh = shared.borrow_mut();
+            sh.me = Some(*e);
+            sh.my_name = w.get::<Name>(*e).map(|n| n.0.clone()).unwrap_or_default();
+        }
+        if let Err(err) = l.engine.load(&src) {
+            s.notes.push(format!("{err} (the last version that worked keeps running)"));
+        }
+    }
+    let mut order: Vec<Entity> = s.loaded.keys().copied().collect();
+    order.sort();
+    let name_of = |w: &World, e: Entity| w.get::<Name>(e).map(|n| n.0.clone()).unwrap_or_default();
+    // Start, once each.
+    for &e in &order {
+        if s.loaded.get(&e).is_some_and(|l| !l.started && l.engine.is_loaded()) {
+            if let Some(l) = s.loaded.get_mut(&e) {
+                l.started = true;
+            }
+            s.fire(e, &name_of(w, e), "start", &[]);
+        }
+    }
+    // Presses, touches, the frame and timers.
+    let pressed: Vec<String> = w.resource::<crate::Input>().map(|i| i.held_actions().into_iter().filter(|a| i.pressed(a)).collect()).unwrap_or_default();
+    let touches = w.resource::<FrameTouches>().map(|t| t.0.clone()).unwrap_or_default();
+    for &e in &order {
+        let me = name_of(w, e);
+        for a in &pressed {
+            s.fire(e, &me, "pressed", &[Value::text(a)]);
+        }
+        for t in &touches {
+            let (event, a, b) = match *t {
+                hearth_physics::Touch::Started(a, b) => ("touched", a, b),
+                hearth_physics::Touch::Stopped(a, b) => ("stopped_touching", a, b),
+            };
+            let other = if a == e { Some(b) } else if b == e { Some(a) } else { None };
+            if let Some(o) = other {
+                s.fire(e, &me, event, &[Value::text(&name_of(w, o))]);
+            }
+        }
+        s.fire(e, &me, "tick", &[Value::Num(dt as f64)]);
+    }
+    let due: Vec<(f64, Entity, String, Vec<Value>)> = {
+        let (due, later): (Vec<_>, Vec<_>) = std::mem::take(&mut s.timers).into_iter().partition(|t| t.0 <= now);
+        s.timers = later;
+        due
+    };
+    for (_, e, event, args) in due {
+        let me = name_of(w, e);
+        s.fire(e, &me, &event, &args);
+    }
+    // What the scripts asked for (a script event's handlers can ask for more: a few rounds at most).
+    for _ in 0..4 {
+        let cmds = std::mem::take(&mut s.shared.borrow_mut().commands);
+        if cmds.is_empty() {
+            break;
+        }
+        for c in cmds {
+            match c {
+                Cmd::Move(name, v, relative) => match find(w, &name).and_then(|e| w.get_mut::<Transform>(e)) {
+                    Some(t) => t.translation = if relative { t.translation + v } else { v },
+                    None => s.notes.push(format!("a script moved \"{name}\", but nothing has that name")),
+                },
+                Cmd::Turn(name, deg) => {
+                    if let Some(t) = find(w, &name).and_then(|e| w.get_mut::<Transform>(e)) {
+                        t.rotation = Quat::from_rotation_z(deg.to_radians());
+                    }
+                }
+                Cmd::Hide(name, hide) => match find(w, &name) {
+                    Some(e) if hide => w.insert(e, crate::Hidden),
+                    Some(e) => {
+                        w.remove::<crate::Hidden>(e);
+                    }
+                    None => s.notes.push(format!("a script hid or showed \"{name}\", but nothing has that name")),
+                },
+                Cmd::Destroy(name) => {
+                    if let Some(e) = find(w, &name) {
+                        w.despawn(e);
+                    }
+                }
+                Cmd::Console(line) => {
+                    let answer = crate::console::run(w, &line);
+                    if !answer.is_empty() {
+                        s.notes.push(answer);
+                    }
+                }
+                Cmd::Send(event, args) => s.send(w, &event, &args),
+                Cmd::After(at, e, event, args) => s.timers.push((at, e, event, args)),
+            }
+        }
+    }
+    w.update_transforms();
+    w.insert_resource(s);
+}

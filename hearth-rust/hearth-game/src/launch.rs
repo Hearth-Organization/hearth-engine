@@ -91,6 +91,10 @@ pub fn prepare(game: &mut Game, renderer: &mut Renderer, level: &Path) -> Result
     if let (Some(s), Some(dir)) = (game.world.resource_mut::<crate::streaming::Streaming>(), level.parent()) {
         s.folder = dir.to_path_buf();
     }
+    // And its scripts.
+    if let (Some(s), Some(dir)) = (game.world.resource_mut::<crate::scripting::Scripts>(), level.parent()) {
+        s.folder = dir.to_path_buf();
+    }
     let (_, mut notes) = levels::load_file(&mut game.world, renderer, &levels::registry(), level).map_err(|e| format!("the level {} couldn't be opened: {e}", level.display()))?;
     if game.world.query::<View>().next().is_none() {
         let cam = game.world.spawn_named("Camera", Transform::at(Vec3::new(0.0, -10.0, 3.0)));

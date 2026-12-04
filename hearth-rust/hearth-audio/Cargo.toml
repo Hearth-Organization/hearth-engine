@@ -10,6 +10,8 @@ publish = false
 # Kira (MIT OR Apache-2.0): game audio in Rust. Decoding by Symphonia (pure Rust).
 kira = { version = "0.12", default-features = false, features = ["cpal", "ogg", "vorbis", "wav", "mp3", "flac", "pcm"] }
 glam = { version = "0.34", features = ["serde", "mint-05"] }
+# The microphone (Apache-2.0): the same cpal Kira plays through.
+cpal = "0.17"
 serde = { version = "1", features = ["derive"] }
 hearth-world = { path = "../hearth-world" }
 hearth-physics = { path = "../hearth-physics" }

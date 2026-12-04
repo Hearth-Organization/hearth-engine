@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 22 done, 65 started, 15 not started, of 102.
+Count (Dec 4): 24 done, 65 started, 13 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -117,7 +117,9 @@ Count (Dec 4): 22 done, 65 started, 15 not started, of 102.
 - [x] Skinned meshes (animated characters drawn): `hearth-render` bends meshes by up to 128 bones on the graphics
   card, shadows included (`hearth-game` test `skinned-bent.png`).
 - [ ] Hair (AtomTressFX).
-- [ ] Cloth (NvCloth).
+- [x] Cloth (NvCloth): `hearth-game::cloth` (a grid of linked points: pinned by an edge, corners or not at all;
+  gravity, wind and force regions; kept out of balls, capsules, cylinders and boxes; both sides drawn, its mesh moved
+  each frame with `Renderer::update_mesh`; in levels, the editor and games; tests in `hearth-game/tests/cloth.rs`).
 - [~] Particles (OpenParticleSystem): `hearth-game::ParticleEmitter` (sparks, dust, smoke presets; rate, bursts,
   cones, gravity, drag, size and colour over life) drawn by `hearth-render` (see-through sorted, or glowing; test
   `particles.png`), in levels and the editor. Missing: pictures on particles from files, particles bumping into things,
@@ -153,7 +155,8 @@ Count (Dec 4): 22 done, 65 started, 15 not started, of 102.
 
 - [~] Sound (AudioSystem, MiniAudio): `hearth-audio` (3D sound on entities, muffled behind walls, room echo).
   Missing: the audio controls editor's events and banks, music and mixing buses, ducking.
-- [ ] Microphone (Microphone).
+- [x] Microphone (Microphone): `hearth-audio::microphone` (the default input device as mono samples, how loud it is
+  now, the last ten seconds kept; no microphone is a plain reason; test `the_microphone_is_heard_or_its_absence...`).
 
 ## Animation and cinematics
 
@@ -171,8 +174,11 @@ Count (Dec 4): 22 done, 65 started, 15 not started, of 102.
 
 ## Scripting
 
-- [~] Scripts: `hearth-script` (Hearth Script, reloads when saved). Missing: Lua (the game's existing Lua), script
-  events (ScriptEvents), expression evaluation (ExpressionEvaluation).
+- [~] Scripts: `hearth-script` (Hearth Script, reloads when saved), run in the game (`hearth-game::scripting`: a
+  `Script` on an entity hears start, tick, touches, presses, timers and other scripts' events, and moves, hides,
+  destroys, sends events, waits, runs console lines; mistakes are notes and the last good version keeps running),
+  script events (ScriptEvents: `send`, `when`), expression evaluation (ExpressionEvaluation: `evaluate`, `eval`);
+  tests in `hearth-game/tests/scripting.rs`. Missing: Lua (the game's existing Lua).
 - [~] Script Canvas (visual scripting: ScriptCanvas, ScriptCanvasPhysics, ScriptCanvasDeveloper, ScriptCanvasTesting):
   started as script blocks (stacks that become Hearth Script). Missing: node graphs with wires, physics nodes,
   stepping through a graph while it runs, graph tests.

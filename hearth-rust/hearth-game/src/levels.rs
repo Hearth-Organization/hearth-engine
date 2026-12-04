@@ -21,12 +21,14 @@ pub fn registry() -> Registry {
     r.add::<crate::Walker>("Walker");
     r.add::<crate::ParticleEmitter>("Particles");
     r.add::<crate::Terrain>("Terrain");
+    r.add::<crate::cloth::Cloth>("Cloth");
     r.add::<crate::streaming::StreamedLevel>("StreamedLevel");
     r.add::<crate::WhiteBox>("WhiteBox");
     r.add::<crate::materials::UseMaterial>("UseMaterial");
     r.add::<crate::Stain>("Stain");
     r.add::<crate::Prefab>("Prefab");
     r.add::<crate::Tweens>("Tweens");
+    r.add::<crate::scripting::Script>("Script");
     r.add::<crate::Cinematic>("Cinematic");
     r.add::<crate::FirstPerson>("FirstPerson");
     r.add::<View>("View");

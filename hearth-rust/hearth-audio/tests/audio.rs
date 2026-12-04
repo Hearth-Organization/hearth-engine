@@ -75,3 +75,21 @@ fn emitters_play_follow_their_entities_and_stop() {
     audio.update(&w, Some(&p), 1.0 / 60.0);
     assert_eq!(audio.playing(), 0);
 }
+
+#[test]
+fn the_microphone_is_heard_or_its_absence_explained() {
+    use hearth_audio::microphone::{mixdown, rms, Microphone};
+    assert_eq!(mixdown(&[1.0, 0.0, 0.5, 0.5], 2), vec![0.5, 0.5]);
+    assert_eq!(rms(&[]), 0.0);
+    assert!((rms(&[1.0, -1.0, 1.0, -1.0]) - 1.0).abs() < 1e-6);
+    assert!((rms(&[0.5; 100]) - 0.5).abs() < 1e-6);
+    // The build machines have no microphone: that's a plain reason, not a crash.
+    match Microphone::open() {
+        Ok(m) => {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(m.level() >= 0.0 && m.rate > 0);
+            let _ = m.take();
+        }
+        Err(why) => assert!(why.contains("microphone"), "{why}"),
+    }
+}
