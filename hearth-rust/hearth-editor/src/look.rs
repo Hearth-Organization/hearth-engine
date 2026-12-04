@@ -155,6 +155,59 @@ pub fn flame_tile(ui: &mut egui::Ui, size: f32) -> egui::Response {
     resp
 }
 
+/// The little drawn icons (drawn, not letters, so they never show as empty boxes in any font).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Move,
+    Turn,
+    Size,
+    Search,
+    Down,
+}
+
+/// Draws an icon about `size` across, centred at `c`.
+pub fn icon(p: &egui::Painter, c: egui::Pos2, size: f32, which: Icon, colour: Color32) {
+    let k = size / 16.0;
+    let st = Stroke::new(1.6 * k.max(0.8), colour);
+    let v = |x: f32, y: f32| c + egui::vec2(x, y) * k;
+    let head = |tip: egui::Pos2, from: egui::Pos2| {
+        let d = (tip - from).normalized() * 3.5 * k;
+        let n = d.rot90();
+        p.line_segment([tip, tip - d + n], st);
+        p.line_segment([tip, tip - d - n], st);
+    };
+    match which {
+        Icon::Move => {
+            for (x, y) in [(7.0, 0.0), (-7.0, 0.0), (0.0, 7.0), (0.0, -7.0)] {
+                p.line_segment([c, v(x, y)], st);
+                head(v(x, y), c);
+            }
+        }
+        Icon::Turn => {
+            let pts: Vec<egui::Pos2> = (0..=20).map(|i| {
+                let a = (40.0 + i as f32 * 14.0_f32).to_radians();
+                v(a.cos() * 6.0, -a.sin() * 6.0)
+            }).collect();
+            let (last, before) = (pts[pts.len() - 1], pts[pts.len() - 2]);
+            p.add(egui::Shape::line(pts, st));
+            head(last, before);
+        }
+        Icon::Size => {
+            p.line_segment([v(-5.5, 5.5), v(5.5, -5.5)], st);
+            head(v(5.5, -5.5), v(-5.5, 5.5));
+            head(v(-5.5, 5.5), v(5.5, -5.5));
+        }
+        Icon::Search => {
+            p.circle_stroke(v(-1.5, -1.5), 5.0 * k, st);
+            p.line_segment([v(2.2, 2.2), v(6.5, 6.5)], st);
+        }
+        Icon::Down => {
+            p.line_segment([v(-4.5, -2.0), v(0.0, 2.5)], st);
+            p.line_segment([v(0.0, 2.5), v(4.5, -2.0)], st);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +230,9 @@ mod tests {
             ui.add(ember_button("Open editor"));
             ui.add(pill_button("Build"));
             chip(ui, "Build OK", GOOD);
+            for i in [Icon::Move, Icon::Turn, Icon::Size, Icon::Search, Icon::Down] {
+                icon(ui.painter(), egui::pos2(20.0, 20.0), 16.0, i, TEXT);
+            }
             card().show(ui, |ui| ui.monospace("60 fps"));
         });
         out.textures_delta.clear();

@@ -992,25 +992,47 @@ impl Editor {
             return;
         }
         egui::Panel::bottom("notes").resizable(true).default_size(96.0).show(ui, |ui| self.notes_panel(ui, renderer));
-        egui::Panel::left("level").resizable(true).default_size(230.0).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if ui.selectable_label(!self.show_files, "In the level").clicked() {
-                    self.show_files = false;
-                }
-                if ui.selectable_label(self.show_files, "Files").clicked() {
-                    self.show_files = true;
-                    self.files = None;
-                }
-            });
-            ui.separator();
+        // The approved editor: cards on the dark window (the Scene and Assets on the left, the thing's settings on the
+        // right).
+        let side = egui::Frame::new().fill(look::BACK).inner_margin(egui::Margin::same(10));
+        egui::Panel::left("level").resizable(true).default_size(240.0).frame(side).show(ui, |ui| {
             if self.show_files {
-                self.files_panel(ui, renderer);
+                look::card().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(look::heading("Assets", 14.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Back to the scene").clicked() {
+                                self.show_files = false;
+                            }
+                        });
+                    });
+                    self.files_panel(ui, renderer);
+                });
             } else {
-                self.tree(ui);
+                let count = self.game.world.query::<Name>().filter(|(e, _)| !self.game.world.has::<FromModel>(*e)).count();
+                let assets_h = 170.0;
+                look::card().show(ui, |ui| {
+                    ui.set_max_height((ui.available_height() - assets_h).max(160.0));
+                    ui.horizontal(|ui| {
+                        ui.label(look::heading("Scene", 14.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(count.to_string()).color(look::DIM).small()));
+                    });
+                    ui.add_space(4.0);
+                    self.tree(ui);
+                });
+                ui.add_space(10.0);
+                look::card().show(ui, |ui| {
+                    ui.label(look::heading("Assets", 14.0));
+                    ui.add_space(4.0);
+                    self.asset_tiles(ui);
+                });
             }
         });
-        egui::Panel::right("settings").resizable(true).default_size(300.0).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
+        egui::Panel::right("settings").resizable(true).default_size(310.0).frame(side).show(ui, |ui| {
+            look::card().show(ui, |ui| {
+                ui.set_min_height(ui.available_height() - 28.0);
+                egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
+            });
         });
         egui::CentralPanel::default().show(ui, |ui| self.viewport(ui, renderer));
         self.asking_box(ui, renderer);
@@ -1605,7 +1627,7 @@ impl Editor {
                             self.stop(renderer);
                         }
                     } else {
-                        ui.menu_button(egui::RichText::new("⌄").color(look::ON_EMBER), |ui| {
+                        let more = ui.menu_button(egui::RichText::new("    ").color(look::ON_EMBER), |ui| {
                             ui.set_min_width(260.0);
                             self.item(ui, Command::Play, "Play in viewport", renderer);
                             self.item(ui, Command::PlayFullScreen, "Play full screen", renderer);
@@ -1615,6 +1637,10 @@ impl Editor {
                             let mut drive = false;
                             ui.add_enabled(false, egui::Checkbox::new(&mut drive, "Let Claude drive")).on_disabled_hover_text("Needs Claude in the editor, which isn't in the Rust engine yet");
                         });
+                        // The split button's other half: the ember with a drawn chevron.
+                        let r = more.response.rect;
+                        ui.painter().rect_filled(r, egui::CornerRadius::same(16), look::EMBER);
+                        look::icon(ui.painter(), r.center(), 14.0, look::Icon::Down, look::ON_EMBER);
                         if ui.add(look::ember_button("▶  Play full screen")).on_hover_text("F11").clicked() {
                             self.run(Command::PlayFullScreen, renderer);
                         }
@@ -1632,10 +1658,14 @@ impl Editor {
                     } else {
                         ("Not built", look::DIM)
                     };
+                    ui.add_space(4.0);
                     look::chip(ui, chip, colour).on_hover_text(built.line());
+                    ui.add_space(4.0);
                     // Search or run a command (the palette).
-                    let search = egui::Button::new(egui::RichText::new("⌕  Search or run a command      Ctrl K").color(look::DIM)).fill(look::PANEL).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(egui::CornerRadius::same(10)).min_size(egui::vec2(260.0, 30.0));
-                    if ui.add(search).clicked() {
+                    let search = egui::Button::new(egui::RichText::new("      Search or run a command      Ctrl K").color(look::DIM)).fill(look::PANEL).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(egui::CornerRadius::same(10)).min_size(egui::vec2(270.0, 30.0));
+                    let r = ui.add(search);
+                    look::icon(ui.painter(), r.rect.left_center() + egui::vec2(18.0, 0.0), 14.0, look::Icon::Search, look::DIM);
+                    if r.clicked() {
                         self.palette = Some(Palette::default());
                     }
                 });
@@ -2134,6 +2164,31 @@ impl Editor {
         self.spot()
     }
 
+    /// The Assets card's tiles: how many materials, textures (pictures), prefabs and sounds; a tile opens them.
+    fn asset_tiles(&mut self, ui: &mut egui::Ui) {
+        let all = self.files.get_or_insert_with(|| files::scan(&self.folder)).clone();
+        let count = |k: files::Kind| all.iter().filter(|f| f.kind == k).count();
+        let materials = all.iter().filter(|f| f.name.ends_with(".material.json")).count();
+        let tiles = [(materials, "Materials", "material"), (count(files::Kind::Picture), "Textures", ""), (count(files::Kind::Prefab), "Prefabs", ""), (count(files::Kind::Sound), "Sounds", "")];
+        let w = (ui.available_width() - 8.0) / 2.0;
+        egui::Grid::new(ui.scope_id().with("asset tiles")).num_columns(2).spacing([8.0, 8.0]).show(ui, |ui| {
+            for (k, (n, label, search)) in tiles.into_iter().enumerate() {
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 54.0), egui::Sense::click());
+                let fill = if resp.hovered() { look::RAISED } else { look::CARD };
+                ui.painter().rect_filled(r, egui::CornerRadius::same(10), fill);
+                ui.painter().text(r.left_top() + egui::vec2(10.0, 8.0), egui::Align2::LEFT_TOP, n.to_string(), egui::FontId::new(18.0, egui::FontFamily::Name("Geist Medium".into())), look::TEXT);
+                ui.painter().text(r.left_bottom() + egui::vec2(10.0, -8.0), egui::Align2::LEFT_BOTTOM, label, egui::FontId::proportional(11.5), look::DIM);
+                if resp.on_hover_text(format!("Show the {}", label.to_lowercase())).clicked() {
+                    self.show_files = true;
+                    self.files_search = if search.is_empty() { String::new() } else { search.to_string() };
+                }
+                if k % 2 == 1 {
+                    ui.end_row();
+                }
+            }
+        });
+    }
+
     fn tree(&mut self, ui: &mut egui::Ui) {
         let roots: Vec<Entity> = self.game.world.query::<Name>().map(|(e, _)| e).filter(|&e| !self.game.world.has::<Parent>(e)).collect();
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -2149,32 +2204,43 @@ impl Editor {
         }
         let w = &self.game.world;
         let name = w.get::<Name>(e).map(|n| n.0.clone()).unwrap_or_else(|| format!("#{}", e.index));
+        // An icon for what it is (the approved outliner's icons).
         let kind = if w.has::<Lamp>(e) {
-            "lamp"
+            "💡"
         } else if w.has::<SunLight>(e) {
-            "sun"
+            "☀"
         } else if w.has::<View>(e) {
-            "camera"
-        } else if w.has::<ModelRef>(e) {
-            "model"
-        } else if w.has::<Primitive>(e) || w.has::<Model>(e) {
-            "shape"
+            "📷"
+        } else if w.has::<hearth_game::Terrain>(e) || w.has::<hearth_game::WhiteBox>(e) {
+            "▤"
+        } else if w.has::<hearth_game::ParticleEmitter>(e) {
+            "✨"
+        } else if w.has::<hearth_audio::Emitter>(e) {
+            "🔊"
+        } else if w.has::<hearth_physics::Body>(e) && !w.has::<Model>(e) && !w.has::<Primitive>(e) {
+            "◇"
+        } else if w.has::<ModelRef>(e) || w.has::<Primitive>(e) || w.has::<Model>(e) {
+            "◆"
         } else {
-            ""
+            "○"
         };
         let from_model = w.has::<FromModel>(e);
         let children: Vec<Entity> = w.get::<Children>(e).map(|c| c.0.clone()).unwrap_or_default();
-        ui.horizontal(|ui| {
-            ui.add_space(depth as f32 * 14.0);
-            let text = egui::RichText::new(name);
-            let text = if from_model { text.weak() } else { text };
-            if ui.selectable_label(self.selected == Some(e), text).clicked() {
-                self.selected = Some(e);
-            }
-            if !kind.is_empty() {
-                ui.label(egui::RichText::new(kind).weak().small());
-            }
-        });
+        // A row: picked ones on the ember tint, as approved.
+        let picked = self.selected == Some(e);
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+        if picked {
+            ui.painter().rect_filled(r, egui::CornerRadius::same(8), look::PICKED);
+        } else if resp.hovered() {
+            ui.painter().rect_filled(r, egui::CornerRadius::same(8), look::CARD);
+        }
+        let x = r.left() + 10.0 + depth as f32 * 18.0;
+        let colour = if picked { look::EMBER_TEXT } else if from_model { look::DIM } else { look::TEXT };
+        ui.painter().text(egui::pos2(x, r.center().y), egui::Align2::LEFT_CENTER, kind, egui::FontId::proportional(12.0), if picked { look::EMBER_TEXT } else { look::SOFT });
+        ui.painter().text(egui::pos2(x + 20.0, r.center().y), egui::Align2::LEFT_CENTER, &name, egui::FontId::proportional(13.0), colour);
+        if resp.clicked() {
+            self.selected = Some(e);
+        }
         // A model file's insides are shown folded away unless one of them is chosen.
         let show_children = !w.has::<ModelRef>(e) || self.selected.is_some_and(|s| s == e || self.is_under(s, e));
         if show_children {
@@ -3016,7 +3082,7 @@ impl Editor {
         let bar = egui::Rect::from_center_size(egui::pos2(response.rect.center().x, response.rect.top() + 34.0), egui::vec2(132.0, 40.0));
         ui.painter().rect_filled(bar, egui::CornerRadius::same(20), egui::Color32::from_rgba_unmultiplied(0x17, 0x15, 0x13, 235));
         ui.painter().rect_stroke(bar, egui::CornerRadius::same(20), egui::Stroke::new(1.0, look::LINE), egui::StrokeKind::Inside);
-        for (k, (t, icon, tip)) in [(Tool::Move, "✥", "Move (1)"), (Tool::Turn, "⟳", "Turn (2)"), (Tool::Size, "⤢", "Size (3)")].into_iter().enumerate() {
+        for (k, (t, icon, tip)) in [(Tool::Move, look::Icon::Move, "Move (1)"), (Tool::Turn, look::Icon::Turn, "Turn (2)"), (Tool::Size, look::Icon::Size, "Size (3)")].into_iter().enumerate() {
             let c = egui::pos2(bar.left() + 26.0 + k as f32 * 40.0, bar.center().y);
             let r = ui.interact(egui::Rect::from_center_size(c, egui::vec2(32.0, 32.0)), ui.scope_id().with(("view tool", k)), egui::Sense::click());
             let on = self.tool == t;
@@ -3025,7 +3091,7 @@ impl Editor {
             } else if r.hovered() {
                 ui.painter().circle_filled(c, 15.0, look::RAISED);
             }
-            ui.painter().text(c, egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(15.0), if on { look::ON_EMBER } else { look::TEXT });
+            look::icon(ui.painter(), c, 16.0, icon, if on { look::ON_EMBER } else { look::TEXT });
             if r.on_hover_text(tip).clicked() {
                 self.tool = t;
             }
