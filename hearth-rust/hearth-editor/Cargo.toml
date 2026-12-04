@@ -35,6 +35,8 @@ hearth-assets = { path = "../hearth-assets" }
 hearth-processor = { path = "../hearth-processor" }
 hearth-pack = { path = "../hearth-pack" }
 hearth-nav = { path = "../hearth-nav" }
+# kira (MIT OR Apache-2.0): the sound device, for trying sound events in the Audio controls window.
+kira = { version = "0.12", default-features = false, features = ["cpal"] }
 # image (MIT OR Apache-2.0): thumbnails of pictures in the Files tab.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 

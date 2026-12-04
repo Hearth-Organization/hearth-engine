@@ -20,6 +20,7 @@ pub mod pathing_pane;
 pub mod particle_pane;
 pub mod anim_graph_pane;
 pub mod splash;
+pub mod audio_pane;
 pub mod blocks;
 pub mod graph;
 mod cine_pane;
@@ -229,6 +230,8 @@ pub struct Editor {
     pub hub_build: std::sync::Arc<std::sync::Mutex<hub::BuildState>>,
     pub standalone: Option<std::process::Child>,
     pub game_mb: Option<u64>,
+    /// The Audio controls window (sound banks and events), when open.
+    pub audio_controls: Option<audio_pane::AudioPane>,
     crash_sent: Option<Sending>,
 }
 
@@ -318,6 +321,7 @@ impl Editor {
             hub_build: Default::default(),
             standalone: None,
             game_mb: None,
+            audio_controls: None,
             crash_sent: None,
         };
         if let Some(n) = e.settings.note.take() {
@@ -1026,6 +1030,7 @@ impl Editor {
         self.pathing_box(ui);
         self.particle_box(ui);
         self.anim_graph_box(ui);
+        self.audio_box(ui);
         if let Some(mut g) = self.graph.take() {
             let mut open = true;
             let folder = self.folder.clone();
@@ -1494,6 +1499,10 @@ impl Editor {
             Command::LevelGenerator => self.levelgen = Some(levelgen_pane::LevelGenPane::default()),
             Command::Package => self.package = Some(package_pane::PackagePane::new(&self.folder)),
             Command::Pathing => self.pathing = Some(pathing_pane::PathingPane::default()),
+            Command::AudioControls => {
+                let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                self.audio_controls = Some(audio_pane::AudioPane::new(&project));
+            }
             Command::AnimGraph => match self.selected.filter(|&e| self.game.world.has::<hearth_game::Animator>(e) || self.game.world.has::<hearth_game::ModelNodes>(e)) {
                 Some(e) => self.anim_graph = Some(anim_graph_pane::AnimGraphPane { entity: e, picked: anim_graph_pane::Picked::Nothing, new_value: String::new() }),
                 None => self.note("Pick an animated model first (one with clips, or an Animator)."),
@@ -1562,6 +1571,9 @@ impl Editor {
                 self.item(ui, Command::Package, "Package the game…", renderer);
                 self.item(ui, Command::Pathing, "Monster pathing…", renderer);
                 self.item(ui, Command::ScriptGraph, "Script graph…", renderer);
+                self.item(ui, Command::AudioControls, "Audio controls…", renderer);
+                self.item(ui, Command::AnimGraph, "Animation graph…", renderer);
+                self.item(ui, Command::ParticleEditor, "Particle editor…", renderer);
                 ui.separator();
                 for (c, n) in [(Command::NewLevel, "New level"), (Command::Open, "Open…"), (Command::Save, "Save"), (Command::SaveAs, "Save as…")] {
                     self.item(ui, c, n, renderer);

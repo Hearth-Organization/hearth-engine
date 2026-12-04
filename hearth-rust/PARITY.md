@@ -196,8 +196,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   saved in levels; the editor's Mixing and Music settings and each sound's bus; test
   `buses_mix_duck_and_music_fades_from_song_to_song`); sound events and banks (`hearth-audio::events`: an event picks
   one of its sounds, never the same twice in a row, at a loudness and pitch between limits, through its bus; a bank
-  file lists sound files and events; test `events_pick_a_different_sound_each_time_and_banks_load_them`). Missing:
-  the audio controls editor screen for events and banks.
+  file lists sound files and events; test `events_pick_a_different_sound_each_time_and_banks_load_them`). The Audio
+  controls window (banks: sound files by name and events, each event's sounds, loudness, pitch, bus and range,
+  problems said as they're made, Try it, saved atomically and never over a broken bank; test
+  `banks_are_found_checked_and_saved_never_over_a_broken_one`). Missing: the approved look.
 - [x] Microphone (Microphone): `hearth-audio::microphone` (the default input device as mono samples, how loud it is
   now, the last ten seconds kept; no microphone is a plain reason; test `the_microphone_is_heard_or_its_absence...`).
 
