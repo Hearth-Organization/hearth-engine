@@ -150,3 +150,29 @@ fn links_take_walkers_up_ladders_and_across_gaps() {
     assert!(g.world.get::<Navigator>(m).unwrap().arrived(), "arrived: at {at:?}");
     assert!((at.truncate() - top.truncate()).length() < 0.6 && at.z - 0.9 > 0.6, "standing on the top: {at:?}");
 }
+
+#[test]
+fn part_of_the_map_is_rebuilt_when_a_door_shuts_and_opens() {
+    let mut g = level();
+    let mut map = NavMap::build(&g.physics, Vec3::new(-10.0, -10.0, -1.0), Vec3::new(10.0, 10.0, 6.0), 0.25, Agent::default());
+    let (south, north) = (Vec3::new(0.0, -5.0, 0.0), Vec3::new(0.0, 5.0, 0.0));
+    assert!(map.path(south, north).is_some(), "through the doorway");
+    let open = map.open_count();
+    // The door shuts (the doorway is x 6 to 8): no way through.
+    let door = g.world.spawn_named("Door", Transform::at(Vec3::new(7.0, 0.0, 1.5)));
+    g.world.insert(door, Body::Fixed);
+    g.world.insert(door, Shape::new(ShapeKind::Box { half: Vec3::new(1.0, 0.1, 1.5) }));
+    g.tick(1.0 / 60.0);
+    let changed = map.rebuild(&g.physics, Vec3::new(6.0, -0.2, 0.0), Vec3::new(8.0, 0.2, 3.0));
+    assert!(changed > 0, "the cells under the door changed");
+    assert!(map.path(south, north).is_none(), "shut: no way through");
+    assert!(map.open_count() < open);
+    // Far from the door nothing changed (the rest of the map is as it was).
+    assert!(map.walkable(Vec3::new(-6.0, -6.0, 0.0)) && map.path(south, Vec3::new(-6.0, -6.0, 0.0)).is_some());
+    // Opened again: the way is back, and the map is as it was built.
+    g.world.despawn(door);
+    g.tick(1.0 / 60.0);
+    map.rebuild(&g.physics, Vec3::new(6.0, -0.2, 0.0), Vec3::new(8.0, 0.2, 3.0));
+    assert!(map.path(south, north).is_some(), "open again");
+    assert_eq!(map.open_count(), open, "the same as built from scratch");
+}

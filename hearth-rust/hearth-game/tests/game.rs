@@ -73,7 +73,7 @@ fn the_world_becomes_the_scene_and_flying_moves_the_camera() {
     let sun = g.world.spawn_named("Sun", Transform::default());
     g.world.insert(sun, SunLight::default());
     let lamp = g.world.spawn_named("Lamp", Transform::at(Vec3::new(1.0, 2.0, 3.0)));
-    g.world.insert(lamp, Lamp { color: [1.0, 0.6, 0.3], intensity: 5.0, range: 8.0, cone: None, shadows: false });
+    g.world.insert(lamp, Lamp { color: [1.0, 0.6, 0.3], intensity: 5.0, range: 8.0, cone: None, shadows: false, size: 0.0 });
     g.update.add("fly", Fly::system);
     let mut scene = Scene::default();
     g.tick(1.0 / 60.0);
@@ -178,7 +178,7 @@ fn a_level_saves_and_loads_with_its_models_lights_and_look() {
     let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(0.0, -9.0, 2.0)));
     g.world.insert(cam, View::default());
     let lamp = g.world.spawn_named("Torch", Transform::at(Vec3::new(0.0, 0.0, 3.0)));
-    g.world.insert(lamp, Lamp { color: [1.0, 0.7, 0.4], intensity: 6.0, range: 9.0, cone: None, shadows: false });
+    g.world.insert(lamp, Lamp { color: [1.0, 0.7, 0.4], intensity: 6.0, range: 9.0, cone: None, shadows: false, size: 0.0 });
     g.world.resource_mut::<Environment>().unwrap().god_rays = Some(GodRays { density: 0.12, ..GodRays::default() });
     let models_before = g.world.query::<Model>().count();
     assert_eq!(models_before, 2);
@@ -569,7 +569,7 @@ fn prefabs_place_copies_that_follow_the_file_change_parts_nest_and_unpack() {
     let post = g.world.spawn_named("Lamp post", Transform::at(Vec3::new(5.0, 5.0, 0.0)));
     g.world.insert(post, Primitive::new(BasicShape::Cube));
     let bulb = g.world.spawn_named("Bulb", Transform::at(Vec3::new(0.0, 0.0, 3.0)));
-    g.world.insert(bulb, Lamp { color: [1.0, 0.9, 0.7], intensity: 5.0, range: 8.0, cone: None, shadows: false });
+    g.world.insert(bulb, Lamp { color: [1.0, 0.9, 0.7], intensity: 5.0, range: 8.0, cone: None, shadows: false, size: 0.0 });
     g.world.set_parent(bulb, Some(post)).unwrap();
     prefabs::save(&g.world, post, &here("lamp-post.prefab.json")).unwrap();
     // A street: two lamp posts (prefabs in a prefab).
@@ -836,7 +836,7 @@ fn particles_bump_into_things_are_lit_by_lamps_and_wear_pictures() {
     };
     assert!(brightness(&g) < 1e-4, "no light, no colour: {}", brightness(&g));
     let lamp = g.world.spawn_named("Lamp", Transform::at(Vec3::new(0.0, 0.0, 1.5)));
-    g.world.insert(lamp, Lamp { color: [1.0, 0.8, 0.6], intensity: 20.0, range: 10.0, cone: None, shadows: false });
+    g.world.insert(lamp, Lamp { color: [1.0, 0.8, 0.6], intensity: 20.0, range: 10.0, cone: None, shadows: false, size: 0.0 });
     g.tick(1.0 / 60.0);
     assert!(brightness(&g) > 0.5, "lit by the lamp: {}", brightness(&g));
     g.world.get_mut::<ParticleEmitter>(smoke).unwrap().lit = false;
@@ -936,7 +936,7 @@ fn terrain_comes_from_a_heightmap_and_can_be_painted_by_hand() {
     std::fs::create_dir_all(&dir).unwrap();
     let mut img = image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::new(65, 65);
     for (x, _, p) in img.enumerate_pixels_mut() {
-        p.0[0] = (x as u32 * 65535 / 64) as u16;
+        p.0[0] = (x * 65535 / 64) as u16;
     }
     img.save(dir.join("ramp.png")).unwrap();
     let pic = HeightPicture::load(&dir.join("ramp.png")).unwrap();

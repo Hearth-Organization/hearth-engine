@@ -69,6 +69,10 @@ pub struct Lamp {
     /// An all-round lamp casts shadows (spots always do). Only the first two shadowed lamps in view get them.
     #[serde(default)]
     pub shadows: bool,
+    /// How big the glowing part is (metres across: a bulb 0.1, a ceiling panel 0.6; 0 = a point). Bigger lamps
+    /// make softer, wider shine on things.
+    #[serde(default)]
+    pub size: f32,
 }
 
 /// How the whole place looks (a world resource).
@@ -142,6 +146,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
             range: l.range,
             spot: l.cone.map(|[inner, outer]| Spot { direction: m.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z), inner, outer }),
             shadows: l.shadows,
+            size: l.size,
         }
     }));
     scene.particles = crate::particles::batches(w);

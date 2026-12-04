@@ -183,13 +183,22 @@ fn g_smith(nv: f32, nl: f32, r: f32) -> f32 {
 }
 
 fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough: f32) -> vec3<f32> {
+    return shade_wide(n, v, l, radiance, albedo, metallic, rough, 0.0);
+}
+
+// The same, for a ball of light `spread` wide as seen from here (its radius over its distance): the shine is
+// widened to the lamp's size and kept to the same total brightness (Karis's sphere lights).
+fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough: f32, spread: f32) -> vec3<f32> {
     let h = normalize(v + l);
     let nl = max(dot(n, l), 0.0);
     let nv = max(dot(n, v), 0.0001);
     let nh = max(dot(n, h), 0.0);
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
     let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
-    let spec = d_ggx(nh, rough * rough) * g_smith(nv, nl, rough) * f / (4.0 * nv * max(nl, 0.0001));
+    let a = rough * rough;
+    let wide = clamp(a + spread * 0.5, 0.0, 1.0);
+    let keep = (a / max(wide, 0.0001)) * (a / max(wide, 0.0001));
+    let spec = d_ggx(nh, wide) * keep * g_smith(nv, nl, rough) * f / (4.0 * nv * max(nl, 0.0001));
     let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic);
     return (kd * albedo / PI + spec) * radiance * nl;
 }
@@ -369,7 +378,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         } else if (lt.spot_more.w > 0.5) {
             fall *= lamp_lit(i32(lt.spot_more.w) - 1, lt.pos_range.xyz, i.world, n);
         }
-        c += shade(n, v, d / max(dist, 0.0001), lt.color.rgb * fall, albedo, metallic, rough);
+        c += shade_wide(n, v, d / max(dist, 0.0001), lt.color.rgb * fall, albedo, metallic, rough, clamp(lt.color.w / max(dist, 0.0001), 0.0, 2.0));
     }
     let to_point = i.world - frame.camera.xyz;
     let fogged = height_fog(to_point / max(length(to_point), 0.0001), length(to_point));

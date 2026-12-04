@@ -193,6 +193,9 @@ pub struct PointLight {
     /// An all-round lamp casts shadows (spots always do). Costs six views of the scene, so only the first
     /// POINT_SHADOWS of these get them.
     pub shadows: bool,
+    /// The glowing part's size (metres across; 0 = a point): a ball of light, whose shine on smooth things is a
+    /// soft patch the size of the lamp instead of a pin-prick (an area light).
+    pub size: f32,
 }
 
 /// A light's cone.
@@ -1248,7 +1251,7 @@ impl Renderer {
                 }
                 None => ([0.0; 4], [0.0; 4]),
             };
-            *g = GpuLight { pos_range: [l.position.x, l.position.y, l.position.z, l.range.max(0.01)], color: [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity, 1.0], spot, spot_more };
+            *g = GpuLight { pos_range: [l.position.x, l.position.y, l.position.z, l.range.max(0.01)], color: [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity, l.size.max(0.0) * 0.5], spot, spot_more };
             if let (Some(_), true) = (l.spot, scene.shadows) {
                 if let Some(layer) = spot_shadow_layers.iter().position(|&x| x == k) {
                     g.spot_more[2] = layer as f32 + 1.0;

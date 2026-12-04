@@ -55,6 +55,8 @@ pub struct NavMap {
     /// Floors in each cell, lowest first.
     cells: Vec<Vec<Spot>>,
     links: Vec<MapLink>,
+    /// The top of the box it samples (rays start there).
+    top: f32,
 }
 
 /// How a link is crossed.
@@ -104,7 +106,7 @@ impl NavMap {
         .into_iter()
         .flatten()
         .collect();
-        let mut map = NavMap { agent, cell, origin: min, w, h, cells, links: Vec::new() };
+        let mut map = NavMap { agent, cell, origin: min, w, h, cells, links: Vec::new(), top: max.z };
         map.keep_from_walls();
         map
     }
@@ -123,10 +125,64 @@ impl NavMap {
 
     /// Closes floor spots within the walker's radius of a wall or a drop.
     fn keep_from_walls(&mut self) {
+        let closed = self.near_walls([0, 0, self.w - 1, self.h - 1]);
+        for (x, y, f) in closed {
+            self.cells[(y * self.w + x) as usize][f].open = false;
+        }
+    }
+
+    /// Samples part of the level again (a door shut, a crate pushed into a corridor, a wall knocked down): the
+    /// cells between `lo` and `hi`, and the walker's width round them. Physics must have stepped since the change.
+    /// Links whose ends are gone are dropped. Gives how many cells changed.
+    pub fn rebuild(&mut self, physics: &Physics, lo: Vec3, hi: Vec3) -> usize {
+        let reach = (self.agent.radius / self.cell).ceil() as i32;
+        let cell_of = |p: Vec3| (((p.x - self.origin.x) / self.cell).floor() as i32, ((p.y - self.origin.y) / self.cell).floor() as i32);
+        let ((ax, ay), (bx, by)) = (cell_of(lo.min(hi)), cell_of(lo.max(hi)));
+        let clamp = |x0: i32, y0: i32, x1: i32, y1: i32| [x0.max(0), y0.max(0), x1.min(self.w - 1), y1.min(self.h - 1)];
+        // Kept from walls again: the box and a walker's width round it. Sampled: a walker's width more, so those
+        // have their real neighbours; the outer ring is put back as it was.
+        let inner = clamp(ax - reach - 1, ay - reach - 1, bx + reach + 1, by + reach + 1);
+        let outer = clamp(inner[0] - reach - 1, inner[1] - reach - 1, inner[2] + reach + 1, inner[3] + reach + 1);
+        if inner[0] > inner[2] || inner[1] > inner[3] {
+            return 0;
+        }
+        let mut before = std::collections::HashMap::new();
+        let mins = Vec3::new(self.origin.x, self.origin.y, self.origin.z);
+        let tops = Vec3::new(self.origin.x + self.w as f32 * self.cell, self.origin.y + self.h as f32 * self.cell, self.top);
+        for y in outer[1]..=outer[3] {
+            for x in outer[0]..=outer[2] {
+                let i = (y * self.w + x) as usize;
+                before.insert((x, y), self.cells[i].clone());
+                self.cells[i] = column(physics, mins, tops, self.cell, &self.agent, x, y);
+            }
+        }
+        let closed = self.near_walls(inner);
+        for (x, y, f) in closed {
+            self.cells[(y * self.w + x) as usize][f].open = false;
+        }
+        let mut changed = 0;
+        for ((x, y), old) in before {
+            let i = (y * self.w + x) as usize;
+            let in_inner = x >= inner[0] && x <= inner[2] && y >= inner[1] && y <= inner[3];
+            if !in_inner {
+                self.cells[i] = old;
+            } else if self.cells[i] != old {
+                changed += 1;
+            }
+        }
+        // Links to floors that are gone (or closed) go too.
+        let ok = |n: Node, m: &NavMap| m.at(n.x, n.y).get(n.floor as usize).is_some_and(|s| s.open);
+        let links = std::mem::take(&mut self.links);
+        self.links = links.into_iter().filter(|l| ok(l.from, self) && ok(l.to, self)).collect();
+        changed
+    }
+
+    /// The floor spots in a box of cells ([x0, y0, x1, y1]) within the walker's radius of a wall or a drop.
+    fn near_walls(&self, [x0, y0, x1, y1]: [i32; 4]) -> Vec<(i32, i32, usize)> {
         let reach = (self.agent.radius / self.cell).ceil() as i32;
         let mut closed = Vec::new();
-        for y in 0..self.h {
-            for x in 0..self.w {
+        for y in y0..=y1 {
+            for x in x0..=x1 {
                 for (f, s) in self.at(x, y).iter().enumerate() {
                     if !s.open {
                         continue;
@@ -145,9 +201,7 @@ impl NavMap {
                 }
             }
         }
-        for (x, y, f) in closed {
-            self.cells[(y * self.w + x) as usize][f].open = false;
-        }
+        closed
     }
 
     /// The map spot nearest a place (the floor closest below or at its height).

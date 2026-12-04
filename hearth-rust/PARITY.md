@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 30 done, 64 started, 8 not started, of 102.
+Count (Dec 4): 31 done, 63 started, 8 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -109,7 +109,9 @@ Count (Dec 4): 30 done, 64 started, 8 not started, of 102.
   blur from things moving on their own.
 - [~] Lights: `hearth-render` spot lights with shadows (up to 4 at once; render test `spot-shadow.png`), shadows from
   all-round lamps (up to 2 at once; `lamp-shadows.png`), cascaded sun shadows (a second, sharper map round the
-  camera in big places, moved in whole pixels; render test `near-shadow.png`). Missing: area lights.
+  camera in big places, moved in whole pixels; render test `near-shadow.png`), lamps with a size (balls of light:
+  a soft, wide shine on smooth things the size of the lamp; `Lamp::size`; render test `area-light.png`). Missing:
+  long and flat area lights (tubes and panels).
 - [~] Materials: `hearth-render` normal, rough-and-metal and glow maps (from glTF too; render test `normal-map.png`),
   material files (`hearth-game::materials`), see-through things drawn after solid ones, farthest first, without
   hiding each other (render test `see-through.png`), baked occlusion from packed occlusion-rough-metal pictures
@@ -224,12 +226,13 @@ Count (Dec 4): 30 done, 64 started, 8 not started, of 102.
 - [x] Movement (StartingPointMovement): `hearth-game::Fly`, `FirstPerson` and `Walker` (walk, sprint, crouch, jump,
   steps, slopes, walls; test `the_player_falls_walks_climbs_a_step_stops_at_a_wall_and_jumps`), `hearth-kits`
   platformer.
-- [~] Navigation (RecastNavigation): `hearth-nav` (maps built from levels with physics rays, stacked floors, kept
+- [x] Navigation (RecastNavigation): `hearth-nav` (maps built from levels with physics rays, stacked floors, kept
   from walls, no ledges; A* straightened; `Navigator` walks monsters there: test `a_monster_walks_itself_through_
   the_doorway`), `hearth-rts` flow fields, walkers steering round each other (`Navigator::room`; test
   `walkers_coming_at_each_other_steer_round_and_both_arrive`), jump, ladder and drop links that ways use and
-  navigators cross (`NavMap::add_link`; test `links_take_walkers_up_ladders_and_across_gaps`). Missing: rebuilding
-  parts of the map as things move.
+  navigators cross (`NavMap::add_link`; test `links_take_walkers_up_ladders_and_across_gaps`), part of the map
+  rebuilt when something moves (`NavMap::rebuild`: a door shuts, a crate is pushed; test
+  `part_of_the_map_is_rebuilt_when_a_door_shuts_and_opens`).
 - [~] Game UI (LyShine, LyShineExamples, UiBasics, TextureAtlas): `hearth-game::ui` (interface layers over the game,
   the pointer freed for menus, HUD bars, crosshair, prompts; test `hud.png`), texture atlases (`hearth-texture::atlas`:
   pictures packed into one texture with bleed-free borders, found by name, an index kept beside it; test

@@ -384,7 +384,7 @@ impl Editor {
 
     pub fn add_lamp(&mut self, renderer: &mut Renderer) -> Entity {
         let e = self.game.world.spawn_named("Lamp", Transform::at(self.spot() + Vec3::Z * 2.0));
-        self.game.world.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None, shadows: false });
+        self.game.world.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None, shadows: false, size: 0.0 });
         self.after_add(e, renderer)
     }
 
@@ -1628,7 +1628,7 @@ impl Editor {
                 done |= ui.text_edit_singleline(&mut m.file).lost_focus();
                 // How the file is brought in (kept next to it, for every level that uses it).
                 let path = if std::path::Path::new(&m.file).is_absolute() { PathBuf::from(&m.file) } else { self.folder.join(&m.file) };
-                let id = egui::Id::new(("import settings", &m.file));
+                let id = ui.id().with(("import settings", &m.file));
                 let mut s: hearth_game::ImportSettings = ui.data_mut(|d| d.get_temp(id)).unwrap_or_else(|| hearth_game::ImportSettings::for_model(&path).0);
                 egui::CollapsingHeader::new("Import settings").id_salt(id).show(ui, |ui| {
                     ui.add(egui::DragValue::new(&mut s.scale).range(0.0001..=1000.0).speed(0.01).prefix("Size ×"));
@@ -1657,6 +1657,7 @@ impl Editor {
                 done |= finished(&ui.add(egui::Slider::new(&mut l.intensity, 0.0..=100.0).logarithmic(true).text("Brightness")));
                 done |= finished(&ui.add(egui::Slider::new(&mut l.range, 0.5..=100.0).logarithmic(true).text("Reach (m)")));
                 done |= ui.checkbox(&mut l.shadows, "Casts shadows (spots always do)").changed();
+                done |= finished(&ui.add(egui::Slider::new(&mut l.size, 0.0..=2.0).text("Size (m): softer shine")));
                 let mut spot = l.cone.is_some();
                 if ui.checkbox(&mut spot, "Spot (shines one way: turn it to aim)").changed() {
                     l.cone = if spot { Some([25.0, 35.0]) } else { None };
@@ -1849,7 +1850,7 @@ impl Editor {
                 }
                 // The project's own layer names too (collision-layers.json), looked at again every couple of seconds.
                 let now = ui.input(|i| i.time);
-                let id = egui::Id::new("collision layer names");
+                let id = ui.id().with("collision layer names");
                 let names = match ui.data_mut(|d| d.get_temp::<(f64, hearth_physics::layers::Names)>(id)) {
                     Some((t, n)) if now - t < 2.0 => n,
                     _ => {
@@ -1969,7 +1970,7 @@ impl Editor {
         ui.menu_button("Give it…", |ui| {
             let w = &mut self.game.world;
             if !w.has::<Lamp>(e) && ui.button("A lamp").clicked() {
-                w.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None, shadows: false });
+                w.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None, shadows: false, size: 0.0 });
                 done = true;
             }
             if !w.has::<Body>(e) && ui.button("Physics").clicked() {
