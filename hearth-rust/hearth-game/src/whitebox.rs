@@ -158,7 +158,7 @@ impl WhiteBox {
     /// Joins another grey box into this one (`at`: where its middle goes in this one's space): one shape after.
     pub fn join(&mut self, other: &WhiteBox, at: Vec3) {
         let base = self.points.len() as u32;
-        self.points.extend(other.points.iter().map(|p| (Vec3::from(*p) + at).into()));
+        self.points.extend(other.points.iter().map(|p| (Vec3::from(*p) + at).to_array()));
         self.faces.extend(other.faces.iter().map(|f| f.iter().map(|i| i + base).collect()));
     }
 

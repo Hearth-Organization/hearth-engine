@@ -107,13 +107,13 @@ fn make(c: &Cloth, world: Mat4) -> ClothState {
 
 /// A solid the cloth keeps out of: a ball, a capsule (a segment and radius), or a box (its world placing and half
 /// sizes).
-enum Solid {
+pub(crate) enum Solid {
     Ball(Vec3, f32),
     Capsule(Vec3, Vec3, f32),
     Box(Mat4, Vec3),
 }
 
-fn solids(w: &World) -> Vec<Solid> {
+pub(crate) fn solids(w: &World) -> Vec<Solid> {
     let mut out = Vec::new();
     for (e, s) in w.query::<Shape>() {
         if s.sensor || w.has::<ClothState>(e) {
@@ -134,7 +134,7 @@ fn solids(w: &World) -> Vec<Solid> {
     out
 }
 
-fn push_out(p: Vec3, solid: &Solid) -> Vec3 {
+pub(crate) fn push_out(p: Vec3, solid: &Solid) -> Vec3 {
     const SKIN: f32 = 0.02;
     match *solid {
         Solid::Ball(c, r) => {
@@ -181,7 +181,7 @@ fn push_out(p: Vec3, solid: &Solid) -> Vec3 {
 }
 
 /// Wind at a point from force regions (their boxes and balls).
-fn region_push(w: &World, p: Vec3) -> Vec3 {
+pub(crate) fn region_push(w: &World, p: Vec3) -> Vec3 {
     let mut total = Vec3::ZERO;
     for (e, f) in w.query::<ForceRegion>() {
         let Some(s) = w.get::<Shape>(e) else { continue };

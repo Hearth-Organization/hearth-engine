@@ -311,6 +311,7 @@ impl App {
         // Cloth's new shapes and films' new pictures onto the graphics card.
         if let Some(r) = &mut self.renderer {
             let mut notes = crate::cloth::upload(&mut self.game.world, r);
+            notes.extend(crate::hair::upload(&mut self.game.world, r));
             notes.extend(crate::video::upload(&mut self.game.world, r));
             self.game.note(notes);
         }

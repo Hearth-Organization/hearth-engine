@@ -1260,3 +1260,40 @@ fn grey_boxes_move_edges_and_corners_cut_join_and_become_models() {
     assert!(WhiteBox { faces: Vec::new(), ..WhiteBox::cube(Vec3::ONE) }.save_model(&dir.join("empty.gltf")).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn hair_falls_springs_back_blows_and_keeps_its_length() {
+    use hearth_game::hair::{mesh_of, Hair, HairState};
+    let mut g = Game::new("hair");
+    let head = |g: &mut Game, x: f32, h: Hair| {
+        let e = g.world.spawn_named("Head", Transform::at(Vec3::new(x, 0.0, 1.0)));
+        g.world.insert(e, h);
+        e
+    };
+    let loose = head(&mut g, 0.0, Hair { strands: 20, stiffness: 0.0, ..Hair::default() });
+    let bristles = head(&mut g, 2.0, Hair { strands: 20, stiffness: 1.0, ..Hair::default() });
+    let blown = head(&mut g, 4.0, Hair { strands: 20, stiffness: 0.0, wind: Vec3::new(30.0, 0.0, 0.0), ..Hair::default() });
+    for _ in 0..90 {
+        g.tick(1.0 / 60.0);
+    }
+    let tips = |g: &Game, e| g.world.get::<HairState>(e).unwrap().strands.iter().map(|s| *s.last().unwrap()).collect::<Vec<Vec3>>();
+    let avg = |v: Vec<Vec3>| v.iter().sum::<Vec3>() / v.len() as f32;
+    let (l, b, w) = (avg(tips(&g, loose)), avg(tips(&g, bristles)), avg(tips(&g, blown)));
+    assert!(l.z < 0.85, "loose hair hangs down: {l}");
+    assert!(b.z > 1.2, "bristles stand up: {b}");
+    assert!(w.x - 4.0 > 0.1, "the wind blows it along: {w}");
+    // Every strand keeps its length.
+    let s = g.world.get::<HairState>(loose).unwrap();
+    for strand in &s.strands {
+        let len: f32 = strand.windows(2).map(|p| p[0].distance(p[1])).sum();
+        assert!((len - 0.3).abs() < 0.01, "{len}");
+        assert!(strand[0].distance(Vec3::new(0.0, 0.0, 1.0)) < 0.2, "the roots stay on the head");
+    }
+    // Drawn as ribbons: two corners at every point, both sides.
+    let m = mesh_of(s, 0.01, glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 1.0)), Vec3::Y);
+    assert_eq!(m.vertices.len(), 20 * 9 * 2);
+    assert_eq!(m.indices.len(), 20 * 8 * 12);
+    // Saved in levels as its settings.
+    let saved = hearth_game::levels::save(&g.world, &hearth_game::levels::registry()).to_string();
+    assert!(saved.contains("\"Hair\"") && !saved.contains("strands\":[["));
+}

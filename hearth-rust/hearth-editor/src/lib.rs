@@ -658,8 +658,10 @@ impl Editor {
             hearth_game::particles::system(&mut self.game.world);
             // Cloth hangs in the editor too.
             hearth_game::cloth::system(&mut self.game.world);
+            hearth_game::hair::system(&mut self.game.world);
         }
         let mut notes = hearth_game::cloth::upload(&mut self.game.world, renderer);
+        notes.extend(hearth_game::hair::upload(&mut self.game.world, renderer));
         notes.extend(hearth_game::video::upload(&mut self.game.world, renderer));
         self.note_all(notes);
         let _ = extract(&self.game.world, &mut self.scene);

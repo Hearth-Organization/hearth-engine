@@ -16,6 +16,7 @@ pub mod animation;
 pub mod canvas;
 pub mod cinematics;
 pub mod cloth;
+pub mod hair;
 pub mod console;
 pub mod debug;
 pub mod input;
@@ -117,6 +118,7 @@ impl Game {
         update.add("animation", Animator::system);
         update.add("ragdolls", ragdoll::system);
         update.add("cloth", cloth::system);
+        update.add("hair", hair::system);
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
         update.add("tweens", tweens::system);
