@@ -321,7 +321,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `the_import_window_finds_and_checks_model_files`). Missing: the approved look.
 - [~] Asset processing (HearthProcessingPane): missing with the Asset Processor.
 - [~] Level dialogs (HearthLevelDialogs): editor Open and Save as boxes. Missing: the approved new/open/save screens.
-- [~] Level Generator (HearthLevelGenerator): `hearth-levelgen`. Missing: the screen.
+- [~] Level Generator (HearthLevelGenerator): `hearth-levelgen` and the editor's Level Generator window (its
+  settings, a map from above, Build it into the level as one solid grey box; test
+  `the_generated_place_is_built_as_one_solid_grey_box`). Missing: the approved look.
 - [~] Lighting and look (HearthLookPane): editor's "Sky and light" and "God rays". Missing: the approved screen and
   everything it sets that the renderer doesn't have yet.
 - [~] Material editor and material canvas (HearthMaterialPane, HearthMaterialCanvasPane): `hearth-game::materials`

@@ -20,7 +20,20 @@ pub struct ImportPane {
 
 /// Checks a model file as the Import window does.
 pub fn check_file(path: &Path) -> Result<Report, String> {
-    let mesh = hearth_detail::load::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let gltf = path.extension().is_some_and(|x| x.eq_ignore_ascii_case("gltf"));
+    let mesh = if gltf {
+        // glTF with its files beside it: read as the game reads it, every part joined into one mesh to check.
+        let file = hearth_assets::load(path)?;
+        let mut m = hearth_detail::Mesh { vertices: Vec::new(), indices: Vec::new() };
+        for (part, _) in file.meshes.iter().flat_map(|mesh| mesh.parts.iter()) {
+            let base = m.vertices.len() as u32;
+            m.vertices.extend(part.vertices.iter().map(|v| hearth_detail::Vertex { pos: v.pos, normal: v.normal, uv: v.uv }));
+            m.indices.extend(part.indices.iter().map(|i| i + base));
+        }
+        m
+    } else {
+        hearth_detail::load::load(path).map_err(|e| format!("{}: {e}", path.display()))?
+    };
     Ok(check(&mesh, &Limits::default()))
 }
 

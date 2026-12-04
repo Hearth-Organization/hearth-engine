@@ -13,6 +13,7 @@ pub mod coop_pane;
 pub mod tests_pane;
 pub mod ui_pane;
 pub mod import_pane;
+pub mod levelgen_pane;
 pub mod blocks;
 mod cine_pane;
 pub mod material_pane;
@@ -150,6 +151,8 @@ pub struct Editor {
     pub ui_editor: Option<ui_pane::UiPane>,
     /// The Import window, when open.
     pub import: Option<import_pane::ImportPane>,
+    /// The Level Generator window, when open.
+    pub levelgen: Option<levelgen_pane::LevelGenPane>,
     /// The cinematics tool, while it's open.
     pub cine: Option<cine_pane::CinePane>,
     /// The script blocks window, while it's open.
@@ -233,6 +236,7 @@ impl Editor {
             recent_commands: Vec::new(),
             ui_editor: None,
             import: None,
+            levelgen: None,
             cine: None,
             blocks: None,
             materials: None,
@@ -837,6 +841,7 @@ impl Editor {
         self.tests_box(ui);
         self.ui_box(ui);
         self.import_box(ui, renderer);
+        self.levelgen_box(ui);
         self.cinematics_box(ui, renderer);
         self.blocks_box(ui);
         self.material_box(ui);
@@ -1250,6 +1255,7 @@ impl Editor {
             Command::RunTests => self.tests = Some(tests_pane::TestsPane::default()),
             Command::GameUi => self.ui_editor = Some(ui_pane::UiPane::default()),
             Command::Import => self.import = Some(import_pane::ImportPane::default()),
+            Command::LevelGenerator => self.levelgen = Some(levelgen_pane::LevelGenPane::default()),
             Command::Materials => self.materials = Some(material_pane::MaterialPane::new(&self.folder)),
             Command::MaterialLibrary => {
                 let said = match hearth_game::materials::write_library(&self.folder) {
@@ -1303,6 +1309,7 @@ impl Editor {
                 self.item(ui, Command::RunTests, "Tests…", renderer);
                 self.item(ui, Command::GameUi, "Game UI…", renderer);
                 self.item(ui, Command::Import, "Import a model…", renderer);
+                self.item(ui, Command::LevelGenerator, "Level Generator…", renderer);
                 ui.separator();
                 for (c, n) in [(Command::NewLevel, "New level"), (Command::Open, "Open…"), (Command::Save, "Save"), (Command::SaveAs, "Save as…")] {
                     self.item(ui, c, n, renderer);
