@@ -189,14 +189,42 @@ impl Editor {
                     ui.add(egui::TextEdit::singleline(&mut pane.samples).desired_width(200.0));
                 });
                 let width = ui.available_width();
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(width, width * 9.0 / 16.0), egui::Sense::hover());
+                let (rect, screen) = ui.allocate_exact_size(egui::vec2(width, width * 9.0 / 16.0), egui::Sense::click_and_drag());
                 ui.painter().rect_filled(rect, 4.0, egui::Color32::from_rgb(0x20, 0x24, 0x2A));
                 let values = samples(&pane.samples);
                 let mut preview = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                 preview.set_clip_rect(rect);
                 let _ = draw(&mut preview, &pane.canvas, &values);
-                if let Some([x, y, w, h]) = pane.picked.and_then(|i| pane.canvas.elements.get(i)).map(|e| e.rect([rect.width(), rect.height()])) {
-                    ui.painter().rect_stroke(egui::Rect::from_min_size(rect.min + egui::vec2(x, y), egui::vec2(w, h)), 2.0, egui::Stroke::new(1.5, egui::Color32::from_rgb(0xFF, 0xB4, 0x5A)), egui::StrokeKind::Outside);
+                // Click a part on the screen to pick it; drag it to move it; drag its corner to size it.
+                let size = [rect.width(), rect.height()];
+                let under = |p: egui::Pos2| pane.canvas.elements.iter().enumerate().rev().find(|(_, e)| {
+                    let [x, y, w, h] = e.rect(size);
+                    e.visible && egui::Rect::from_min_size(rect.min + egui::vec2(x, y), egui::vec2(w, h)).contains(p)
+                }).map(|(i, _)| i);
+                if screen.clicked() || screen.drag_started() {
+                    if let Some(p) = screen.interact_pointer_pos() {
+                        pane.picked = under(p);
+                    }
+                }
+                if let Some(i) = pane.picked.filter(|&i| i < pane.canvas.elements.len()) {
+                    let [x, y, w, h] = pane.canvas.elements[i].rect(size);
+                    let r = egui::Rect::from_min_size(rect.min + egui::vec2(x, y), egui::vec2(w, h));
+                    ui.painter().rect_stroke(r, 2.0, egui::Stroke::new(1.5, egui::Color32::from_rgb(0xFF, 0xB4, 0x5A)), egui::StrokeKind::Outside);
+                    let corner = ui.interact(egui::Rect::from_center_size(r.right_bottom(), egui::vec2(14.0, 14.0)), ui.scope_id().with(("ui part corner", i)), egui::Sense::drag());
+                    ui.painter().rect_filled(egui::Rect::from_center_size(r.right_bottom(), egui::vec2(8.0, 8.0)), 1.0, egui::Color32::from_rgb(0xFF, 0xB4, 0x5A));
+                    let e = &mut pane.canvas.elements[i];
+                    if corner.dragged() {
+                        let d = corner.drag_delta();
+                        e.size = [(e.size[0] + d.x).max(4.0), (e.size[1] + d.y).max(4.0)];
+                        pane.saved = false;
+                    } else if screen.dragged() {
+                        let d = screen.drag_delta();
+                        e.offset = [(e.offset[0] + d.x).round(), (e.offset[1] + d.y).round()];
+                        pane.saved = false;
+                    }
+                    if corner.drag_stopped() {
+                        e.size = [e.size[0].round(), e.size[1].round()];
+                    }
                 }
             });
         });

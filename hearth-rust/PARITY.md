@@ -409,7 +409,8 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `--host` / `--join`. Missing: the approved look.
 - [~] Game UI editor (HearthUiEditor): the editor's Game UI window (File › Game UI…: a canvas file's parts listed,
   added, reordered and removed; each one's kind, words, value, place and colour; a preview with sample values;
-  saved as `.uicanvas.json`). Missing: the approved screen's look, dragging parts on the preview, pictures.
+  saved as `.uicanvas.json`). Parts picked, moved and sized by dragging them on the preview. Missing: the
+  approved screen's look, pictures.
 - [~] Voice Studio (HearthVoiceStudio): `hearth-helper` has the Voice Studio link. Missing: the screen.
 - [ ] Claude in the editor (HearthClaudePane).
 - [~] The Hearth Engine agent (HearthAgentClient, `scripts/hearth/agent`): `hearth-helper`. Missing: the agent

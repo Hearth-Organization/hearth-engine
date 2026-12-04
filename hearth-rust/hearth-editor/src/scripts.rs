@@ -387,15 +387,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("hearth-script-uses-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("door.hs"), "when picked_up(item) {
-    say("picked_up_twice")
-}
-when opened() { picked_up_count = 1 }
-").unwrap();
-        std::fs::write(dir.join("gym.hs"), "when level_started() {
-    send("picked_up", "Gym key")
-}
-").unwrap();
+        std::fs::write(dir.join("door.hs"), "when picked_up(item) {\n    say(\"picked_up_twice\")\n}\nwhen opened() { picked_up_count = 1 }\n").unwrap();
+        std::fs::write(dir.join("gym.hs"), "when level_started() {\n    send(\"picked_up\", \"Gym key\")\n}\n").unwrap();
         let found = uses(&dir, "picked_up");
         let lines: Vec<(String, u32)> = found.iter().map(|(f, l, _)| (f.file_name().unwrap().to_string_lossy().into_owned(), *l)).collect();
         assert_eq!(lines, vec![("door.hs".to_string(), 1), ("gym.hs".to_string(), 2)], "not inside picked_up_twice or picked_up_count");
