@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 1): 13 done, 74 started, 15 not started, of 102.
+Count (Dec 4): 17 done, 70 started, 15 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -20,10 +20,17 @@ Count (Dec 1): 13 done, 74 started, 15 not started, of 102.
   changes per copy, prefabs in prefabs, unpacking; editor Edit › Save as a prefab, Add › Prefab; test
   `prefabs_place_copies_...`). Missing: editing a copy's parts in place with the changes recorded for you, copies
   updating the moment their file is saved.
-- [~] Input (keyboard, mouse, controllers; StartingPointInput): `hearth-game::input`. Missing: touch, gestures
-  (Gestures), on-screen gamepad (VirtualGamepad), Barrier remote input (BarrierInput), input contexts.
-- [~] Windows and the game launcher (AzFramework windowing, LauncherUnified): `hearth-game::run`. Missing: the
-  launcher as its own program, full-screen modes and resolution list, the game's settings file.
+- [~] Input (keyboard, mouse, controllers; StartingPointInput): `hearth-game::input`; input contexts (a context's
+  own bindings win while it's on, one can block what's below: menus, driving), touch with gestures (tap, double tap,
+  long press, swipe, pinch, two-finger drag; Gestures) and an on-screen controller (stick and buttons;
+  VirtualGamepad), `hearth-game::touch`; tests in `hearth-game/tests/touch.rs`. Missing: Barrier remote input
+  (BarrierInput).
+- [x] Windows and the game launcher (AzFramework windowing, LauncherUnified): `hearth-game::run`; the launcher as
+  its own program (`hearth-launcher LEVEL.json`, `hearth-game::launch`: a camera added when the level has none,
+  this run's size and full screen); windowed, borderless or exclusive full screen on a chosen screen, the screens'
+  resolutions and refresh rates (`Screen`), changed while playing (`Screen::request`); the game's settings file
+  (`Settings::path`, `load`, `save`: only changes, the rest of the file kept, never over a broken file); tests in
+  `hearth-game/tests/launch.rs`.
 - [~] File reading in the background and streaming (AZ::IO Streamer, Streamer gem): `ModelCache::preload` reads
   models in the background. Missing: textures and levels streamed in and out as you move, priorities.
 - [x] Archives and compression (Archive, Compression): `hearth-vfs` reads a game's files out of .pak archives (zip,
@@ -32,10 +39,14 @@ Count (Dec 1): 13 done, 74 started, 15 not started, of 102.
   stored, the rest deflated); test `paks_read_like_a_folder`.
 - [~] Jobs and task graph (many cores): `hearth-game::jobs::par_map` (navigation maps build on every core). Missing:
   systems running side by side, a task graph.
-- [~] Logs and crash reports (CrashReporting, CrashHandler): `hearth-logs` reads them. Missing: catching a crash in
-  the game and writing the report.
-- [~] Console commands and variables (CVars, the in-game console): `hearth-game::console` (settings and commands,
-  help, history; ` opens it). Missing: settings remembered in a file, keys bound to commands.
+- [x] Logs and crash reports (CrashReporting, CrashHandler): `hearth-logs` reads them; `hearth-game::crash`
+  writes a report when a game or the editor panics (message, where, thread, the steps) or crashes outside Rust's
+  checks (a driver's memory fault, an abort: a signal handler writes what's safe, then the crash goes on as before),
+  in the game's own folder; the editor shows the newest once; tests in `hearth-game/tests/crash.rs`.
+- [x] Console commands and variables (CVars, the in-game console): `hearth-game::console` (settings and commands,
+  help, history; ` opens it); settings and keys bound to commands (`bind F5 quicksave`, `unbind`, `binds`)
+  remembered in the game's file (`Game::remember_console`: only what was changed, defaults taken out, merged,
+  atomic with a backup, never over a file that can't be read); tests in `hearth-game/tests/console.rs`.
 - [~] Remote tools and remote console (RemoteTools, RemoteConsole): `hearth-game::remote` (`Game::listen_remote`: a
   running game takes console lines from this computer only) and the editor's Remote console window. Missing: other
   computers on the network (with a password), the logs coming back as they happen, the editor finding running games.
@@ -151,8 +162,11 @@ Count (Dec 1): 13 done, 74 started, 15 not started, of 102.
 
 ## Game systems
 
-- [~] Cameras (Camera, CameraFramework, StartingPointCamera): `hearth-game::View`, `Fly`. Missing: follow and orbit
-  cameras, camera shake, blending between cameras.
+- [x] Cameras (Camera, CameraFramework, StartingPointCamera): `hearth-game::View`, `Fly`, `FirstPerson`, and
+  `hearth-game::cameras`: `Follow` (behind a thing, turning with it, catching up, coming in front of walls),
+  `Orbit` (round a thing with the look controls and zoom, between pitch and distance limits), `Shake` (trauma that
+  wears off; the console's `camera_shake` turns it down or off), and `Cameras` (cut or blend between cameras;
+  cinematics' shots still cut in); saved in levels; tests in `hearth-game/tests/cameras.rs`.
 - [x] Movement (StartingPointMovement): `hearth-game::Fly`, `FirstPerson` and `Walker` (walk, sprint, crouch, jump,
   steps, slopes, walls; test `the_player_falls_walks_climbs_a_step_stops_at_a_wall_and_jumps`), `hearth-kits`
   platformer.

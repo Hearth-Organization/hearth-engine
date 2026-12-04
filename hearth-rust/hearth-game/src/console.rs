@@ -1,6 +1,14 @@
 //! The console: settings ("variables") and commands typed while the game runs (` opens it). A world resource.
+//!
+//! Settings and keys bound to commands (`bind F5 quicksave`) are remembered in a file once a game calls
+//! `remember_in` (O3DE's archived console variables and key bindings): only what the person changed is written,
+//! a setting put back to its default is taken out, the file is written whole or not at all with a backup, and a
+//! file that can't be read is never written over (the console says so).
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Map, Value as Json};
 
 use hearth_world::World;
 
@@ -26,7 +34,16 @@ impl std::fmt::Display for Value {
 #[derive(Clone)]
 pub struct Console {
     vars: BTreeMap<String, (Value, String)>,
+    defaults: BTreeMap<String, Value>,
     commands: BTreeMap<String, (Command, String)>,
+    /// Keys bound to console lines, by key name ("F5" → "quicksave").
+    binds: BTreeMap<String, String>,
+    /// Where settings and keys are remembered (None: not remembered).
+    file: Option<PathBuf>,
+    /// The remembered file couldn't be read: nothing is written over it.
+    file_problem: Option<String>,
+    /// Remembered settings for names the game hasn't added yet (applied when it does).
+    waiting: BTreeMap<String, String>,
     /// What was typed and answered, newest last.
     pub history: Vec<String>,
     pub open: bool,
@@ -35,7 +52,7 @@ pub struct Console {
 
 impl Default for Console {
     fn default() -> Console {
-        let mut c = Console { vars: BTreeMap::new(), commands: BTreeMap::new(), history: Vec::new(), open: false, typing: String::new() };
+        let mut c = Console { vars: BTreeMap::new(), defaults: BTreeMap::new(), commands: BTreeMap::new(), binds: BTreeMap::new(), file: None, file_problem: None, waiting: BTreeMap::new(), history: Vec::new(), open: false, typing: String::new() };
         c.command("help", "lists every setting and command", |w, _| {
             let Some(c) = w.resource::<Console>() else { return String::new() };
             let mut out = String::from("Settings:");
@@ -49,6 +66,39 @@ impl Default for Console {
             out
         });
         c.var("physics_view", Value::Switch(false), "draw every physics shape");
+        c.command("bind", "bind KEY LINE: pressing the key runs the line (bind F5 quicksave); bind KEY shows it", |w, words| {
+            let Some((&key, line)) = words.split_first() else { return "bind needs a key, then what it runs (bind F5 quicksave)".into() };
+            let Some(code) = crate::input::key_named(key) else { return format!("\"{key}\" isn't a key name (letters, digits, F1 to F12, Space, Up, Numpad1, ...)") };
+            let name = crate::input::key_name(code);
+            let Some(c) = w.resource_mut::<Console>() else { return String::new() };
+            if line.is_empty() {
+                return match c.binds.get(&name) {
+                    Some(l) => format!("{name} runs: {l}"),
+                    None => format!("{name} isn't bound"),
+                };
+            }
+            let line = line.join(" ");
+            c.binds.insert(name.clone(), line.clone());
+            let saved = c.remember(&json!({ "keys": { name.clone(): line.clone() } }));
+            format!("{name} runs: {line}{saved}")
+        });
+        c.command("unbind", "unbind KEY: the key no longer runs anything", |w, words| {
+            let Some(code) = words.first().and_then(|k| crate::input::key_named(k)) else { return "unbind needs a key name (unbind F5)".into() };
+            let name = crate::input::key_name(code);
+            let Some(c) = w.resource_mut::<Console>() else { return String::new() };
+            if c.binds.remove(&name).is_none() {
+                return format!("{name} wasn't bound");
+            }
+            let saved = c.remember(&json!({ "keys": { name.clone(): Json::Null } }));
+            format!("{name} is free{saved}")
+        });
+        c.command("binds", "lists the keys bound to console lines", |w, _| {
+            let Some(c) = w.resource::<Console>() else { return String::new() };
+            if c.binds.is_empty() {
+                return "No keys are bound (bind F5 quicksave)".into();
+            }
+            c.binds.iter().map(|(k, l)| format!("{k}: {l}")).collect::<Vec<_>>().join("\n")
+        });
         c
     }
 }
@@ -56,7 +106,91 @@ impl Default for Console {
 impl Console {
     /// Adds a setting (games read it with `number`, `switch` or `text`).
     pub fn var(&mut self, name: &str, default: Value, help: &str) {
-        self.vars.entry(name.to_string()).or_insert((default, help.to_string()));
+        if self.vars.contains_key(name) {
+            return;
+        }
+        self.defaults.insert(name.to_string(), default.clone());
+        self.vars.insert(name.to_string(), (default, help.to_string()));
+        // A remembered value for it from the file.
+        if let Some(raw) = self.waiting.remove(name) {
+            if let Err(e) = self.apply(name, &raw) {
+                self.history.push(format!("Your remembered {name} couldn't be used ({e}); it's back to {}", self.vars[name].0));
+            }
+        }
+    }
+
+    /// The setting's default (what it is when nobody changed it).
+    pub fn default_of(&self, name: &str) -> Option<&Value> {
+        self.defaults.get(name)
+    }
+
+    /// The key bound to run a line, if any.
+    pub fn bound(&self, key: &str) -> Option<&str> {
+        crate::input::key_named(key).and_then(|k| self.binds.get(&crate::input::key_name(k))).map(String::as_str)
+    }
+
+    /// Every bound key and its line.
+    pub fn binds(&self) -> &BTreeMap<String, String> {
+        &self.binds
+    }
+
+    /// Why the remembered file isn't being written (it couldn't be read), if so.
+    pub fn file_problem(&self) -> Option<&str> {
+        self.file_problem.as_deref()
+    }
+
+    /// Writes one change into the remembered file (merged with what's there). Gives back a note for the answer
+    /// when it couldn't be saved.
+    fn remember(&mut self, changes: &Json) -> String {
+        let Some(path) = self.file.clone() else { return String::new() };
+        if let Some(p) = &self.file_problem {
+            return format!(" (not remembered: {p})");
+        }
+        match hearth_save::save_changes(&path, changes) {
+            Ok(_) => String::new(),
+            Err(e) => format!(" (not remembered: {e})"),
+        }
+    }
+
+    /// Remembers settings and bound keys in `path` from now on, and puts back what it remembered. A file that
+    /// can't be read (nor its backup) is left alone and nothing is written over it; the reason is given back.
+    pub fn remember_in(&mut self, path: &Path) -> Result<(), String> {
+        self.file = Some(path.to_path_buf());
+        self.file_problem = None;
+        let v = match hearth_save::load(path) {
+            hearth_save::Loaded::Missing => return Ok(()),
+            hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => v,
+            hearth_save::Loaded::Broken(why) => {
+                let msg = format!("{why}; your console settings and keys weren't loaded, and nothing will be saved over the file");
+                self.file_problem = Some(msg.clone());
+                self.history.push(msg.clone());
+                return Err(msg);
+            }
+        };
+        let settings = v.get("settings").and_then(Json::as_object).cloned().unwrap_or_default();
+        for (name, raw) in settings {
+            let raw = match raw {
+                Json::String(s) => s,
+                other => other.to_string(),
+            };
+            if self.vars.contains_key(&name) {
+                if let Err(e) = self.apply(&name, &raw) {
+                    self.history.push(format!("Your remembered {name} couldn't be used ({e}); it's left as it was"));
+                }
+            } else {
+                self.waiting.insert(name, raw);
+            }
+        }
+        let keys: Map<String, Json> = v.get("keys").and_then(Json::as_object).cloned().unwrap_or_default();
+        for (key, line) in keys {
+            match (crate::input::key_named(&key), line.as_str()) {
+                (Some(k), Some(l)) => {
+                    self.binds.insert(crate::input::key_name(k), l.to_string());
+                }
+                _ => self.history.push(format!("A remembered key, \"{key}\", couldn't be used; it's left in the file")),
+            }
+        }
+        Ok(())
     }
 
     pub fn command(&mut self, name: &str, help: &str, f: Command) {
@@ -83,10 +217,11 @@ impl Console {
         self.get(name).map(|v| v.to_string())
     }
 
-    pub fn set(&mut self, name: &str, raw: &str) -> Result<String, String> {
+    /// Changes a setting from typed text, without remembering it.
+    fn apply(&mut self, name: &str, raw: &str) -> Result<Value, String> {
         let Some((v, _)) = self.vars.get_mut(name) else { return Err(format!("there's no setting called {name} (type help)")) };
         *v = match v {
-            Value::Number(_) => Value::Number(raw.parse().map_err(|_| format!("{name} needs a number, not \"{raw}\""))?),
+            Value::Number(_) => Value::Number(raw.parse::<f32>().ok().filter(|n| n.is_finite()).ok_or_else(|| format!("{name} needs a number, not \"{raw}\""))?),
             Value::Switch(_) => Value::Switch(match raw {
                 "1" | "on" | "true" | "yes" => true,
                 "0" | "off" | "false" | "no" => false,
@@ -94,7 +229,16 @@ impl Console {
             }),
             Value::Text(_) => Value::Text(raw.to_string()),
         };
-        Ok(format!("{name} = {v}"))
+        Ok(v.clone())
+    }
+
+    /// Changes a setting from typed text (and remembers it, when the console remembers).
+    pub fn set(&mut self, name: &str, raw: &str) -> Result<String, String> {
+        let v = self.apply(name, raw)?;
+        // Remembered while it differs from its default; taken out of the file when put back.
+        let value = if self.defaults.get(name) == Some(&v) { Json::Null } else { Json::String(v.to_string()) };
+        let saved = self.remember(&json!({ "settings": { name: value } }));
+        Ok(format!("{name} = {v}{saved}"))
     }
 }
 
@@ -124,6 +268,20 @@ pub fn run(w: &mut World, line: &str) -> String {
         }
     }
     answer
+}
+
+/// Runs the lines bound to keys pressed this frame (the `key binds` system). Not while the console is open, so
+/// typing in it doesn't fire them.
+pub fn binds_system(w: &mut World) {
+    let Some(c) = w.resource::<Console>() else { return };
+    if c.open || c.binds.is_empty() {
+        return;
+    }
+    let Some(input) = w.resource::<crate::Input>() else { return };
+    let lines: Vec<String> = c.binds.iter().filter(|(k, _)| crate::input::key_named(k).is_some_and(|code| input.just_pressed(crate::Control::Key(code)))).map(|(_, l)| l.clone()).collect();
+    for line in lines {
+        run(w, &line);
+    }
 }
 
 /// The console's window (Game::new adds it as an interface layer; ` opens and closes it).

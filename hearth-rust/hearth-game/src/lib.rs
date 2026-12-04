@@ -10,12 +10,15 @@
 pub mod remote;
 pub mod serialize;
 pub mod achievements;
+pub mod cameras;
+pub mod crash;
 pub mod animation;
 pub mod cinematics;
 pub mod console;
 pub mod debug;
 pub mod input;
 pub mod jobs;
+pub mod launch;
 pub mod ui;
 pub mod walker;
 pub mod levels;
@@ -29,6 +32,7 @@ pub mod stains;
 pub mod terrain;
 pub mod whitebox;
 pub mod tweens;
+pub mod touch;
 pub mod models;
 pub mod view;
 mod window;
@@ -44,8 +48,9 @@ pub use tweens::{Ease, Tween, Tweens};
 pub use walker::{FirstPerson, Walker};
 pub use models::{load_model, resolve, spawn_model, BasicShape, Built, FromModel, ModelCache, ModelNodes, ModelRef, Primitive, Skinned};
 pub use input::{AxisSource, Control, Input, PadAxis, PadButton};
+pub use cameras::{Cameras, Follow, Orbit, Shake};
 pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, SunLight, View};
-pub use window::{run, Settings};
+pub use window::{run, Mode, Monitor, Screen, Settings};
 
 use hearth_physics::Physics;
 use hearth_world::{Schedule, World};
@@ -86,17 +91,21 @@ impl Game {
         world.insert_resource(debug::DebugDraw::default());
         let mut console = console::Console::default();
         console.var("stats", console::Value::Switch(false), "show frames a second and what each part of a frame takes");
+        console.var("camera_shake", console::Value::Number(1.0), "how much cameras shake, 0 (never) to 1");
         world.insert_resource(console);
         world.insert_resource(states::GameStates::default());
         world.insert_resource(popups::Popups::default());
         world.insert_resource(profile::Profile::default());
+        world.insert_resource(cameras::Cameras::default());
         let mut update = Schedule::default();
         update.add("animation", Animator::system);
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
         update.add("tweens", tweens::system);
         update.add("cinematics", cinematics::system);
-        Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
+        update.add("cameras", cameras::system);
+        update.add("key binds", console::binds_system);
+        Game { title: title.to_string(), world, update, fixed: Schedule::default(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
     }
 
     /// The order everything runs in each frame (the system order viewer, TickBusOrderViewer), with how long each
@@ -113,6 +122,7 @@ impl Game {
         for n in self.update.names() {
             push("Once a frame", n);
         }
+        push("Once a frame", "camera placing");
         for (n, _) in &self.ui {
             push("Interface layers", n);
         }
@@ -127,6 +137,12 @@ impl Game {
             self.update.add("remote console", remote::system);
         }
         Ok(port)
+    }
+
+    /// Remembers the console's settings and bound keys in `path` from now on (the game's settings file), putting
+    /// back what was remembered. A file that can't be read is never written over; the reason is given back.
+    pub fn remember_console(&mut self, path: &std::path::Path) -> Result<(), String> {
+        self.world.resource_mut::<console::Console>().ok_or("the game has no console")?.remember_in(path)
     }
 
     /// Adds an interface layer (drawn every frame, over the 3D view and the layers added before it).
@@ -146,6 +162,8 @@ impl Game {
     /// physics, the frame's systems, then the world's positions are brought up to date.
     pub fn tick(&mut self, dt: f32) {
         let dt = dt.clamp(0.0, 0.25);
+        // The input's clock (taps, long presses) moves on first, so this frame's gestures are seen this frame.
+        self.input_mut().advance(dt);
         let step = 1.0 / FIXED_RATE;
         let frame_start = std::time::Instant::now();
         let mut parts: Vec<(String, f32)> = Vec::new();
@@ -176,6 +194,12 @@ impl Game {
         self.world.update_transforms();
         self.update.run(&mut self.world, dt);
         parts.extend(self.update.timings().iter().cloned());
+        self.world.update_transforms();
+        // Following and orbiting cameras go where their targets ended up this frame.
+        let t0 = std::time::Instant::now();
+        let notes = cameras::place(&mut self.world, &self.physics, dt);
+        parts.push(("camera placing".into(), t0.elapsed().as_secs_f32() * 1000.0));
+        self.note(notes);
         self.world.update_transforms();
         // The physics view (the console's physics_view), and debug lines ageing.
         let physics_view = self.world.resource::<console::Console>().is_some_and(|c| c.switch("physics_view"));

@@ -2,7 +2,7 @@
 //! scene hearth-render draws.
 
 use glam::{Mat4, Quat, Vec3};
-use hearth_render::{Camera, DetailId, DetailObject, GodRays, Material, MeshId, Object, PointLight, Post, Scene, Sky, SkinnedObject, Spot, Sun};
+use hearth_render::{DetailId, DetailObject, GodRays, Material, MeshId, Object, PointLight, Post, Scene, Sky, SkinnedObject, Spot, Sun};
 use hearth_world::{GlobalTransform, Time, Transform, World};
 use serde::{Deserialize, Serialize};
 
@@ -100,7 +100,7 @@ impl Default for Environment {
     }
 }
 
-fn world_matrix(w: &World, e: hearth_world::Entity) -> Mat4 {
+pub(crate) fn world_matrix(w: &World, e: hearth_world::Entity) -> Mat4 {
     w.get::<GlobalTransform>(e).map(|g| g.0).or_else(|| w.get::<Transform>(e).map(|t| t.matrix())).unwrap_or(Mat4::IDENTITY)
 }
 
@@ -117,16 +117,9 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.god_rays = env.god_rays;
     scene.post = env.post;
     scene.ray_tracing = env.ray_tracing;
-    // A cinematic's shot, else the first camera.
-    let cut = w.resource::<crate::cinematics::ActiveCamera>().and_then(|a| a.0).filter(|&e| w.is_alive(e)).and_then(|e| w.get::<View>(e).map(|v| (e, v)));
-    match cut.or_else(|| w.query::<View>().next()) {
-        Some((e, v)) => {
-            let m = world_matrix(w, e);
-            let eye = m.transform_point3(Vec3::ZERO);
-            let forward = m.transform_vector3(Vec3::Y).normalize_or(Vec3::Y);
-            let up = m.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
-            scene.camera = Camera { eye, target: eye + forward, up, fov: v.fov, near: v.near, far: v.far };
-        }
+    // A cinematic's shot, else the camera picked, else the first camera; blended and shaken (cameras.rs).
+    match crate::cameras::final_camera(w) {
+        Some(c) => scene.camera = c,
         None => problems.push("there's no camera: give an entity a View".into()),
     }
     scene.sun = w.query::<SunLight>().next().map(|(e, s)| Sun {

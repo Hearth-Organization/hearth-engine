@@ -1,4 +1,9 @@
-//! Keyboard, mouse and controllers, read as named actions so a game (and the player) can rebind them.
+//! Keyboard, mouse, controllers and touch, read as named actions so a game (and the player) can rebind them.
+//!
+//! Input contexts (O3DE's input contexts): a game pushes "menu", "driving" or "map" and that context's own bindings
+//! win while it's on top; one that blocks below turns off every action it doesn't bind itself (a pause menu
+//! stops "fire"). Touch screens give touches, gestures (tap, double tap, long press, swipe, pinch, two-finger
+//! drag) and, switched on, an on-screen controller (`touch.rs`).
 
 use std::collections::{HashMap, HashSet};
 
@@ -46,6 +51,42 @@ pub enum Control {
     Pad(PadButton),
 }
 
+/// Keys a person can name (in the console's `bind`, in settings files): letters, digits, F1 to F12, the arrows,
+/// the number pad and the usual others.
+pub const NAMED_KEYS: &[KeyCode] = {
+    use KeyCode::*;
+    &[
+        KeyA, KeyB, KeyC, KeyD, KeyE, KeyF, KeyG, KeyH, KeyI, KeyJ, KeyK, KeyL, KeyM, KeyN, KeyO, KeyP, KeyQ, KeyR, KeyS, KeyT, KeyU, KeyV, KeyW, KeyX, KeyY, KeyZ,
+        Digit0, Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9,
+        F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
+        ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Space, Tab, Enter, Escape, Backspace, Insert, Delete, Home, End, PageUp, PageDown,
+        ShiftLeft, ShiftRight, ControlLeft, ControlRight, AltLeft, AltRight, CapsLock,
+        Minus, Equal, BracketLeft, BracketRight, Semicolon, Quote, Comma, Period, Slash, Backslash,
+        Numpad0, Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9, NumpadAdd, NumpadSubtract, NumpadMultiply, NumpadDivide, NumpadEnter, NumpadDecimal,
+    ]
+};
+
+/// A key's name for people: "A", "1", "F5", "Space", "ArrowUp", "Numpad1".
+pub fn key_name(k: KeyCode) -> String {
+    let d = format!("{k:?}");
+    d.strip_prefix("Key").or_else(|| d.strip_prefix("Digit")).filter(|r| !r.is_empty()).map(str::to_string).unwrap_or(d)
+}
+
+/// The key a person named (any case; "a", "KeyA", "1", "digit1", "f5", "space", "up" all work).
+pub fn key_named(name: &str) -> Option<KeyCode> {
+    let n = name.trim().to_ascii_lowercase();
+    let n = match n.as_str() {
+        "up" | "down" | "left" | "right" => format!("arrow{n}"),
+        "esc" => "escape".into(),
+        "return" => "enter".into(),
+        "ctrl" | "control" => "controlleft".into(),
+        "shift" => "shiftleft".into(),
+        "alt" => "altleft".into(),
+        _ => n,
+    };
+    NAMED_KEYS.iter().copied().find(|&k| key_name(k).to_ascii_lowercase() == n || format!("{k:?}").to_ascii_lowercase() == n)
+}
+
 /// Where an axis (a value from -1 to 1, like "move_x") comes from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AxisSource {
@@ -73,6 +114,16 @@ pub struct Input {
     axes: HashMap<String, Vec<AxisSource>>,
     /// Stick movement smaller than this is ignored (worn sticks drift).
     pub deadzone: f32,
+    /// Input contexts, bottom first: (name, blocks what's below).
+    contexts: Vec<(String, bool)>,
+    context_actions: HashMap<String, HashMap<String, Vec<Control>>>,
+    context_axes: HashMap<String, HashMap<String, Vec<AxisSource>>>,
+    /// Fingers on the screen, this frame's gestures and the on-screen controller.
+    pub touch: crate::touch::Touches,
+    /// The window's size in pixels (for touch distances and the on-screen controller).
+    pub screen: Vec2,
+    /// Seconds since the game started (for taps and long presses).
+    pub time: f32,
 }
 
 impl Input {
@@ -133,8 +184,112 @@ impl Input {
         self.axes.remove(name);
     }
 
+    /// The controls for an action now: the top context's own, else (unless a context blocks below) the next
+    /// one down, ending with the usual bindings.
     pub fn bindings(&self, action: &str) -> &[Control] {
+        for (name, blocks) in self.contexts.iter().rev() {
+            if let Some(list) = self.context_actions.get(name).and_then(|m| m.get(action)) {
+                return list;
+            }
+            if *blocks {
+                return &[];
+            }
+        }
         self.actions.get(action).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    fn axis_sources(&self, axis: &str) -> &[AxisSource] {
+        for (name, blocks) in self.contexts.iter().rev() {
+            if let Some(list) = self.context_axes.get(name).and_then(|m| m.get(axis)) {
+                return list;
+            }
+            if *blocks {
+                return &[];
+            }
+        }
+        self.axes.get(axis).map(|v| v.as_slice()).unwrap_or(&[])
+    }
+
+    /// Binds a control to an action inside a context (used only while that context is on).
+    pub fn bind_in(&mut self, context: &str, action: &str, control: Control) {
+        let list = self.context_actions.entry(context.to_string()).or_default().entry(action.to_string()).or_default();
+        if !list.contains(&control) {
+            list.push(control);
+        }
+    }
+
+    pub fn bind_axis_in(&mut self, context: &str, axis: &str, source: AxisSource) {
+        self.context_axes.entry(context.to_string()).or_default().entry(axis.to_string()).or_default().push(source);
+    }
+
+    /// Turns a context on (on top). `blocks_below`: actions it doesn't bind do nothing while it's on.
+    pub fn push_context(&mut self, name: &str, blocks_below: bool) {
+        self.contexts.retain(|(n, _)| n != name);
+        self.contexts.push((name.to_string(), blocks_below));
+    }
+
+    /// Turns a context off (wherever it is in the stack).
+    pub fn pop_context(&mut self, name: &str) {
+        self.contexts.retain(|(n, _)| n != name);
+    }
+
+    /// The contexts on, bottom first.
+    pub fn contexts(&self) -> Vec<&str> {
+        self.contexts.iter().map(|(n, _)| n.as_str()).collect()
+    }
+
+    // Touch screens (the window reports these).
+
+    pub fn touch_down(&mut self, id: u64, at: Vec2) {
+        let screen = self.screen_size();
+        if let Some(press) = self.touch.down(id, at, self.time, screen) {
+            self.apply_pad(press);
+        }
+    }
+
+    pub fn touch_move(&mut self, id: u64, at: Vec2) {
+        let screen = self.screen_size();
+        if let Some(press) = self.touch.moved(id, at, screen) {
+            self.apply_pad(press);
+        }
+    }
+
+    pub fn touch_up(&mut self, id: u64, at: Vec2) {
+        let screen = self.screen_size();
+        if let Some(press) = self.touch.up(id, at, self.time, screen) {
+            self.apply_pad(press);
+        }
+    }
+
+    fn apply_pad(&mut self, p: crate::touch::PadChange) {
+        match p {
+            crate::touch::PadChange::Stick(v) => {
+                self.set_pad_axis(PadAxis::LeftX, v.x);
+                self.set_pad_axis(PadAxis::LeftY, v.y);
+            }
+            crate::touch::PadChange::Button(b, down) => self.set(Control::Pad(b), down),
+        }
+    }
+
+    /// The screen size, or a usual one before the window has said.
+    pub fn screen_size(&self) -> Vec2 {
+        if self.screen.x > 0.0 && self.screen.y > 0.0 {
+            self.screen
+        } else {
+            Vec2::new(1280.0, 720.0)
+        }
+    }
+
+    /// Moves the clock on (Game::tick does this): long presses are noticed here.
+    pub fn advance(&mut self, dt: f32) {
+        self.time += dt.max(0.0);
+        let screen = self.screen_size();
+        self.touch.advance(self.time, screen);
+    }
+
+    /// This frame's gestures.
+    pub fn gestures(&self) -> &[crate::touch::Gesture] {
+        self.touch.gestures()
     }
 
     // What the window and controllers report.
@@ -163,6 +318,7 @@ impl Input {
             self.released.insert(c);
         }
         self.pad.clear();
+        self.touch.cancel_all();
     }
 
     /// Clears this frame's presses, releases and mouse movement (done by `Game::tick`).
@@ -171,12 +327,18 @@ impl Input {
         self.released.clear();
         self.mouse = Vec2::ZERO;
         self.wheel = 0.0;
+        self.touch.end_frame();
     }
 
     // What the game reads.
 
     pub fn is_held(&self, control: Control) -> bool {
         self.held.contains(&control)
+    }
+
+    /// The control went down this frame.
+    pub fn just_pressed(&self, control: Control) -> bool {
+        self.pressed.contains(&control)
     }
 
     /// The action's controls are held down.
@@ -214,7 +376,7 @@ impl Input {
     /// An axis in two parts: (keys and sticks, which are per second; the mouse, which is per frame).
     pub fn axis_parts(&self, name: &str) -> (f32, f32) {
         let (mut keys, mut stick, mut mouse) = (0.0f32, 0.0f32, 0.0f32);
-        for s in self.axes.get(name).map(|v| v.as_slice()).unwrap_or(&[]) {
+        for s in self.axis_sources(name) {
             match *s {
                 AxisSource::Pad(a, scale) => stick += self.stick(a) * scale,
                 AxisSource::Keys { minus, plus } => keys += (self.held.contains(&plus) as i32 - self.held.contains(&minus) as i32) as f32,

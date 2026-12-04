@@ -28,6 +28,9 @@ pub fn registry() -> Registry {
     r.add::<crate::Cinematic>("Cinematic");
     r.add::<crate::FirstPerson>("FirstPerson");
     r.add::<View>("View");
+    r.add::<crate::Follow>("Follow");
+    r.add::<crate::Orbit>("Orbit");
+    r.add::<crate::Shake>("Shake");
     r.add::<Fly>("Fly");
     r.add::<SunLight>("Sun");
     r.add::<Lamp>("Lamp");

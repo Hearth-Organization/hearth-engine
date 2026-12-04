@@ -17,12 +17,20 @@ use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 use crate::input::{Control, PadAxis, PadButton};
 use crate::{extract, Game};
 
-/// How the window opens.
-#[derive(Clone, Debug)]
+/// How the window opens (and a game's screen settings, remembered in its settings file).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Settings {
     pub width: u32,
     pub height: u32,
     pub fullscreen: bool,
+    /// Full screen at exactly `width` by `height` (and `refresh_mhz`), the screen switching to it; else full
+    /// screen fills the screen at its own resolution (borderless, quick to switch away from).
+    pub exclusive: bool,
+    /// The refresh rate for exclusive full screen, in thousandths of a hertz (0: the fastest there is).
+    pub refresh_mhz: u32,
+    /// Which screen, by name (empty: the one the window is on).
+    pub monitor: String,
     /// Wait for the screen between frames (no tearing).
     pub vsync: bool,
     /// Hide the mouse pointer and keep it in the window (first-person games).
@@ -33,8 +41,122 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { width: 1280, height: 720, fullscreen: false, vsync: true, capture_mouse: false, sound: true }
+        Settings { width: 1280, height: 720, fullscreen: false, exclusive: false, refresh_mhz: 0, monitor: String::new(), vsync: true, capture_mouse: false, sound: true }
     }
+}
+
+impl Settings {
+    /// Where a game keeps its settings: `$XDG_CONFIG_HOME/<the game>/settings.json` (`~/.config/...`).
+    pub fn path(title: &str) -> std::path::PathBuf {
+        let base = std::env::var_os("XDG_CONFIG_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))).unwrap_or_else(|| std::path::PathBuf::from("."));
+        let name: String = title.chars().map(|c| if c.is_alphanumeric() || c == '-' { c.to_ascii_lowercase() } else { '-' }).collect();
+        let name = name.trim_matches('-');
+        base.join(if name.is_empty() { "hearth-game" } else { name }).join("settings.json")
+    }
+
+    /// The screen settings remembered in the file (under "screen"), on top of `start` (the game's own defaults).
+    /// A file that can't be read gives `start` and the reason; it's never written over.
+    pub fn load(path: &std::path::Path, start: Settings) -> (Settings, Option<String>) {
+        let v = match hearth_save::load(path) {
+            hearth_save::Loaded::Missing => return (start, None),
+            hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => v,
+            hearth_save::Loaded::Broken(why) => return (start, Some(format!("{why}; the usual screen settings are used and the file is left alone"))),
+        };
+        let Some(screen) = v.get("screen") else { return (start, None) };
+        let mut base = serde_json::to_value(&start).unwrap_or_default();
+        hearth_save::merge(&mut base, screen);
+        match serde_json::from_value::<Settings>(base) {
+            Ok(s) => (s, None),
+            Err(e) => (start, Some(format!("the screen settings in {} are broken ({e}); the usual ones are used", path.display()))),
+        }
+    }
+
+    /// Remembers what differs from `start` (the game's defaults) in the file, under "screen"; what's back to
+    /// its default is taken out. The rest of the file (the game's other settings) is kept.
+    pub fn save(&self, path: &std::path::Path, start: &Settings) -> Result<(), String> {
+        let (now, usual) = (serde_json::to_value(self).map_err(|e| e.to_string())?, serde_json::to_value(start).map_err(|e| e.to_string())?);
+        let mut changes = serde_json::Map::new();
+        if let (Some(now), Some(usual)) = (now.as_object(), usual.as_object()) {
+            for (k, v) in now {
+                changes.insert(k.clone(), if usual.get(k) == Some(v) { serde_json::Value::Null } else { v.clone() });
+            }
+        }
+        hearth_save::save_changes(path, &serde_json::json!({ "screen": changes })).map(|_| ())
+    }
+}
+
+/// A screen size and refresh rate a monitor can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Mode {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_mhz: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Monitor {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f64,
+    pub modes: Vec<Mode>,
+}
+
+/// The screens and what the window is set to (a world resource the window keeps). A game's options menu reads
+/// the resolutions and sets `request` to change the window; the window does it and updates `current`.
+#[derive(Clone, Debug, Default)]
+pub struct Screen {
+    pub monitors: Vec<Monitor>,
+    pub current: Settings,
+    pub request: Option<Settings>,
+}
+
+impl Screen {
+    /// The sizes a monitor can show (by name, or the first), biggest first, each once.
+    pub fn resolutions(&self, monitor: &str) -> Vec<(u32, u32)> {
+        let Some(m) = self.monitors.iter().find(|m| m.name == monitor).or(self.monitors.first()) else { return Vec::new() };
+        let mut sizes: Vec<(u32, u32)> = m.modes.iter().map(|m| (m.width, m.height)).collect();
+        sizes.sort_by(|a, b| (b.0 * b.1, b.0).cmp(&(a.0 * a.1, a.0)));
+        sizes.dedup();
+        sizes
+    }
+
+    /// The refresh rates for one size, fastest first (thousandths of a hertz).
+    pub fn refresh_rates(&self, monitor: &str, width: u32, height: u32) -> Vec<u32> {
+        let Some(m) = self.monitors.iter().find(|m| m.name == monitor).or(self.monitors.first()) else { return Vec::new() };
+        let mut r: Vec<u32> = m.modes.iter().filter(|m| m.width == width && m.height == height).map(|m| m.refresh_mhz).collect();
+        r.sort_by(|a, b| b.cmp(a));
+        r.dedup();
+        r
+    }
+}
+
+fn fullscreen_for(window: &Window, s: &Settings) -> Option<Fullscreen> {
+    if !s.fullscreen {
+        return None;
+    }
+    let monitor = window.available_monitors().find(|m| !s.monitor.is_empty() && m.name().as_deref() == Some(s.monitor.as_str())).or_else(|| window.current_monitor());
+    if s.exclusive {
+        if let Some(mode) = monitor.as_ref().and_then(|m| {
+            m.video_modes().filter(|v| v.size().width == s.width && v.size().height == s.height && (s.refresh_mhz == 0 || v.refresh_rate_millihertz() == s.refresh_mhz)).max_by_key(|v| (v.refresh_rate_millihertz(), v.bit_depth()))
+        }) {
+            return Some(Fullscreen::Exclusive(mode));
+        }
+    }
+    Some(Fullscreen::Borderless(monitor))
+}
+
+fn monitors(window: &Window) -> Vec<Monitor> {
+    window
+        .available_monitors()
+        .map(|m| Monitor {
+            name: m.name().unwrap_or_else(|| "Screen".into()),
+            width: m.size().width,
+            height: m.size().height,
+            scale: m.scale_factor(),
+            modes: m.video_modes().map(|v| Mode { width: v.size().width, height: v.size().height, refresh_mhz: v.refresh_rate_millihertz() }).collect(),
+        })
+        .collect()
 }
 
 type Setup = Box<dyn FnOnce(&mut Game, &mut Renderer, Option<&mut Audio<CpalBackend>>)>;
@@ -61,6 +183,9 @@ struct App {
 /// Opens the window and plays the game until it's closed. `setup` runs once the window is open, to load
 /// meshes and textures into the renderer and sounds into the audio, and to fill the world.
 pub fn run(game: Game, settings: Settings, setup: impl FnOnce(&mut Game, &mut Renderer, Option<&mut Audio<CpalBackend>>) + 'static) -> Result<(), String> {
+    // If it stops unexpectedly, a report says why (in the game's own folder, `crash::game_dir`).
+    crate::crash::set_program(format!("{} (Hearth Engine {})", game.title, env!("CARGO_PKG_VERSION")));
+    crate::crash::install(&crate::crash::game_dir(&game.title));
     // A shipped game's files in .pak files next to it (O3DE's Archive): mounted before anything loads.
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
         match hearth_vfs::mount_game_paks(&dir) {
@@ -180,6 +305,7 @@ impl App {
         let frame_ms = dt * 1000.0;
         self.last = now;
         self.read_pads();
+        self.apply_screen();
         self.game.tick(dt);
         if let Some(audio) = &mut self.audio {
             let problems = audio.update(&self.game.world, Some(&self.game.physics), dt);
@@ -224,6 +350,24 @@ impl App {
         }
     }
 
+    /// Changes the window when the game asks (its options menu): full screen or not, which screen, size, vsync.
+    fn apply_screen(&mut self) {
+        let Some(want) = self.game.world.resource_mut::<Screen>().and_then(|s| s.request.take()) else { return };
+        let Some(window) = &self.window else { return };
+        window.set_fullscreen(fullscreen_for(window, &want));
+        if !want.fullscreen && ((want.width, want.height) != (self.settings.width, self.settings.height) || self.settings.fullscreen) {
+            let _ = window.request_inner_size(LogicalSize::new(want.width.max(320) as f64, want.height.max(200) as f64));
+        }
+        if let Some(r) = &mut self.renderer {
+            r.set_vsync(want.vsync);
+        }
+        self.pointer_free = None;
+        self.settings = want.clone();
+        if let Some(s) = self.game.world.resource_mut::<Screen>() {
+            s.current = want;
+        }
+    }
+
     /// Shows or hides and holds the pointer when the game's Pointer resource changes.
     fn apply_pointer(&mut self) {
         let free = self.game.world.resource::<crate::ui::Pointer>().is_some_and(|p| p.free) || !self.settings.capture_mouse;
@@ -249,14 +393,16 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let mut attrs = Window::default_attributes().with_title(self.game.title.clone()).with_inner_size(LogicalSize::new(self.settings.width as f64, self.settings.height as f64));
-        if self.settings.fullscreen {
-            attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
-        }
+        let attrs = Window::default_attributes().with_title(self.game.title.clone()).with_inner_size(LogicalSize::new(self.settings.width as f64, self.settings.height as f64));
         let window = match event_loop.create_window(attrs) {
             Ok(w) => Arc::new(w),
             Err(e) => return self.fail(event_loop, format!("the window wouldn't open: {e}")),
         };
+        // Full screen on the chosen screen, at the chosen size for exclusive (else filling the screen).
+        if self.settings.fullscreen {
+            window.set_fullscreen(fullscreen_for(&window, &self.settings));
+        }
+        self.game.world.insert_resource(Screen { monitors: monitors(&window), current: self.settings.clone(), request: None });
         let size = window.inner_size();
         let mut renderer = match Renderer::for_window(self.display.clone(), window.clone(), size.width.max(1), size.height.max(1)) {
             Ok(r) => r,
@@ -301,6 +447,7 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::Resized(size) => {
+                input.screen = glam::Vec2::new(size.width as f32, size.height as f32);
                 if let Some(r) = &mut self.renderer {
                     r.resize(size.width.max(1), size.height.max(1));
                 }
@@ -319,6 +466,14 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => input.release_all(),
+            WindowEvent::Touch(t) => {
+                let at = glam::Vec2::new(t.location.x as f32, t.location.y as f32);
+                match t.phase {
+                    winit::event::TouchPhase::Started => input.touch_down(t.id, at),
+                    winit::event::TouchPhase::Moved => input.touch_move(t.id, at),
+                    winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => input.touch_up(t.id, at),
+                }
+            }
             WindowEvent::RedrawRequested => {
                 self.frame();
                 if let Some(w) = &self.window {
