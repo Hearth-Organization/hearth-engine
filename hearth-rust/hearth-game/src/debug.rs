@@ -112,6 +112,25 @@ impl DebugDraw {
                         self.line(p(t[2]), p(t[0]), color, true, 0.0);
                     }
                 }
+                ShapeKind::Heights { columns, rows, heights, size } => {
+                    let (c, r) = (*columns as usize, *rows as usize);
+                    if c < 2 || r < 2 || heights.len() != c * r {
+                        continue;
+                    }
+                    // Every few points on big grids, so the view stays light.
+                    let every = (c.max(r) / 64).max(1);
+                    let p = |i: usize, j: usize| m.transform_point3(Vec3::new(-size.x * 0.5 + j as f32 * size.x / (c - 1) as f32, -size.y * 0.5 + i as f32 * size.y / (r - 1) as f32, heights[i * c + j]));
+                    for i in (0..r).step_by(every) {
+                        for j in (0..c).step_by(every) {
+                            if j + every < c {
+                                self.line(p(i, j), p(i, j + every), color, true, 0.0);
+                            }
+                            if i + every < r {
+                                self.line(p(i, j), p(i + every, j), color, true, 0.0);
+                            }
+                        }
+                    }
+                }
             }
         }
     }

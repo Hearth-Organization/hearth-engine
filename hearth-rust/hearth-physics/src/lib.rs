@@ -1,12 +1,16 @@
 //! Physics for Hearth World entities, with Rapier (pure Rust, Apache-2.0) in PhysX's place. Give an entity a
 //! `Body` and a `Shape` and it falls, bounces, stacks and gets in the way; rays find what they hit; touches are
 //! reported so the game (and Hearth Script) can react. Z is up.
+//!
+//! Also: collision layers (what bumps into what, as O3DE's collision layers and groups), joints between bodies
+//! (hinged doors, welds, ropes, springs, sliders; they can break), heightfield ground (`ShapeKind::Heights`), and
+//! queries: rays with where and which way they hit, shapes swept through the world, and what overlaps a shape.
 
 use std::collections::{HashMap, HashSet};
 
 use glam::{Quat, Vec3};
 use hearth_world::{Entity, Parent, Transform, World};
-use rapier3d::prelude::{ColliderBuilder, PhysicsWorld, QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle};
+use rapier3d::prelude::{ColliderBuilder, GenericJoint, Group, ImpulseJointHandle, InteractionGroups, InteractionTestMode, PhysicsWorld, QueryFilter, Ray, RigidBodyBuilder, RigidBodyHandle, SharedShape};
 use serde::{Deserialize, Serialize};
 
 type RVec = rapier3d::math::Vector;
@@ -17,6 +21,53 @@ fn to_r(v: Vec3) -> RVec {
 
 fn from_r(v: RVec) -> Vec3 {
     Vec3::new(v.x, v.y, v.z)
+}
+
+fn rot_r(q: Quat) -> rapier3d::math::Rotation {
+    rapier3d::math::Rotation::from_xyzw(q.x, q.y, q.z, q.w)
+}
+
+fn pose_r(at: Vec3, q: Quat) -> rapier3d::math::Pose {
+    rapier3d::math::Pose::from_parts(to_r(at), rot_r(q))
+}
+
+/// Collision layers: every shape is on one layer (0 to 31) and bumps into the layers in its `bumps` list. Two
+/// things collide only when each bumps into the other's layer. Rays and sweeps say which layers they can hit. These
+/// are the layers Hearth names; a game can use the rest as it likes.
+pub mod layers {
+    pub const WORLD: u8 = 0;
+    pub const PLAYER: u8 = 1;
+    pub const MONSTER: u8 = 2;
+    pub const PROP: u8 = 3;
+    pub const DEBRIS: u8 = 4;
+    pub const TRIGGER: u8 = 5;
+    pub const PROJECTILE: u8 = 6;
+    /// Every layer.
+    pub const ALL: u32 = u32::MAX;
+    /// The names shown in the editor, by layer number.
+    pub const NAMES: [&str; 7] = ["World", "Player", "Monster", "Prop", "Debris", "Trigger", "Projectile"];
+
+    /// The bit for one layer, for `bumps` and query masks.
+    pub const fn bit(layer: u8) -> u32 {
+        1 << (layer & 31)
+    }
+
+    /// A layer's name ("Layer 9" for unnamed ones).
+    pub fn name(layer: u8) -> String {
+        NAMES.get(layer as usize).map(|n| n.to_string()).unwrap_or_else(|| format!("Layer {layer}"))
+    }
+}
+
+fn all_layers() -> u32 {
+    layers::ALL
+}
+
+fn is_all(m: &u32) -> bool {
+    *m == layers::ALL
+}
+
+fn is_zero(l: &u8) -> bool {
+    *l == 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -38,6 +89,10 @@ pub enum ShapeKind {
     Capsule { half_height: f32, radius: f32 },
     /// A triangle mesh (for level geometry; fixed bodies only).
     Mesh { vertices: Vec<Vec3>, triangles: Vec<[u32; 3]> },
+    /// Ground from a grid of heights (terrain; fixed bodies only): `columns` points across x and `rows` along y,
+    /// row by row from the -y edge, spread evenly over `size` metres and centred on the entity. Much lighter than
+    /// the same ground as a mesh.
+    Heights { columns: u32, rows: u32, heights: Vec<f32>, size: glam::Vec2 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,12 +103,127 @@ pub struct Shape {
     pub bounciness: f32,
     /// Only reports touches; nothing collides with it (trigger areas).
     pub sensor: bool,
+    /// Its collision layer (see `layers`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub layer: u8,
+    /// The layers it bumps into, one bit each (`layers::bit`); everything by default.
+    #[serde(default = "all_layers", skip_serializing_if = "is_all")]
+    pub bumps: u32,
 }
 
 impl Shape {
     pub fn new(kind: ShapeKind) -> Shape {
-        Shape { kind, friction: 0.6, bounciness: 0.0, sensor: false }
+        Shape { kind, friction: 0.6, bounciness: 0.0, sensor: false, layer: 0, bumps: layers::ALL }
     }
+
+    /// On a layer.
+    pub fn on(mut self, layer: u8) -> Shape {
+        self.layer = layer & 31;
+        self
+    }
+
+    /// Passes through the given layer.
+    pub fn ignoring(mut self, layer: u8) -> Shape {
+        self.bumps &= !layers::bit(layer);
+        self
+    }
+
+    fn groups(&self) -> InteractionGroups {
+        InteractionGroups::new(Group::from_bits_truncate(layers::bit(self.layer)), Group::from_bits_truncate(self.bumps), InteractionTestMode::And)
+    }
+}
+
+/// Builds a shape for physics, sized by the entity's scale; also the transform of the shape on its body.
+fn shared(kind: &ShapeKind, s: Vec3) -> Result<(SharedShape, Option<rapier3d::math::Pose>), String> {
+    Ok(match kind {
+        ShapeKind::Ball { radius } => (SharedShape::ball(radius * s.max_element()), None),
+        ShapeKind::Box { half } => (SharedShape::cuboid(half.x * s.x, half.y * s.y, half.z * s.z), None),
+        ShapeKind::Capsule { half_height, radius } => (SharedShape::capsule_z(half_height * s.z, radius * s.x.max(s.y)), None),
+        ShapeKind::Mesh { vertices, triangles } => {
+            if triangles.is_empty() || triangles.iter().flatten().any(|&i| i as usize >= vertices.len()) {
+                return Err("the mesh shape is broken: it has no triangles, or a triangle points past its corners".into());
+            }
+            (SharedShape::trimesh(vertices.iter().map(|v| to_r(*v * s)).collect(), triangles.clone()).map_err(|e| format!("the mesh shape is broken: {e:?}"))?, None)
+        }
+        ShapeKind::Heights { columns, rows, heights, size } => {
+            let (c, r) = (*columns as usize, *rows as usize);
+            if c < 2 || r < 2 || heights.len() != c * r {
+                return Err(format!("the heights grid is broken: {c} by {r} points needs {} heights, it has {}", c * r, heights.len()));
+            }
+            if heights.iter().any(|h| !h.is_finite()) || !(size.x > 0.0 && size.y > 0.0) {
+                return Err("the heights grid is broken: a height isn't a number, or its size isn't above 0".into());
+            }
+            // Parry's grid is Y-up, rows along its z and columns along x (column by column). Turned a quarter
+            // about x, its y is our z and its z is our -y, so its first row is our last (the +y edge).
+            let mut data = Vec::with_capacity(c * r);
+            for j in 0..c {
+                for i in 0..r {
+                    data.push(heights[(r - 1 - i) * c + j]);
+                }
+            }
+            let grid = rapier3d::geometry::Array2::new(r, c, data);
+            let turn = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+            (SharedShape::heightfield(grid, RVec::new(size.x * s.x, s.z, size.y * s.y)), Some(pose_r(Vec3::ZERO, turn)))
+        }
+    })
+}
+
+/// What a ray or a sweep hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub entity: Entity,
+    /// How far along it went.
+    pub distance: f32,
+    /// Where it touched.
+    pub point: Vec3,
+    /// Which way the surface it hit faces.
+    pub normal: Vec3,
+}
+
+/// How a joint lets two things move.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum JointKind {
+    /// Stuck together.
+    Weld,
+    /// Turns about `axis` (in this thing's own space), between `limits` degrees if given; a motor turns it at
+    /// `motor` degrees a second (0 = no motor). Doors, lids, wheels.
+    Hinge { axis: Vec3, limits: Option<[f32; 2]>, motor: f32 },
+    /// Turns every way about the point (a chain link, a hanging lamp).
+    Ball,
+    /// Slides along `axis`, between `limits` metres if given (drawers, lifts).
+    Slider { axis: Vec3, limits: Option<[f32; 2]> },
+    /// Never further apart than `length` metres, but free to come closer.
+    Rope { length: f32 },
+    /// Pulled back towards `length` metres apart; `stiffness` and `damping` say how hard and how bouncy.
+    Spring { length: f32, stiffness: f32, damping: f32 },
+}
+
+/// Joins this body to another (by its name), or to the world where it is now (`to` empty). The point where they
+/// join is `at`, in this thing's own space. Saved in levels.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Joint {
+    pub to: String,
+    pub kind: JointKind,
+    pub at: Vec3,
+    /// Breaks when pulled harder than this many newtons (0 = never). A broken joint is taken off and reported.
+    pub breaks_at: f32,
+    /// The two joined things can bump into each other (off by default: a door doesn't fight its frame).
+    pub bump_each_other: bool,
+}
+
+impl Default for Joint {
+    fn default() -> Joint {
+        Joint { to: String::new(), kind: JointKind::Weld, at: Vec3::ZERO, breaks_at: 0.0, bump_each_other: false }
+    }
+}
+
+struct Made {
+    joint: Joint,
+    handle: ImpulseJointHandle,
+    other: Option<Entity>,
+    /// The fixed point a joint to the world hangs on.
+    anchor: Option<RigidBodyHandle>,
 }
 
 /// Something touched something (or stopped touching).
@@ -82,6 +252,9 @@ pub struct Physics {
     pub rate: f32,
     leftover: f32,
     pub touches: Vec<Touch>,
+    joints: HashMap<Entity, Made>,
+    /// Joints that broke (the entity they were on), since `take_broken`.
+    pub broken: Vec<Entity>,
 }
 
 impl Default for Physics {
@@ -102,7 +275,7 @@ impl Physics {
     pub fn new() -> Physics {
         let mut world = PhysicsWorld::new();
         world.gravity = RVec::new(0.0, 0.0, -9.81);
-        Physics { world, bodies: HashMap::new(), by_handle: HashMap::new(), touching: HashSet::new(), rate: 60.0, leftover: 0.0, touches: Vec::new() }
+        Physics { world, bodies: HashMap::new(), by_handle: HashMap::new(), touching: HashSet::new(), rate: 60.0, leftover: 0.0, touches: Vec::new(), joints: HashMap::new(), broken: Vec::new() }
     }
 
     pub fn set_gravity(&mut self, g: Vec3) {
@@ -122,19 +295,22 @@ impl Physics {
             let q = t.rotation;
             b.set_rotation(rapier3d::math::Rotation::from_xyzw(q.x, q.y, q.z, q.w), false);
         }
-        let s = t.scale;
-        let collider = match &shape.kind {
-            ShapeKind::Ball { radius } => ColliderBuilder::ball(radius * s.max_element()),
-            ShapeKind::Box { half } => ColliderBuilder::cuboid(half.x * s.x, half.y * s.y, half.z * s.z),
-            ShapeKind::Capsule { half_height, radius } => ColliderBuilder::capsule_z(half_height * s.z, radius * s.x.max(s.y)),
-            ShapeKind::Mesh { vertices, triangles } => {
-                if *body != Body::Fixed {
-                    return Err("a mesh shape can only be on a fixed body (use boxes, balls or capsules for things that move)".into());
-                }
-                ColliderBuilder::trimesh(vertices.iter().map(|v| to_r(*v * s)).collect(), triangles.clone()).map_err(|e| format!("the mesh shape is broken: {e:?}"))?
+        if matches!(shape.kind, ShapeKind::Mesh { .. } | ShapeKind::Heights { .. }) && *body != Body::Fixed {
+            self.world.remove_body(handle);
+            return Err("a mesh or heights shape can only be on a fixed body (use boxes, balls or capsules for things that move)".into());
+        }
+        let (geometry, offset) = match shared(&shape.kind, t.scale) {
+            Ok(g) => g,
+            Err(p) => {
+                self.world.remove_body(handle);
+                return Err(p);
             }
         };
-        self.world.insert_collider(collider.friction(shape.friction).restitution(shape.bounciness).sensor(shape.sensor).build(), Some(handle));
+        let mut collider = ColliderBuilder::new(geometry).friction(shape.friction).restitution(shape.bounciness).sensor(shape.sensor).collision_groups(shape.groups()).user_data(shape.layer as u128);
+        if let Some(o) = offset {
+            collider = collider.position(o);
+        }
+        self.world.insert_collider(collider.build(), Some(handle));
         self.bodies.insert(e, handle);
         self.by_handle.insert(handle, e);
         Ok(())
@@ -160,6 +336,22 @@ impl Physics {
                 problems.push(format!("{e:?}: {p}"));
             }
         }
+        // Layers changed (the editor, the game): the collider follows.
+        for (e, h) in &self.bodies {
+            let Some(shape) = w.get::<Shape>(*e) else { continue };
+            let Some(c) = self.world.bodies.get(*h).and_then(|b| b.colliders().first().copied()) else { continue };
+            if let Some(col) = self.world.colliders.get_mut(c) {
+                if col.collision_groups() != shape.groups() {
+                    col.set_collision_groups(shape.groups());
+                    col.user_data = shape.layer as u128;
+                    // A resting thing wakes up, so it falls through what it no longer bumps into.
+                    if let Some(b) = self.world.bodies.get_mut(*h) {
+                        b.wake_up(true);
+                    }
+                }
+            }
+        }
+        problems.append(&mut self.sync_joints(w));
         for (e, h) in &self.bodies {
             if w.get::<Body>(*e) == Some(&Body::Moved) {
                 if let (Some(t), Some(b)) = (w.get::<Transform>(*e), self.world.bodies.get_mut(*h)) {
@@ -169,6 +361,100 @@ impl Physics {
             }
         }
         problems
+    }
+
+    fn drop_joint(&mut self, e: Entity) {
+        if let Some(m) = self.joints.remove(&e) {
+            self.world.remove_impulse_joint(m.handle);
+            if let Some(a) = m.anchor {
+                self.world.remove_body(a);
+            }
+        }
+    }
+
+    fn sync_joints(&mut self, w: &World) -> Vec<String> {
+        let mut problems = Vec::new();
+        // Joints whose thing, setting or partner changed or went away are taken down (and made again below).
+        let stale: Vec<Entity> = self
+            .joints
+            .iter()
+            .filter(|(e, m)| w.get::<Joint>(**e) != Some(&m.joint) || !self.bodies.contains_key(e) || m.other.is_some_and(|o| !self.bodies.contains_key(&o) || w.find(&m.joint.to) != Some(o)))
+            .map(|(e, _)| *e)
+            .collect();
+        for e in stale {
+            self.drop_joint(e);
+        }
+        let wanted: Vec<(Entity, Joint)> = w.query::<Joint>().filter(|(e, _)| !self.joints.contains_key(e)).map(|(e, j)| (e, j.clone())).collect();
+        for (e, j) in wanted {
+            let Some(&h1) = self.bodies.get(&e) else {
+                problems.push(format!("{e:?}: a joint needs a physics body and shape on the same thing"));
+                continue;
+            };
+            let other = if j.to.is_empty() {
+                None
+            } else {
+                match w.find(&j.to).filter(|o| self.bodies.contains_key(o) && *o != e) {
+                    Some(o) => Some(o),
+                    None => {
+                        problems.push(format!("{e:?}: the joint is to \"{}\", but nothing with that name has a physics body", j.to));
+                        continue;
+                    }
+                }
+            };
+            let t1 = w.get::<Transform>(e).copied().unwrap_or_default();
+            let anchor_world = t1.translation + t1.rotation * (j.at * t1.scale);
+            let local1 = j.at * t1.scale;
+            let (h2, t2, anchor) = match other {
+                Some(o) => (self.bodies[&o], w.get::<Transform>(o).copied().unwrap_or_default(), None),
+                None => {
+                    let a = self.world.insert_body(RigidBodyBuilder::fixed().pose(pose_r(t1.translation, t1.rotation)).build());
+                    (a, t1, Some(a))
+                }
+            };
+            let local2 = t2.rotation.inverse() * (anchor_world - t2.translation);
+            // The joint's own x axis along the hinge or slide, the same way round on both sides.
+            let axis = match &j.kind {
+                JointKind::Hinge { axis, .. } | JointKind::Slider { axis, .. } => axis.try_normalize().unwrap_or(Vec3::Z),
+                _ => Vec3::X,
+            };
+            let r1 = Quat::from_rotation_arc(Vec3::X, axis);
+            let r2 = t2.rotation.inverse() * t1.rotation * r1;
+            use rapier3d::prelude::{FixedJointBuilder, PrismaticJointBuilder, RevoluteJointBuilder, RopeJointBuilder, SphericalJointBuilder, SpringJointBuilder};
+            let mut g: GenericJoint = match &j.kind {
+                JointKind::Weld => FixedJointBuilder::new().into(),
+                JointKind::Hinge { limits, motor, .. } => {
+                    let mut b = RevoluteJointBuilder::new(RVec::X);
+                    if let Some([lo, hi]) = limits {
+                        b = b.limits([lo.min(*hi).to_radians(), hi.max(*lo).to_radians()]);
+                    }
+                    if *motor != 0.0 {
+                        b = b.motor_velocity(motor.to_radians(), 1.0e4).motor_max_force(1.0e6);
+                    }
+                    b.into()
+                }
+                JointKind::Ball => SphericalJointBuilder::new().into(),
+                JointKind::Slider { limits, .. } => {
+                    let mut b = PrismaticJointBuilder::new(RVec::X);
+                    if let Some([lo, hi]) = limits {
+                        b = b.limits([lo.min(*hi), hi.max(*lo)]);
+                    }
+                    b.into()
+                }
+                JointKind::Rope { length } => RopeJointBuilder::new(length.max(0.0)).into(),
+                JointKind::Spring { length, stiffness, damping } => SpringJointBuilder::new(length.max(0.0), stiffness.max(0.0), damping.max(0.0)).into(),
+            };
+            g.set_local_frame1(pose_r(local1, r1));
+            g.set_local_frame2(pose_r(local2, r2));
+            g.set_contacts_enabled(j.bump_each_other);
+            let handle = self.world.insert_impulse_joint(h1, h2, g);
+            self.joints.insert(e, Made { joint: j, handle, other, anchor });
+        }
+        problems
+    }
+
+    /// Joints that broke since the last call (the things they were on).
+    pub fn take_broken(&mut self) -> Vec<Entity> {
+        std::mem::take(&mut self.broken)
     }
 
     /// Moves physics on by `dt` (in fixed steps) and writes where dynamic things ended up back to their transforms.
@@ -185,6 +471,24 @@ impl Physics {
         }
         if steps == 8 {
             self.leftover = 0.0; // too slow to keep up: drop the backlog instead of freezing
+        }
+        // Joints pulled harder than they can take break, and come off the thing (so they stay broken when saved).
+        let snapped: Vec<Entity> = self
+            .joints
+            .iter()
+            .filter(|(_, m)| m.joint.breaks_at > 0.0)
+            .filter(|(_, m)| {
+                self.world.impulse_joints.get(m.handle).is_some_and(|j| {
+                    let i = j.impulses;
+                    Vec3::new(i[0], i[1], i[2]).length() / step > m.joint.breaks_at
+                })
+            })
+            .map(|(e, _)| *e)
+            .collect();
+        for e in snapped {
+            self.drop_joint(e);
+            w.remove::<Joint>(e);
+            self.broken.push(e);
         }
         for (e, h) in &self.bodies {
             if w.get::<Body>(*e) != Some(&Body::Dynamic) {
@@ -241,6 +545,58 @@ impl Physics {
         let (collider, toi) = q.cast_ray(&Ray::new(to_r(from), to_r(dir.normalize_or_zero())), max, true)?;
         let parent = self.world.colliders.get(collider)?.parent()?;
         Some((*self.by_handle.get(&parent)?, toi))
+    }
+
+    fn filter_pred(&self, ignore: &[Entity], layers: u32) -> impl Fn(rapier3d::geometry::ColliderHandle, &rapier3d::geometry::Collider) -> bool {
+        let skip: Vec<_> = ignore.iter().filter_map(|e| self.bodies.get(e).copied()).collect();
+        move |_: rapier3d::geometry::ColliderHandle, c: &rapier3d::geometry::Collider| c.parent().is_none_or(|p| !skip.contains(&p)) && layers & layers::bit((c.user_data & 31) as u8) != 0
+    }
+
+    fn entity_of(&self, c: rapier3d::geometry::ColliderHandle) -> Option<Entity> {
+        let parent = self.world.colliders.get(c)?.parent()?;
+        self.by_handle.get(&parent).copied()
+    }
+
+    /// A ray that says where and which way it hit: passes through `ignore` and trigger areas, and only hits
+    /// shapes on the `layers` given (`layers::ALL` for everything).
+    pub fn ray_hit(&self, from: Vec3, dir: Vec3, max: f32, ignore: &[Entity], layers: u32) -> Option<Hit> {
+        let pred = self.filter_pred(ignore, layers);
+        let q = self.world.query_pipeline_with_filter(QueryFilter::default().exclude_sensors().predicate(&pred));
+        let d = dir.normalize_or_zero();
+        let (c, hit) = q.cast_ray_and_get_normal(&Ray::new(to_r(from), to_r(d)), max, true)?;
+        Some(Hit { entity: self.entity_of(c)?, distance: hit.time_of_impact, point: from + d * hit.time_of_impact, normal: from_r(hit.normal) })
+    }
+
+    /// Sweeps a shape (a ball, box or capsule) from `from`, turned by `rotation`, along `dir` for up to `max`
+    /// metres: the first thing it would hit (a sword swing, a thrown crate, will a monster get through). Passes
+    /// through `ignore` and trigger areas; only hits the `layers` given.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sweep(&self, shape: &ShapeKind, from: Vec3, rotation: Quat, dir: Vec3, max: f32, ignore: &[Entity], layers: u32) -> Option<Hit> {
+        if matches!(shape, ShapeKind::Mesh { .. } | ShapeKind::Heights { .. }) {
+            return None;
+        }
+        let (geometry, _) = shared(shape, Vec3::ONE).ok()?;
+        let pred = self.filter_pred(ignore, layers);
+        let q = self.world.query_pipeline_with_filter(QueryFilter::default().exclude_sensors().predicate(&pred));
+        let d = dir.normalize_or_zero();
+        let options = rapier3d::parry::query::ShapeCastOptions { max_time_of_impact: max, stop_at_penetration: true, ..Default::default() };
+        let (c, hit) = q.cast_shape(&pose_r(from, rotation), to_r(d), geometry.as_ref(), options)?;
+        Some(Hit { entity: self.entity_of(c)?, distance: hit.time_of_impact, point: from_r(hit.witness1), normal: from_r(hit.normal1) })
+    }
+
+    /// Everything a shape (ball, box or capsule) placed at `at` would overlap: is there room here. Leaves out
+    /// `ignore` and trigger areas; only the `layers` given. Sorted, so it's the same every time.
+    pub fn overlapping(&self, shape: &ShapeKind, at: Vec3, rotation: Quat, ignore: &[Entity], layers: u32) -> Vec<Entity> {
+        if matches!(shape, ShapeKind::Mesh { .. } | ShapeKind::Heights { .. }) {
+            return Vec::new();
+        }
+        let Ok((geometry, _)) = shared(shape, Vec3::ONE) else { return Vec::new() };
+        let pred = self.filter_pred(ignore, layers);
+        let q = self.world.query_pipeline_with_filter(QueryFilter::default().exclude_sensors().predicate(&pred));
+        let mut out: Vec<Entity> = q.intersect_shape(pose_r(at, rotation), geometry.as_ref()).filter_map(|(c, _)| self.entity_of(c)).collect();
+        out.sort();
+        out.dedup();
+        out
     }
 
     /// Moves a walking character (a `Moved` body with a capsule or other shape) by `motion` the way a person

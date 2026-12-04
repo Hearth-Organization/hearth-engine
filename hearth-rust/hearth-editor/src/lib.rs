@@ -1752,10 +1752,81 @@ impl Editor {
                     ShapeKind::Mesh { triangles, .. } => {
                         ui.label(format!("A mesh of {} triangles", triangles.len()));
                     }
+                    ShapeKind::Heights { columns, rows, size, .. } => {
+                        ui.label(format!("Ground from {columns} by {rows} heights over {:.0} by {:.0} m", size.x, size.y));
+                    }
                 }
+                egui::ComboBox::from_label("Layer").selected_text(hearth_physics::layers::name(s.layer)).show_ui(ui, |ui| {
+                    for (k, _) in hearth_physics::layers::NAMES.iter().enumerate() {
+                        done |= ui.selectable_value(&mut s.layer, k as u8, hearth_physics::layers::name(k as u8)).clicked();
+                    }
+                });
+                ui.menu_button("Bumps into…", |ui| {
+                    for (k, _) in hearth_physics::layers::NAMES.iter().enumerate() {
+                        let bit = hearth_physics::layers::bit(k as u8);
+                        let mut on = s.bumps & bit != 0;
+                        if ui.checkbox(&mut on, hearth_physics::layers::name(k as u8)).changed() {
+                            s.bumps = if on { s.bumps | bit } else { s.bumps & !bit };
+                            done = true;
+                        }
+                    }
+                });
                 done |= finished(&ui.add(egui::Slider::new(&mut s.friction, 0.0..=2.0).text("Grip")));
                 done |= finished(&ui.add(egui::Slider::new(&mut s.bounciness, 0.0..=1.0).text("Bounce")));
                 done |= ui.checkbox(&mut s.sensor, "Only senses (nothing bumps into it)").changed();
+            });
+        }
+        if let Some(j) = w.get_mut::<hearth_physics::Joint>(e) {
+            egui::CollapsingHeader::new("Joint").default_open(true).show(ui, |ui| {
+                use hearth_physics::JointKind as K;
+                let kinds: [(&str, K); 6] = [
+                    ("Weld (stuck together)", K::Weld),
+                    ("Hinge (doors, lids)", K::Hinge { axis: Vec3::Z, limits: Some([-100.0, 100.0]), motor: 0.0 }),
+                    ("Ball (chains, hanging lamps)", K::Ball),
+                    ("Slider (drawers, lifts)", K::Slider { axis: Vec3::X, limits: Some([0.0, 1.0]) }),
+                    ("Rope", K::Rope { length: 2.0 }),
+                    ("Spring", K::Spring { length: 1.0, stiffness: 200.0, damping: 10.0 }),
+                ];
+                let now = kinds.iter().find(|(_, k)| std::mem::discriminant(k) == std::mem::discriminant(&j.kind)).map(|(n, _)| *n).unwrap_or("Joint");
+                egui::ComboBox::from_label("Kind").selected_text(now).show_ui(ui, |ui| {
+                    for (name, k) in kinds {
+                        if ui.selectable_label(std::mem::discriminant(&k) == std::mem::discriminant(&j.kind), name).clicked() && std::mem::discriminant(&k) != std::mem::discriminant(&j.kind) {
+                            j.kind = k;
+                            done = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Joined to");
+                    done |= ui.text_edit_singleline(&mut j.to).on_hover_text("The other thing's name; empty holds it to the world where it is").lost_focus();
+                });
+                done |= vec3_row(ui, "Where", &mut j.at, 0.02);
+                match &mut j.kind {
+                    K::Hinge { axis, limits, motor } => {
+                        done |= vec3_row(ui, "Turns about", axis, 0.05);
+                        if let Some([lo, hi]) = limits {
+                            done |= finished(&ui.add(egui::DragValue::new(lo).speed(1.0).prefix("From ").suffix("°")));
+                            done |= finished(&ui.add(egui::DragValue::new(hi).speed(1.0).prefix("to ").suffix("°")));
+                        }
+                        done |= finished(&ui.add(egui::DragValue::new(motor).speed(1.0).prefix("Motor ").suffix("° a second")));
+                    }
+                    K::Slider { axis, limits } => {
+                        done |= vec3_row(ui, "Slides along", axis, 0.05);
+                        if let Some([lo, hi]) = limits {
+                            done |= finished(&ui.add(egui::DragValue::new(lo).speed(0.02).prefix("From ").suffix(" m")));
+                            done |= finished(&ui.add(egui::DragValue::new(hi).speed(0.02).prefix("to ").suffix(" m")));
+                        }
+                    }
+                    K::Rope { length } => done |= finished(&ui.add(egui::DragValue::new(length).speed(0.02).prefix("Length ").suffix(" m"))),
+                    K::Spring { length, stiffness, damping } => {
+                        done |= finished(&ui.add(egui::DragValue::new(length).speed(0.02).prefix("Length ").suffix(" m")));
+                        done |= finished(&ui.add(egui::DragValue::new(stiffness).speed(1.0).prefix("Stiffness ")));
+                        done |= finished(&ui.add(egui::DragValue::new(damping).speed(0.2).prefix("Damping ")));
+                    }
+                    K::Weld | K::Ball => {}
+                }
+                done |= finished(&ui.add(egui::DragValue::new(&mut j.breaks_at).speed(10.0).prefix("Breaks at ").suffix(" N (0 = never)")));
+                done |= ui.checkbox(&mut j.bump_each_other, "The two can bump into each other").changed();
             });
         }
         if let Some(s) = w.get_mut::<hearth_audio::Emitter>(e) {
@@ -1780,6 +1851,10 @@ impl Editor {
                 }
                 done = true;
             }
+            if w.has::<Body>(e) && !w.has::<hearth_physics::Joint>(e) && ui.button("A joint (hinge)").clicked() {
+                w.insert(e, hearth_physics::Joint { kind: hearth_physics::JointKind::Hinge { axis: Vec3::Z, limits: Some([-100.0, 100.0]), motor: 0.0 }, ..Default::default() });
+                done = true;
+            }
             if !w.has::<hearth_audio::Emitter>(e) && ui.button("A sound").clicked() {
                 w.insert(e, hearth_audio::Emitter { sound: "sound name".into(), volume: 0.0, looping: true, range: 30.0 });
                 done = true;
@@ -1802,6 +1877,10 @@ impl Editor {
             if w.has::<Body>(e) && ui.button("Its physics").clicked() {
                 w.remove::<Body>(e);
                 w.remove::<Shape>(e);
+                done = true;
+            }
+            if w.has::<hearth_physics::Joint>(e) && ui.button("Its joint").clicked() {
+                w.remove::<hearth_physics::Joint>(e);
                 done = true;
             }
             if w.has::<hearth_audio::Emitter>(e) && ui.button("Its sound").clicked() {

@@ -12,3 +12,6 @@ rapier3d = "0.36"
 hearth-world = { path = "../hearth-world" }
 glam = { version = "0.34", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"

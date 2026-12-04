@@ -72,6 +72,20 @@ impl Terrain {
         (total / norm) * self.height
     }
 
+    /// The ground as a grid of heights for physics: the same points the meshes are made of.
+    pub fn heights(&self) -> ShapeKind {
+        let n = ((self.size / self.spacing.max(0.05)).round() as usize).max(1);
+        let half = self.size * 0.5;
+        let step = self.size / n as f32;
+        let mut heights = Vec::with_capacity((n + 1) * (n + 1));
+        for j in 0..=n {
+            for i in 0..=n {
+                heights.push(self.height_at(-half + i as f32 * step, -half + j as f32 * step));
+            }
+        }
+        ShapeKind::Heights { columns: n as u32 + 1, rows: n as u32 + 1, heights, size: Vec2::splat(self.size) }
+    }
+
     /// The meshes, a chunk at a time (`chunk` points a side): each mesh's vertices are relative to the entity.
     pub fn chunks(&self, chunk: usize) -> Vec<MeshData> {
         let n = ((self.size / self.spacing.max(0.05)).round() as usize).max(1);
@@ -143,19 +157,18 @@ pub fn build(world: &mut World, renderer: &mut Renderer) -> Vec<String> {
                     continue;
                 }
             };
-            // Physics bodies can't have parents: the chunk's solid part sits on its own, where the terrain is.
             let c = world.spawn_named(&format!("Terrain chunk {k}"), Transform::default());
             world.insert(c, FromModel);
             world.insert(c, Model { mesh: mesh_id, material: Material { color: t.color, roughness: 0.95, ..Material::default() } });
             let _ = world.set_parent(c, Some(e));
-            let solid = world.spawn_named(&format!("Terrain ground {k}"), Transform { translation: at.translation, rotation: at.rotation, scale: at.scale });
-            world.insert(solid, FromModel);
-            world.insert(solid, TerrainGround(e));
-            world.insert(solid, Body::Fixed);
-            let vertices = mesh.vertices.iter().map(|v| Vec3::from(v.pos)).collect();
-            let triangles = mesh.indices.as_chunks::<3>().0.to_vec();
-            world.insert(solid, Shape::new(ShapeKind::Mesh { vertices, triangles }));
         }
+        // Solid ground: one grid of heights (physics bodies can't have parents, so it sits on its own, where the
+        // terrain is). The same points as the drawn chunks.
+        let solid = world.spawn_named("Terrain ground", Transform { translation: at.translation, rotation: at.rotation, scale: at.scale });
+        world.insert(solid, FromModel);
+        world.insert(solid, TerrainGround(e));
+        world.insert(solid, Body::Fixed);
+        world.insert(solid, Shape::new(t.heights()));
     }
     // Ground pieces whose terrain went away go too.
     let orphans: Vec<Entity> = world.query::<TerrainGround>().filter(|(_, g)| !world.is_alive(g.0) || !world.has::<Terrain>(g.0) || world.get::<BuiltTerrain>(g.0).is_none_or(|b| world.get::<Terrain>(g.0) != Some(&b.0))).map(|(e, _)| e).collect();

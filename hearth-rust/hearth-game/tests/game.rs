@@ -546,7 +546,7 @@ fn terrain_is_built_drawn_walked_on_saved_and_rebuilt() {
     g.world.get_mut::<Terrain>(e).unwrap().height = 0.0;
     resolve(&mut g.world, &mut r, std::path::Path::new("."));
     assert_eq!(g.world.query::<hearth_game::Model>().count(), 4);
-    assert_eq!(g.world.query::<hearth_game::terrain::TerrainGround>().count(), 4);
+    assert_eq!(g.world.query::<hearth_game::terrain::TerrainGround>().count(), 1, "one grid of heights is the ground");
 }
 
 #[test]

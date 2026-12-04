@@ -34,6 +34,7 @@ pub fn registry() -> Registry {
     r.add::<Hidden>("Hidden");
     r.add::<hearth_physics::Body>("Body");
     r.add::<hearth_physics::Shape>("Shape");
+    r.add::<hearth_physics::Joint>("Joint");
     r.add::<hearth_audio::Emitter>("Sound");
     r.add::<hearth_audio::Listener>("Listener");
     r

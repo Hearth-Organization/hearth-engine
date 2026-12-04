@@ -113,8 +113,13 @@ Count (Dec 1): 13 done, 74 started, 15 not started, of 102.
 ## Physics (PhysX)
 
 - [~] Physics (PhysX Common, Core): `hearth-physics` (Rapier: bodies, balls, boxes, capsules, meshes, rays, pushes,
-  touches, a character controller: `Physics::walk`). Missing: joints, ragdolls, force regions, collision layers and
-  groups, heightfield terrain, shape casts.
+  touches, a character controller: `Physics::walk`; collision layers, each shape on one and bumping into the ones it
+  picks, followed when they change; joints (weld, hinge with stops and a motor, ball, slider, rope, spring) to another
+  body by name or to the world, that can break, saved in levels and set in the editor; heightfield ground, which
+  terrain now uses; rays with the point and the surface's facing, swept shapes and overlaps, each on chosen layers;
+  tests `layers_say_what_bumps_into_what...`, `sweeps_and_overlaps...`, `joints_hinge_hang_weld_and_break`,
+  `a_grid_of_heights_is_solid_ground...`). Missing: ragdolls, force regions (wind, currents), named collision
+  groups in a project file.
 - [x] Physics debug view (PhysX Debug): `DebugDraw::draw_physics`, console `physics_view 1` (test `physics-view.png`).
 
 ## Sound
