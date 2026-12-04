@@ -111,6 +111,8 @@ pub struct Processor {
     pub source: PathBuf,
     pub cache: PathBuf,
     pub db: Database,
+    /// Set (from any thread) to pause: files already being built finish, the rest wait for the next run.
+    pub pause: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// FNV-1a: a quick fingerprint of a file's bytes.
@@ -138,7 +140,7 @@ impl Processor {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        Processor { source: source.to_path_buf(), cache: cache.to_path_buf(), db }
+        Processor { source: source.to_path_buf(), cache: cache.to_path_buf(), db, pause: Default::default() }
     }
 
     /// Every file the game uses, from the project folder, with forward slashes (hidden folders, the cache and build
@@ -221,10 +223,13 @@ impl Processor {
         let done = AtomicUsize::new(0);
         let results: Mutex<Vec<(String, Record)>> = Mutex::new(Vec::new());
         let total = plan.build.len();
-        let (source, cache) = (&self.source, &self.cache);
+        let (source, cache, pause) = (&self.source, &self.cache, &self.pause);
         std::thread::scope(|s| {
             for _ in 0..threads.clamp(1, 64).min(total.max(1)) {
                 s.spawn(|| loop {
+                    if pause.load(Ordering::SeqCst) {
+                        break;
+                    }
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some((rel, kind)) = plan.build.get(i) else { break };
                     let rec = build(source, cache, rel, *kind);

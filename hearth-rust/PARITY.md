@@ -353,7 +353,8 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [~] Asset processing (HearthProcessingPane): the Asset Processor window's progress, how long is left, what
   failed and why, what each failed file holds up (the levels and prefabs that name it), and trying the failed ones
   again (tests `failed_files_are_tried_again_and_say_what_they_hold_up`, `time_left_is_said_once_there_is_enough_to_tell`).
-  Missing: pausing, the memory it uses, the approved look.
+  Pausing (files being built finish, the rest wait; test `a_paused_run_leaves_the_rest_for_next_time`) and the
+  memory used against the computer's. Missing: the approved look.
 - [~] Level dialogs (HearthLevelDialogs): editor Open and Save as boxes. Missing: the approved new/open/save screens.
 - [~] Level Generator (HearthLevelGenerator): `hearth-levelgen` and the editor's Level Generator window (its
   settings, a map from above, Build it into the level as one solid grey box; test

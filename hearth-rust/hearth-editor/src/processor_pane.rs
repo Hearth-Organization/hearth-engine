@@ -28,6 +28,8 @@ struct Shared {
 pub struct ProcessorPane {
     pub folder: PathBuf,
     pub watch: bool,
+    /// Paused: files being built finish, nothing more starts until it's carried on.
+    pub paused: Arc<std::sync::atomic::AtomicBool>,
     shared: Arc<Mutex<Shared>>,
     last: Instant,
 }
@@ -35,7 +37,7 @@ pub struct ProcessorPane {
 impl ProcessorPane {
     /// Opens it on `folder` and starts building straight away.
     pub fn new(folder: &Path) -> ProcessorPane {
-        let mut p = ProcessorPane { folder: folder.to_path_buf(), watch: false, shared: Arc::default(), last: Instant::now() };
+        let mut p = ProcessorPane { folder: folder.to_path_buf(), watch: false, paused: Arc::default(), shared: Arc::default(), last: Instant::now() };
         p.start();
         p
     }
@@ -76,9 +78,11 @@ impl ProcessorPane {
         self.last = Instant::now();
         let shared = self.shared.clone();
         let folder = self.folder.clone();
+        let paused = self.paused.clone();
         std::thread::spawn(move || {
             let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(1).max(1);
             let mut p = Processor::for_project(&folder);
+            p.pause = paused;
             if retry {
                 p.retry_failed();
             }
@@ -103,7 +107,8 @@ impl ProcessorPane {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui) {
-        if self.watch && !self.busy() && self.last.elapsed() > Duration::from_millis(1500) {
+        let is_paused = self.paused.load(std::sync::atomic::Ordering::SeqCst);
+        if self.watch && !is_paused && !self.busy() && self.last.elapsed() > Duration::from_millis(1500) {
             self.start();
         }
         let s = self.shared.lock().map(|s| (s.busy, s.progress.clone(), s.recent.clone(), s.summary.clone(), s.failures.clone(), s.files, s.started, s.needed.clone())).ok();
@@ -114,14 +119,28 @@ impl ProcessorPane {
         });
         ui.weak(format!("Built for the game into {}", Path::new("Cache").join("linux").display()));
         ui.horizontal(|ui| {
-            if ui.add_enabled(!busy, egui::Button::new("Process now")).clicked() {
+            if ui.add_enabled(!busy && !is_paused, egui::Button::new("Process now")).clicked() {
                 self.start();
+            }
+            if is_paused {
+                if ui.button("Carry on").clicked() {
+                    self.paused.store(false, std::sync::atomic::Ordering::SeqCst);
+                    self.start();
+                }
+            } else if ui.button("Pause").on_hover_text("Files being built finish; the rest wait until you carry on").clicked() {
+                self.paused.store(true, std::sync::atomic::Ordering::SeqCst);
             }
             ui.checkbox(&mut self.watch, "Keep watching (build files as they change)");
             if ui.add_enabled(!busy && !failures.is_empty(), egui::Button::new("Try the failed ones again")).on_hover_text("Even if they haven't changed (a file they need was put back)").clicked() {
                 self.retry();
             }
         });
+        if let Some(m) = memory_line() {
+            ui.weak(m);
+        }
+        if is_paused {
+            ui.colored_label(egui::Color32::from_rgb(0xF0, 0xC0, 0x6A), "Paused: what's left is built when you carry on.");
+        }
         ui.separator();
         match (&progress, busy) {
             (Some(p), true) => {
@@ -183,6 +202,14 @@ impl ProcessorPane {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
     }
+}
+
+/// The memory the editor and its builders use, against the computer's (from /proc; None elsewhere).
+pub fn memory_line() -> Option<String> {
+    let kb = |text: &str, key: &str| text.lines().find(|l| l.starts_with(key)).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<f64>().ok());
+    let used = kb(&std::fs::read_to_string("/proc/self/status").ok()?, "VmRSS:")?;
+    let total = kb(&std::fs::read_to_string("/proc/meminfo").ok()?, "MemTotal:")?;
+    Some(format!("Memory used by the editor and its builders: {:.1} GB of {:.1} GB ({:.0}%)", used / 1048576.0, total / 1048576.0, used / total * 100.0))
 }
 
 /// How long is left, in words, from how long the first `done` of `total` took ("about 40 seconds left"); None

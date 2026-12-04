@@ -155,3 +155,19 @@ fn failed_files_are_tried_again_and_say_what_they_hold_up() {
     assert!(hearth_processor::needed_by(&dir, "nothing.png").is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_paused_run_leaves_the_rest_for_next_time() {
+    let dir = project("pause");
+    for k in 0..6 {
+        png(&dir.join(format!("textures/t{k}.png")), 16, 16, false);
+    }
+    let mut p = Processor::for_project(&dir);
+    p.pause.store(true, std::sync::atomic::Ordering::SeqCst);
+    let s = p.update(2, &|_| {}).expect("there was work");
+    assert_eq!(s.built, 0, "paused before starting: nothing built");
+    p.pause.store(false, std::sync::atomic::Ordering::SeqCst);
+    let s = p.update(2, &|_| {}).expect("the rest, next time");
+    assert_eq!(s.built, 6);
+    let _ = std::fs::remove_dir_all(&dir);
+}
