@@ -5,7 +5,7 @@
 
 use hearth_game::particles::curve_at;
 use hearth_game::ParticleEmitter;
-use hearth_world::{Entity, Name};
+use hearth_world::Name;
 
 use crate::Editor;
 
@@ -28,7 +28,7 @@ pub struct Edited {
 }
 
 /// Moves a point, keeping the curve in order of life and inside 0 to 1. Returns its new place in the list.
-pub fn move_point(points: &mut Vec<[f32; 2]>, k: usize, to: [f32; 2]) -> usize {
+pub fn move_point(points: &mut [[f32; 2]], k: usize, to: [f32; 2]) -> usize {
     if k >= points.len() {
         return k;
     }
