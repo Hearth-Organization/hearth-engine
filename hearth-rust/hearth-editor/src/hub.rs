@@ -305,39 +305,56 @@ impl Editor {
                 ui.label(egui::RichText::new("Open or make a project to choose its parts.").color(colour::DIM));
                 return;
             };
-            let on = hearth_project::enabled(project).unwrap_or_default();
-            let home = hearth_project::Home::load(self.projects_home.clone());
-            let mut flip: Option<(&[&str], bool)> = None;
-            for (name, about, gems, locked) in PARTS {
+            self.parts_grid(ui, project, 1);
+        });
+    }
+
+    /// The engine parts as rows (name, what it's for, its switch), in `columns` columns: the Hub's card and the
+    /// Project settings screen. Switching one on or off changes the project at once (safely: hearth-project).
+    pub(crate) fn parts_grid(&mut self, ui: &mut egui::Ui, project: &Path, columns: usize) {
+        let on = hearth_project::enabled(project).unwrap_or_default();
+        let home = hearth_project::Home::load(self.projects_home.clone());
+        let mut flip: Option<(&[&str], bool)> = None;
+        let w = (ui.available_width() - (columns - 1) as f32 * 8.0) / columns as f32;
+        egui::Grid::new(ui.scope_id().with(("parts", columns))).num_columns(columns).spacing([8.0, 8.0]).show(ui, |ui| {
+            for (k, (name, about, gems, locked)) in PARTS.iter().enumerate() {
                 let mut is_on = gems.iter().all(|g| on.iter().any(|o| o == g));
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(270.0);
-                        ui.label(egui::RichText::new(*name).color(colour::TEXT));
-                        ui.label(egui::RichText::new(if *locked { format!("{about} · always on") } else { about.to_string() }).color(colour::DIM).small());
+                egui::Frame::new().fill(crate::look::CARD).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.set_width(w - 24.0);
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(w - 70.0);
+                            ui.label(egui::RichText::new(*name).color(colour::TEXT));
+                            ui.label(egui::RichText::new(if *locked { format!("{about} · always on") } else { about.to_string() }).color(colour::DIM).small());
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let r = ui.add_enabled_ui(!locked, |ui| crate::package_pane::toggle(ui, &mut is_on)).inner;
+                            if r.changed() {
+                                flip = Some((*gems, is_on));
+                            }
+                            if *locked {
+                                r.on_hover_text(format!("{name} is always on: the project needs it."));
+                            }
+                        });
                     });
-                    let r = ui.add_enabled(!locked, egui::Checkbox::without_text(&mut is_on));
-                    if r.changed() {
-                        flip = Some((*gems, is_on));
-                    }
-                    if *locked {
-                        r.on_disabled_hover_text(format!("{name} is always on: the project needs it."));
-                    }
                 });
-            }
-            if let (Some((gems, want)), Ok(home)) = (flip, &home) {
-                for g in gems {
-                    let r = if want { hearth_project::enable(home, project, g) } else { hearth_project::disable(home, project, g) };
-                    match r {
-                        Ok(m) => self.note(m),
-                        Err(e) => self.note(e),
-                    }
+                if (k + 1) % columns == 0 {
+                    ui.end_row();
                 }
             }
-            if let Err(e) = &home {
-                ui.colored_label(colour::BAD, e);
-            }
         });
+        if let (Some((gems, want)), Ok(home)) = (flip, &home) {
+            for g in gems {
+                let r = if want { hearth_project::enable(home, project, g) } else { hearth_project::disable(home, project, g) };
+                match r {
+                    Ok(m) => self.note(m),
+                    Err(e) => self.note(e),
+                }
+            }
+        }
+        if let Err(e) = &home {
+            ui.colored_label(colour::BAD, e);
+        }
     }
 
     fn hub_crash_card(&mut self, ui: &mut egui::Ui) {

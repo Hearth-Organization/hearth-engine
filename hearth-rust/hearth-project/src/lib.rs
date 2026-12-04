@@ -196,6 +196,10 @@ pub struct ProjectSettings {
     pub icon: String,
     /// The level the game starts in, relative to the project.
     pub first_level: String,
+    /// How many play ("1 to 4, co-op").
+    pub players: String,
+    /// Where its code and game live ("Hearth-Organization/noclip-protocol").
+    pub repo: String,
 }
 
 /// Reads the project settings. A broken project.json is an error, never read as blank settings.
@@ -203,7 +207,7 @@ pub fn settings(project: &Path) -> Result<ProjectSettings, String> {
     let pj = read(&project.join("project.json"))?;
     let text = |k: &str| pj[k].as_str().unwrap_or_default().to_string();
     let name = if text("project_name").is_empty() { project_name(project) } else { text("project_name") };
-    Ok(ProjectSettings { name, display_name: text("display_name"), icon: text("icon_path"), first_level: text("first_level") })
+    Ok(ProjectSettings { name, display_name: text("display_name"), icon: text("icon_path"), first_level: text("first_level"), players: text("players"), repo: text("repo") })
 }
 
 /// Writes the project settings into project.json, keeping everything else in it (gems, engine, the owner's own
@@ -215,7 +219,7 @@ pub fn set_settings(project: &Path, s: &ProjectSettings) -> Result<bool, String>
     let mut pj = read(&project.join("project.json"))?;
     let obj = pj.as_object_mut().ok_or("project.json isn't a record. Nothing was changed")?;
     let mut changed = false;
-    for (k, v) in [("project_name", &s.name), ("display_name", &s.display_name), ("icon_path", &s.icon), ("first_level", &s.first_level)] {
+    for (k, v) in [("project_name", &s.name), ("display_name", &s.display_name), ("icon_path", &s.icon), ("first_level", &s.first_level), ("players", &s.players), ("repo", &s.repo)] {
         let v = v.trim();
         let had = obj.get(k).and_then(Value::as_str).unwrap_or_default();
         if had != v && !(v.is_empty() && !obj.contains_key(k)) {

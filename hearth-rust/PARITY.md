@@ -407,7 +407,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   the Hub's Engine parts card; the Project settings window (File › Project settings: the project's name, the name
   people see, its picture and first level, in project.json with everything else kept and never over a broken one;
   tests `project_settings_change_only_their_own_keys_and_never_a_broken_file`,
-  `the_project_settings_window_saves_and_refuses_a_broken_file`). Missing: the approved look.
+  `the_project_settings_window_saves_and_refuses_a_broken_file`), laid out as approved (The game: Name, Engine, First
+  level, Players, Icon, Code and game repo; Engine parts as switches in three columns with how many are on; what's
+  not saved, and Save in place of the C++ engine's Rebuild on GitHub, since parts in Rust need no rebuild).
 - [~] Package the game (HearthPackagePane): `hearth-pack`, and the editor's Package window (File › Package the game:
   name, the version the owner types, Hearth Store AppImage with SHA256SUMS.txt, Steam depot or a .tar.gz to try, the
   level it starts in, a picture; the project's files with the launcher, made on its own thread; test

@@ -328,7 +328,7 @@ impl Editor {
                             ui.add(egui::TextEdit::singleline(&mut pane.display).desired_width(220.0));
                         });
                         row(ui, "Version", &mut |ui| {
-                            ui.add(egui::TextEdit::singleline(&mut pane.version).hint_text("Ask Dragongamer9").desired_width(160.0).horizontal_align(egui::Align::RIGHT));
+                            ui.add(egui::TextEdit::singleline(&mut pane.version).hint_text("Ask Dragongamer9").desired_width(160.0));
                         });
                         row(ui, "Picture", &mut |ui| {
                             ui.add(egui::TextEdit::singleline(&mut pane.icon).hint_text("a .png (optional)").desired_width(220.0));
