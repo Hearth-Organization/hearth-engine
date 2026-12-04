@@ -35,6 +35,11 @@ pub mod projects;
 pub mod scripts;
 pub mod settings;
 pub mod settings_pane;
+pub mod console_pane;
+pub mod backup;
+pub mod toasts;
+pub mod crash_pane;
+pub mod firstrun;
 
 pub use palette::{Command, Palette};
 
@@ -132,6 +137,10 @@ pub struct Editor {
     pub camera: EditorCamera,
     /// What went wrong or was done, newest last.
     pub notes: Vec<String>,
+    /// Every message, by where it came from and how bad it is, kept in this run's log file (Console and logs).
+    pub log: console_pane::Log,
+    /// The Console and logs window, when open.
+    pub console_pane: Option<console_pane::ConsolePane>,
     /// Changed since the last save.
     pub unsaved: bool,
     undo: Vec<Value>,
@@ -241,6 +250,18 @@ pub struct Editor {
     /// The Audio controls window (sound banks and events), when open.
     pub audio_controls: Option<audio_pane::AudioPane>,
     crash_sent: Option<Sending>,
+    /// Where the open level's backups go (backup::dir), and when it was last backed up.
+    pub backup_dir: PathBuf,
+    last_backup: std::time::Instant,
+    /// The cards at the top right (toasts).
+    pub toasts: Vec<toasts::Toast>,
+    watch: toasts::Watch,
+    /// First-run setup's step (firstrun::STEPS).
+    pub setup_step: usize,
+    /// The level playing full screen in its own window, while it runs.
+    pub full_screen: Option<std::process::Child>,
+    /// The Asset Processor was paused because a game runs (carried on when it stops).
+    paused_for_game: bool,
 }
 
 const MAX_UNDO: usize = 200;
@@ -271,6 +292,8 @@ impl Editor {
             folder: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
             selected: None,
             camera: EditorCamera::default(),
+            log: console_pane::Log::new(&console_pane::logs_dir()),
+            console_pane: None,
             notes: vec!["A new level. Right-drag in the view to look around, WASD to fly while right-dragging.".into()],
             unsaved: false,
             undo: Vec::new(),
@@ -334,6 +357,13 @@ impl Editor {
             game_mb: None,
             audio_controls: None,
             crash_sent: None,
+            backup_dir: backup::dir(),
+            last_backup: std::time::Instant::now(),
+            toasts: Vec::new(),
+            watch: toasts::Watch::default(),
+            setup_step: 0,
+            full_screen: None,
+            paused_for_game: false,
         };
         if let Some(n) = e.settings.note.take() {
             e.notes.push(n);
@@ -353,7 +383,12 @@ impl Editor {
     }
 
     pub fn note(&mut self, text: impl Into<String>) {
-        self.notes.push(text.into());
+        let text = text.into();
+        self.log.push(if self.playing.is_some() { "Game" } else { "Editor" }, &text);
+        if console_pane::level_of(&text) == console_pane::Level::Error {
+            self.toast(toasts::Toast { title: "Something went wrong".into(), text: text.clone(), kind: toasts::Kind::Bad, made: std::time::Instant::now(), action: Some(("Open the log", toasts::Action::OpenLog)), claude: true });
+        }
+        self.notes.push(text);
         let n = self.notes.len();
         if n > 300 {
             self.notes.drain(..n - 300);
@@ -609,9 +644,12 @@ impl Editor {
         if self.playing.is_some() {
             return Err("stop playing first (what's saved is the level, not the game in progress)".into());
         }
+        crash::doing("saving the level");
         levels::save_file(&self.game.world, &self.registry, path)?;
+        backup::drop_for(&self.backup_dir, path);
         self.path = Some(path.to_path_buf());
         self.unsaved = false;
+        crash::doing("editing");
         self.note(format!("saved {}", path.display()));
         self.remember_level(path);
         Ok(())
@@ -633,6 +671,7 @@ impl Editor {
     }
 
     pub fn open(&mut self, path: &Path, renderer: &mut Renderer) -> Result<(), String> {
+        crash::doing(&format!("opening {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
         let level = match hearth_save::load(path) {
             hearth_save::Loaded::Good(v) => v,
             hearth_save::Loaded::FromBackup(v) => {
@@ -653,6 +692,7 @@ impl Editor {
         self.unsaved = false;
         self.note(format!("opened {}", path.display()));
         self.remember_level(path);
+        crash::doing("editing");
         Ok(())
     }
 
@@ -682,8 +722,10 @@ impl Editor {
 
     pub fn play(&mut self) {
         if self.playing.is_none() {
+            crash::doing("entering Play");
             self.playing = Some(self.snapshot());
             self.note("playing: physics runs. Stop puts everything back.");
+            crash::doing("playing");
         }
     }
 
@@ -691,10 +733,12 @@ impl Editor {
         // Hosting ends with the playtest.
         self.stop_coop();
         if let Some(before) = self.playing.take() {
+            crash::doing("stopping Play");
             if let Err(e) = self.restore(&before, renderer) {
                 self.note(format!("couldn't put the level back: {e}"));
             }
             self.note("stopped");
+            crash::doing("editing");
         }
     }
 
@@ -703,6 +747,16 @@ impl Editor {
     /// Steps the editor (or the game, while playing) and draws the level into the renderer's picture.
     pub fn frame(&mut self, renderer: &mut Renderer, dt: f32) {
         self.frame_time = self.frame_time * 0.9 + dt * 0.1;
+        // A level with changes that aren't saved is backed up every two minutes (a crash loses at most that).
+        if self.unsaved && self.playing.is_none() && self.last_backup.elapsed().as_secs() >= backup::EVERY_SECS {
+            self.last_backup = std::time::Instant::now();
+            if let Some(level) = self.path.clone() {
+                let made = serde_json::to_string_pretty(&levels::save(&self.game.world, &self.registry)).map_err(|e| e.to_string()).and_then(|t| backup::write(&self.backup_dir, &level, t.as_bytes()));
+                if let Err(e) = made {
+                    self.note(format!("couldn't back up the level: {e}"));
+                }
+            }
+        }
         let started = std::time::Instant::now();
         let [w, h] = self.wanted_view;
         if w > 0 && h > 0 && (w, h) != (renderer.width, renderer.height) {
@@ -948,6 +1002,12 @@ impl Editor {
             self.palette_box(ui, renderer);
             self.projects_box(ui);
             self.settings_screen(ui, renderer);
+            self.console_window(ui);
+            self.setup_box(ui, renderer);
+            self.watch_for_toasts();
+            self.toasts_area(ui);
+            self.crash_screen(ui, renderer);
+            self.pause_processing_for_games();
             self.about_box(ui, renderer);
             return;
         }
@@ -1003,6 +1063,7 @@ impl Editor {
         self.asking_box(ui, renderer);
         self.palette_box(ui, renderer);
         self.settings_screen(ui, renderer);
+        self.console_window(ui);
         self.about_box(ui, renderer);
         self.remote_box(ui);
         self.scripts_box(ui);
@@ -1031,8 +1092,38 @@ impl Editor {
         self.blocks_box(ui);
         self.material_box(ui);
         self.projects_box(ui);
-        self.welcome_box(ui);
-        self.crash_box(ui);
+        self.setup_box(ui, renderer);
+        self.watch_for_toasts();
+        self.toasts_area(ui);
+        self.crash_screen(ui, renderer);
+        self.pause_processing_for_games();
+    }
+
+    /// Settings › Pause asset processing while a game runs: paused while the level plays (in the view, full screen
+    /// or standalone), carried on after (only when it paused it itself).
+    fn pause_processing_for_games(&mut self) {
+        let mut running = self.playing.is_some();
+        for child in [&mut self.full_screen, &mut self.standalone] {
+            if let Some(c) = child {
+                if matches!(c.try_wait(), Ok(None)) {
+                    running = true;
+                } else {
+                    *child = None;
+                }
+            }
+        }
+        let want = running && self.settings.values.pause_processing_while_playing;
+        if let Some(p) = &self.processor {
+            if want && !self.paused_for_game {
+                p.paused.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.paused_for_game = true;
+            } else if !want && self.paused_for_game {
+                p.paused.store(false, std::sync::atomic::Ordering::SeqCst);
+                self.paused_for_game = false;
+            }
+        } else {
+            self.paused_for_game = false;
+        }
     }
 
     /// Typing console lines into a game running on its own (full screen, or a standalone build).
@@ -1130,116 +1221,40 @@ impl Editor {
             return;
         }
         let mut open = true;
-        let top = ui.ctx().content_rect().center_top() + egui::vec2(0.0, 80.0);
-        egui::Window::new("About the Hearth Editor").open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_TOP).default_pos(top).fade_in(false).show(ui.ctx(), |ui| {
-            ui.heading("Hearth Engine");
-            ui.label(format!("Editor {}, all in Rust", env!("CARGO_PKG_VERSION")));
-            ui.separator();
-            egui::Grid::new("about").num_columns(2).show(ui, |ui| {
-                ui.weak("Graphics");
-                ui.label(&renderer.adapter_name);
-                ui.end_row();
-                ui.weak("Ray tracing");
-                ui.label(&renderer.ray_tracing_note);
-                ui.end_row();
-                ui.weak("Settings");
-                ui.label(self.settings.path.display().to_string());
-                ui.end_row();
-                ui.weak("Crash reports");
-                ui.label(crash::default_dir().display().to_string());
-                ui.end_row();
+        let frame = egui::Frame::new().fill(look::PANEL).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(egui::CornerRadius::same(16)).inner_margin(egui::Margin::same(32)).shadow(egui::epaint::Shadow { offset: [0, 12], blur: 48, spread: 0, color: egui::Color32::from_black_alpha(140) });
+        egui::Window::new("About Hearth Engine").title_bar(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).frame(frame).fade_in(false).show(ui.ctx(), |ui| {
+            ui.set_width(520.0);
+            ui.vertical_centered(|ui| {
+                let _ = look::flame_tile(ui, 84.0);
+                ui.add_space(12.0);
+                ui.label(look::heading("Hearth Engine", 26.0));
+                ui.add_space(6.0);
+                let build = option_env!("GITHUB_RUN_NUMBER").map(|n| format!(" · build {n}")).unwrap_or_default();
+                ui.label(egui::RichText::new(format!("Version {}{build} · {}", env!("CARGO_PKG_VERSION"), about_os())).color(look::SOFT));
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Made by Dragongamer9 for Hearth OS. All in Rust (Apache 2.0 or MIT), the same engine as the O3DE-based Hearth Engine, with Hearth's own look, tools and laptop tuning.").color(look::DIM));
+                ui.label(egui::RichText::new(format!("{} · {}", renderer.adapter_name, renderer.ray_tracing_note)).color(look::FAINT).small());
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let links = [("Source code", "https://github.com/Hearth-Organization/hearth-engine"), ("Licenses", "https://github.com/Hearth-Organization/hearth-engine/blob/hearth/main/hearth-rust/BORROWED.md"), ("What's new", "https://github.com/Hearth-Organization/hearth-engine/releases")];
+                    let width: f32 = links.iter().map(|(t, _)| t.len() as f32 * 7.5 + 16.0).sum();
+                    ui.add_space(((ui.available_width() - width) / 2.0).max(0.0));
+                    for (text, url) in links {
+                        if ui.add(egui::Label::new(egui::RichText::new(text).color(look::EMBER_TEXT).underline()).sense(egui::Sense::click())).on_hover_text(url).clicked() {
+                            if let Err(e) = open_link(url) {
+                                ui.ctx().copy_text(url.to_string());
+                                self.note(format!("Couldn't open {url} ({e}); it's copied, paste it in a browser."));
+                            }
+                        }
+                    }
+                });
+                ui.add_space(12.0);
+                if ui.add(look::pill_button("Close").min_size(egui::vec2(76.0, 32.0))).clicked() {
+                    open = false;
+                }
             });
-            ui.separator();
-            ui.label("Made by Dragongamer9. Licensed Apache-2.0 or MIT.");
-            ui.weak("Built with wgpu, egui, rapier, kira, glam, gltf and winit: their notices are in BORROWED.md.");
         });
         self.show_about = open;
-    }
-
-    /// The first time the editor opens: what to do first.
-    fn welcome_box(&mut self, ui: &mut egui::Ui) {
-        if !self.show_welcome || self.crash_report.is_some() {
-            return;
-        }
-        let mut done = false;
-        let top = ui.ctx().content_rect().center_top() + egui::vec2(0.0, 80.0);
-        egui::Window::new("Welcome to the Hearth Editor").collapsible(false).resizable(false).pivot(egui::Align2::CENTER_TOP).default_pos(top).fade_in(false).show(ui.ctx(), |ui| {
-            ui.label("A few things to start with:");
-            for line in [
-                "Right-drag in the view to look around; WASD flies while you hold it (Shift is faster).",
-                "Click a thing to pick it. 1, 2 and 3 move, turn and size it with the handles.",
-                "Add puts in shapes, lights, terrain, particles, models and prefabs.",
-                "Ctrl+P finds any command by typing a few letters.",
-                "Play tries the level with physics; Stop puts everything back.",
-                "Ctrl+Z undoes. Ctrl+S saves.",
-            ] {
-                ui.label(format!("•  {line}"));
-            }
-            ui.separator();
-            done = ui.button("Start").clicked();
-        });
-        if done {
-            self.show_welcome = false;
-            if !self.settings.values.welcomed {
-                self.settings.values.welcomed = true;
-                self.save_settings();
-            }
-        }
-    }
-
-    fn crash_box(&mut self, ui: &mut egui::Ui) {
-        let Some((path, text)) = self.crash_report.clone() else { return };
-        let mut close = false;
-        let top = ui.ctx().content_rect().center_top() + egui::vec2(0.0, 60.0);
-        egui::Window::new("The editor stopped unexpectedly last time").collapsible(false).resizable(true).default_width(640.0).pivot(egui::Align2::CENTER_TOP).default_pos(top).fade_in(false).show(ui.ctx(), |ui| {
-            ui.label("Sorry about that. Here's what happened; the report is kept, and you can send it.");
-            ui.weak(path.display().to_string());
-            egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(&text).monospace().size(11.0)).wrap());
-            });
-            ui.add(egui::TextEdit::multiline(&mut self.crash_note).hint_text("What were you doing? (sent with it)").desired_rows(2).desired_width(f32::INFINITY));
-            let sent = self.crash_sent.as_ref().and_then(|s| s.lock().ok().and_then(|r| r.clone()));
-            let sending = self.crash_sent.is_some() && sent.is_none();
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!sending && !matches!(sent, Some(Ok(_))), egui::Button::new("Send the report")).on_hover_text("To Hearth's log service, kept 14 days under a code").clicked() {
-                    let cell = std::sync::Arc::new(std::sync::Mutex::new(None));
-                    let (c, p, note) = (cell.clone(), path.clone(), self.crash_note.clone());
-                    std::thread::spawn(move || {
-                        let r = crash::send(&p, &note);
-                        if let Ok(mut c) = c.lock() {
-                            *c = Some(r);
-                        }
-                    });
-                    self.crash_sent = Some(cell);
-                }
-                if ui.button("Copy the report").clicked() {
-                    ui.ctx().copy_text(text.clone());
-                }
-                close = ui.button("Carry on").clicked();
-            });
-            match &sent {
-                Some(Ok(code)) => {
-                    ui.colored_label(egui::Color32::from_rgb(0x6E, 0xBE, 0x78), format!("Sent. Its code is {code}"));
-                }
-                Some(Err(e)) => {
-                    ui.colored_label(egui::Color32::from_rgb(0xFF, 0x8F, 0x7F), e);
-                }
-                None if sending => {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label("Sending…");
-                    });
-                    ui.ctx().request_repaint();
-                }
-                None => {}
-            }
-        });
-        if close {
-            crash::mark_seen(&path);
-            self.crash_report = None;
-            self.crash_sent = None;
-            self.crash_note.clear();
-        }
     }
 
     fn shortcuts(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
@@ -1483,7 +1498,10 @@ impl Editor {
                 None => self.note("Save the level first: the standalone window plays the saved one."),
             },
             Command::PlayFullScreen => match self.play_full_screen() {
-                Ok(_) => self.note("playing full screen in its own window (Esc or Alt+F4 to come back)"),
+                Ok(child) => {
+                    self.full_screen = Some(child);
+                    self.note("playing full screen in its own window (Esc or Alt+F4 to come back)");
+                }
                 Err(e) => self.note(e),
             },
             Command::Stop => self.stop(renderer),
@@ -1502,6 +1520,7 @@ impl Editor {
             }
             Command::ShowLevel => self.show_files = false,
             Command::Settings => self.show_settings = true,
+            Command::ConsoleAndLogs => self.console_pane = Some(console_pane::ConsolePane::default()),
             Command::About => self.show_about = true,
             Command::Hub => self.show_hub = !self.show_hub,
             Command::Animation => self.show_animation = true,
@@ -1676,6 +1695,7 @@ impl Editor {
             }
             ui.separator();
             self.item(ui, Command::RayTracing, "Ray tracing on or off", renderer);
+            self.item(ui, Command::ConsoleAndLogs, "Console and logs…", renderer);
             self.item(ui, Command::RemoteConsole, "Remote console (a running game)…", renderer);
             ui.separator();
             self.item(ui, Command::Welcome, "Show the welcome again", renderer);
@@ -1944,6 +1964,9 @@ impl Editor {
                 egui::ScrollArea::vertical().show(ui, |ui| p.show(ui));
             }
             return;
+        }
+        if ui.add(look::pill_button("Open Console and logs")).on_hover_text("Every message by where it came from, earlier runs, console commands").clicked() {
+            self.console_pane = Some(console_pane::ConsolePane::default());
         }
         egui::ScrollArea::vertical().stick_to_bottom(true).show(ui, |ui| {
             for n in self.notes.iter().rev().take(40).rev() {
@@ -3293,6 +3316,21 @@ fn body_name(b: Body) -> &'static str {
         Body::Dynamic => "Moved by physics (falls, gets pushed)",
         Body::Fixed => "Never moves (floors, walls)",
         Body::Moved => "Moved by the game (doors, lifts)",
+    }
+}
+
+/// Opens a web page in the browser.
+pub fn open_link(url: &str) -> Result<(), String> {
+    std::process::Command::new("xdg-open").arg(url).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// "Linux", "Windows" (the About box's version line).
+fn about_os() -> &'static str {
+    match std::env::consts::OS {
+        "linux" => "Linux",
+        "windows" => "Windows",
+        "macos" => "macOS",
+        o => o,
     }
 }
 

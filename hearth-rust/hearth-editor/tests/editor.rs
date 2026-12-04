@@ -292,7 +292,10 @@ fn the_welcome_about_and_crash_screens() {
     ed.show_about = false;
     let crashes = std::env::temp_dir().join(format!("hearth-editor-crash-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&crashes);
-    hearth_editor::crash::set_about("Graphics: llvmpipe (test)");
+    hearth_editor::crash::set_graphics("Graphics: llvmpipe (test)");
+    hearth_editor::crash::doing("entering Play");
+    ed.backup_dir = crashes.join("backups");
+    hearth_editor::backup::write(&ed.backup_dir, std::path::Path::new("/home/dragon/noclip/Levels/level0.json"), b"{}").unwrap();
     hearth_editor::crash::write_report(&crashes, "index out of bounds: the len is 3 but the index is 7", "hearth-game/src/doors.rs:88", "main", "   0: hearth_game::doors::open\n   1: hearth_game::Game::tick\n   2: hearth_editor::Editor::frame").unwrap();
     ed.crash_report = hearth_editor::crash::unseen(&crashes);
     assert!(ed.crash_report.is_some());
@@ -768,15 +771,25 @@ fn the_approved_screens_draw() {
     let mut ed = Editor::new(&mut r);
     ed.folder = dir.join("Levels");
     let size = [1600, 1000];
-    for (name, c) in [("package", Command::Package), ("project", Command::ProjectSettings), ("hub", Command::Hub), ("settings", Command::Settings)] {
+    for (name, c) in [("package", Command::Package), ("project", Command::ProjectSettings), ("hub", Command::Hub), ("settings", Command::Settings), ("console", Command::ConsoleAndLogs)] {
         ed.package = None;
         ed.project_settings = None;
         ed.show_hub = false;
         ed.show_settings = false;
+        ed.console_pane = None;
         ed.run(c, &mut r);
         let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/renders/screen-{name}.png"));
         hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     }
+    // The cards at the top right.
+    ed.console_pane = None;
+    ed.show_settings = false;
+    for (title, text, kind, action) in [("Build failed", "Build stopped at step 2 of 4 (check the levels): level0.json has a broken model", hearth_editor::toasts::Kind::Bad, Some(("Open build log", hearth_editor::toasts::Action::OpenBuildLog))), ("Memory is getting low", hearth_editor::toasts::memory_words(1126, true).as_str(), hearth_editor::toasts::Kind::Careful, None)] {
+        ed.toast(hearth_editor::toasts::Toast { title: title.into(), text: text.to_string(), kind, made: std::time::Instant::now(), action, claude: action.is_some() });
+    }
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-toasts.png");
+    hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -51,7 +51,7 @@ impl ApplicationHandler for App {
         let Some(format) = renderer.window_format() else { return };
         let egui_renderer = egui_wgpu::Renderer::new(renderer.device(), format, egui_wgpu::RendererOptions::default());
         let state = egui_winit::State::new(self.ctx.clone(), egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, Some(renderer.device().limits().max_texture_dimension_2d as usize));
-        hearth_editor::crash::set_about(format!("Graphics: {} ({})", renderer.adapter_name, renderer.ray_tracing_note));
+        hearth_editor::crash::set_graphics(format!("Graphics: {} ({})", renderer.adapter_name, renderer.ray_tracing_note));
         // The rest happens a step at a time, with the splash drawn between them (`startup_step`).
         self.startup = Some(hearth_editor::splash::Startup::new(&hearth_editor::splash::project_of(self.open.as_deref())));
         self.renderer = Some(renderer);

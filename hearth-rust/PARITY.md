@@ -398,7 +398,12 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [~] Script console (HearthScriptConsole): `hearth-script` CLI and the Scripts window's "Try it" (fire an event with
   a value, see what the script says), and Send to the level (every script on the open level's things hears it and
   does what it does; test `a_console_line_reaches_the_scripts_in_the_open_level`). Missing: the approved screen.
-- [~] Console and logs (HearthConsolePane): editor notes. Missing: the approved screen.
+- [~] Console and logs (HearthConsolePane): `hearth-editor::console_pane`, View › Console and logs, as approved:
+  every message kept in this run's log file as it comes (`~/.local/state/hearth-engine/logs`), by source (Editor,
+  Game, Asset processing, Build, Hub and setup) and level (errors, warnings, info), filtered, earlier runs with their
+  errors (opened to look through), the console's commands at the bottom, the picked message with Copy for chat;
+  test `messages_are_sorted_kept_and_read_back`. Missing: Claude's help on a message (Claude isn't in the editor;
+  shown greyed), the Asset processing and Build sources filled by those tools' own messages.
 - [~] Settings (HearthSettingsPane): `hearth-editor::settings`, Edit › Settings: flying and turning speed, text
   size, vsync, opening the last level, recent levels; saved with `hearth-save` (atomic, a backup, only changed keys,
   never over a broken file, defaults never written by themselves). Missing: the approved look and the engine-wide
@@ -444,8 +449,13 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   box, a welcome on the first run, and `crash` (a panic writes a report with the steps that led there; the next start
   shows it once, with Copy). The splash with real progress (`hearth-editor::splash`: drawn between each real step of starting, what it's
   doing, how far along, which project; test `the_splash_moves_with_each_real_step`). Sending the report from the crash
-  screen with a note (to Hearth's log service, as Hearth OS's Send logs; test `a_note_fits_in_a_header`). Missing:
-  the approved looks.
+  screen with a note (to Hearth's log service, as Hearth OS's Send logs; test `a_note_fits_in_a_header`). The About
+  box and the crash screen as approved: when it closed and what it was doing (`crash::doing`), the level's backup
+  (`hearth-editor::backup`: a level with changes is backed up every two minutes, apart from the level; Just reopen
+  opens it with its changes waiting to be saved; test `a_backup_is_kept_apart_and_dropped_when_saved`), What the log
+  says; the cards at the top right (`toasts`: Build failed with Open build log, Memory is getting low, something that
+  went wrong with Open the log). Missing: Let Claude fix it (greyed until Claude is in the editor), the first-run
+  setup's approved look.
 - [~] The Hub (games, news, start page): `hearth-editor::hub`, the editor's start page (File › The Hub, shown when
   it starts): the project card with the level's picture, Play and Open editor; editor memory, levels and parts
   switched on; the engine parts with their switches; the crash card; a low-memory notice. Build (the project read, every level

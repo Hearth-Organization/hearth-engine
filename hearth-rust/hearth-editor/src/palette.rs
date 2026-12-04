@@ -5,6 +5,7 @@
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Command {
     Hub,
+    ConsoleAndLogs,
     RemoteConsole,
     Scripts,
     Animation,
@@ -143,6 +144,7 @@ pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (Command::ShowFiles, "Show the files (asset browser)", "View", ""),
     (Command::ShowLevel, "Show what's in the level", "View", ""),
     (Command::Settings, "Settings", "Edit", ""),
+    (Command::ConsoleAndLogs, "Console and logs (every message, earlier runs, console commands)", "View", ""),
     (Command::About, "About the editor", "Edit", ""),
     (Command::Welcome, "Show the welcome again", "Help", ""),
     (Command::RayTracing, "Ray tracing on or off", "Level", ""),

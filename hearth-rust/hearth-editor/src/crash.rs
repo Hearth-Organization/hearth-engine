@@ -12,6 +12,34 @@ pub fn install(dir: &Path) {
     hearth_game::crash::install(dir);
 }
 
+static GRAPHICS: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static DOING: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
+fn tell() {
+    let g = GRAPHICS.lock().map(|s| s.clone()).unwrap_or_default();
+    let d = DOING.lock().map(|s| s.clone()).unwrap_or_default();
+    set_about(if d.is_empty() { g } else { format!("{g}\nDoing: {d}") });
+}
+
+/// The graphics card, for the top of a report.
+pub fn set_graphics(text: impl Into<String>) {
+    if let Ok(mut g) = GRAPHICS.lock() {
+        *g = text.into();
+    }
+    tell();
+}
+
+/// What the editor is doing ("entering Play", "saving the level"): a report says it, and the crash screen too.
+pub fn doing(what: &str) {
+    if let Ok(mut d) = DOING.lock() {
+        if *d == what {
+            return;
+        }
+        *d = what.to_string();
+    }
+    tell();
+}
+
 /// Where Send logs sends to: Hearth's log service (the same one Hearth OS's Send logs uses). It keeps a report for
 /// 14 days under a code the owner can look up.
 pub const SERVICE: &str = "https://hearth-counter.game305-cl.workers.dev";

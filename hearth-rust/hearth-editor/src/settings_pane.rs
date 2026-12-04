@@ -106,7 +106,7 @@ impl Editor {
                     }
                 });
                 // The page.
-                let middle = (ui.available_width() - 270.0).max(420.0);
+                let middle = (ui.available_width() - 310.0).max(420.0);
                 ui.vertical(|ui| {
                     ui.set_width(middle);
                     egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
@@ -114,17 +114,17 @@ impl Editor {
                         match self.settings_page {
                             0 => {
                                 look::card().show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width(ui.available_width().max(1.0));
                                     let (cpu, cores, gpu, mem) = this_computer(&graphics);
                                     ui.label(look::heading("This computer", 15.0));
                                     ui.label(egui::RichText::new(format!("{cpu} · {cores} cores · {gpu} · {mem:.1} GB memory")).color(look::DIM));
                                     ui.add_space(6.0);
                                     ui.columns(3, |cols| {
-                                        for (k, (key, name, about)) in [("battery", "Battery", "30 fps cap, a smaller view, 2 build jobs"), ("balanced", "Balanced", "Picked for this computer"), ("full", "Full power", "Plugged in, nothing else open")].into_iter().enumerate() {
+                                        for (k, (key, name, about)) in [("battery", "Battery", "30 fps cap, the view at half size, 2 build jobs"), ("balanced", "Balanced", "Picked for this computer"), ("full", "Full power", "Plugged in, nothing else open")].into_iter().enumerate() {
                                             let on = s.power == key;
                                             let frame = egui::Frame::new().fill(if on { look::PICKED } else { look::CARD }).stroke(egui::Stroke::new(if on { 1.5 } else { 1.0 }, if on { look::EMBER } else { egui::Color32::from_rgb(0x2C, 0x28, 0x24) })).corner_radius(egui::CornerRadius::same(12)).inner_margin(egui::Margin::same(14));
                                             let r = frame.show(&mut cols[k], |ui| {
-                                                ui.set_width(ui.available_width());
+                                                ui.set_width(ui.available_width().max(1.0));
                                                 ui.label(egui::RichText::new(name).color(look::TEXT).strong());
                                                 ui.label(egui::RichText::new(about).color(look::DIM).small());
                                             });
@@ -137,7 +137,7 @@ impl Editor {
                                 });
                                 ui.add_space(10.0);
                                 look::card().show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Memory safety", 15.0));
                                     done |= row(ui, "Never let builds freeze the computer", "Builds slow down instead of using all memory", &mut |ui| crate::package_pane::toggle(ui, &mut s.never_freeze).changed());
                                     let auto = s.jobs(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4), free_mb());
@@ -158,16 +158,17 @@ impl Editor {
                                 });
                                 ui.add_space(10.0);
                                 look::card().show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Viewport", 15.0));
                                     done |= row(ui, "Render scale in the editor", "Lower is smoother on built-in graphics", &mut |ui| segmented(ui, &mut s.render_scale, &[(50, "50%"), (75, "75%"), (100, "100%")]));
                                     done |= row(ui, "Pause the viewport when the editor isn't in front", "Saves power while you're in another window", &mut |ui| crate::package_pane::toggle(ui, &mut s.pause_unfocused).changed());
+                                    done |= row(ui, "Pause asset processing while a game runs", "So playing stays smooth", &mut |ui| crate::package_pane::toggle(ui, &mut s.pause_processing_while_playing).changed());
                                     done |= row(ui, "Most frames a second", "0: as many as the screen shows", &mut |ui| ui.add(egui::DragValue::new(&mut s.fps_cap).range(0..=360).suffix(" fps")).changed());
                                 });
                             }
                             1 => {
                                 look::card().show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Editor", 15.0));
                                     done |= row(ui, "Text and control size", "", &mut |ui| crate::finished(&ui.add(egui::Slider::new(&mut s.ui_scale, 0.75..=2.0).step_by(0.05))));
                                     done |= row(ui, "Open the last level when the editor starts", "", &mut |ui| crate::package_pane::toggle(ui, &mut s.open_last_level).changed());
@@ -195,7 +196,7 @@ impl Editor {
                             }
                             2 => {
                                 look::card().show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Moving around the view", 15.0));
                                     done |= row(ui, "Flying speed", "metres a second", &mut |ui| crate::finished(&ui.add(egui::Slider::new(&mut s.fly_speed, 0.5..=40.0))));
                                     done |= row(ui, "With Shift held", "metres a second", &mut |ui| crate::finished(&ui.add(egui::Slider::new(&mut s.fast_speed, 1.0..=120.0))));
@@ -207,7 +208,7 @@ impl Editor {
                             }
                             3 => {
                                 look::card().show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Controls and keys", 15.0));
                                     for (_, name, menu, keys) in crate::palette::COMMANDS.iter().filter(|c| !c.3.is_empty()) {
                                         row(ui, name, menu, &mut |ui| {
@@ -225,14 +226,14 @@ impl Editor {
                             }
                             4 => {
                                 look::card().show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Claude", 15.0));
                                     ui.label(egui::RichText::new("Claude isn't in the Rust editor yet (the C++ editor's Claude panel and bridge). These turn on when it is.").color(look::DIM));
                                 });
                             }
                             5 => {
                                 look::card().show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width(ui.available_width().max(1.0));
                                     let dir = crate::crash::default_dir();
                                     ui.label(look::heading("Logs", 15.0));
                                     ui.label(egui::RichText::new(format!("Crash reports are kept in {}", dir.display())).color(look::DIM));
@@ -256,7 +257,7 @@ impl Editor {
                             }
                             6 => {
                                 look::card().show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Engine parts", 15.0));
                                     match &project {
                                         Some(p) => self.parts_grid(ui, p, 2),
@@ -268,14 +269,14 @@ impl Editor {
                             }
                             7 => {
                                 look::card().show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Updates", 15.0));
                                     self.updates_line(ui);
                                 });
                             }
                             _ => {
                                 look::card().show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
+                                    ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("About Hearth Engine", 15.0));
                                     ui.label(egui::RichText::new(format!("Hearth Engine {}, all in Rust (Apache 2.0 or MIT). Geist and Geist Mono (SIL Open Font License).", env!("CARGO_PKG_VERSION"))).color(look::SOFT));
                                     if ui.add(look::pill_button("More about it")).clicked() {

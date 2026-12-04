@@ -37,13 +37,15 @@ pub struct EditorSettings {
     pub build_jobs: u32,
     /// Automatic build jobs follow the free memory (about one per 900 MB), so builds slow down instead of freezing.
     pub never_freeze: bool,
+    /// The Asset Processor pauses while a game runs (Play, full screen or standalone), so playing stays smooth.
+    pub pause_processing_while_playing: bool,
 }
 
 impl EditorSettings {
     /// What a preset sets: (fps cap, render scale, build jobs).
     pub fn preset(power: &str) -> (u32, u32, u32) {
         match power {
-            "battery" => (30, 75, 2),
+            "battery" => (30, 50, 2),
             "full" => (0, 100, 0),
             _ => (0, 100, 0),
         }
@@ -75,7 +77,7 @@ impl EditorSettings {
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        EditorSettings { fly_speed: 6.0, fast_speed: 20.0, look_speed: 0.2, ui_scale: 1.0, vsync: true, open_last_level: true, recent: Vec::new(), welcomed: false, power: "balanced".into(), fps_cap: 0, render_scale: 100, pause_unfocused: true, build_jobs: 0, never_freeze: true }
+        EditorSettings { fly_speed: 6.0, fast_speed: 20.0, look_speed: 0.2, ui_scale: 1.0, vsync: true, open_last_level: true, recent: Vec::new(), welcomed: false, power: "balanced".into(), fps_cap: 0, render_scale: 100, pause_unfocused: true, build_jobs: 0, never_freeze: true, pause_processing_while_playing: true }
     }
 }
 
@@ -176,7 +178,7 @@ mod tests {
     fn presets_set_what_they_say_and_build_jobs_follow_memory() {
         let mut s = EditorSettings::default();
         s.use_preset("battery");
-        assert_eq!((s.fps_cap, s.render_scale, s.build_jobs, s.never_freeze), (30, 75, 2, true));
+        assert_eq!((s.fps_cap, s.render_scale, s.build_jobs, s.never_freeze), (30, 50, 2, true));
         assert_eq!(s.jobs(16, Some(64_000)), 2, "set by hand");
         s.use_preset("balanced");
         assert_eq!(s.jobs(8, Some(2_700)), 3, "about one per 900 MB free");
@@ -185,7 +187,7 @@ mod tests {
         assert_eq!(s.jobs(8, Some(1_000)), 7, "full power: by cores only");
         // An older settings file still reads, with these at their starting values.
         let old: EditorSettings = serde_json::from_str(r#"{"fly_speed": 3.0}"#).unwrap();
-        assert_eq!((old.power.as_str(), old.render_scale, old.pause_unfocused), ("balanced", 100, true));
+        assert_eq!((old.power.as_str(), old.render_scale, old.pause_unfocused, old.pause_processing_while_playing), ("balanced", 100, true, true));
     }
 
     #[test]
