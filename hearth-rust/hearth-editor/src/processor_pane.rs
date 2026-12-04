@@ -32,12 +32,19 @@ pub struct ProcessorPane {
     pub paused: Arc<std::sync::atomic::AtomicBool>,
     shared: Arc<Mutex<Shared>>,
     last: Instant,
+    /// Files built at once (Settings › Performance › Build jobs at once; 0: one fewer than the cores).
+    pub jobs: usize,
 }
 
 impl ProcessorPane {
     /// Opens it on `folder` and starts building straight away.
     pub fn new(folder: &Path) -> ProcessorPane {
-        let mut p = ProcessorPane { folder: folder.to_path_buf(), watch: false, paused: Arc::default(), shared: Arc::default(), last: Instant::now() };
+        ProcessorPane::with_jobs(folder, 0)
+    }
+
+    /// Opens it building `jobs` files at once (0: one fewer than the cores).
+    pub fn with_jobs(folder: &Path, jobs: usize) -> ProcessorPane {
+        let mut p = ProcessorPane { folder: folder.to_path_buf(), watch: false, paused: Arc::default(), shared: Arc::default(), last: Instant::now(), jobs };
         p.start();
         p
     }
@@ -79,8 +86,9 @@ impl ProcessorPane {
         let shared = self.shared.clone();
         let folder = self.folder.clone();
         let paused = self.paused.clone();
+        let jobs = self.jobs;
         std::thread::spawn(move || {
-            let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(1).max(1);
+            let threads = if jobs > 0 { jobs } else { std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(1).max(1) };
             let mut p = Processor::for_project(&folder);
             p.pause = paused;
             if retry {

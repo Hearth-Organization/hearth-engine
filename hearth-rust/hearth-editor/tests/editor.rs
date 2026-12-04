@@ -768,10 +768,11 @@ fn the_approved_screens_draw() {
     let mut ed = Editor::new(&mut r);
     ed.folder = dir.join("Levels");
     let size = [1600, 1000];
-    for (name, c) in [("package", Command::Package), ("project", Command::ProjectSettings), ("hub", Command::Hub)] {
+    for (name, c) in [("package", Command::Package), ("project", Command::ProjectSettings), ("hub", Command::Hub), ("settings", Command::Settings)] {
         ed.package = None;
         ed.project_settings = None;
         ed.show_hub = false;
+        ed.show_settings = false;
         ed.run(c, &mut r);
         let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/renders/screen-{name}.png"));

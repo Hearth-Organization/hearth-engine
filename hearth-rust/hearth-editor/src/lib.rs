@@ -34,6 +34,7 @@ pub mod palette;
 pub mod projects;
 pub mod scripts;
 pub mod settings;
+pub mod settings_pane;
 
 pub use palette::{Command, Palette};
 
@@ -174,6 +175,10 @@ pub struct Editor {
     /// The editor's own settings (File › Settings).
     pub settings: settings::Settings,
     pub show_settings: bool,
+    /// The Settings page shown (settings_pane::PAGES).
+    pub settings_page: usize,
+    /// Check for updates: the newest release's name once GitHub answers.
+    pub update_check: Option<Checking>,
     pub show_about: bool,
     /// The Hub (the start page) fills the window instead of the level.
     pub show_hub: bool,
@@ -293,6 +298,8 @@ impl Editor {
             thumbs: HashMap::new(),
             settings: settings::Settings::load(&settings::default_path()),
             show_settings: false,
+            settings_page: 0,
+            update_check: None,
             show_about: false,
             show_hub: false,
             picked_face: None,
@@ -664,61 +671,11 @@ impl Editor {
         }
     }
 
-    /// The Settings window.
-    fn settings_box(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
-        if !self.show_settings {
-            return;
-        }
-        let mut open = true;
-        let mut done = false;
-        let mut go_to: Option<String> = None;
-        let s = &mut self.settings.values;
-        let top = ui.ctx().content_rect().center_top() + egui::vec2(0.0, 60.0);
-        egui::Window::new("Settings").open(&mut open).collapsible(false).resizable(false).default_width(420.0).pivot(egui::Align2::CENTER_TOP).default_pos(top).fade_in(false).show(ui.ctx(), |ui| {
-            egui::CollapsingHeader::new("Moving around the view").default_open(true).show(ui, |ui| {
-                done |= finished(&ui.add(egui::Slider::new(&mut s.fly_speed, 0.5..=40.0).text("Flying speed (m/s)")));
-                done |= finished(&ui.add(egui::Slider::new(&mut s.fast_speed, 1.0..=120.0).text("With Shift held")));
-                done |= finished(&ui.add(egui::Slider::new(&mut s.look_speed, 0.05..=1.0).text("Turning speed")));
-            });
-            egui::CollapsingHeader::new("Look").default_open(true).show(ui, |ui| {
-                done |= finished(&ui.add(egui::Slider::new(&mut s.ui_scale, 0.75..=2.0).step_by(0.05).text("Text and control size")));
-                done |= ui.checkbox(&mut s.vsync, "Wait for the screen (vsync: no tearing, less power)").changed();
-            });
-            egui::CollapsingHeader::new("Starting").default_open(true).show(ui, |ui| {
-                done |= ui.checkbox(&mut s.open_last_level, "Open the last level when the editor starts").changed();
-                ui.label("Recent levels:");
-                if s.recent.is_empty() {
-                    ui.weak("None yet.");
-                }
-                for p in s.recent.clone() {
-                    if ui.add(egui::Button::new(&p).frame(false)).on_hover_text("Open it").clicked() {
-                        go_to = Some(p);
-                    }
-                }
-                if !s.recent.is_empty() && ui.button("Clear the list").clicked() {
-                    s.recent.clear();
-                    done = true;
-                }
-            });
-            ui.separator();
-            if ui.button("Put every setting back to how it started").clicked() {
-                *s = settings::EditorSettings { recent: s.recent.clone(), welcomed: s.welcomed, ..settings::EditorSettings::default() };
-                done = true;
-            }
-            ui.weak(format!("Kept in {}", self.settings.path.display()));
-            if let Some(p) = &self.settings.problem {
-                ui.colored_label(egui::Color32::from_rgb(230, 150, 80), p);
-            }
-        });
-        if done {
-            self.save_settings();
-        }
-        self.show_settings = open;
-        if let Some(p) = go_to {
-            if let Err(e) = self.open(Path::new(&p), renderer) {
-                self.note(e);
-            }
-        }
+    /// How many files to build at once (Settings › Performance: the number set, or automatic from the cores and
+    /// the free memory when builds mustn't freeze the computer).
+    pub fn build_jobs(&self) -> usize {
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+        self.settings.values.jobs(cores, settings_pane::free_mb())
     }
 
     // ---- Playing ----
@@ -990,7 +947,7 @@ impl Editor {
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| self.hub(ui, renderer));
             self.palette_box(ui, renderer);
             self.projects_box(ui);
-            self.settings_box(ui, renderer);
+            self.settings_screen(ui, renderer);
             self.about_box(ui, renderer);
             return;
         }
@@ -1045,7 +1002,7 @@ impl Editor {
         egui::CentralPanel::default().show(ui, |ui| self.viewport(ui, renderer));
         self.asking_box(ui, renderer);
         self.palette_box(ui, renderer);
-        self.settings_box(ui, renderer);
+        self.settings_screen(ui, renderer);
         self.about_box(ui, renderer);
         self.remote_box(ui);
         self.scripts_box(ui);
@@ -1151,7 +1108,7 @@ impl Editor {
             self.projects = None;
         }
         if let projects::Asked::Build(project) = &asked {
-            self.processor = Some(processor_pane::ProcessorPane::new(project));
+            self.processor = Some(processor_pane::ProcessorPane::with_jobs(project, self.build_jobs()));
             self.projects = None;
             return;
         }
@@ -1548,7 +1505,7 @@ impl Editor {
             Command::About => self.show_about = true,
             Command::Hub => self.show_hub = !self.show_hub,
             Command::Animation => self.show_animation = true,
-            Command::AssetProcessor => self.processor = Some(processor_pane::ProcessorPane::new(&self.folder)),
+            Command::AssetProcessor => self.processor = Some(processor_pane::ProcessorPane::with_jobs(&self.folder, self.build_jobs())),
             Command::CoopTest => self.coop = Some(coop_pane::CoopPane::default()),
             Command::RunTests => self.tests = Some(tests_pane::TestsPane::default()),
             Command::GameUi => self.ui_editor = Some(ui_pane::UiPane::default()),
@@ -3044,7 +3001,9 @@ impl Editor {
     fn viewport(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         let ppp = ui.ctx().pixels_per_point();
         let avail = ui.available_size();
-        self.wanted_view = [(avail.x * ppp).round().max(16.0) as u32, (avail.y * ppp).round().max(16.0) as u32];
+        // Settings › Performance › Render scale: a smaller picture, stretched to fill the view.
+        let scale = self.settings.values.render_scale.clamp(25, 100) as f32 / 100.0;
+        self.wanted_view = [(avail.x * ppp * scale).round().max(16.0) as u32, (avail.y * ppp * scale).round().max(16.0) as u32];
         let Some((id, _)) = self.view_texture else {
             ui.label("Starting the view…");
             return;
@@ -3337,8 +3296,11 @@ fn body_name(b: Body) -> &'static str {
     }
 }
 
+/// Check for updates, while it asks GitHub (then the newest release's name, or why it couldn't tell).
+pub type Checking = std::sync::Arc<std::sync::Mutex<Option<Result<String, String>>>>;
+
 /// An edit is finished: a drag let go, a typed number entered, or a click.
-fn finished(r: &egui::Response) -> bool {
+pub(crate) fn finished(r: &egui::Response) -> bool {
     r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged() && !r.has_focus())
 }
 

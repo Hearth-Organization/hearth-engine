@@ -25,11 +25,57 @@ pub struct EditorSettings {
     pub recent: Vec<String>,
     /// The welcome has been shown and closed.
     pub welcomed: bool,
+    /// Performance: "battery", "balanced" or "full" (the preset picked last; each sets the ones below).
+    pub power: String,
+    /// The most frames a second the editor draws (0: no cap).
+    pub fps_cap: u32,
+    /// The view drawn at this much of its size (50, 75 or 100 percent): lower is smoother on built-in graphics.
+    pub render_scale: u32,
+    /// The view stops drawing while the editor isn't the window in front.
+    pub pause_unfocused: bool,
+    /// Files built at once by the Asset Processor (0: automatic).
+    pub build_jobs: u32,
+    /// Automatic build jobs follow the free memory (about one per 900 MB), so builds slow down instead of freezing.
+    pub never_freeze: bool,
+}
+
+impl EditorSettings {
+    /// What a preset sets: (fps cap, render scale, build jobs).
+    pub fn preset(power: &str) -> (u32, u32, u32) {
+        match power {
+            "battery" => (30, 75, 2),
+            "full" => (0, 100, 0),
+            _ => (0, 100, 0),
+        }
+    }
+
+    /// Picks a preset and sets what it sets.
+    pub fn use_preset(&mut self, power: &str) {
+        let (cap, scale, jobs) = EditorSettings::preset(power);
+        self.power = power.to_string();
+        self.fps_cap = cap;
+        self.render_scale = scale;
+        self.build_jobs = jobs;
+        self.never_freeze = power != "full";
+    }
+
+    /// How many files the Asset Processor builds at once: the setting, or automatically by cores and (when
+    /// `never_freeze`) free memory.
+    pub fn jobs(&self, cores: usize, free_mb: Option<u64>) -> usize {
+        if self.build_jobs > 0 {
+            return self.build_jobs as usize;
+        }
+        let by_cores = cores.saturating_sub(1).max(1);
+        match (self.never_freeze, free_mb) {
+            (true, Some(free)) => by_cores.min((free / 900).max(1) as usize),
+            _ => by_cores,
+        }
+    }
 }
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        EditorSettings { fly_speed: 6.0, fast_speed: 20.0, look_speed: 0.2, ui_scale: 1.0, vsync: true, open_last_level: true, recent: Vec::new(), welcomed: false }
+        EditorSettings { fly_speed: 6.0, fast_speed: 20.0, look_speed: 0.2, ui_scale: 1.0, vsync: true, open_last_level: true, recent: Vec::new(), welcomed: false, power: "balanced".into(), fps_cap: 0, render_scale: 100, pause_unfocused: true, build_jobs: 0, never_freeze: true }
     }
 }
 
@@ -124,6 +170,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn presets_set_what_they_say_and_build_jobs_follow_memory() {
+        let mut s = EditorSettings::default();
+        s.use_preset("battery");
+        assert_eq!((s.fps_cap, s.render_scale, s.build_jobs, s.never_freeze), (30, 75, 2, true));
+        assert_eq!(s.jobs(16, Some(64_000)), 2, "set by hand");
+        s.use_preset("balanced");
+        assert_eq!(s.jobs(8, Some(2_700)), 3, "about one per 900 MB free");
+        assert_eq!(s.jobs(8, None), 7);
+        s.use_preset("full");
+        assert_eq!(s.jobs(8, Some(1_000)), 7, "full power: by cores only");
+        // An older settings file still reads, with these at their starting values.
+        let old: EditorSettings = serde_json::from_str(r#"{"fly_speed": 3.0}"#).unwrap();
+        assert_eq!((old.power.as_str(), old.render_scale, old.pause_unfocused), ("balanced", 100, true));
     }
 
     #[test]

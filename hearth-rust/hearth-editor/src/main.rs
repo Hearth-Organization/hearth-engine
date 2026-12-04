@@ -82,6 +82,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::RedrawRequested => self.frame(),
+            WindowEvent::Focused(true) => window.request_redraw(),
             _ => {}
         }
     }
@@ -154,7 +155,12 @@ impl App {
         let input = state.take_egui_input(window);
         let mut full = self.ctx.run_ui(input, |ui| editor.ui(ui, renderer));
         state.handle_platform_output(window, std::mem::take(&mut full.platform_output));
-        editor.frame(renderer, dt);
+        // Settings › Performance › Pause the viewport when the editor isn't in front: the level isn't drawn or
+        // stepped then (the panels still answer, a few times a second).
+        let paused = editor.settings.values.pause_unfocused && !window.has_focus() && !editor.is_playing();
+        if !paused {
+            editor.frame(renderer, dt);
+        }
         let size = window.inner_size();
         let ctx = self.ctx.clone();
         let shown = renderer.present_with(false, |device, queue, encoder, target| {
@@ -162,6 +168,13 @@ impl App {
         });
         if let Err(e) = shown {
             editor.note(e);
+        }
+        // Settings › Performance › Most frames a second (0: as many as the screen shows).
+        let cap = editor.settings.values.fps_cap;
+        let shortest = if paused { std::time::Duration::from_millis(200) } else if cap > 0 { std::time::Duration::from_secs_f64(1.0 / cap as f64) } else { std::time::Duration::ZERO };
+        let took = now.elapsed();
+        if took < shortest {
+            std::thread::sleep(shortest - took);
         }
         window.request_redraw();
     }
