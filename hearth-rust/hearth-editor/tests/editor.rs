@@ -271,6 +271,8 @@ fn the_settings_window_shows_and_saves_only_what_changed() {
     let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/editor-settings.png");
     hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 4).unwrap();
+    hearth_render::save_png(&out.with_file_name("screen-settings.png"), &img, 1600, 1000).unwrap();
     ed.settings.values.fly_speed = 12.0;
     ed.settings.save().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("editor-settings.json")).unwrap()).unwrap();
@@ -289,6 +291,11 @@ fn the_welcome_about_and_crash_screens() {
     ed.run(Command::Welcome, &mut r);
     let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
     hearth_render::save_png(&dir.join("editor-welcome.png"), &img, size[0], size[1]).unwrap();
+    // The approved first-run look, at Your laptop.
+    ed.setup_step = 2;
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 4).unwrap();
+    hearth_render::save_png(&dir.join("screen-first-run.png"), &img, 1600, 1000).unwrap();
+    ed.setup_step = 0;
     ed.show_welcome = false;
     ed.run(Command::About, &mut r);
     let img = screenshot(&mut ed, &mut r, size, 3).unwrap();

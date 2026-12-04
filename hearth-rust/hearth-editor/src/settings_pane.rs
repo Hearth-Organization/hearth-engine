@@ -72,7 +72,10 @@ impl Editor {
         let mut go_to: Option<String> = None;
         let graphics = renderer.adapter_name.clone();
         let project = crate::hub::project_of(&self.folder);
-        egui::Window::new("Settings").title_bar(false).default_size([1200.0, 640.0]).fade_in(false).show(ui.ctx(), |ui| {
+        let kind = crate::material_pane::this_computer();
+        egui::Window::new("Settings").title_bar(false).default_size([1580.0, 880.0]).fade_in(false).show(ui.ctx(), |ui| {
+            ui.set_min_size(egui::vec2(1100.0, 640.0));
+            let h = ui.available_height().min(ui.ctx().content_rect().height() - 130.0).max(420.0);
             ui.horizontal(|ui| {
                 let _ = look::flame_tile(ui, 30.0);
                 ui.vertical(|ui| {
@@ -90,7 +93,7 @@ impl Editor {
                 // The pages.
                 look::card().show(ui, |ui| ui.vertical(|ui| {
                     ui.set_width(210.0);
-                    ui.set_min_height(500.0);
+                    ui.set_min_height(h - 28.0);
                     for (k, p) in PAGES.iter().enumerate() {
                         let on = self.settings_page == k;
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
@@ -109,18 +112,18 @@ impl Editor {
                 let middle = (ui.available_width() - 310.0).max(420.0);
                 ui.vertical(|ui| {
                     ui.set_width(middle);
-                    egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(h).show(ui, |ui| {
                         let s = &mut self.settings.values;
                         match self.settings_page {
                             0 => {
                                 look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     let (cpu, cores, gpu, mem) = this_computer(&graphics);
-                                    ui.label(look::heading("This computer", 15.0));
+                                    ui.label(look::heading(&format!("This {kind}"), 15.0));
                                     ui.label(egui::RichText::new(format!("{cpu} · {cores} cores · {gpu} · {mem:.1} GB memory")).color(look::DIM));
                                     ui.add_space(6.0);
                                     ui.columns(3, |cols| {
-                                        for (k, (key, name, about)) in [("battery", "Battery", "30 fps cap, the view at half size, 2 build jobs"), ("balanced", "Balanced", "Picked for this computer"), ("full", "Full power", "Plugged in, nothing else open")].into_iter().enumerate() {
+                                        for (k, (key, name, about)) in [("battery", "Battery", "30 fps cap, the view at half size, 2 build jobs"), ("balanced", "Balanced", if kind == "laptop" { "Picked for this laptop" } else { "Picked for this computer" }), ("full", "Full power", "Plugged in, nothing else open")].into_iter().enumerate() {
                                             let on = s.power == key;
                                             let frame = egui::Frame::new().fill(if on { look::PICKED } else { look::CARD }).stroke(egui::Stroke::new(if on { 1.5 } else { 1.0 }, if on { look::EMBER } else { egui::Color32::from_rgb(0x2C, 0x28, 0x24) })).corner_radius(egui::CornerRadius::same(12)).inner_margin(egui::Margin::same(14));
                                             let r = frame.show(&mut cols[k], |ui| {
@@ -139,7 +142,7 @@ impl Editor {
                                 look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Memory safety", 15.0));
-                                    done |= row(ui, "Never let builds freeze the computer", "Builds slow down instead of using all memory", &mut |ui| crate::package_pane::toggle(ui, &mut s.never_freeze).changed());
+                                    done |= row(ui, &format!("Never let builds freeze the {kind}"), "Builds slow down instead of using all memory", &mut |ui| crate::package_pane::toggle(ui, &mut s.never_freeze).changed());
                                     let auto = s.jobs(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4), free_mb());
                                     done |= row(ui, "Build jobs at once", "Automatic: about one per 900 MB free", &mut |ui| {
                                         let r = ui.add(egui::DragValue::new(&mut s.build_jobs).range(0..=64).custom_formatter(|v, _| if v == 0.0 { format!("Auto · {auto}") } else { format!("{v:.0}") }));
@@ -314,6 +317,7 @@ impl Editor {
                     ui.add_space(10.0);
                     look::card().show(ui, |ui| ui.vertical(|ui| {
                         ui.set_width(240.0);
+                        ui.set_min_height((h - 250.0).max(160.0));
                         ui.label(look::heading("Claude", 14.0));
                         for what in ["Can read logs", "Can build and play", "Can edit levels", "Ask before big builds"] {
                             ui.horizontal(|ui| {

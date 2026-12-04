@@ -513,8 +513,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   shown greyed), the Asset processing and Build sources filled by those tools' own messages.
 - [~] Settings (HearthSettingsPane): `hearth-editor::settings`, Edit › Settings: flying and turning speed, text
   size, vsync, opening the last level, recent levels; saved with `hearth-save` (atomic, a backup, only changed keys,
-  never over a broken file, defaults never written by themselves). Missing: the approved look and the engine-wide
-  settings in it (graphics, sound, keys).
+  never over a broken file, defaults never written by themselves). The approved look (`settings_pane`: the pages,
+  This laptop with Battery, Balanced and Full power, Memory safety, Viewport, the Engine and Claude cards; picture
+  `screen-settings.png`). Missing: engine-wide settings in it (graphics, sound, keys).
 - [~] Project settings and engine parts (HearthProjectPane): `hearth-project`; engine parts turned on and off from
   the Hub's Engine parts card; the Project settings window (File › Project settings: the project's name, the name
   people see, its picture and first level, in project.json with everything else kept and never over a broken one;
@@ -621,8 +622,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   (`hearth-editor::backup`: a level with changes is backed up every two minutes, apart from the level; Just reopen
   opens it with its changes waiting to be saved; test `a_backup_is_kept_apart_and_dropped_when_saved`), What the log
   says; the cards at the top right (`toasts`: Build failed with Open build log, Memory is getting low, something that
-  went wrong with Open the log). Missing: Let Claude fix it (greyed until Claude is in the editor), the first-run
-  setup's approved look.
+  went wrong with Open the log). The first-run setup as approved (`firstrun`: six steps, Your laptop with
+  what this computer has and how hard to push; picture `screen-first-run.png`). Missing: Let Claude fix it (greyed
+  until Claude is in the editor).
 - [~] The Hub (games, news, start page): `hearth-editor::hub`, the editor's start page (File › The Hub, shown when
   it starts): the project card with the level's picture, Play and Open editor; editor memory, levels and parts
   switched on; the engine parts with their switches; the crash card; a low-memory notice. Build (the project read, every level

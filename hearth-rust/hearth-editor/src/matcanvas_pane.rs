@@ -281,17 +281,17 @@ impl Editor {
                 let height = |b: &Block| match b {
                     Block::Texture { .. } | Block::Noise { .. } => 124.0,
                     Block::Output => 36.0 + 3.0 * 21.0 + 10.0,
-                    _ => 64.0,
+                    _ => 70.0,
                 };
                 let box_of = |n: &Node| egui::Rect::from_min_size(rect.min + egui::vec2(n.at[0], n.at[1]), egui::vec2(w, height(&n.block)));
                 let in_at = |n: &Node, k: usize| {
                     let r = box_of(n);
                     match n.block {
                         Block::Output => egui::pos2(r.left(), r.top() + 46.0 + k as f32 * 21.0),
-                        _ => egui::pos2(r.left(), r.top() + 18.0 + k as f32 * 22.0),
+                        _ => egui::pos2(r.left(), r.top() + 26.0 + k as f32 * 30.0),
                     }
                 };
-                let out_at = |n: &Node| egui::pos2(box_of(n).right(), box_of(n).top() + 18.0);
+                let out_at = |n: &Node| egui::pos2(box_of(n).right(), box_of(n).top() + (box_of(n).height() / 2.0).min(40.0));
                 let colour = |b: &Block| match b {
                     Block::Texture { .. } => egui::Color32::from_rgb(0xC9, 0xB4, 0x6A),
                     Block::Noise { .. } => egui::Color32::from_rgb(0x9A, 0xB8, 0xE8),
