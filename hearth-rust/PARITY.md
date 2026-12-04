@@ -403,13 +403,24 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   the rest of the file kept, never over one it can't read, and used by the editor and the launcher; the player's body
   read from the level's player; Show colliders in the viewport; tests
   `the_projects_collision_matrix_and_gravity_are_used_and_kept`, `the_player_body_is_read_from_the_level`).
-- [~] Audio and mixing (HearthAudioPane): the editor's Mixing and Music settings (buses, ducking, songs) and the
-  Audio controls window (banks and events, Try it). Missing: the approved screen.
-- [~] Prefab editing (HearthPrefabPane): `hearth-editor::prefab_pane`: Edit the prefab opens it on its own (the
+- [x] Audio and mixing (HearthAudioPane): the editor's Mixing and Music settings (buses, ducking, songs), the
+  Audio controls window (banks and events, Try it), and the approved Audio window (View › Audio and mixing: the
+  mixer, master and each bus with its fader, muting and how busy it is; every sound in the level (Emitters grouped,
+  the banks' events) with where it plays from, its bus, how loud, Playing, Waiting or Silent (`Audio::stats`: asked
+  to play and heard, `audible`); the picked sound's waveform, length, 3D range and why it can't be heard; Add sound
+  copies files into the project's bank as events). The editor plays the level's sound while it plays in the view, and
+  the launcher loads the project's sound banks (`load_project_banks`). Tests
+  `sounds_are_listed_with_where_they_play_and_why_they_cant_be_heard`,
+  `a_sound_that_cant_be_heard_is_told_apart_and_a_projects_banks_are_found`.
+- [x] Prefab editing (HearthPrefabPane): `hearth-editor::prefab_pane`: Edit the prefab opens it on its own (the
   level waits, with its undo), Save the prefab (Ctrl+S), Back to the level (every copy made again from the file); a
   copy's own changes listed, each can be put back, or made the file's (`prefabs::apply_to_file`, Make these the
   file's: every copy gets them; test `one_copys_change_becomes_the_files_and_every_copy_gets_it`); a copy's parts
-  changed in place kept as its own. Missing: the approved look.
+  changed in place kept as its own. Its own screen as approved: the level and the prefab, how many copies follow
+  it, Back to the level, Save to all; what's in it; the view with only the prefab and a green edge (Flicker once,
+  Show around it); the picked part in short (light, colour, flicker, sound, model), what changed here against the
+  file (`prefab_pane::changed`), and what saving does; its settings below to change them. Test
+  `what_changed_in_a_prefab_is_said_in_words`.
 - [~] Animation editor (HearthAnimationPane): the editor's Animation window: the picked model's clips, a timeline with
   every animated part's keys, play, pause, frame steps, dragging through it, speed and loop (saved in the level).
   State machines and blend trees on the screen (the Animation graph window). Missing: editing keys, making clips.

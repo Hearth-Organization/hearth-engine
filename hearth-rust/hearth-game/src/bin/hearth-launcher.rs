@@ -35,7 +35,13 @@ fn main() {
     // Joining: the host's world comes over the network, so the level file isn't loaded here.
     let joining = options.join.is_some();
     let coop = options.clone();
-    let result = run(game, settings, move |g, r, _audio| {
+    let result = run(game, settings, move |g, r, audio| {
+        // The project's sound banks: their sounds and events, for every Emitter and sound event in the game.
+        if let (Some(a), Some(project)) = (audio, level.ancestors().find(|p| p.join("project.json").is_file()).or(level.parent())) {
+            for note in a.load_project_banks(project) {
+                eprintln!("{note}");
+            }
+        }
         if !joining {
             match prepare(g, r, &level) {
                 Ok(notes) => {

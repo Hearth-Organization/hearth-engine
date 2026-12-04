@@ -771,7 +771,7 @@ fn the_approved_screens_draw() {
     let mut ed = Editor::new(&mut r);
     ed.folder = dir.join("Levels");
     let size = [1600, 1000];
-    for (name, c) in [("package", Command::Package), ("project", Command::ProjectSettings), ("hub", Command::Hub), ("settings", Command::Settings), ("console", Command::ConsoleAndLogs), ("profiler", Command::ShowProfiler), ("lighting", Command::Lighting), ("physics", Command::PhysicsSettings), ("coop", Command::CoopTest)] {
+    for (name, c) in [("package", Command::Package), ("project", Command::ProjectSettings), ("hub", Command::Hub), ("settings", Command::Settings), ("console", Command::ConsoleAndLogs), ("profiler", Command::ShowProfiler), ("lighting", Command::Lighting), ("physics", Command::PhysicsSettings), ("audio", Command::AudioMixing), ("coop", Command::CoopTest)] {
         ed.package = None;
         ed.project_settings = None;
         ed.show_hub = false;
@@ -780,6 +780,7 @@ fn the_approved_screens_draw() {
         ed.profiler = None;
         ed.lighting = None;
         ed.physics_pane = None;
+        ed.mixer_pane = None;
         ed.run(c, &mut r);
         if let Some(l) = &mut ed.lighting {
             l.compare = true;

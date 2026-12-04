@@ -36,6 +36,28 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Listener;
 
+/// A project's sound banks, in order.
+pub fn project_banks(project: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![project.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(list) = std::fs::read_dir(&d) else { continue };
+        for e in list.flatten() {
+            let p = e.path();
+            let name = e.file_name().to_string_lossy().into_owned();
+            if p.is_dir() {
+                if !name.starts_with('.') && !matches!(name.as_str(), "Cache" | "target") {
+                    stack.push(p);
+                }
+            } else if name.ends_with(".bank.json") {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 /// A sound coming from an entity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -90,6 +112,25 @@ pub struct Audio<B: Backend> {
     one_shots: Vec<(SpatialTrackHandle, StaticSoundHandle, String)>,
     roll: u64,
     last_pick: HashMap<String, usize>,
+    /// Each sound: how many times it was asked to play, and how many of those could be heard (its bus and volume
+    /// not silenced, the listener in range). Asked but never heard is a sound that's broken somewhere.
+    pub stats: std::collections::BTreeMap<String, SoundStat>,
+    ear: Vec3,
+}
+
+/// How a sound did: asked to play, and heard.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SoundStat {
+    pub asked: u32,
+    pub heard: u32,
+}
+
+/// Quieter than this (decibels) can't be heard.
+pub const SILENT_DB: f32 = -59.0;
+
+/// Whether a sound would be heard: its bus and own volume above silence and the listener within its range.
+pub fn audible(bus_db: f32, bus_muted: bool, own_db: f32, distance: f32, range: f32) -> bool {
+    !bus_muted && bus_db > SILENT_DB && own_db > SILENT_DB && bus_db + own_db > SILENT_DB && distance <= range.max(1.1)
 }
 
 fn smooth() -> Tween {
@@ -104,7 +145,7 @@ impl<B: Backend> Audio<B> {
         let mut room_builder = SendTrackBuilder::new();
         let reverb = room_builder.add_effect(ReverbBuilder::new().mix(1.0f32).feedback(0.0).damping(0.6));
         let room = manager.add_send_track(room_builder).map_err(|e| format!("{e:?}"))?;
-        Ok(Audio { manager, listener, library: HashMap::new(), playing: HashMap::new(), room, reverb, acoustics: acoustics::Settings::default(), since_room: 1.0, buses: HashMap::new(), song: String::new(), music: None, events: HashMap::new(), one_shots: Vec::new(), roll: 0x2545_F491_4F6C_DD1D, last_pick: HashMap::new() })
+        Ok(Audio { manager, listener, library: HashMap::new(), playing: HashMap::new(), room, reverb, acoustics: acoustics::Settings::default(), since_room: 1.0, buses: HashMap::new(), song: String::new(), music: None, events: HashMap::new(), one_shots: Vec::new(), roll: 0x2545_F491_4F6C_DD1D, last_pick: HashMap::new(), stats: Default::default(), ear: Vec3::ZERO })
     }
 
     /// Adds a sound file (wav, ogg, mp3, flac) to the library under a name.
@@ -163,6 +204,11 @@ impl<B: Backend> Audio<B> {
         let data = self.library.get(&sound).cloned().ok_or_else(|| format!("there's no sound called \"{sound}\" in the library"))?;
         let bus_name = if ev.bus.is_empty() { mixer::EFFECTS } else { ev.bus.as_str() };
         let level = mixer.level(bus_name, &|_| false);
+        let muted = mixer.buses.iter().any(|b| b.name == bus_name && b.muted);
+        let heard = audible(level, muted, db, self.ear.distance(at), ev.range);
+        let stat = self.stats.entry(sound.clone()).or_default();
+        stat.asked += 1;
+        stat.heard += heard as u32;
         let listener: kira::listener::ListenerId = (&self.listener).into();
         let builder = SpatialTrackBuilder::new().distances((1.0, ev.range.max(1.1))).volume(db).with_send(&self.room, -12.0f32);
         let mut track = self.bus(bus_name, level)?.add_spatial_sub_track(listener, at, builder).map_err(|e| format!("too many sounds at once: {e:?}"))?;
@@ -199,6 +245,7 @@ impl<B: Backend> Audio<B> {
         let mixer = w.resource::<Mixer>().cloned().unwrap_or_default();
         let ear = w.query::<Listener>().next().and_then(|(e, _)| w.get::<GlobalTransform>(e).map(|g| (e, g.0)));
         let ear_pos = ear.map(|(_, m)| m.transform_point3(Vec3::ZERO)).unwrap_or(Vec3::ZERO);
+        self.ear = ear_pos;
         if let Some((_, m)) = ear {
             let (_, rotation, _) = m.to_scale_rotation_translation();
             self.listener.set_position(ear_pos, smooth());
@@ -224,6 +271,10 @@ impl<B: Backend> Audio<B> {
                 let bus_name = if em.bus.is_empty() { mixer::EFFECTS } else { em.bus.as_str() };
                 let listener: kira::listener::ListenerId = (&self.listener).into();
                 let level = mixer.level(bus_name, &|_| false);
+                let muted = mixer.buses.iter().any(|b| b.name == bus_name && b.muted);
+                let stat = self.stats.entry(em.sound.clone()).or_default();
+                stat.asked += 1;
+                stat.heard += audible(level, muted, em.volume, ear_pos.distance(pos), em.range) as u32;
                 let bus = match self.bus(bus_name, level) {
                     Ok(b) => b,
                     Err(e) => {
@@ -311,6 +362,28 @@ impl<B: Backend> Audio<B> {
 
     pub fn playing(&self) -> usize {
         self.playing.len()
+    }
+
+    /// Sounds going through a bus now (looping ones and events).
+    pub fn busy(&self, bus: &str) -> usize {
+        self.playing.values().filter(|p| p.bus == bus && p.sound.state() != PlaybackState::Stopped).count() + self.one_shots.iter().filter(|(_, _, b)| b == bus).count()
+    }
+
+    /// An entity's sound is playing now.
+    pub fn is_playing(&self, e: Entity) -> bool {
+        self.playing.get(&e).is_some_and(|p| p.sound.state() != PlaybackState::Stopped)
+    }
+
+    /// Loads every sound bank in a project (`*.bank.json`, not in Cache, target or hidden folders). Gives the notes.
+    pub fn load_project_banks(&mut self, project: &std::path::Path) -> Vec<String> {
+        let mut notes = Vec::new();
+        for bank in project_banks(project) {
+            match self.load_bank(&bank) {
+                Ok(n) => notes.extend(n),
+                Err(e) => notes.push(e),
+            }
+        }
+        notes
     }
 
     /// A bus's loudness as last set (decibels), once a sound has gone through it.

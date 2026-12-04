@@ -43,6 +43,7 @@ pub mod firstrun;
 pub mod profiler_pane;
 pub mod lighting_pane;
 pub mod physics_pane;
+pub mod mixer_pane;
 
 pub use palette::{Command, Palette};
 
@@ -261,6 +262,10 @@ pub struct Editor {
     watch: toasts::Watch,
     /// The co-op test's join log lines already in Console and logs.
     coop_logged: usize,
+    /// Audio and mixing, when open.
+    pub mixer_pane: Option<mixer_pane::MixerPane>,
+    /// The level's sound while it plays in the view (or why there's none).
+    pub sound: Option<Result<hearth_audio::Audio<kira::backend::cpal::CpalBackend>, String>>,
     /// Physics settings, when open.
     pub physics_pane: Option<physics_pane::PhysicsPane>,
     /// Every collision shape drawn in the view (Physics › Show colliders in the viewport).
@@ -381,6 +386,8 @@ impl Editor {
             profiler: None,
             lighting: None,
             physics_pane: None,
+            mixer_pane: None,
+            sound: None,
             show_colliders: false,
             coop_logged: 0,
             full_screen: None,
@@ -759,8 +766,9 @@ impl Editor {
     }
 
     pub fn stop(&mut self, renderer: &mut Renderer) {
-        // Hosting ends with the playtest.
+        // Hosting ends with the playtest, and its sound.
         self.stop_coop();
+        self.sound = None;
         if let Some(before) = self.playing.take() {
             crash::doing("stopping Play");
             if let Err(e) = self.restore(&before, renderer) {
@@ -799,6 +807,8 @@ impl Editor {
             self.game.tick(dt);
             let n = std::mem::take(&mut self.game.notes);
             self.note_all(n);
+            // Its sound too.
+            self.sound_frame(dt);
         } else {
             self.game.world.update_transforms();
             // Particles move in the editor too, so you can see them.
@@ -1025,15 +1035,22 @@ impl Editor {
 
     pub fn ui(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         self.shortcuts(ui, renderer);
-        egui::Panel::top("menu").show(ui, |ui| self.menu(ui, renderer));
-        if self.prefab_edit.is_some() {
-            egui::Panel::top("prefab bar").frame(egui::Frame::new()).show(ui, |ui| self.prefab_bar(ui, renderer));
-        }
         if let Some(f) = self.wants_prefab_edit.take() {
             if let Err(e) = self.edit_prefab(Path::new(&f), renderer) {
                 self.note(e);
             }
         }
+        // A prefab open on its own: its own screen (the approved prefab editing).
+        if self.prefab_edit.is_some() && !self.show_hub {
+            self.prefab_screen(ui, renderer);
+            self.palette_box(ui, renderer);
+            self.settings_screen(ui, renderer);
+            self.console_window(ui);
+            self.watch_for_toasts();
+            self.toasts_area(ui);
+            return;
+        }
+        egui::Panel::top("menu").show(ui, |ui| self.menu(ui, renderer));
         if self.show_hub {
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| self.hub(ui, renderer));
             self.palette_box(ui, renderer);
@@ -1137,6 +1154,7 @@ impl Editor {
         self.profiler_window(ui, renderer);
         self.lighting_box(ui);
         self.physics_box(ui);
+        self.mixer_box(ui);
     }
 
     /// Settings › Pause asset processing while a game runs: paused while the level plays (in the view, full screen
@@ -1566,6 +1584,7 @@ impl Editor {
                 let (settings, problem) = hearth_physics::Settings::load(&project);
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
+            Command::AudioMixing => self.mixer_pane = Some(mixer_pane::MixerPane::default()),
             Command::Lighting => self.lighting = Some(lighting_pane::LightingPane::new(&self.game.world.resource::<Environment>().copied().unwrap_or_default())),
             Command::ConsoleAndLogs => self.console_pane = Some(console_pane::ConsolePane::default()),
             Command::About => self.show_about = true,
@@ -1745,6 +1764,7 @@ impl Editor {
             self.item(ui, Command::ConsoleAndLogs, "Console and logs…", renderer);
             self.item(ui, Command::Lighting, "Lighting and look…", renderer);
             self.item(ui, Command::PhysicsSettings, "Physics…", renderer);
+            self.item(ui, Command::AudioMixing, "Audio and mixing…", renderer);
             self.item(ui, Command::RemoteConsole, "Remote console (a running game)…", renderer);
             ui.separator();
             self.item(ui, Command::Welcome, "Show the welcome again", renderer);

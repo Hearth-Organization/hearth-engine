@@ -235,3 +235,20 @@ fn events_pick_a_different_sound_each_time_and_banks_load_them() {
     assert!(audio.load_bank(&dir.join("broken.bank.json")).unwrap_err().contains("broken"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_sound_that_cant_be_heard_is_told_apart_and_a_projects_banks_are_found() {
+    use hearth_audio::audible;
+    assert!(audible(0.0, false, -6.0, 5.0, 30.0));
+    assert!(!audible(0.0, true, 0.0, 1.0, 30.0), "a muted bus");
+    assert!(!audible(-80.0, false, 0.0, 1.0, 30.0), "a bus turned right down");
+    assert!(!audible(0.0, false, 0.0, 50.0, 30.0), "out of range");
+    let dir = std::env::temp_dir().join(format!("hearth-banks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sounds")).unwrap();
+    std::fs::create_dir_all(dir.join("Cache")).unwrap();
+    std::fs::write(dir.join("sounds/steps.bank.json"), "{}").unwrap();
+    std::fs::write(dir.join("Cache/old.bank.json"), "{}").unwrap();
+    assert_eq!(hearth_audio::project_banks(&dir), vec![dir.join("sounds/steps.bank.json")]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
