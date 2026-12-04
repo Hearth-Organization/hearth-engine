@@ -156,6 +156,14 @@ impl Editor {
                         }
                     });
                 }
+                if ui.button("Make these the file's").on_hover_text("Every copy gets these changes (the prefab file is saved)").clicked() {
+                    let folder = self.folder.clone();
+                    match hearth_game::prefabs::apply_to_file(&mut self.game.world, e, &folder) {
+                        Ok(done) => self.notes.push(format!("{} now has: {}", p.file, done.join(", "))),
+                        Err(err) => self.notes.push(err),
+                    }
+                    changed = true;
+                }
             }
             if ui.button("Edit the prefab").on_hover_text("Open it on its own; every copy follows what you save").clicked() {
                 self.wants_prefab_edit = Some(p.file.clone());

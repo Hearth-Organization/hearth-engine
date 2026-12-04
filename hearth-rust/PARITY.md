@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 36 done, 60 started, 6 not started, of 102.
+Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -158,10 +158,12 @@ Count (Dec 4): 36 done, 60 started, 6 not started, of 102.
   arrows, text at a place in the world, for a frame or for a while, through walls or not; test
   `debug_text_sits_where_its_point_is_and_wears_off`).
 - [ ] Rendering on two graphics cards (AFR).
-- [~] Built-in shapes and textures (PrimitiveAssets, DevTextures, AtomContent): `hearth-render::shapes` (cube, ball,
+- [x] Built-in shapes and textures (PrimitiveAssets, DevTextures, AtomContent): `hearth-render::shapes` (cube, ball,
   plane, cylinder, cone, capsule, ring, ramp; test `the_built_in_shapes_are_closed_face_outward...`), the editor's Add
   menu with each (solid with matching physics shapes: cylinders and cones in `hearth-physics` too), the dev grid
-  texture (`shapes::dev_grid`). Missing: the default material library.
+  texture (`shapes::dev_grid`), the default material library (`materials::library`: concrete, brick, wood, metals,
+  glass, water, the Backrooms' carpet, wallpaper and lights...; the editor's Add the default material library, never
+  over the project's own files; test `the_default_material_library_goes_into_a_project_without_overwriting`).
 
 ## Physics (PhysX)
 
@@ -308,8 +310,8 @@ Count (Dec 4): 36 done, 60 started, 6 not started, of 102.
   one window. Missing: the tool tabs, pulling a tab out, game tabs (many games in one window, paused when hidden).
 - [~] Hearth's look (Geist font, Hearth colours, cards, pill buttons, the flame): egui panels. Missing: the look.
 - [~] Command palette (HearthCommandPalette): `hearth-editor::palette`, Ctrl+P, Ctrl+Shift+P or F1; every menu item
-  is a command, found from a few letters, with its keys; ones that can't be used now are left out. Missing: the
-  approved look, recent commands first, levels, files and settings in it.
+  is a command, found from a few letters, with its keys; ones that can't be used now are left out; recent commands
+  first (test `recent_commands_come_first`). Missing: the approved look, levels, files and settings in it.
 - [~] Asset browser and summary (HearthAssetBrowser, HearthAssetsSummary): `hearth-editor::files`, the left panel's
   Files tab: the level folder's levels, prefabs, models, pictures, sounds and scripts, a summary with sizes, search;
   click a level to open it, a model or prefab to add it. Missing: the approved look, thumbnails, dragging into the
@@ -328,14 +330,15 @@ Count (Dec 4): 36 done, 60 started, 6 not started, of 102.
 - [~] Audio and mixing (HearthAudioPane): missing the screen and mixing.
 - [~] Prefab editing (HearthPrefabPane): `hearth-editor::prefab_pane`: Edit the prefab opens it on its own (the
   level waits, with its undo), Save the prefab (Ctrl+S), Back to the level (every copy made again from the file); a
-  copy's own changes listed, each can be put back. Missing: editing a prefab in place inside the level, the approved
-  look, making a change to one copy into a change to the file.
+  copy's own changes listed, each can be put back, or made the file's (`prefabs::apply_to_file`, Make these the
+  file's: every copy gets them; test `one_copys_change_becomes_the_files_and_every_copy_gets_it`); a copy's parts
+  changed in place kept as its own. Missing: the approved look.
 - [~] Animation editor (HearthAnimationPane): the editor's Animation window: the picked model's clips, a timeline with
   every animated part's keys, play, pause, frame steps, dragging through it, speed and loop (saved in the level).
   Missing: editing keys, making clips, blend trees and state machines on the screen.
 - [~] Cinematics (HearthCinematicsPane): the editor's Cinematics window: camera shots, a row of keys for each thing,
   moments (console lines), drag through it, look through the shot's camera, cut here, key the picked thing here.
-  Render a movie. Missing: dragging keys, more than places (lights, colours, sounds as tracks).
+  Render a movie; any number of any thing as a track (lights, colours; "Key … here"). Missing: dragging keys.
 - [~] Script blocks (HearthScriptBlocksPane): `hearth-editor::blocks`: When stacks of say, set, change, if/else,
   repeat and do blocks, turned into Hearth Script as you go (checked, tried, saved as name.blocks.json and name.hs).
   Missing: dragging blocks, the approved look, blocks for every game action with their choices listed.

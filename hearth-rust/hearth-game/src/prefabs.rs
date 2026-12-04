@@ -250,6 +250,51 @@ pub fn keep_part_changes(world: &mut World, part: Entity, folder: &Path) -> Resu
     Ok(kept)
 }
 
+/// Makes one copy's own changes into changes to the prefab file (every copy gets them): each "Part/Component" is
+/// written into the file's part, the copy's own list is emptied, and every copy is made again. A change to a part
+/// the file doesn't have is left on the copy and said. Gives what went into the file.
+pub fn apply_to_file(world: &mut World, copy: Entity, folder: &Path) -> Result<Vec<String>, String> {
+    let prefab = world.get::<Prefab>(copy).cloned().ok_or("that isn't a prefab copy")?;
+    let path = path_of(folder, &prefab.file);
+    let mut level = match hearth_save::load(&path) {
+        hearth_save::Loaded::Good(v) | hearth_save::Loaded::FromBackup(v) => v,
+        hearth_save::Loaded::Missing => return Err(format!("there's no prefab at {}", path.display())),
+        hearth_save::Loaded::Broken(why) => return Err(why),
+    };
+    let mut applied = Vec::new();
+    let mut left = BTreeMap::new();
+    for (key, value) in &prefab.overrides {
+        let Some((part, component)) = key.rsplit_once('/') else {
+            left.insert(key.clone(), value.clone());
+            continue;
+        };
+        let item = level["entities"].as_array_mut().and_then(|list| list.iter_mut().find(|it| it["components"]["Name"] == Value::String(part.to_string())));
+        match item {
+            Some(it) => {
+                it["components"][component] = value.clone();
+                applied.push(key.clone());
+            }
+            None => {
+                left.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    if applied.is_empty() {
+        return Ok(applied);
+    }
+    let text = serde_json::to_string_pretty(&level).map_err(|e| e.to_string())?;
+    hearth_save::write_atomic(&path, text.as_bytes())?;
+    if let Some(p) = world.get_mut::<Prefab>(copy) {
+        p.overrides = left;
+    }
+    // Every copy of this file is made again from it (the one changed included).
+    let copies: Vec<Entity> = world.query::<Prefab>().filter(|(_, p)| p.file == prefab.file).map(|(e, _)| e).collect();
+    for c in copies {
+        world.remove::<BuiltPrefab>(c);
+    }
+    Ok(applied)
+}
+
 /// Turns a copy into ordinary things (editable, saved with the level, no longer following the file).
 pub fn unpack(world: &mut World, e: Entity) {
     world.remove::<Prefab>(e);

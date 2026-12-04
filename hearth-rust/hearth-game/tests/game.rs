@@ -1297,3 +1297,55 @@ fn hair_falls_springs_back_blows_and_keeps_its_length() {
     let saved = hearth_game::levels::save(&g.world, &hearth_game::levels::registry()).to_string();
     assert!(saved.contains("\"Hair\"") && !saved.contains("strands\":[["));
 }
+
+#[test]
+fn one_copys_change_becomes_the_files_and_every_copy_gets_it() {
+    use hearth_game::prefabs::{self, Prefab};
+    let dir = std::env::temp_dir().join(format!("hearth-prefab-apply-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut g = Game::new("make");
+    let post = g.world.spawn_named("Lamp post", Transform::default());
+    let bulb = g.world.spawn_named("Bulb", Transform::at(Vec3::new(0.0, 0.0, 3.0)));
+    g.world.insert(bulb, Lamp { color: [1.0, 0.9, 0.7], intensity: 5.0, range: 8.0, cone: None, shadows: false, size: 0.0 });
+    g.world.set_parent(bulb, Some(post)).unwrap();
+    prefabs::save(&g.world, post, &dir.join("post.prefab.json")).unwrap();
+    let mut l = Game::new("level");
+    let mut overrides = std::collections::BTreeMap::new();
+    overrides.insert("Bulb/Lamp".to_string(), serde_json::json!({ "color": [1.0, 0.0, 0.0], "intensity": 9.0, "range": 8.0 }));
+    overrides.insert("Nobody/Lamp".to_string(), serde_json::json!({ "color": [1.0, 1.0, 1.0], "intensity": 1.0, "range": 1.0 }));
+    let red = l.world.spawn_named("Red copy", Transform::default());
+    l.world.insert(red, Prefab { file: "post.prefab.json".into(), overrides });
+    let plain = l.world.spawn_named("Plain copy", Transform::at(Vec3::new(5.0, 0.0, 0.0)));
+    l.world.insert(plain, Prefab { file: "post.prefab.json".into(), overrides: Default::default() });
+    prefabs::build(&mut l.world, &dir);
+    let applied = prefabs::apply_to_file(&mut l.world, red, &dir).unwrap();
+    assert_eq!(applied, vec!["Bulb/Lamp".to_string()]);
+    assert_eq!(l.world.get::<Prefab>(red).unwrap().overrides.keys().cloned().collect::<Vec<_>>(), vec!["Nobody/Lamp".to_string()], "a change to a part the file hasn't stays on the copy");
+    prefabs::build(&mut l.world, &dir);
+    let colours: Vec<[f32; 3]> = l.world.query::<Lamp>().map(|(_, lamp)| lamp.color).collect();
+    assert_eq!(colours, vec![[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]], "both copies are red now");
+    assert!(std::fs::read_to_string(dir.join("post.prefab.json")).unwrap().contains("9.0"));
+    assert!(prefabs::apply_to_file(&mut l.world, plain, &dir).unwrap().is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_default_material_library_goes_into_a_project_without_overwriting() {
+    use hearth_game::materials::{library, write_library, MaterialFile};
+    let lib = library();
+    assert!(lib.len() >= 15);
+    let names: std::collections::HashSet<&str> = lib.iter().map(|(n, _)| *n).collect();
+    assert_eq!(names.len(), lib.len(), "names are each once");
+    assert!(lib.iter().all(|(_, m)| (0.0..=1.0).contains(&m.metallic) && (0.0..=1.0).contains(&m.roughness)));
+    assert!(lib.iter().any(|(n, m)| *n == "glass" && m.color[3] < 1.0), "glass is see-through");
+    let dir = std::env::temp_dir().join(format!("hearth-matlib-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("materials")).unwrap();
+    let mine = MaterialFile { roughness: 0.123, ..MaterialFile::default() };
+    mine.save(&dir.join("materials/steel.material.json")).unwrap();
+    let written = write_library(&dir).unwrap();
+    assert_eq!(written.len(), lib.len() - 1, "the project's own steel is left alone");
+    assert_eq!(MaterialFile::load(&dir.join("materials/steel.material.json")).unwrap().roughness, 0.123);
+    assert!(MaterialFile::load(&dir.join("materials/glass.material.json")).is_ok());
+    assert!(write_library(&dir).unwrap().is_empty(), "twice: nothing more");
+    let _ = std::fs::remove_dir_all(&dir);
+}

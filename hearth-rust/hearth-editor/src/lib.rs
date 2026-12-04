@@ -117,6 +117,8 @@ pub struct Editor {
     pub handle_points: Option<[egui::Pos2; 4]>,
     /// The command palette, while it's open.
     pub palette: Option<Palette>,
+    /// Commands run from the palette lately, most recent first.
+    pub recent_commands: Vec<Command>,
     /// The left panel shows the files in the level's folder instead of what's in the level.
     pub show_files: bool,
     files: Option<Vec<files::File>>,
@@ -225,6 +227,7 @@ impl Editor {
             processor: None,
             coop: None,
             tests: None,
+            recent_commands: Vec::new(),
             ui_editor: None,
             cine: None,
             blocks: None,
@@ -1238,6 +1241,14 @@ impl Editor {
             Command::RunTests => self.tests = Some(tests_pane::TestsPane::default()),
             Command::GameUi => self.ui_editor = Some(ui_pane::UiPane::default()),
             Command::Materials => self.materials = Some(material_pane::MaterialPane::new(&self.folder)),
+            Command::MaterialLibrary => {
+                let said = match hearth_game::materials::write_library(&self.folder) {
+                    Ok(w) if w.is_empty() => "the project has the whole material library already".to_string(),
+                    Ok(w) => format!("added {} materials to materials/ (concrete, wood, steel, glass and more)", w.len()),
+                    Err(e) => e,
+                };
+                self.note(said);
+            }
             Command::ScriptBlocks => self.blocks = Some(blocks::Pane::new(&self.folder)),
             Command::Cinematics => self.cine = Some(cine_pane::CinePane::default()),
             Command::Scripts => self.scripts = Some(scripts::Scripts::new(&self.folder)),
@@ -1358,7 +1369,7 @@ impl Editor {
     /// The command palette: a box at the top of the window with the commands that fit what's typed.
     fn palette_box(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
         let Some(mut p) = self.palette.clone() else { return };
-        let hits: Vec<Command> = palette::find(&p.text).into_iter().filter(|c| self.can(*c)).take(12).collect();
+        let hits: Vec<Command> = palette::find_recent(&p.text, &self.recent_commands).into_iter().filter(|c| self.can(*c)).take(12).collect();
         let (up, down, enter, escape) = ui.input_mut(|i| {
             (
                 i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
@@ -1411,6 +1422,7 @@ impl Editor {
             });
         self.palette = if escape || chosen.is_some() { None } else { Some(p) };
         if let Some(c) = chosen {
+            palette::used(&mut self.recent_commands, c);
             self.run(c, renderer);
         }
     }
@@ -1816,10 +1828,8 @@ impl Editor {
                             b.scale_face(f, 1.25);
                             done = true;
                         }
-                        if ui.button("Cut in two").on_hover_text("Halves of a four-cornered face, to pull out one part of a wall").clicked() {
-                            if b.cut(f, 0.5).is_some() {
-                                done = true;
-                            }
+                        if ui.button("Cut in two").on_hover_text("Halves of a four-cornered face, to pull out one part of a wall").clicked() && b.cut(f, 0.5).is_some() {
+                            done = true;
                         }
                     });
                 }

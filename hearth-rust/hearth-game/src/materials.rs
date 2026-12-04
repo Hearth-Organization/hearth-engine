@@ -54,6 +54,51 @@ pub struct UseMaterial {
     pub file: String,
 }
 
+/// The default material library (Atom's default materials): ready-made looks for blocking out and dressing a
+/// level, as (file name, material).
+pub fn library() -> Vec<(&'static str, MaterialFile)> {
+    let m = |color: [f32; 4], metallic: f32, roughness: f32| MaterialFile { color, metallic, roughness, ..MaterialFile::default() };
+    vec![
+        ("concrete", m([0.42, 0.41, 0.39, 1.0], 0.0, 0.9)),
+        ("brick", m([0.45, 0.18, 0.12, 1.0], 0.0, 0.85)),
+        ("plaster", m([0.8, 0.78, 0.74, 1.0], 0.0, 0.8)),
+        ("wood", m([0.42, 0.27, 0.15, 1.0], 0.0, 0.65)),
+        ("varnished-wood", m([0.38, 0.22, 0.11, 1.0], 0.0, 0.3)),
+        ("steel", m([0.56, 0.57, 0.58, 1.0], 1.0, 0.35)),
+        ("brushed-metal", m([0.6, 0.6, 0.6, 1.0], 1.0, 0.55)),
+        ("rusty-metal", m([0.38, 0.2, 0.1, 1.0], 0.6, 0.85)),
+        ("gold", m([1.0, 0.77, 0.34, 1.0], 1.0, 0.25)),
+        ("copper", m([0.95, 0.64, 0.54, 1.0], 1.0, 0.3)),
+        ("plastic", m([0.8, 0.8, 0.8, 1.0], 0.0, 0.35)),
+        ("rubber", m([0.05, 0.05, 0.05, 1.0], 0.0, 0.95)),
+        ("glass", m([0.85, 0.92, 0.95, 0.25], 0.0, 0.05)),
+        ("water", m([0.1, 0.25, 0.3, 0.6], 0.0, 0.02)),
+        ("fabric", m([0.35, 0.3, 0.45, 1.0], 0.0, 1.0)),
+        ("carpet-yellow", m([0.62, 0.55, 0.28, 1.0], 0.0, 1.0)),
+        ("wallpaper-yellow", m([0.78, 0.71, 0.42, 1.0], 0.0, 0.85)),
+        ("ceiling-tile", m([0.75, 0.74, 0.7, 1.0], 0.0, 0.95)),
+        ("fluorescent-panel", MaterialFile { color: [1.0, 1.0, 0.97, 1.0], roughness: 0.4, emissive: [4.0, 4.0, 3.8], ..MaterialFile::default() }),
+        ("dev-grey", m([0.5, 0.5, 0.5, 1.0], 0.0, 0.7)),
+    ]
+}
+
+/// Writes the library into a project (`materials/<name>.material.json`), leaving any file already there alone (a
+/// changed one is the project's own). Gives the files written.
+pub fn write_library(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let dir = folder.join("materials");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
+    let mut written = Vec::new();
+    for (name, m) in library() {
+        let path = dir.join(format!("{name}.material.json"));
+        if path.exists() {
+            continue;
+        }
+        m.save(&path)?;
+        written.push(path);
+    }
+    Ok(written)
+}
+
 /// Material files and pictures already loaded (each loaded again when its file changes).
 #[derive(Default)]
 pub struct MaterialCache {

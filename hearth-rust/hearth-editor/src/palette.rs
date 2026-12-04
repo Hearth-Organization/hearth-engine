@@ -14,6 +14,7 @@ pub enum Command {
     GameUi,
     ScriptBlocks,
     Materials,
+    MaterialLibrary,
     Cinematics,
     CheckFiles,
     Projects,
@@ -71,6 +72,7 @@ pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (Command::CheckFiles, "Check every level and prefab file here", "File", ""),
     (Command::Cinematics, "Cinematics (cutscenes)", "Game", ""),
     (Command::Materials, "Materials (material editor)", "Edit", ""),
+    (Command::MaterialLibrary, "Add the default material library to the project", "Edit", ""),
     (Command::ScriptBlocks, "Script blocks (scripts without typing code)", "Game", ""),
     (Command::Animation, "Animation editor", "Game", ""),
     (Command::Scripts, "Scripts (edit, check and try them)", "Game", ""),
@@ -161,6 +163,38 @@ pub fn find(query: &str) -> Vec<Command> {
     hits.into_iter().map(|h| h.2).collect()
 }
 
+/// Like `find`, with the commands used lately first (most recent first) when nothing is typed, and ahead of
+/// others that fit as well when something is.
+pub fn find_recent(query: &str, recent: &[Command]) -> Vec<Command> {
+    let hits = find(query);
+    let rank = |c: &Command| recent.iter().position(|r| r == c);
+    if query.trim().is_empty() {
+        let mut first: Vec<Command> = recent.iter().copied().filter(|c| hits.contains(c)).collect();
+        first.dedup();
+        first.extend(hits.into_iter().filter(|c| rank(c).is_none()));
+        return first;
+    }
+    // Typed: a recent one moves up past others that fit about as well (within a few points).
+    let mut scored: Vec<(i32, usize, Command)> = hits
+        .into_iter()
+        .enumerate()
+        .map(|(k, c)| {
+            let name = label(c);
+            let s = score(query, name).unwrap_or(-20);
+            (s + if rank(&c).is_some() { 12 } else { 0 }, k, c)
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    scored.into_iter().map(|x| x.2).collect()
+}
+
+/// Remembers a command as just used (most recent first, ten kept).
+pub fn used(recent: &mut Vec<Command>, c: Command) {
+    recent.retain(|r| *r != c);
+    recent.insert(0, c);
+    recent.truncate(10);
+}
+
 /// The palette while it's open: what's typed and which line is picked.
 #[derive(Clone, Default, Debug)]
 pub struct Palette {
@@ -183,6 +217,27 @@ mod tests {
         assert_eq!(find("ray")[0], Command::RayTracing);
         assert!(find("zzqx").is_empty());
         assert_eq!(find("").len(), COMMANDS.len());
+    }
+
+    #[test]
+    fn recent_commands_come_first() {
+        let mut recent = Vec::new();
+        used(&mut recent, Command::AddSpot);
+        used(&mut recent, Command::Save);
+        used(&mut recent, Command::AddSpot);
+        assert_eq!(recent, vec![Command::AddSpot, Command::Save]);
+        let all = find_recent("", &recent);
+        assert_eq!(&all[..2], &[Command::AddSpot, Command::Save]);
+        assert_eq!(all.len(), COMMANDS.len(), "each once");
+        // Typed: still the best fit first, a recent one ahead of equally good ones.
+        assert_eq!(find_recent("cube", &recent)[0], Command::AddCube);
+        let add = find_recent("add", &recent);
+        assert_eq!(add[0], Command::AddSpot, "{add:?}");
+        for _ in 0..20 {
+            used(&mut recent, Command::About);
+            used(&mut recent, Command::Settings);
+        }
+        assert!(recent.len() <= 10);
     }
 
     #[test]
