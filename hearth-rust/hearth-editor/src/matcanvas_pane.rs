@@ -185,6 +185,8 @@ impl MatCanvasPane {
     pub fn new(folder: &Path) -> MatCanvasPane {
         let project = crate::hub::project_of(folder).unwrap_or_else(|| folder.to_path_buf());
         let materials = project.join("materials");
+        // Pictures are named from here ("../textures/wall.png"), so it's there before anything is read through it.
+        let _ = std::fs::create_dir_all(&materials);
         // A picture to start from: the project's first wallpaper-ish picture, else none.
         let pic = crate::files::scan(&project).into_iter().filter(|f| f.kind == crate::files::Kind::Picture).map(|f| f.path).find(|p| p.to_string_lossy().to_lowercase().contains("wall")).map(|p| crate::material_pane::relative_to(&materials, &p)).unwrap_or_default();
         MatCanvasPane { name: "Damp wallpaper".into(), canvas: Canvas::damp_wallpaper(&pic), folder: materials, picked: None, wiring: None, said: None, thumbs: Default::default() }
@@ -230,7 +232,8 @@ impl Editor {
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new("Material canvas").strong().color(look::TEXT));
                     ui.horizontal(|ui| {
-                        ui.add(egui::TextEdit::singleline(&mut pane.name).font(egui::TextStyle::Small).frame(egui::Frame::NONE).desired_width(130.0));
+                        let w = ui.painter().layout_no_wrap(pane.name.clone(), egui::TextStyle::Small.resolve(ui.style()), look::DIM).size().x + 6.0;
+                        ui.add(egui::TextEdit::singleline(&mut pane.name).font(egui::TextStyle::Small).text_color(look::DIM).frame(egui::Frame::NONE).margin(egui::Margin::ZERO).desired_width(w.max(40.0)));
                         ui.label(egui::RichText::new("(a new surface type)").small().color(look::DIM));
                     });
                 });
@@ -510,6 +513,8 @@ impl Editor {
             });
             preview.hidden = true;
             preview.shape = crate::material_pane::Shape::Wall;
+            preview.light = crate::material_pane::Light::Studio;
+            preview.distance = 1.4;
             preview.live = false;
             let mut shown = m.clone();
             // Pictures are named from the materials folder; the preview reads them from there too.

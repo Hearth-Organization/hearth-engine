@@ -179,14 +179,17 @@ impl Editor {
                                     let on = s.power == key;
                                     let r = egui::Frame::new().fill(if on { look::PICKED } else { look::CARD }).stroke(egui::Stroke::new(1.0, if on { look::EMBER } else { egui::Color32::from_rgb(0x2C, 0x28, 0x24) })).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::same(14)).show(&mut cols[k], |ui| {
                                         ui.set_width(ui.available_width().max(1.0));
-                                        ui.set_min_height(80.0);
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(name).color(look::TEXT).strong());
-                                            if key == picked {
-                                                let _ = look::chip(ui, "Picked for you", look::EMBER_TEXT);
-                                            }
+                                        ui.set_min_height(96.0);
+                                        // Left-aligned, not stretched to the card's width (as approved).
+                                        ui.with_layout(egui::Layout::top_down(egui::Align::LEFT), |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(name).color(look::TEXT).strong());
+                                                if key == picked {
+                                                    let _ = look::chip(ui, "Picked for you", look::EMBER_TEXT);
+                                                }
+                                            });
+                                            ui.label(egui::RichText::new(about).color(look::DIM));
                                         });
-                                        ui.label(egui::RichText::new(about).color(look::DIM));
                                     });
                                     if r.response.interact(egui::Sense::click()).clicked() && !on {
                                         s.use_preset(key);

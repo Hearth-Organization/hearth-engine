@@ -47,7 +47,7 @@ fn row(ui: &mut egui::Ui, name: &str, about: &str, control: &mut dyn FnMut(&mut 
 fn segmented(ui: &mut egui::Ui, value: &mut u32, choices: &[(u32, &str)]) -> bool {
     let mut changed = false;
     egui::Frame::new().fill(look::CARD).corner_radius(egui::CornerRadius::same(14)).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (v, label) in choices {
                 let on = *value == *v;
@@ -112,7 +112,7 @@ impl Editor {
                 let middle = (ui.available_width() - 310.0).max(420.0);
                 ui.vertical(|ui| {
                     ui.set_width(middle);
-                    egui::ScrollArea::vertical().max_height(h).show(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(h).show(ui, |ui| {
                         let s = &mut self.settings.values;
                         match self.settings_page {
                             0 => {
@@ -304,7 +304,8 @@ impl Editor {
                                 ui.label(egui::RichText::new(a).color(look::DIM));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let t = egui::RichText::new(b).color(look::TEXT);
-                                    ui.label(if mono { t.monospace() } else { t });
+                                    // Long paths are cut short (the whole one shows on hover).
+                                    ui.add(egui::Label::new(if mono { t.monospace() } else { t }).truncate()).on_hover_text(b);
                                 });
                             });
                         };
