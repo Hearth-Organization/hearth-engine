@@ -13,6 +13,7 @@ glam = { version = "0.34", features = ["serde", "mint-05"] }
 # The microphone (Apache-2.0): the same cpal Kira plays through.
 cpal = "0.17"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 hearth-world = { path = "../hearth-world" }
 hearth-physics = { path = "../hearth-physics" }
 

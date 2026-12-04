@@ -3,7 +3,7 @@
 //! camera.
 
 use glam::{EulerRot, Vec3};
-use hearth_game::cinematics::{apply, Moment, PlaceKey};
+use hearth_game::cinematics::{apply, Moment, PlaceKey, ValueKey, ValueTrack};
 use hearth_game::{Cinematic, Ease, View};
 use hearth_world::{Entity, Name, Transform};
 
@@ -20,6 +20,8 @@ pub struct CinePane {
     pub look_through: bool,
     /// Render a movie of it after this frame's window.
     pub movie: bool,
+    /// The number to key on the picked thing: "Component.field" ("Lamp.intensity", "Lamp.color.0").
+    pub value_field: String,
 }
 
 impl Editor {
@@ -102,7 +104,7 @@ impl Editor {
         });
         ui.separator();
         // The timeline.
-        let rows = 2 + c.tracks.len();
+        let rows = 2 + c.tracks.len() + c.values.len();
         let (label_w, row_h) = (150.0, 22.0);
         let width = ui.available_width().max(500.0);
         let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 20.0 + rows as f32 * row_h), egui::Sense::click_and_drag());
@@ -149,6 +151,15 @@ impl Editor {
                 p.add(egui::Shape::convex_polygon(vec![at + egui::vec2(0.0, -6.0), at + egui::vec2(6.0, 0.0), at + egui::vec2(0.0, 6.0), at + egui::vec2(-6.0, 0.0)], egui::Color32::from_rgb(0xF0, 0x8C, 0x3C), egui::Stroke::NONE));
             }
         }
+        // Each number's keys (a component's number changing over time).
+        for (k, vt) in c.values.iter().enumerate() {
+            let y = row_y(2 + c.tracks.len() + k);
+            p.text(egui::pos2(rect.left() + 8.0, y), egui::Align2::LEFT_CENTER, format!("{}: {} {}", vt.thing, vt.component, vt.field), egui::FontId::proportional(11.0), text);
+            p.line_segment([egui::pos2(track.left(), y), egui::pos2(track.right(), y)], egui::Stroke::new(1.0, egui::Color32::from_gray(48)));
+            for key in &vt.keys {
+                p.circle_filled(egui::pos2(x_of(key.at), y), 5.0, egui::Color32::from_rgb(0x8C, 0xB4, 0xF0));
+            }
+        }
         let x = x_of(c.time);
         p.line_segment([egui::pos2(x, rect.top()), egui::pos2(x, rect.bottom())], egui::Stroke::new(2.0, egui::Color32::from_rgb(0xFF, 0xC8, 0x5A)));
         if response.dragged() || response.clicked() {
@@ -180,6 +191,43 @@ impl Editor {
                 if let Some((n, t)) = picked {
                     let (x, y, z) = t.rotation.to_euler(EulerRot::XYZ);
                     c.key(&n, PlaceKey { at: c.time, position: t.translation, turn: Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees()), ease: Ease::InOut });
+                    edited = true;
+                }
+            }
+        });
+        // A number of the picked thing's, keyed as it is now (change it in the thing's settings, key it again later).
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut pane.value_field).hint_text("Lamp.intensity").desired_width(160.0));
+            let picked = self.selected.filter(|&e| e != ce).and_then(|e| self.game.world.get::<Name>(e).map(|n| (e, n.0.clone())));
+            let reg = hearth_game::levels::registry();
+            let now = picked.as_ref().zip(pane.value_field.split_once('.')).and_then(|((e, _), (comp, field))| {
+                let comps = reg.save_one(&self.game.world, *e);
+                let mut v = comps.get(comp)?;
+                for part in field.split('.') {
+                    v = match v {
+                        serde_json::Value::Object(m) => m.get(part)?,
+                        serde_json::Value::Array(a) => a.get(part.parse::<usize>().ok()?)?,
+                        _ => return None,
+                    };
+                }
+                v.as_f64().map(|n| n as f32)
+            });
+            let label = match (&picked, now) {
+                (Some((_, n)), Some(v)) => format!("Key {n}'s {} ({v:.2}) here", pane.value_field),
+                (Some(_), None) => "That thing has no such number".into(),
+                _ => "Pick a thing to key a number".into(),
+            };
+            if ui.add_enabled(now.is_some(), egui::Button::new(label)).clicked() {
+                if let (Some((_, name)), Some(v), Some((comp, field))) = (picked, now, pane.value_field.split_once('.')) {
+                    let key = ValueKey { at: c.time, value: v, ease: Ease::InOut };
+                    match c.values.iter_mut().find(|t| t.thing == name && t.component == comp && t.field == field) {
+                        Some(t) => {
+                            t.keys.retain(|k| (k.at - key.at).abs() > 0.03);
+                            t.keys.push(key);
+                            t.keys.sort_by(|a, b| a.at.total_cmp(&b.at));
+                        }
+                        None => c.values.push(ValueTrack { thing: name, component: comp.to_string(), field: field.to_string(), keys: vec![key] }),
+                    }
                     edited = true;
                 }
             }

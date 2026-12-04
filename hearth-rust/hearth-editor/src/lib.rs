@@ -1628,7 +1628,7 @@ impl Editor {
                 done |= ui.text_edit_singleline(&mut m.file).lost_focus();
                 // How the file is brought in (kept next to it, for every level that uses it).
                 let path = if std::path::Path::new(&m.file).is_absolute() { PathBuf::from(&m.file) } else { self.folder.join(&m.file) };
-                let id = ui.id().with(("import settings", &m.file));
+                let id = ui.scope_id().with(("import settings", &m.file));
                 let mut s: hearth_game::ImportSettings = ui.data_mut(|d| d.get_temp(id)).unwrap_or_else(|| hearth_game::ImportSettings::for_model(&path).0);
                 egui::CollapsingHeader::new("Import settings").id_salt(id).show(ui, |ui| {
                     ui.add(egui::DragValue::new(&mut s.scale).range(0.0001..=1000.0).speed(0.01).prefix("Size ×"));
@@ -1850,7 +1850,7 @@ impl Editor {
                 }
                 // The project's own layer names too (collision-layers.json), looked at again every couple of seconds.
                 let now = ui.input(|i| i.time);
-                let id = ui.id().with("collision layer names");
+                let id = ui.scope_id().with("collision layer names");
                 let names = match ui.data_mut(|d| d.get_temp::<(f64, hearth_physics::layers::Names)>(id)) {
                     Some((t, n)) if now - t < 2.0 => n,
                     _ => {

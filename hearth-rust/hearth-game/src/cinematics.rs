@@ -1,5 +1,6 @@
 //! Cinematics (Maestro): a cutscene saved in the level. Camera shots cut between cameras, things are moved and
-//! turned between keys, and console lines run at their moments (a sound, a door, a line of dialogue).
+//! turned between keys, and console lines run at their moments (a sound, a door, a line of dialogue). Any number in
+//! any saved component can have a track too (a lamp dimming, a door's hinge motor): `ValueTrack`.
 
 use glam::{EulerRot, Quat, Vec3};
 use hearth_world::{Entity, Name, Time, Transform, World};
@@ -38,6 +39,68 @@ pub struct Moment {
     pub line: String,
 }
 
+/// A number at a moment, eased into from the key before.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ValueKey {
+    pub at: f32,
+    pub value: f32,
+    pub ease: Ease,
+}
+
+/// Changes one number of one component of a thing over time (Maestro's component tracks): the component by the name
+/// levels save it under ("Lamp"), the number by its place in it ("intensity", "color.0" for the red of a colour).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ValueTrack {
+    pub thing: String,
+    pub component: String,
+    pub field: String,
+    pub keys: Vec<ValueKey>,
+}
+
+impl ValueTrack {
+    /// The number at `t` (the first key's before it, the last key's after).
+    pub fn value(&self, t: f32) -> Option<f32> {
+        let mut keys: Vec<&ValueKey> = self.keys.iter().collect();
+        keys.sort_by(|a, b| a.at.total_cmp(&b.at));
+        let first = keys.first()?;
+        if t <= first.at {
+            return Some(first.value);
+        }
+        for pair in keys.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            if t <= b.at {
+                let k = b.ease.apply((t - a.at) / (b.at - a.at).max(1e-6));
+                return Some(a.value + (b.value - a.value) * k);
+            }
+        }
+        keys.last().map(|k| k.value)
+    }
+}
+
+/// Sets a number inside a saved component's value ("color.0": the first of `color`). False when there's no number
+/// there.
+pub fn set_number(v: &mut serde_json::Value, field: &str, n: f32) -> bool {
+    let mut at = v;
+    for part in field.split('.').filter(|p| !p.is_empty()) {
+        at = match at {
+            serde_json::Value::Object(m) => match m.get_mut(part) {
+                Some(x) => x,
+                None => return false,
+            },
+            serde_json::Value::Array(a) => match part.parse::<usize>().ok().and_then(|i| a.get_mut(i)) {
+                Some(x) => x,
+                None => return false,
+            },
+            _ => return false,
+        };
+    }
+    if !at.is_number() {
+        return false;
+    }
+    *at = serde_json::json!(n);
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Cinematic {
@@ -46,6 +109,8 @@ pub struct Cinematic {
     pub shots: Vec<Shot>,
     pub tracks: Vec<MoveTrack>,
     pub moments: Vec<Moment>,
+    /// Numbers in components changed over time.
+    pub values: Vec<ValueTrack>,
     pub time: f32,
     /// Plays when the game runs.
     pub playing: bool,
@@ -54,7 +119,7 @@ pub struct Cinematic {
 
 impl Default for Cinematic {
     fn default() -> Cinematic {
-        Cinematic { length: 10.0, shots: Vec::new(), tracks: Vec::new(), moments: Vec::new(), time: 0.0, playing: false, looping: false }
+        Cinematic { length: 10.0, shots: Vec::new(), tracks: Vec::new(), moments: Vec::new(), values: Vec::new(), time: 0.0, playing: false, looping: false }
     }
 }
 
@@ -123,6 +188,19 @@ pub fn apply(w: &mut World, c: &Cinematic, t: f32) -> Option<Entity> {
         if let Some(tr) = w.get_mut::<Transform>(e) {
             tr.translation = p;
             tr.rotation = r;
+        }
+    }
+    if !c.values.is_empty() {
+        let reg = crate::levels::registry();
+        for track in &c.values {
+            let (Some(e), Some(n)) = (named(w, &track.thing), track.value(t)) else { continue };
+            let mut comps = reg.save_one(w, e);
+            let Some(mut v) = comps.remove(&track.component) else { continue };
+            if set_number(&mut v, &track.field, n) {
+                let mut one = serde_json::Map::new();
+                one.insert(track.component.clone(), v);
+                let _ = reg.load_some(w, e, &one);
+            }
         }
     }
     c.shot_at(t).and_then(|name| named(w, name)).filter(|&e| w.has::<View>(e))

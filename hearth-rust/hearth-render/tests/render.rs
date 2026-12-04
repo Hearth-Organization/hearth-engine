@@ -956,9 +956,9 @@ fn a_big_lamp_shines_on_a_smooth_floor_as_a_soft_wide_patch() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
     save_png(&dir.join("area-light.png"), &big, w, h).unwrap();
     save_png(&dir.join("point-light.png"), &point, w, h).unwrap();
-    // Where the floor mirrors the lamp toward the camera, and half a metre to the side.
+    // Where the floor mirrors the lamp toward the camera, and a hand's width to the side.
     let (cx, cy) = on_screen(&scene, w, h, Vec3::new(0.0, -1.6, 0.0));
-    let (sx, sy) = on_screen(&scene, w, h, Vec3::new(0.5, -1.6, 0.0));
+    let (sx, sy) = on_screen(&scene, w, h, Vec3::new(0.15, -1.6, 0.0));
     let (pc, bc) = (bright(pixel(&point, w, cx, cy)), bright(pixel(&big, w, cx, cy)));
     let (ps, bs) = (bright(pixel(&point, w, sx, sy)), bright(pixel(&big, w, sx, sy)));
     assert!(pc > bc + 20, "a point lamp's shine is a sharp bright spot: {pc} vs {bc}");

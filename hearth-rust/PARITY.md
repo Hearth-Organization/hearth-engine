@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 31 done, 63 started, 8 not started, of 102.
+Count (Dec 4): 32 done, 62 started, 8 not started, of 102.
 
 ## The engine's core (O3DE's framework)
 
@@ -181,7 +181,10 @@ Count (Dec 4): 31 done, 63 started, 8 not started, of 102.
 - [~] Sound (AudioSystem, MiniAudio): `hearth-audio` (3D sound on entities, muffled behind walls, room echo);
   mixing (`hearth-audio::mixer`: buses with their own loudness and mute, ducking, music fading from song to song;
   saved in levels; the editor's Mixing and Music settings and each sound's bus; test
-  `buses_mix_duck_and_music_fades_from_song_to_song`). Missing: the audio controls editor's events and banks.
+  `buses_mix_duck_and_music_fades_from_song_to_song`); sound events and banks (`hearth-audio::events`: an event picks
+  one of its sounds, never the same twice in a row, at a loudness and pitch between limits, through its bus; a bank
+  file lists sound files and events; test `events_pick_a_different_sound_each_time_and_banks_load_them`). Missing:
+  the audio controls editor screen for events and banks.
 - [x] Microphone (Microphone): `hearth-audio::microphone` (the default input device as mono samples, how loud it is
   now, the last ten seconds kept; no microphone is a plain reason; test `the_microphone_is_heard_or_its_absence...`).
 
@@ -197,10 +200,12 @@ Count (Dec 4): 31 done, 63 started, 8 not started, of 102.
 - [x] Motion matching (MotionMatching): `hearth-game::motion_matching` (every moment of every clip described by the
   root's speed and where it's heading; a few times a second the best match for how the game wants the body to move
   is blended to; test `the_moment_that_matches_how_the_player_moves_is_played`).
-- [~] Cinematics (Maestro): `hearth-anim` timeline and `hearth-game::cinematics` (saved in levels: camera cuts,
+- [x] Cinematics (Maestro): `hearth-anim` timeline and `hearth-game::cinematics` (saved in levels: camera cuts,
   things moved and turned between eased keys, console lines at moments; the game sees through the shot's camera).
   Rendering a movie (`cinematics::render_movie`, the editor's Render a movie: an H.264 film through the shots'
-  cameras; test `a_cinematic_renders_to_a_film_that_plays_back`). Missing: tracks for every component.
+  cameras; test `a_cinematic_renders_to_a_film_that_plays_back`); tracks for any number in any saved component
+  (`ValueTrack`: a lamp dimming, a joint's motor; test `a_cinematic_dims_a_lamp_through_a_component_track`), keyed and
+  shown in the editor's Cinematics window.
 - [x] Tweens (ScriptedEntityTweener): `hearth-game::Tweens` (move, turn, size; six easings; once, loop, there and
   back; delays; saved in levels; test `tweens_states_and_popups`).
 

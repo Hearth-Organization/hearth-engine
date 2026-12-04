@@ -322,7 +322,8 @@ impl App {
             }
         }
         if let Some(audio) = &mut self.audio {
-            let problems = audio.update(&self.game.world, Some(&self.game.physics), dt);
+            let mut problems = audio.play_queued(&mut self.game.world);
+            problems.extend(audio.update(&self.game.world, Some(&self.game.physics), dt));
             self.game.note(problems);
         }
         let problems = extract(&self.game.world, &mut self.scene);

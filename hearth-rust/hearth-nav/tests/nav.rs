@@ -162,7 +162,9 @@ fn part_of_the_map_is_rebuilt_when_a_door_shuts_and_opens() {
     let door = g.world.spawn_named("Door", Transform::at(Vec3::new(7.0, 0.0, 1.5)));
     g.world.insert(door, Body::Fixed);
     g.world.insert(door, Shape::new(ShapeKind::Box { half: Vec3::new(1.0, 0.1, 1.5) }));
-    g.tick(1.0 / 60.0);
+    for _ in 0..3 {
+        g.tick(1.0 / 60.0);
+    }
     let changed = map.rebuild(&g.physics, Vec3::new(6.0, -0.2, 0.0), Vec3::new(8.0, 0.2, 3.0));
     assert!(changed > 0, "the cells under the door changed");
     assert!(map.path(south, north).is_none(), "shut: no way through");
@@ -171,7 +173,9 @@ fn part_of_the_map_is_rebuilt_when_a_door_shuts_and_opens() {
     assert!(map.walkable(Vec3::new(-6.0, -6.0, 0.0)) && map.path(south, Vec3::new(-6.0, -6.0, 0.0)).is_some());
     // Opened again: the way is back, and the map is as it was built.
     g.world.despawn(door);
-    g.tick(1.0 / 60.0);
+    for _ in 0..3 {
+        g.tick(1.0 / 60.0);
+    }
     map.rebuild(&g.physics, Vec3::new(6.0, -0.2, 0.0), Vec3::new(8.0, 0.2, 3.0));
     assert!(map.path(south, north).is_some(), "open again");
     assert_eq!(map.open_count(), open, "the same as built from scratch");

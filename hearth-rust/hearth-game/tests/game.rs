@@ -1053,3 +1053,35 @@ fn a_projects_layer_names_come_from_its_folder() {
     assert!(note.is_some_and(|m| m.contains("layer names")) && n.named().len() == 7, "broken: told, and Hearth's names used");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_cinematic_dims_a_lamp_through_a_component_track() {
+    use hearth_game::cinematics::{set_number, ValueKey, ValueTrack};
+    use hearth_game::{Cinematic, Ease};
+    let mut v = serde_json::json!({ "intensity": 5.0, "color": [1.0, 0.5, 0.2], "name": "x" });
+    assert!(set_number(&mut v, "color.1", 0.25) && v["color"][1] == 0.25);
+    assert!(!set_number(&mut v, "name", 1.0) && !set_number(&mut v, "color.9", 1.0) && !set_number(&mut v, "nothing", 1.0));
+    let track = ValueTrack { thing: "Bulb".into(), component: "Lamp".into(), field: "intensity".into(), keys: vec![ValueKey { at: 2.0, value: 0.0, ease: Ease::Linear }, ValueKey { at: 0.0, value: 10.0, ease: Ease::Linear }] };
+    assert_eq!(track.value(-1.0), Some(10.0));
+    assert_eq!(track.value(1.0), Some(5.0), "keys in any order, halfway between");
+    assert_eq!(track.value(9.0), Some(0.0));
+
+    let mut g = Game::new("cine");
+    let bulb = g.world.spawn_named("Bulb", Transform::default());
+    g.world.insert(bulb, Lamp { color: [1.0, 0.9, 0.7], intensity: 10.0, range: 8.0, cone: None, shadows: false, size: 0.0 });
+    let c = g.world.spawn_named("Lights out", Transform::default());
+    g.world.insert(c, Cinematic { length: 3.0, playing: true, values: vec![track], ..Cinematic::default() });
+    for _ in 0..60 {
+        g.tick(1.0 / 60.0);
+    }
+    let i = g.world.get::<Lamp>(bulb).unwrap().intensity;
+    assert!((i - 5.0).abs() < 0.3, "a second in, half as bright: {i}");
+    for _ in 0..120 {
+        g.tick(1.0 / 60.0);
+    }
+    assert!(g.world.get::<Lamp>(bulb).unwrap().intensity.abs() < 1e-3, "out");
+    assert_eq!(g.world.get::<Lamp>(bulb).unwrap().range, 8.0, "the rest of the lamp is left alone");
+    // Saved with the level.
+    let saved = hearth_game::levels::save(&g.world, &hearth_game::levels::registry()).to_string();
+    assert!(saved.contains("\"values\"") && saved.contains("\"intensity\""));
+}

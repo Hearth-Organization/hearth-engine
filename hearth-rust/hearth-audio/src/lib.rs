@@ -9,9 +9,11 @@
 //!   someone talks; music fades from song to song.
 
 pub mod acoustics;
+pub mod events;
 pub mod microphone;
 pub mod mixer;
 
+pub use events::{SoundBank, SoundEvent};
 pub use mixer::{Bus, Duck, Mixer, Music};
 
 use std::collections::HashMap;
@@ -82,6 +84,12 @@ pub struct Audio<B: Backend> {
     /// The song asked for last (tried once, even if it wasn't in the library) and its sound if it plays.
     song: String,
     music: Option<StaticSoundHandle>,
+    /// Events by name, from banks or added in code.
+    events: HashMap<String, SoundEvent>,
+    /// Sounds played once (events), kept until they finish.
+    one_shots: Vec<(SpatialTrackHandle, StaticSoundHandle, String)>,
+    roll: u64,
+    last_pick: HashMap<String, usize>,
 }
 
 fn smooth() -> Tween {
@@ -96,7 +104,7 @@ impl<B: Backend> Audio<B> {
         let mut room_builder = SendTrackBuilder::new();
         let reverb = room_builder.add_effect(ReverbBuilder::new().mix(1.0f32).feedback(0.0).damping(0.6));
         let room = manager.add_send_track(room_builder).map_err(|e| format!("{e:?}"))?;
-        Ok(Audio { manager, listener, library: HashMap::new(), playing: HashMap::new(), room, reverb, acoustics: acoustics::Settings::default(), since_room: 1.0, buses: HashMap::new(), song: String::new(), music: None })
+        Ok(Audio { manager, listener, library: HashMap::new(), playing: HashMap::new(), room, reverb, acoustics: acoustics::Settings::default(), since_room: 1.0, buses: HashMap::new(), song: String::new(), music: None, events: HashMap::new(), one_shots: Vec::new(), roll: 0x2545_F491_4F6C_DD1D, last_pick: HashMap::new() })
     }
 
     /// Adds a sound file (wav, ogg, mp3, flac) to the library under a name.
@@ -113,6 +121,66 @@ impl<B: Backend> Audio<B> {
 
     pub fn has(&self, name: &str) -> bool {
         self.library.contains_key(name)
+    }
+
+    /// Adds (or replaces) an event.
+    pub fn add_event(&mut self, event: SoundEvent) {
+        self.events.insert(event.name.clone(), event);
+    }
+
+    pub fn event(&self, name: &str) -> Option<&SoundEvent> {
+        self.events.get(name)
+    }
+
+    /// Loads a bank: its sound files into the library and its events. A file that won't load is a note; the rest
+    /// still loads. Gives the notes.
+    pub fn load_bank(&mut self, path: &std::path::Path) -> Result<Vec<String>, String> {
+        let bank = SoundBank::read(path)?;
+        let dir = path.parent().unwrap_or(std::path::Path::new("."));
+        let mut notes = Vec::new();
+        for (name, file) in &bank.sounds {
+            if let Err(e) = self.load(name, &dir.join(file)) {
+                notes.push(e);
+            }
+        }
+        for ev in bank.events {
+            if let Some(missing) = ev.sounds.iter().find(|s| !self.library.contains_key(*s)) {
+                notes.push(format!("the event \"{}\" uses \"{missing}\", which isn't in the library", ev.name));
+            }
+            self.add_event(ev);
+        }
+        Ok(notes)
+    }
+
+    /// Plays an event once at a place (a footstep, a door slam, a gunshot). Gives which of its sounds it picked.
+    pub fn play_event(&mut self, name: &str, at: Vec3, mixer: &Mixer) -> Result<String, String> {
+        let ev = self.events.get(name).cloned().ok_or_else(|| format!("there's no sound event called \"{name}\""))?;
+        let mut roll = self.roll;
+        let (k, db, pitch) = events::choose(&ev, &mut roll, self.last_pick.get(name).copied()).ok_or_else(|| format!("the sound event \"{name}\" has no sounds"))?;
+        self.roll = roll;
+        self.last_pick.insert(name.to_string(), k);
+        let sound = ev.sounds[k].clone();
+        let data = self.library.get(&sound).cloned().ok_or_else(|| format!("there's no sound called \"{sound}\" in the library"))?;
+        let bus_name = if ev.bus.is_empty() { mixer::EFFECTS } else { ev.bus.as_str() };
+        let level = mixer.level(bus_name, &|_| false);
+        let listener: kira::listener::ListenerId = (&self.listener).into();
+        let builder = SpatialTrackBuilder::new().distances((1.0, ev.range.max(1.1))).volume(db).with_send(&self.room, -12.0f32);
+        let mut track = self.bus(bus_name, level)?.add_spatial_sub_track(listener, at, builder).map_err(|e| format!("too many sounds at once: {e:?}"))?;
+        let handle = track.play(data.playback_rate(pitch as f64)).map_err(|e| format!("the sound wouldn't play: {e:?}"))?;
+        self.one_shots.push((track, handle, bus_name.to_string()));
+        Ok(sound)
+    }
+
+    /// Plays the events the game asked for (`events::play_later`) and empties the queue. Gives what went wrong.
+    pub fn play_queued(&mut self, w: &mut World) -> Vec<String> {
+        let queued = w.resource_mut::<events::SoundQueue>().map(|q| std::mem::take(&mut q.0)).unwrap_or_default();
+        let mixer = w.resource::<Mixer>().cloned().unwrap_or_default();
+        queued.into_iter().filter_map(|(name, at)| self.play_event(&name, at, &mixer).err()).collect()
+    }
+
+    /// Events playing now.
+    pub fn one_shots(&self) -> usize {
+        self.one_shots.len()
     }
 
     /// The bus's track, made (at the mixer's level for it) the first time a sound goes through it.
@@ -219,8 +287,10 @@ impl<B: Backend> Audio<B> {
                 }
             }
         }
+        // Finished one-shots go.
+        self.one_shots.retain(|(_, h, _)| h.state() != PlaybackState::Stopped);
         // The mixer: each bus at its level, lowered while the buses that duck it are busy.
-        let busy: std::collections::HashSet<String> = self.playing.values().filter(|p| p.sound.state() != PlaybackState::Stopped).map(|p| p.bus.clone()).chain(self.music.as_ref().filter(|h| h.state() != PlaybackState::Stopped).map(|_| mixer::MUSIC.to_string())).collect();
+        let busy: std::collections::HashSet<String> = self.playing.values().filter(|p| p.sound.state() != PlaybackState::Stopped).map(|p| p.bus.clone()).chain(self.one_shots.iter().map(|(_, _, b)| b.clone())).chain(self.music.as_ref().filter(|h| h.state() != PlaybackState::Stopped).map(|_| mixer::MUSIC.to_string())).collect();
         for (name, b) in self.buses.iter_mut() {
             let level = mixer.level(name, &|bus| busy.contains(bus));
             if (level - b.level).abs() > 0.01 {

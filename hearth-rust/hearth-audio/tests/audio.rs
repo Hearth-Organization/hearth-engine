@@ -162,3 +162,76 @@ fn buses_mix_duck_and_music_fades_from_song_to_song() {
     w.resource_mut::<Music>().unwrap().song.clear();
     assert!(audio.update(&w, None, 1.0 / 60.0).is_empty(), "no song is quiet");
 }
+
+/// A short mono 16-bit WAV file.
+fn wav(path: &std::path::Path, samples: usize) {
+    let data: Vec<u8> = (0..samples).flat_map(|i| (((i as f32 * 0.1).sin() * 8000.0) as i16).to_le_bytes()).collect();
+    let mut f = Vec::new();
+    f.extend_from_slice(b"RIFF");
+    f.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+    f.extend_from_slice(b"WAVEfmt ");
+    f.extend_from_slice(&16u32.to_le_bytes());
+    f.extend_from_slice(&1u16.to_le_bytes());
+    f.extend_from_slice(&1u16.to_le_bytes());
+    f.extend_from_slice(&22_050u32.to_le_bytes());
+    f.extend_from_slice(&44_100u32.to_le_bytes());
+    f.extend_from_slice(&2u16.to_le_bytes());
+    f.extend_from_slice(&16u16.to_le_bytes());
+    f.extend_from_slice(b"data");
+    f.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    f.extend_from_slice(&data);
+    std::fs::write(path, f).unwrap();
+}
+
+#[test]
+fn events_pick_a_different_sound_each_time_and_banks_load_them() {
+    use hearth_audio::events::choose;
+    use hearth_audio::{Mixer, SoundEvent};
+    let step = SoundEvent { name: "footstep".into(), sounds: vec!["step 1".into(), "step 2".into(), "step 3".into()], volume: [-6.0, -2.0], pitch: [0.9, 1.1], ..SoundEvent::default() };
+    let mut roll = 7u64;
+    let mut last = None;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..50 {
+        let (k, db, pitch) = choose(&step, &mut roll, last).unwrap();
+        assert!(Some(k) != last, "never the same one twice in a row");
+        assert!((-6.0..=-2.0).contains(&db) && (0.9..=1.1).contains(&pitch), "{db} {pitch}");
+        seen.insert(k);
+        last = Some(k);
+    }
+    assert_eq!(seen.len(), 3, "each gets its turn");
+    assert!(choose(&SoundEvent::default(), &mut roll, None).is_none());
+
+    let Ok(mut audio) = Audio::<MockBackend>::new(AudioManagerSettings { backend_settings: MockBackendSettings::default(), ..Default::default() }) else {
+        panic!("the test sound device wouldn't start");
+    };
+    // A bank: two sound files (one missing) and two events.
+    let dir = std::env::temp_dir().join(format!("hearth-bank-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    wav(&dir.join("creak.wav"), 2205);
+    std::fs::write(dir.join("house.bank.json"), r#"{
+        "sounds": { "creak": "creak.wav", "slam": "slam.wav" },
+        "events": [
+            { "name": "door creak", "sounds": ["creak"], "volume": [-3, 0], "bus": "effects" },
+            { "name": "door slam", "sounds": ["slam"] }
+        ]
+    }"#).unwrap();
+    let notes = audio.load_bank(&dir.join("house.bank.json")).unwrap();
+    assert!(notes.iter().any(|n| n.contains("slam.wav")), "{notes:?}");
+    assert!(notes.iter().any(|n| n.contains("door slam")), "the event using it is told too: {notes:?}");
+    assert!(audio.has("creak") && audio.event("door creak").is_some());
+    let mixer = Mixer::default();
+    assert_eq!(audio.play_event("door creak", Vec3::new(2.0, 0.0, 1.0), &mixer).unwrap(), "creak");
+    assert_eq!(audio.one_shots(), 1);
+    assert!(audio.play_event("door slam", Vec3::ZERO, &mixer).unwrap_err().contains("slam"));
+    assert!(audio.play_event("nothing", Vec3::ZERO, &mixer).unwrap_err().contains("no sound event"));
+    // From game code: asked for, then played by the window.
+    let mut w = World::new();
+    hearth_audio::events::play_later(&mut w, "door creak", Vec3::ZERO);
+    hearth_audio::events::play_later(&mut w, "missing", Vec3::ZERO);
+    let problems = audio.play_queued(&mut w);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(w.resource::<hearth_audio::events::SoundQueue>().unwrap().0.is_empty());
+    std::fs::write(dir.join("broken.bank.json"), "{ nope").unwrap();
+    assert!(audio.load_bank(&dir.join("broken.bank.json")).unwrap_err().contains("broken"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
