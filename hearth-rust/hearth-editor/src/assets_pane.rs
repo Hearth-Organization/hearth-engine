@@ -398,7 +398,7 @@ impl AssetsPane {
             });
         });
         ui.add_space(10.0);
-        let h = ui.available_height().max(300.0);
+        let h = ui.available_height().min(ui.ctx().content_rect().height() - 130.0).max(300.0);
         let total_w = ui.available_width();
         let side_w = 232.0;
         let detail_w = 300.0;

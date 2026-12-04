@@ -112,6 +112,9 @@ pub fn prepare(game: &mut Game, renderer: &mut Renderer, level: &Path) -> Result
     if let (Some(s), Some(dir)) = (game.world.resource_mut::<crate::streaming::Streaming>(), level.parent()) {
         s.folder = dir.to_path_buf();
     }
+    // The project's folder (cinematics' voice lines and sounds are named from it).
+    let root = level.ancestors().find(|a| a.join("project.json").is_file()).or(level.parent()).map(Path::to_path_buf).unwrap_or_default();
+    game.world.insert_resource(crate::cinematics::ProjectFolder(root));
     // The project's physics (gravity, steps a second, what collides with what).
     if let Some(project) = level.ancestors().find(|a| a.join("project.json").is_file()) {
         let (s, problem) = hearth_physics::Settings::load(project);

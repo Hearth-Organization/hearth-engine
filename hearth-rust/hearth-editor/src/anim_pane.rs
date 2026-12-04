@@ -248,7 +248,7 @@ impl Editor {
         let this_clip = |x: &AnimEvent| x.clip == clip.name || (x.clip.is_empty() && clip_i == 0);
         let graph = self.game.world.get::<hearth_game::AnimGraph>(e).cloned();
         let mut open_graph = false;
-        let h = ui.available_height().max(420.0);
+        let h = ui.available_height().min(ui.ctx().content_rect().height() - 130.0).max(420.0);
         let side_w = 232.0;
         let right_w = 300.0;
         let middle_w = (ui.available_width() - side_w - right_w - 24.0).max(360.0);
@@ -365,7 +365,7 @@ impl Editor {
                     }
                     let ev_y = track.top() + 50.0;
                     let mut drop_event = None;
-                    for (k, ev) in events.events.iter().enumerate().filter(|(_, x)| this_clip(*x)) {
+                    for (k, ev) in events.events.iter().enumerate().filter(|(_, x)| this_clip(x)) {
                         let r = egui::Rect::from_center_size(egui::pos2(x_of(ev.at), ev_y), egui::vec2(8.0, 14.0));
                         ui.painter().rect_filled(r, egui::CornerRadius::same(3), egui::Color32::from_rgb(0xFF, 0xD9, 0x8A));
                         let er = ui.interact(r.expand(3.0), ui.scope_id().with(("anim event", k)), egui::Sense::click()).on_hover_text(format!("{} at {:.2} s (right-click to take it off)", ev.sound, ev.at));
@@ -386,7 +386,7 @@ impl Editor {
                         if let Some(p) = resp.interact_pointer_pos() {
                             if p.y > ev_y - 12.0 {
                                 let at = ((p.x - track.left()) / track.width()).clamp(0.0, 1.0) * length;
-                                let sound = events.events.iter().rev().find(|x| this_clip(*x)).map(|x| x.sound.clone()).unwrap_or_else(|| "footstep".into());
+                                let sound = events.events.iter().rev().find(|x| this_clip(x)).map(|x| x.sound.clone()).unwrap_or_else(|| "footstep".into());
                                 events.events.push(AnimEvent { clip: clip.name.clone(), at, sound });
                             }
                         }
@@ -403,7 +403,7 @@ impl Editor {
                         ui.label(egui::RichText::new("Legs").color(egui::Color32::from_rgb(0x8F, 0xCF, 0xA0)));
                         ui.add_space(8.0);
                         let sounds: Vec<String> = {
-                            let mut v: Vec<String> = events.events.iter().filter(|x| this_clip(*x)).map(|x| x.sound.clone()).collect();
+                            let mut v: Vec<String> = events.events.iter().filter(|x| this_clip(x)).map(|x| x.sound.clone()).collect();
                             v.dedup();
                             v
                         };

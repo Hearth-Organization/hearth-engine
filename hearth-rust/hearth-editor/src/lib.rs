@@ -24,7 +24,7 @@ pub mod audio_pane;
 pub mod look;
 pub mod blocks;
 pub mod graph;
-mod cine_pane;
+pub mod cine_pane;
 pub mod material_pane;
 pub mod prefab_pane;
 pub mod crash;
@@ -809,6 +809,9 @@ impl Editor {
         if self.playing.is_none() {
             crash::doing("entering Play");
             self.playing = Some(self.snapshot());
+            // Cinematics' voice lines and sounds are named from the project's folder.
+            let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+            self.game.world.insert_resource(hearth_game::cinematics::ProjectFolder(project));
             self.note("playing: physics runs. Stop puts everything back.");
             crash::doing("playing");
         }
@@ -853,6 +856,7 @@ impl Editor {
         // The material editor: the level shows its changes (Live), and its preview is drawn.
         self.material_frame(renderer);
         self.anim_frame(renderer);
+        self.cine_frame(renderer);
         // Lighting and look's before picture (the look it opened with), when it's wanted.
         self.lighting_before(renderer);
         if self.playing.is_some() {
@@ -935,6 +939,7 @@ impl Editor {
         self.sync_split_textures(egui_renderer, renderer);
         self.sync_material_preview(egui_renderer, renderer);
         self.sync_anim_preview(egui_renderer, renderer);
+        self.sync_cine_preview(egui_renderer, renderer);
     }
 
     fn top_of_model(&self, mut e: Entity) -> Entity {
@@ -3693,6 +3698,9 @@ pub fn screenshot(editor: &mut Editor, renderer: &mut Renderer, size: [u32; 2], 
         m.picture = None;
     }
     editor.anim_view.picture = None;
+    if let Some(c) = &mut editor.cine {
+        c.picture = None;
+    }
     let mut last = Vec::new();
     for _ in 0..frames.max(1) {
         last = d.frame(editor, renderer, Vec::new())?;

@@ -124,6 +124,8 @@ pub struct Input {
     pub screen: Vec2,
     /// Seconds since the game started (for taps and long presses).
     pub time: f32,
+    /// A controller was used last (not the keyboard or mouse): interfaces show controller prompts.
+    pub gamepad: bool,
 }
 
 impl Input {
@@ -296,6 +298,9 @@ impl Input {
 
     pub fn set(&mut self, control: Control, down: bool) {
         if down {
+            self.gamepad = matches!(control, Control::Pad(_));
+        }
+        if down {
             if self.held.insert(control) {
                 self.pressed.insert(control);
             }
@@ -305,10 +310,16 @@ impl Input {
     }
 
     pub fn set_pad_axis(&mut self, axis: PadAxis, value: f32) {
+        if value.abs() > 0.5 {
+            self.gamepad = true;
+        }
         self.pad.insert(axis, value.clamp(-1.0, 1.0));
     }
 
     pub fn mouse_motion(&mut self, dx: f32, dy: f32) {
+        if dx.abs() + dy.abs() > 2.0 {
+            self.gamepad = false;
+        }
         self.mouse += Vec2::new(dx, dy);
     }
 

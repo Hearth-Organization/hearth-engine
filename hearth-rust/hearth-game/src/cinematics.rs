@@ -14,7 +14,84 @@ use crate::View;
 pub struct Shot {
     pub at: f32,
     pub camera: String,
+    /// What it shows ("Briefing room, slow push in").
+    #[serde(default)]
+    pub name: String,
+    /// The camera moves forward this many metres over the shot (back when negative): a push in or pull out.
+    #[serde(default)]
+    pub push: f32,
+    /// The lens in millimetres (35 mm, 50 mm; 0: the camera's own field of view).
+    #[serde(default)]
+    pub lens: f32,
 }
+
+/// A line from Voice Studio said from `at`: its scene and id there, who and which line ("Halvorsen 3"), its words
+/// (the subtitles) and its recording (from the project's folder), and how long it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceClip {
+    pub at: f32,
+    pub scene: String,
+    pub id: String,
+    pub name: String,
+    pub text: String,
+    pub file: String,
+    pub length: f32,
+}
+
+/// A sound file played from `at` (room tone, an alarm far away), shown for `length`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundClip {
+    pub at: f32,
+    pub length: f32,
+    pub name: String,
+    pub file: String,
+}
+
+/// What lamps do for a while.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LightEffect {
+    #[default]
+    Flicker,
+    Off,
+    Dim,
+}
+
+/// Lamps whose names have `lamps` in them (every lamp when it's empty) flicker, go out or dim from `at` for `length`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LightClip {
+    pub at: f32,
+    pub length: f32,
+    pub name: String,
+    pub effect: LightEffect,
+    pub lamps: String,
+}
+
+/// The project's folder (voice lines and sound files are named from it). `launch::prepare` and the editor put it in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ProjectFolder(pub std::path::PathBuf);
+
+/// The words being said now (a cinematic's voice line), drawn at the bottom of the screen.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Subtitles(pub Option<String>);
+
+/// A shot's push and lens, on the camera while the shot shows (not saved).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShotLook {
+    pub forward: f32,
+    pub fov: Option<f32>,
+}
+
+/// The vertical field of view (degrees) of a lens in millimetres, on a full-frame camera (24 mm tall).
+pub fn lens_fov(mm: f32) -> f32 {
+    (2.0 * (12.0 / mm.max(1.0)).atan()).to_degrees()
+}
+
+/// Lamps' own brightness, kept while a light clip changes them (put back after).
+#[derive(Clone, Debug, Default)]
+pub struct LampsBefore(pub std::collections::HashMap<Entity, f32>);
 
 /// Where a thing is at a moment: position (relative to its parent), turn in degrees, and how it gets to the next.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -111,6 +188,10 @@ pub struct Cinematic {
     pub moments: Vec<Moment>,
     /// Numbers in components changed over time.
     pub values: Vec<ValueTrack>,
+    /// Voice Studio's lines, sound files, and what the lamps do.
+    pub voices: Vec<VoiceClip>,
+    pub sounds: Vec<SoundClip>,
+    pub lights: Vec<LightClip>,
     pub time: f32,
     /// Plays when the game runs.
     pub playing: bool,
@@ -119,7 +200,7 @@ pub struct Cinematic {
 
 impl Default for Cinematic {
     fn default() -> Cinematic {
-        Cinematic { length: 10.0, shots: Vec::new(), tracks: Vec::new(), moments: Vec::new(), values: Vec::new(), time: 0.0, playing: false, looping: false }
+        Cinematic { length: 10.0, shots: Vec::new(), tracks: Vec::new(), moments: Vec::new(), values: Vec::new(), voices: Vec::new(), sounds: Vec::new(), lights: Vec::new(), time: 0.0, playing: false, looping: false }
     }
 }
 
@@ -172,7 +253,7 @@ impl Cinematic {
 
     pub fn add_shot(&mut self, at: f32, camera: &str) {
         self.shots.retain(|s| (s.at - at).abs() > 0.05);
-        self.shots.push(Shot { at, camera: camera.to_string() });
+        self.shots.push(Shot { at, camera: camera.to_string(), name: String::new(), push: 0.0, lens: 0.0 });
         self.shots.sort_by(|a, b| a.at.total_cmp(&b.at));
     }
 }
@@ -203,7 +284,80 @@ pub fn apply(w: &mut World, c: &Cinematic, t: f32) -> Option<Entity> {
             }
         }
     }
-    c.shot_at(t).and_then(|name| named(w, name)).filter(|&e| w.has::<View>(e))
+    // Lamps: flickering, out or dimmed while a light clip is on them; their own brightness back after.
+    let mut before = w.remove_resource::<LampsBefore>().unwrap_or_default();
+    let lamps: Vec<(Entity, String)> = w.query::<crate::Lamp>().map(|(e, _)| (e, w.get::<Name>(e).map(|n| n.0.to_lowercase()).unwrap_or_default())).collect();
+    for (e, name) in lamps {
+        let mut k = 1.0f32;
+        let mut touched = false;
+        for l in c.lights.iter().filter(|l| t >= l.at && t < l.at + l.length && (l.lamps.is_empty() || name.contains(&l.lamps.to_lowercase()))) {
+            touched = true;
+            k *= match l.effect {
+                LightEffect::Flicker => crate::view::flicker_at(e.index, 3.0, 0.9, t as f64),
+                LightEffect::Off => 0.0,
+                LightEffect::Dim => 0.35,
+            };
+        }
+        let Some(now) = w.get::<crate::Lamp>(e).map(|l| l.intensity) else { continue };
+        if touched {
+            let base = *before.0.entry(e).or_insert(now);
+            if let Some(l) = w.get_mut::<crate::Lamp>(e) {
+                l.intensity = base * k;
+            }
+        } else if let Some(base) = before.0.remove(&e) {
+            if let Some(l) = w.get_mut::<crate::Lamp>(e) {
+                l.intensity = base;
+            }
+        }
+    }
+    if !before.0.is_empty() {
+        w.insert_resource(before);
+    }
+    // The words being said.
+    let words = c.voices.iter().find(|v| t >= v.at && t < v.at + v.length.max(0.5)).map(|v| v.text.clone()).filter(|s| !s.is_empty());
+    w.insert_resource(Subtitles(words));
+    // The shot's camera, pushing in (or out) over the shot, through its lens.
+    let shot = c.shots.iter().enumerate().rev().find(|(_, s)| s.at <= t);
+    let cam = shot.and_then(|(_, s)| named(w, &s.camera)).filter(|&e| w.has::<View>(e));
+    let others: Vec<Entity> = w.query::<ShotLook>().map(|(e, _)| e).filter(|e| Some(*e) != cam).collect();
+    for e in others {
+        w.remove::<ShotLook>(e);
+    }
+    if let (Some(e), Some((k, s))) = (cam, shot) {
+        let end = c.shots.get(k + 1).map(|n| n.at).unwrap_or(c.length).max(s.at + 1e-3);
+        let along = ((t - s.at) / (end - s.at)).clamp(0.0, 1.0);
+        let eased = along * along * (3.0 - 2.0 * along);
+        w.insert(e, ShotLook { forward: s.push * eased, fov: (s.lens > 0.0).then(|| lens_fov(s.lens)) });
+    }
+    cam
+}
+
+/// Puts the lamps a cinematic changed back as they were, and clears its words and camera moves (when it stops).
+pub fn settle(w: &mut World) {
+    if let Some(before) = w.remove_resource::<LampsBefore>() {
+        for (e, base) in before.0 {
+            if let Some(l) = w.get_mut::<crate::Lamp>(e) {
+                l.intensity = base;
+            }
+        }
+    }
+    w.insert_resource(Subtitles(None));
+    let looks: Vec<Entity> = w.query::<ShotLook>().map(|(e, _)| e).collect();
+    for e in looks {
+        w.remove::<ShotLook>(e);
+    }
+}
+
+/// The subtitles' layer: the words being said, at the bottom of the screen.
+pub fn subtitles_layer(ui: &mut egui::Ui, w: &mut World) {
+    let Some(text) = w.resource::<Subtitles>().and_then(|s| s.0.clone()) else { return };
+    let rect = ui.ctx().content_rect();
+    let font = egui::FontId::proportional((rect.height() / 36.0).clamp(14.0, 30.0));
+    let g = ui.painter().layout(text, font, egui::Color32::WHITE, rect.width() * 0.7);
+    let at = egui::pos2(rect.center().x - g.size().x / 2.0, rect.bottom() - rect.height() * 0.08 - g.size().y);
+    let back = egui::Rect::from_min_size(at - egui::vec2(14.0, 8.0), g.size() + egui::vec2(28.0, 16.0));
+    ui.painter().rect_filled(back, egui::CornerRadius::same(8), egui::Color32::from_rgba_unmultiplied(0, 0, 0, 190));
+    ui.painter().galley(at, g, egui::Color32::WHITE);
 }
 
 /// The system (Game::new adds it to `update`): plays the cinematics that are playing.
@@ -223,8 +377,21 @@ pub fn system(w: &mut World) {
                 c.playing = false;
             }
         }
+        // Voice lines and sounds that start now (their files from the project's folder).
+        let wrapped = c.time < before;
+        let starts = |at: f32| if wrapped { at > before || at <= c.time } else { at > before - if before == 0.0 { 1e-6 } else { 0.0 } && at <= c.time };
+        let root = w.resource::<ProjectFolder>().map(|f| f.0.clone()).unwrap_or_default();
+        let path = |f: &str| if std::path::Path::new(f).is_absolute() { f.to_string() } else { root.join(f).to_string_lossy().into_owned() };
+        let mut play: Vec<String> = c.voices.iter().filter(|v| starts(v.at) && !v.file.is_empty()).map(|v| format!("voice:{}", path(&v.file))).collect();
+        play.extend(c.sounds.iter().filter(|s| starts(s.at) && !s.file.is_empty()).map(|s| format!("file:{}", path(&s.file))));
+        for p in play {
+            hearth_audio::events::play_later(w, &p, glam::Vec3::ZERO);
+        }
         let cam = apply(w, &c, c.time);
         w.insert_resource(ActiveCamera(if c.playing { cam } else { None }));
+        if !c.playing {
+            settle(w);
+        }
         if let Some(x) = w.get_mut::<Cinematic>(e) {
             *x = c;
         }

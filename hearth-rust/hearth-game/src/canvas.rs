@@ -23,6 +23,13 @@ pub enum Kind {
     Button { text: String, event: String },
     /// A picture file (PNG or JPEG, from the canvas's folder), stretched over its box and tinted by its colour.
     Picture { file: String },
+    /// Holds other parts (their `parent`): they're placed in its box and shown with it.
+    Group,
+    /// A ring that fills round with the value `value` (0 to `max`): a sanity meter.
+    Meter { value: String, max: f32 },
+    /// Rows, as many as the value `count`: each row's words are `text` with `{i}` its number from 0
+    /// ("{squad.{i}.name} · {squad.{i}.state}").
+    List { count: String, text: String, size: f32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -41,11 +48,19 @@ pub struct Element {
     /// Linear colour and alpha (the box's, the text's, the bar's fill).
     pub color: [f32; 4],
     pub visible: bool,
+    /// The group it's in (its name; empty: the screen): placed in the group's box, shown with it.
+    pub parent: String,
+    /// A bar or meter pulses when its value is below this much of full (0.25: a quarter; 0: never).
+    pub pulse_below: f32,
+    /// Shown while a controller is being used (off: only with the keyboard and mouse, like a key prompt).
+    pub gamepad: bool,
+    /// Words on a dark pill (an interact prompt).
+    pub backed: bool,
 }
 
 impl Default for Element {
     fn default() -> Element {
-        Element { name: String::new(), kind: Kind::Panel, anchor: [0.0, 0.0], offset: [0.0, 0.0], size: [100.0, 30.0], pivot: [0.0, 0.0], color: [1.0, 1.0, 1.0, 1.0], visible: true }
+        Element { name: String::new(), kind: Kind::Panel, anchor: [0.0, 0.0], offset: [0.0, 0.0], size: [100.0, 30.0], pivot: [0.0, 0.0], color: [1.0, 1.0, 1.0, 1.0], visible: true, parent: String::new(), pulse_below: 0.0, gamepad: true, backed: false }
     }
 }
 
@@ -93,6 +108,55 @@ impl Canvas {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CanvasValues(pub BTreeMap<String, f32>);
 
+/// Words the game shows on its canvases (a world resource): "squad.2.state" = "down".
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CanvasTexts(pub BTreeMap<String, String>);
+
+impl Canvas {
+    /// Each part's box on a screen of this size (left, top, width, height), groups' parts inside their group's box;
+    /// None for a part hidden (itself or a group it's in), or hidden on a controller when one's in use.
+    pub fn rects(&self, screen: [f32; 2], gamepad: bool) -> Vec<Option<[f32; 4]>> {
+        let mut out: Vec<Option<[f32; 4]>> = vec![None; self.elements.len()];
+        let mut done = vec![false; self.elements.len()];
+        fn place(c: &Canvas, k: usize, screen: [f32; 2], gamepad: bool, out: &mut [Option<[f32; 4]>], done: &mut [bool], depth: usize) -> Option<[f32; 4]> {
+            if done[k] {
+                return out[k];
+            }
+            done[k] = true;
+            let el = &c.elements[k];
+            if !el.visible || (gamepad && !el.gamepad) || depth > 16 {
+                return None;
+            }
+            let within = if el.parent.is_empty() {
+                Some([0.0, 0.0, screen[0], screen[1]])
+            } else {
+                match c.elements.iter().position(|e| e.name == el.parent && !std::ptr::eq(e, el)) {
+                    Some(p) => place(c, p, screen, gamepad, out, done, depth + 1),
+                    None => Some([0.0, 0.0, screen[0], screen[1]]),
+                }
+            };
+            let r = within.map(|[px, py, pw, ph]| {
+                let [x, y, w, h] = el.rect([pw, ph]);
+                [px + x, py + y, w, h]
+            });
+            out[k] = r;
+            r
+        }
+        for k in 0..self.elements.len() {
+            place(self, k, screen, gamepad, &mut out, &mut done, 0);
+        }
+        out
+    }
+}
+
+/// How full a bar or meter is (0 to 1), or None for other parts.
+pub fn fullness(el: &Element, values: &CanvasValues) -> Option<f32> {
+    match &el.kind {
+        Kind::Bar { value, max } | Kind::Meter { value, max } => Some((values.0.get(value).copied().unwrap_or(0.0) / max.max(1e-6)).clamp(0.0, 1.0)),
+        _ => None,
+    }
+}
+
 /// Buttons pressed this frame (a world resource the layer fills and the game empties).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CanvasEvents(pub Vec<String>);
@@ -138,6 +202,17 @@ pub fn show_system(w: &mut World) {
     w.insert_resource(mine);
 }
 
+/// Text with `{name}` replaced by the game's words or value; unknown names are left as they are.
+pub fn fill_all(text: &str, values: &CanvasValues, texts: &CanvasTexts) -> String {
+    let mut words = values.clone();
+    let mut out = text.to_string();
+    for (k, v) in &texts.0 {
+        out = out.replace(&format!("{{{k}}}"), v);
+    }
+    words.0.retain(|k, _| !texts.0.contains_key(k));
+    fill(&out, &words)
+}
+
 /// Text with `{name}` replaced by the value (whole numbers without a point); unknown names are left as they are.
 pub fn fill(text: &str, values: &CanvasValues) -> String {
     let mut out = String::with_capacity(text.len());
@@ -172,32 +247,78 @@ fn colour(c: [f32; 4]) -> egui::Color32 {
 
 /// Draws one canvas into the screen's `ui`; gives the events of buttons pressed.
 pub fn draw(ui: &mut egui::Ui, canvas: &Canvas, values: &CanvasValues) -> Vec<String> {
+    draw_with(ui, canvas, values, &CanvasTexts::default(), false, 0.0)
+}
+
+/// Draws one canvas with the game's words too, whether a controller is in use (parts off on a controller are
+/// hidden) and the time (for pulsing); gives the events of buttons pressed.
+pub fn draw_with(ui: &mut egui::Ui, canvas: &Canvas, values: &CanvasValues, texts: &CanvasTexts, gamepad: bool, time: f32) -> Vec<String> {
     let screen = ui.max_rect();
+    let rects = canvas.rects([screen.width(), screen.height()], gamepad);
     let mut pressed = Vec::new();
-    for el in canvas.elements.iter().filter(|e| e.visible) {
-        let [x, y, w, h] = el.rect([screen.width(), screen.height()]);
+    for (el, rect) in canvas.elements.iter().zip(rects) {
+        let Some([x, y, w, h]) = rect else { continue };
         let r = egui::Rect::from_min_size(screen.min + egui::vec2(x, y), egui::vec2(w, h));
+        // Low: pulsing.
+        let mut c = el.color;
+        if fullness(el, values).is_some_and(|k| el.pulse_below > 0.0 && k < el.pulse_below) {
+            c[3] *= 0.55 + 0.45 * (time * 6.0).sin().abs();
+        }
         let p = ui.painter();
         match &el.kind {
             Kind::Panel => {
-                p.rect_filled(r, 6.0, colour(el.color));
+                p.rect_filled(r, 6.0, colour(c));
             }
+            Kind::Group => {}
             Kind::Text { text, size } => {
-                p.text(r.left_center(), egui::Align2::LEFT_CENTER, fill(text, values), egui::FontId::proportional(size.max(4.0)), colour(el.color));
+                let words = fill_all(text, values, texts);
+                if el.backed {
+                    let g = p.layout_no_wrap(words.clone(), egui::FontId::proportional(size.max(4.0)), colour(c));
+                    let back = egui::Rect::from_center_size(r.center(), g.size() + egui::vec2(size * 1.2, size * 0.7));
+                    p.rect_filled(back, egui::CornerRadius::same((back.height() / 2.0).min(255.0) as u8), egui::Color32::from_black_alpha(200));
+                    p.galley(back.center() - g.size() / 2.0, g, colour(c));
+                } else {
+                    p.text(r.left_center(), egui::Align2::LEFT_CENTER, words, egui::FontId::proportional(size.max(4.0)), colour(c));
+                }
             }
-            Kind::Bar { value, max } => {
-                let k = (values.0.get(value).copied().unwrap_or(0.0) / max.max(1e-6)).clamp(0.0, 1.0);
+            Kind::Bar { .. } => {
+                let k = fullness(el, values).unwrap_or(0.0);
                 p.rect_filled(r, 3.0, egui::Color32::from_black_alpha(140));
-                p.rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(r.width() * k, r.height())), 3.0, colour(el.color));
+                p.rect_filled(egui::Rect::from_min_size(r.min, egui::vec2(r.width() * k, r.height())), 3.0, colour(c));
+            }
+            Kind::Meter { .. } => {
+                let k = fullness(el, values).unwrap_or(0.0);
+                let radius = r.width().min(r.height()) / 2.0 - 2.0;
+                let thick = (radius * 0.14).max(2.0);
+                p.circle_stroke(r.center(), radius, egui::Stroke::new(thick, egui::Color32::from_black_alpha(140)));
+                let n = 48;
+                let pts: Vec<egui::Pos2> = (0..=((n as f32 * k).ceil() as usize)).map(|i| {
+                    let a = -std::f32::consts::FRAC_PI_2 + (i as f32 / n as f32).min(k) * std::f32::consts::TAU;
+                    r.center() + egui::vec2(a.cos(), a.sin()) * radius
+                }).collect();
+                if pts.len() > 1 {
+                    p.add(egui::Shape::line(pts, egui::Stroke::new(thick, colour(c))));
+                }
+            }
+            Kind::List { count, text, size } => {
+                let rows = values.0.get(count).copied().unwrap_or(0.0).max(0.0) as usize;
+                let row_h = size + 14.0;
+                for i in 0..rows.min(64) {
+                    let words = fill_all(&text.replace("{i}", &i.to_string()), values, texts);
+                    let g = p.layout_no_wrap(words, egui::FontId::proportional(size.max(4.0)), colour(c));
+                    let row = egui::Rect::from_min_size(r.min + egui::vec2(0.0, i as f32 * (row_h + 4.0)), egui::vec2(r.width(), row_h));
+                    p.rect_filled(row, egui::CornerRadius::same((row_h / 2.0).min(255.0) as u8), egui::Color32::from_black_alpha(190));
+                    p.galley(row.left_center() + egui::vec2(12.0, -g.size().y / 2.0), g, colour(c));
+                }
             }
             Kind::Button { text, event } => {
-                if ui.put(r, egui::Button::new(fill(text, values))).clicked() {
+                if ui.put(r, egui::Button::new(fill_all(text, values, texts))).clicked() {
                     pressed.push(event.clone());
                 }
             }
             Kind::Picture { file } => match picture(ui.ctx(), &canvas.folder.join(file)) {
                 Some(t) => {
-                    p.image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), colour(el.color));
+                    p.image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), colour(c));
                 }
                 None => {
                     // Said on the screen, not a blank: which picture is missing.
@@ -228,9 +349,12 @@ pub fn picture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> 
 pub fn layer(ui: &mut egui::Ui, w: &mut World) {
     let Some(shown) = w.resource::<ShownCanvases>().cloned() else { return };
     let values = w.resource::<CanvasValues>().cloned().unwrap_or_default();
+    let texts = w.resource::<CanvasTexts>().cloned().unwrap_or_default();
+    let gamepad = w.resource::<crate::Input>().is_some_and(|i| i.gamepad);
+    let time = w.resource::<hearth_world::Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     let mut pressed = Vec::new();
     for c in &shown.0 {
-        pressed.extend(draw(ui, c, &values));
+        pressed.extend(draw_with(ui, c, &values, &texts, gamepad, time));
     }
     if !pressed.is_empty() {
         if w.resource::<CanvasEvents>().is_none() {
@@ -239,5 +363,32 @@ pub fn layer(ui: &mut egui::Ui, w: &mut World) {
         if let Some(e) = w.resource_mut::<CanvasEvents>() {
             e.0.extend(pressed);
         }
+    }
+}
+
+#[cfg(test)]
+mod hud_tests {
+    use super::*;
+
+    #[test]
+    fn groups_place_their_parts_and_words_fill_in() {
+        let hud = Element { name: "HUD".into(), kind: Kind::Group, anchor: [0.0, 1.0], pivot: [0.0, 1.0], offset: [20.0, -20.0], size: [400.0, 100.0], ..Element::default() };
+        let sanity = Element { name: "Sanity meter".into(), parent: "HUD".into(), kind: Kind::Meter { value: "player.sanity".into(), max: 100.0 }, offset: [280.0, 14.0], size: [52.0, 52.0], pulse_below: 0.25, ..Element::default() };
+        let prompt = Element { name: "Interact prompt".into(), kind: Kind::Text { text: "[E] Open hatch".into(), size: 14.0 }, gamepad: false, backed: true, ..Element::default() };
+        let c = Canvas { elements: vec![hud, sanity, prompt], ..Canvas::default() };
+        let r = c.rects([1920.0, 1080.0], false);
+        assert_eq!(r[0], Some([20.0, 960.0, 400.0, 100.0]));
+        assert_eq!(r[1], Some([300.0, 974.0, 52.0, 52.0]), "inside its group's box");
+        assert!(c.rects([1920.0, 1080.0], true)[2].is_none(), "the key prompt hides on a controller");
+        let mut hidden = c.clone();
+        hidden.elements[0].visible = false;
+        assert!(hidden.rects([1920.0, 1080.0], false)[1].is_none(), "a hidden group hides its parts");
+        let mut values = CanvasValues::default();
+        values.0.insert("player.sanity".into(), 20.0);
+        assert_eq!(fullness(&c.elements[1], &values), Some(0.2));
+        let mut texts = CanvasTexts::default();
+        texts.0.insert("squad.2.state".into(), "down".into());
+        values.0.insert("squad.0.health".into(), 100.0);
+        assert_eq!(fill_all("Alex · {squad.2.state}, Chris · {squad.0.health}", &values, &texts), "Alex · down, Chris · 100");
     }
 }

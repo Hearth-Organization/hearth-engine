@@ -385,7 +385,7 @@ fn voice_ui(pane: &mut VoicePane, ui: &mut egui::Ui) -> bool {
         ui.label(egui::RichText::new(format!("The lines file can't be read, so nothing is changed in it: {p}")).color(look::BAD));
     }
     ui.add_space(8.0);
-    let h = ui.available_height().max(420.0);
+    let h = ui.available_height().min(ui.ctx().content_rect().height() - 130.0).max(420.0);
     let side_w = 252.0;
     let right_w = 326.0;
     let middle_w = (ui.available_width() - side_w - right_w - 24.0).max(360.0);

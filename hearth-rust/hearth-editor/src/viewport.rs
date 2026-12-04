@@ -141,6 +141,9 @@ pub fn readout(tool: Tool, axis: usize, amount: f32) -> String {
     }
 }
 
+/// Just above the ground, so a floor at 0 doesn't hide the grid.
+pub const GRID_Z: f32 = 0.01;
+
 /// The ground grid: a line every metre for `half` metres around `around` (every tenth brighter).
 pub fn grid_lines(around: Vec3, half: i32) -> Vec<Line> {
     let (cx, cy) = (around.x.round() as i32, around.y.round() as i32);
@@ -148,10 +151,10 @@ pub fn grid_lines(around: Vec3, half: i32) -> Vec<Line> {
     let colour = |k: i32| if k % 10 == 0 { [0.55, 0.5, 0.45, 0.55] } else { [0.4, 0.37, 0.33, 0.28] };
     let (lo_x, hi_x, lo_y, hi_y) = ((cx - half) as f32, (cx + half) as f32, (cy - half) as f32, (cy + half) as f32);
     for x in cx - half..=cx + half {
-        out.push(Line { a: Vec3::new(x as f32, lo_y, 0.0), b: Vec3::new(x as f32, hi_y, 0.0), color: colour(x), on_top: false });
+        out.push(Line { a: Vec3::new(x as f32, lo_y, GRID_Z), b: Vec3::new(x as f32, hi_y, GRID_Z), color: colour(x), on_top: false });
     }
     for y in cy - half..=cy + half {
-        out.push(Line { a: Vec3::new(lo_x, y as f32, 0.0), b: Vec3::new(hi_x, y as f32, 0.0), color: colour(y), on_top: false });
+        out.push(Line { a: Vec3::new(lo_x, y as f32, GRID_Z), b: Vec3::new(hi_x, y as f32, GRID_Z), color: colour(y), on_top: false });
     }
     out
 }
@@ -340,7 +343,9 @@ impl Editor {
             // Which way it looks, top left of it.
             let s = &self.splits[k];
             let name = s.kind.name();
-            let chip = pill(ui, rect.min + egui::vec2(10.0, 10.0), name, false, true, ui.scope_id().with(("split kind", k)));
+            let back = egui::Rect::from_min_size(rect.min + egui::vec2(10.0, 10.0), egui::vec2(pill_width(ui, name), 26.0));
+            ui.painter().rect_filled(back, egui::CornerRadius::same(13), BAR);
+            let chip = pill(ui, rect.min + egui::vec2(10.0, 10.0), name, false, true, ui.scope_id().with(("split kind", k))).on_hover_text("Look from the top, front or side");
             let mut pick = None;
             egui::Popup::menu(&chip).show(|ui| {
                 for kind in ViewKind::ALL {
@@ -438,7 +443,12 @@ impl Editor {
         let sep = 12.0;
         let widths: Vec<Vec<f32>> = groups.iter().map(|g| g.iter().map(|t| pill_width(ui, t)).collect()).collect();
         let total: f32 = widths.iter().map(|g| g.iter().sum::<f32>() + gap * (g.len() as f32 - 1.0)).sum::<f32>() + sep * 3.0 + 16.0;
-        let bar = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 32.0), egui::vec2(total, 38.0));
+        // In the middle at the top; under the tool box when the view is too narrow for it there (split views).
+        let bar = if rect.width() >= total + 2.0 * 236.0 {
+            egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 32.0), egui::vec2(total, 38.0))
+        } else {
+            egui::Rect::from_min_size(egui::pos2(rect.left() + 14.0, rect.top() + 64.0), egui::vec2(total, 38.0))
+        };
         ui.painter().rect_filled(bar, egui::CornerRadius::same(19), BAR);
         ui.painter().rect_stroke(bar, egui::CornerRadius::same(19), egui::Stroke::new(1.0, look::LINE), egui::StrokeKind::Inside);
         let mut x = bar.left() + 8.0;
@@ -638,7 +648,8 @@ impl Editor {
         let mut open = true;
         let before = self.settings.values.clone();
         let mut split = None;
-        egui::Window::new("Viewport").title_bar(false).default_size([340.0, 600.0]).fade_in(false).resizable(false).show(ui.ctx(), |ui| {
+        let right = ui.ctx().content_rect().right_top() + egui::vec2(-16.0, 64.0);
+        egui::Window::new("Viewport").title_bar(false).default_size([340.0, 600.0]).fade_in(false).resizable(false).pivot(egui::Align2::RIGHT_TOP).default_pos(right).show(ui.ctx(), |ui| {
             ui.set_width(330.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -786,7 +797,7 @@ mod tests {
     fn the_grid_lies_on_the_ground_around_the_camera() {
         let lines = grid_lines(Vec3::new(10.4, -3.0, 5.0), 20);
         assert_eq!(lines.len(), 82);
-        assert!(lines.iter().all(|l| l.a.z == 0.0 && l.b.z == 0.0 && !l.on_top));
+        assert!(lines.iter().all(|l| l.a.z == GRID_Z && l.b.z == GRID_Z && !l.on_top));
         assert!(lines.iter().any(|l| l.a.x == 30.0) && lines.iter().any(|l| l.a.y == -23.0));
     }
 }

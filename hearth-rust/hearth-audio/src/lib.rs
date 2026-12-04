@@ -217,11 +217,32 @@ impl<B: Backend> Audio<B> {
         Ok(sound)
     }
 
+    /// Plays a sound file once where the listener is (a cinematic's voice line or sound): `voice:<path>` through the
+    /// voice bus, `file:<path>` through effects. The file is loaded the first time.
+    pub fn play_file(&mut self, name: &str, mixer: &Mixer) -> Result<String, String> {
+        let (bus, path) = match (name.strip_prefix("voice:"), name.strip_prefix("file:")) {
+            (Some(p), _) => ("voice", p),
+            (_, Some(p)) => (mixer::EFFECTS, p),
+            _ => return Err(format!("\"{name}\" isn't a sound file")),
+        };
+        if !self.library.contains_key(path) {
+            self.load(path, std::path::Path::new(path))?;
+        }
+        if !self.events.contains_key(name) {
+            self.add_event(SoundEvent { name: name.to_string(), sounds: vec![path.to_string()], bus: bus.to_string(), range: 10_000.0, ..SoundEvent::default() });
+        }
+        let at = self.ear;
+        self.play_event(name, at, mixer)
+    }
+
     /// Plays the events the game asked for (`events::play_later`) and empties the queue. Gives what went wrong.
     pub fn play_queued(&mut self, w: &mut World) -> Vec<String> {
         let queued = w.resource_mut::<events::SoundQueue>().map(|q| std::mem::take(&mut q.0)).unwrap_or_default();
         let mixer = w.resource::<Mixer>().cloned().unwrap_or_default();
-        queued.into_iter().filter_map(|(name, at)| self.play_event(&name, at, &mixer).err()).collect()
+        queued
+            .into_iter()
+            .filter_map(|(name, at)| if name.starts_with("voice:") || name.starts_with("file:") { self.play_file(&name, &mixer).err() } else { self.play_event(&name, at, &mixer).err() })
+            .collect()
     }
 
     /// Events playing now.

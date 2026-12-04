@@ -852,6 +852,7 @@ fn the_approved_screens_draw() {
         std::fs::write(dir.join(format!("Levels/prefabs/{n}.prefab.json")), format!(r#"{{"entities": [{{"components": {{"Name": "{n}", "MaterialRef": {{"file": "../materials/level0_wallpaper.material.json"}}}}}}]}}"#)).unwrap();
     }
     std::fs::write(dir.join("Player/step.ogg"), b"ogg").unwrap();
+    let coop = ed.coop.take();
     ed.run(Command::Assets, &mut r);
     let pane = ed.assets.as_mut().expect("Assets opens");
     pane.picked = Some(dir.join("Levels/materials/level0_wallpaper.material.json"));
@@ -861,6 +862,7 @@ fn the_approved_screens_draw() {
     let pane = ed.assets.as_ref().unwrap();
     assert_eq!(hearth_editor::assets_pane::used_in(&pane.assets, &pane.users[&dir.join("Levels/materials/level0_wallpaper.material.json")]), "3 prefabs");
     ed.assets = None;
+    ed.coop = coop;
     // Add component on the Sun.
     let sun = ed.world().query::<hearth_world::Name>().find(|(_, n)| n.0 == "Sun").map(|(e, _)| e);
     ed.selected = sun;
@@ -1014,4 +1016,89 @@ fn the_splash_draws_as_approved() {
     assert!(tile[0] > 180 && tile[1] > 80 && tile[2] < 120, "the flame tile: {tile:?}");
     let corner = at(5, 5);
     assert!(corner.iter().all(|c| *c < 30), "the back: {corner:?}");
+}
+
+/// The approved Cinematics screen: shots with a move and a lens, a voice line's words on screen, lamps flickering
+/// for a while and back after, drawn by the engine through the shot's camera.
+#[test]
+fn cinematics_say_lines_move_cameras_and_flicker_lamps() {
+    use hearth_game::cinematics::{LightClip, LightEffect, ShotLook, Subtitles, VoiceClip};
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let _box = ed.add_primitive(BasicShape::Cube, &mut r);
+    let lamp = ed.add_lamp(&mut r);
+    ed.game.world.get_mut::<hearth_world::Name>(lamp).unwrap().0 = "Hall lamp".into();
+    let bright = ed.game.world.get::<Lamp>(lamp).unwrap().intensity;
+    let cam = ed.add_camera(&mut r);
+    ed.game.world.get_mut::<hearth_world::Name>(cam).unwrap().0 = "BriefingCam_B".into();
+    let mut c = hearth_game::Cinematic { length: 6.0, ..Default::default() };
+    c.add_shot(0.0, "BriefingCam_B");
+    c.shots[0].name = "Briefing room, slow push in".into();
+    c.shots[0].push = 2.0;
+    c.shots[0].lens = 35.0;
+    c.voices.push(VoiceClip { at: 0.5, scene: "Foundation intro".into(), id: "3".into(), name: "Halvorsen 3".into(), text: "We call it Level 0.".into(), file: String::new(), length: 2.0 });
+    c.lights.push(LightClip { at: 3.0, length: 1.0, name: "Power flicker".into(), effect: LightEffect::Off, lamps: "hall".into() });
+    let ce = ed.game.world.spawn_named("Intro: the briefing", Transform::default());
+    ed.game.world.insert(ce, c);
+    ed.run(Command::Cinematics, &mut r);
+    if let Some(p) = &mut ed.cine {
+        p.selected = Some(hearth_editor::cine_pane::Clip::Shot(0));
+    }
+    ed.game.world.get_mut::<hearth_game::Cinematic>(ce).unwrap().time = 1.0;
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 4).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-cinematics.png"), &img, 1600, 1000).unwrap();
+    // Played: the words show while the line is said, the camera pushes in through a 35 mm lens, the lamp goes out
+    // for a second and comes back as bright as it was.
+    ed.game.world.get_mut::<hearth_game::Cinematic>(ce).unwrap().time = 0.0;
+    ed.game.world.get_mut::<hearth_game::Cinematic>(ce).unwrap().playing = true;
+    ed.play();
+    let mut said = false;
+    let mut dark = false;
+    let mut pushed = 0.0f32;
+    for _ in 0..300 {
+        ed.frame(&mut r, 1.0 / 60.0);
+        said |= ed.game.world.resource::<Subtitles>().and_then(|s| s.0.clone()).as_deref() == Some("We call it Level 0.");
+        dark |= ed.game.world.get::<Lamp>(lamp).unwrap().intensity < bright * 0.01;
+        pushed = pushed.max(ed.game.world.get::<ShotLook>(cam).map(|l| l.forward).unwrap_or(0.0));
+    }
+    assert!(said, "the line's words are shown");
+    assert!(dark, "the hall lamp went out");
+    assert!(pushed > 1.0, "the camera pushed in: {pushed}");
+    assert!((ed.game.world.get::<Lamp>(lamp).unwrap().intensity - bright).abs() < 1e-3, "and the lamp is as bright as it was after");
+    assert!((hearth_game::cinematics::lens_fov(35.0) - 37.8).abs() < 0.2);
+    ed.stop(&mut r);
+}
+
+/// The approved Game UI editor: layers with groups, a meter bound to a game value that pulses when low, a list, a
+/// key prompt that hides on a controller, the canvas on the Steam Deck's screen.
+#[test]
+fn the_game_ui_editor_shows_layers_and_a_bound_meter() {
+    use hearth_game::canvas::{Canvas, Element, Kind};
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.run(Command::GameUi, &mut r);
+    let pane = ed.ui_editor.as_mut().expect("the Game UI editor opens");
+    pane.canvas = Canvas {
+        elements: vec![
+            Element { name: "HUD".into(), kind: Kind::Group, anchor: [0.0, 0.0], size: [1920.0, 1080.0], ..Element::default() },
+            Element { name: "Health bar".into(), parent: "HUD".into(), kind: Kind::Bar { value: "health".into(), max: 100.0 }, anchor: [0.0, 1.0], pivot: [0.0, 1.0], offset: [24.0, -40.0], size: [240.0, 8.0], color: [0.9, 0.35, 0.15, 1.0], ..Element::default() },
+            Element { name: "Sanity meter".into(), parent: "HUD".into(), kind: Kind::Meter { value: "player.sanity".into(), max: 100.0 }, anchor: [0.0, 1.0], pivot: [0.0, 1.0], offset: [280.0, -14.0], size: [52.0, 52.0], color: [0.55, 0.7, 0.95, 1.0], pulse_below: 0.25, ..Element::default() },
+            Element { name: "Ammo counter".into(), parent: "HUD".into(), kind: Kind::Text { text: "{ammo} / {ammo.spare}".into(), size: 28.0 }, anchor: [1.0, 1.0], pivot: [1.0, 1.0], offset: [-24.0, -24.0], size: [140.0, 40.0], ..Element::default() },
+            Element { name: "Interact prompt".into(), parent: "HUD".into(), kind: Kind::Text { text: "[E] Open hatch".into(), size: 13.0 }, anchor: [0.5, 0.75], pivot: [0.5, 0.5], size: [140.0, 28.0], gamepad: false, backed: true, ..Element::default() },
+            Element { name: "Squad list".into(), parent: "HUD".into(), kind: Kind::List { count: "squad".into(), text: "{squad.{i}.name} · {squad.{i}.state}".into(), size: 12.0 }, anchor: [1.0, 0.0], pivot: [1.0, 0.0], offset: [-24.0, 24.0], size: [96.0, 100.0], ..Element::default() },
+        ],
+        ..Canvas::default()
+    };
+    pane.samples = "health 72, player.sanity 18, ammo 24, ammo.spare 96, squad 3, squad.0.name Chris, squad.0.state 100, squad.1.name Sam, squad.1.state 64, squad.2.name Alex, squad.2.state down".into();
+    pane.picked = Some(2);
+    pane.screen = 1;
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-ui-editor.png"), &img, 1600, 1000).unwrap();
+    // Preview in game: the canvas is on the screen with the values tried.
+    ed.preview_canvas();
+    assert!(ed.is_playing());
+    assert_eq!(ed.game.world.resource::<hearth_game::canvas::ShownCanvases>().map(|s| s.0.len()), Some(1));
+    ed.stop(&mut r);
 }

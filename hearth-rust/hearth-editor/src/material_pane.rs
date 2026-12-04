@@ -178,7 +178,7 @@ impl MaterialPane {
         let (mesh, transform) = match self.shape {
             Shape::Sphere => (meshes[0], Mat4::from_quat(turn) * Mat4::from_scale(Vec3::splat(1.0))),
             // The wall stands facing the camera (the plane lies flat; stood up it faces -Y).
-            Shape::Wall => (meshes[1], Mat4::from_quat(turn) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat4::from_scale(Vec3::splat(1.0))),
+            Shape::Wall => (meshes[1], Mat4::from_quat(turn) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) * Mat4::from_scale(Vec3::splat(0.75))),
             Shape::Cube => (meshes[2], Mat4::from_quat(turn * Quat::from_rotation_z(0.6) * Quat::from_rotation_x(0.35)) * Mat4::from_scale(Vec3::splat(1.2))),
         };
         let mut s = Scene { camera: Camera { eye: Vec3::new(0.0, -self.distance, 0.25), target: Vec3::ZERO, fov: 45.0, near: 0.05, far: 100.0, ..Camera::default() }, clear: [0.03, 0.028, 0.026, 1.0], ..Scene::default() };
@@ -382,7 +382,7 @@ impl Editor {
             ui.label(egui::RichText::new(&pane.message).color(look::BAD));
         }
         ui.add_space(8.0);
-        let h = ui.available_height().max(400.0);
+        let h = ui.available_height().min(ui.ctx().content_rect().height() - 130.0).max(400.0);
         let side_w = 300.0;
         let left_w = (ui.available_width() - side_w - 12.0).max(400.0);
         let dir = pane.open.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf).unwrap_or_else(|| folder.clone());
@@ -546,7 +546,7 @@ impl Editor {
                             "Medium" => look::EMBER_TEXT,
                             _ => look::BAD,
                         };
-                        for (what, value, c) in [("Shader", cost.to_string(), colour), ("Texture memory", format!("{:.0} MB", texture_memory_mb(m, &dir)), look::SOFT), ("Used on screen", format!("{users} {}", if users == 1 { "thing" } else { "things" }), look::SOFT)] {
+                        for (what, value, c) in [("Shader", cost.to_string(), colour), ("Texture memory", format!("{:.0} MB", texture_memory_mb(m, &dir).abs()), look::SOFT), ("Used on screen", format!("{users} {}", if users == 1 { "thing" } else { "things" }), look::SOFT)] {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(what).color(look::DIM));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(value).color(c)));

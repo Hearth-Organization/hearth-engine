@@ -151,7 +151,10 @@ pub fn camera_of(w: &World, e: Entity) -> Option<Camera> {
     let eye = m.transform_point3(Vec3::ZERO);
     let forward = m.transform_vector3(Vec3::Y).normalize_or(Vec3::Y);
     let up = m.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
-    Some(Camera { eye, target: eye + forward, up, fov: v.fov, near: v.near, far: v.far })
+    // A cinematic's shot: pushing in or out, through its lens.
+    let look = w.get::<crate::cinematics::ShotLook>(e).copied().unwrap_or_default();
+    let eye = eye + forward * look.forward;
+    Some(Camera { eye, target: eye + forward, up, fov: look.fov.unwrap_or(v.fov), near: v.near, far: v.far })
 }
 
 /// The camera to draw from: the showing one, part way through a blend, shaken.

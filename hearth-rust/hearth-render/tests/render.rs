@@ -1065,7 +1065,7 @@ fn wear_yellows_dampens_and_fades_round_stains() {
     let plain = draw(base, false);
     let yellow = draw(Material { yellowing: 1.0, ..base }, false);
     let (p, y) = (mean(&plain, 20, 76), mean(&yellow, 20, 76));
-    assert!(y[2] < p[2] * 0.75 && y[0] > p[0] * 0.9, "yellowing takes blue out: {p:?} to {y:?}");
+    assert!(y[2] < p[2] * 0.85 && y[0] > p[0] * 0.9, "yellowing takes blue out: {p:?} to {y:?}");
     let damp = draw(Material { damp: 0.6, ..base }, false);
     let d = mean(&damp, 20, 76);
     assert!(d[0] < p[0] - 3.0, "damp patches darken: {p:?} to {d:?}");

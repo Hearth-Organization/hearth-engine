@@ -458,10 +458,18 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   greyed until Claude is in the editor. Tests `the_animation_editor_shows_a_models_clips_and_moves_through_them`,
   `rows_rules_and_parts_read_plainly`, `clip_events_play_as_the_clip_passes_them`, picture `screen-animation.png`.
   Missing: editing keys, making clips.
-- [~] Cinematics (HearthCinematicsPane): the editor's Cinematics window: camera shots, a row of keys for each thing,
-  moments (console lines), drag through it, look through the shot's camera, cut here, key the picked thing here.
-  Render a movie; any number of any thing as a track (lights, colours; "Key … here"); keys, cuts and moments
-  dragged along the time, right-click to take one away. Missing: the approved look.
+- [x] Cinematics (HearthCinematicsPane): the approved Cinematics screen (`hearth-editor::cine_pane`): the cutscene
+  drawn by the engine through the shot's camera (the shot's name, the words being said); the timeline with play and
+  where it is, and its rows: Cameras (shots), Voices (Voice Studio's lines: a line made longer or shorter there moves
+  everything after it), Sound (files), Lights (lamps flickering, going out or dimming for a while, then back as they
+  were), each thing's keys, each number's keys, Moments (console lines); clips dragged along, clicked to see them,
+  right-clicked to take them away; the chosen shot's camera, move (push in or pull out, metres), lens (mm), length and
+  line; Add camera shot (a new camera where the view is when there's none); Watch full screen; Render a movie; key
+  the picked thing or one of its numbers here. In the game: `cinematics::{Shot::push, Shot::lens, VoiceClip,
+  SoundClip, LightClip, Subtitles, ShotLook}`, the subtitles layer, voice lines through the voice bus
+  (`Audio::play_file`). Tests `cinematics_cut_between_cameras_and_move_things_between_keys`,
+  `cinematics_say_lines_move_cameras_and_flicker_lamps`, `shots_read_plainly_and_voice_lines_follow_voice_studio`,
+  picture `screen-cinematics.png`.
 - [~] Script blocks (HearthScriptBlocksPane): `hearth-editor::blocks`: When stacks of say, set, change, if/else,
   repeat and do blocks, turned into Hearth Script as you go (checked, tried, saved as name.blocks.json and name.hs).
   Blocks dragged by their grip to another place in their list (test `a_dragged_block_lands_where_it_is_let_go`).
@@ -552,10 +560,18 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `split_views_tile_the_view_and_look_their_way`, `the_grid_lies_on_the_ground_around_the_camera`,
   `the_picture_is_copied_for_split_views_only_at_its_size`, `wireframe_draws_the_edges_where_the_card_can`;
   pictures `screen-viewport.png`, `screen-viewport-split.png`.
-- [~] Game UI editor (HearthUiEditor): the editor's Game UI window (File › Game UI…: a canvas file's parts listed,
-  added, reordered and removed; each one's kind, words, value, place and colour; a preview with sample values;
-  saved as `.uicanvas.json`). Parts picked, moved and sized by dragging them on the preview. Pictures on parts. Missing:
-  the approved screen's look.
+- [x] Game UI editor (HearthUiEditor): the approved Game UI editor (`hearth-editor::ui_pane`): the canvas file (a menu
+  of the project's canvases); Layers with groups (their parts placed in the group's box, moved and hidden with it,
+  folded shut), duplicate, show or hide, reorder, remove; Add (Text, Image, Bar, Button, List, Meter) into the chosen
+  group; the canvas on a screen picked at the top (1920 × 1080, Steam Deck, ROG Ally at 150 %, Vertical) with a grid,
+  parts dragged and sized in 8 point steps; the chosen part's anchor (a 3 × 3 grid: it stays where it is on this
+  screen), position from the anchor, size, fill colour, Bound to (the game value), Pulse when low (below 25 %),
+  Shows on gamepad (a key prompt hides while a controller is used: `Input::gamepad`), words on a dark pill, which
+  group it's in; Preview in game (plays the level with it on the screen and the values tried); Save. In the game:
+  `canvas::{Kind::Group, Kind::Meter, Kind::List, Element::parent, pulse_below, gamepad, backed, CanvasTexts,
+  draw_with}`. Tests `groups_place_their_parts_and_words_fill_in`, `layers_list_groups_with_their_parts`,
+  `sample_values_are_read_from_words`, `the_game_ui_editor_shows_layers_and_a_bound_meter`, picture
+  `screen-ui-editor.png`.
 - [x] Voice Studio (HearthVoiceStudio): `hearth-helper`'s voice ops and the approved screen (`hearth-editor::voice_pane`,
   View › Voice Studio): the voices on the Hearth server (New voice designs one from a description), the lines by
   scene with who says them, how, the words and whether they're made (Made 3.2 s, Changed, Not made yet: the helper's
