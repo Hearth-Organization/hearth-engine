@@ -8,14 +8,14 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
+Count (Dec 5): 95 done, 19 started, 1 not started, of 115.
 
 ## The engine's core (O3DE's framework)
 
-- [~] Entities, components, parents, systems (AzCore, AzFramework entity contexts): `hearth-world`; events between
+- [x] Entities, components, parents, systems (AzCore, AzFramework entity contexts): `hearth-world`; events between
   components (EBus: queued `send`/`send_to`/`read`, and `listen`/`notify` heard at once), components needing others
   (`require`) and starting and stopping in order (`on_add`, `on_remove`; test
-  `components_talk_through_events_need_each_other_and_start_in_order`). Missing: systems on many cores (see Jobs).
+  `components_talk_through_events_need_each_other_and_start_in_order`). Systems on every core: `World::par_for_each_mut` and `par_join` (scoped threads; particles use them).
 - [x] Saving and loading the world (serialize context): `hearth-world::scene`, `hearth-game::levels`; older saves
   brought up to date (version converters: `Registry::upgrade` steps per component, levels record each component's
   version, a newer save is refused rather than read wrong; test `older_levels_are_brought_up_to_date_and_newer_ones_refused`).
@@ -24,11 +24,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `prefabs_place_copies_...`); copies remade the moment their file is saved (from anywhere; `PrefabWatch`); a copy's
   parts changed in place kept as its own changes (`keep_part_changes`, done by the editor's settings; test
   `a_prefab_copys_part_changed_in_place_keeps_the_change`).
-- [~] Input (keyboard, mouse, controllers; StartingPointInput): `hearth-game::input`; input contexts (a context's
+- [x] Input (keyboard, mouse, controllers; StartingPointInput): `hearth-game::input`; input contexts (a context's
   own bindings win while it's on, one can block what's below: menus, driving), touch with gestures (tap, double tap,
   long press, swipe, pinch, two-finger drag; Gestures) and an on-screen controller (stick and buttons;
-  VirtualGamepad), `hearth-game::touch`; tests in `hearth-game/tests/touch.rs`. Missing: Barrier remote input
-  (BarrierInput).
+  VirtualGamepad), `hearth-game::touch`; tests in `hearth-game/tests/touch.rs`. Barrier remote input: `hearth-game::barrier` (Barrier/Synergy protocol 1.6, console `barrier host`; test `tests/barrier.rs`).
 - [x] Windows and the game launcher (AzFramework windowing, LauncherUnified): `hearth-game::run`; the launcher as
   its own program (`hearth-launcher LEVEL.json`, `hearth-game::launch`: a camera added when the level has none,
   this run's size and full screen); windowed, borderless or exclusive full screen on a chosen screen, the screens'
@@ -44,10 +43,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   as O3DE's) at run time: every pak next to the game mounted in name order, later paks win, loose files win over paks,
   models load from them (`hearth-assets::load`), `hearth-pack pak FOLDER OUT.pak` makes one (already-compressed files
   stored, the rest deflated); test `paks_read_like_a_folder`.
-- [~] Jobs and task graph (many cores): `hearth-game::jobs::par_map` (navigation maps build on every core) and
+- [x] Jobs and task graph (many cores): `hearth-game::jobs::par_map` (navigation maps build on every core) and
   `jobs::Graph` (jobs that wait for others, side by side on the cores, a failed one skipping what waits for it; test
-  `jobs_wait_for_the_ones_they_need_run_side_by_side_and_skip_after_a_failure`). Missing: the game's own systems
-  running side by side (the world is kept on one thread).
+  `jobs_wait_for_the_ones_they_need_run_side_by_side_and_skip_after_a_failure`). The game's own systems side by side: `World::par_for_each_mut`/`par_join` split a system's components over the cores.
 - [x] Logs and crash reports (CrashReporting, CrashHandler): `hearth-logs` reads them; `hearth-game::crash`
   writes a report when a game or the editor panics (message, where, thread, the steps) or crashes outside Rust's
   checks (a driver's memory fault, an abort: a signal handler writes what's safe, then the crash goes on as before),
@@ -110,18 +108,16 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   (needs testing on a device: the owner's RTX 5070). Missing: ray traced reflections, bounced light and lamp shadows, detail models
   and bending characters in the rays.
 - [~] Global illumination (DiffuseProbeGrid): `hearth-render` bounced light from what's on screen (a lit red wall
-  tints the floor; test `bounce-light.png`). Missing: light probes that remember bounced light from off screen, ray
-  traced bounces.
-- [~] Reflection probes and screen-space reflections: `hearth-render` screen-space reflections (shiny and wet floors,
-  metal tinted by its colour; test `reflections.png`). Missing: reflection probes (for what's off screen).
-- [~] Post effects: `hearth-render` finishing pass (bloom, ACES tone mapping, saturation, contrast, warmth, vignette,
+  tints the floor; test `bounce-light.png`). Light probes that remember bounced light from off screen: the reflection probes light what's in their reach (irradiance from their blurriest sizes; test `a_probe_shows_a_red_roof_off_screen...`). Missing: ray traced bounces.
+- [x] Reflection probes and screen-space reflections: `hearth-render` screen-space reflections (shiny and wet floors,
+  metal tinted by its colour; test `reflections.png`). Reflection probes: `hearth-render::probes` (8 probes, six views each at 128 px with every size kept, one photographed a frame, blended by reach; render test `probe-reflection.png`).
+- [x] Post effects: `hearth-render` finishing pass (bloom, ACES tone mapping, saturation, contrast, warmth, vignette,
   film grain; render test `bloom.png`), ambient occlusion (`ambient-occlusion.png`), FXAA edge smoothing
   (`edges-smooth.png`), the lens (`lens.wgsl`: depth of field that keeps sharp things in front sharp-edged, motion
   blur from the camera's movement; `depth-of-field.png`, `motion-blur.png`), eye adaptation (exposure following the
   picture's brightness over time, within limits; `eye-adapted.png`), TAA (`Post::temporal`, taa.wgsl: each frame
   drawn a fraction of a pixel off on Halton offsets, blended with the frames before where the camera lines them up,
-  kept within the pixel's neighbours so nothing ghosts; render test `taa-on.png`); in the editor's Finish. Missing:
-  motion blur from things moving on their own.
+  kept within the pixel's neighbours so nothing ghosts; render test `taa-on.png`); in the editor's Finish. Motion blur from things moving on their own: each thing's place last frame gives every pixel its movement (velocity picture), and a moving thing smears over what's round it too (render test `motion-blur-objects.png`).
 - [x] Lights: `hearth-render` spot lights with shadows (up to 4 at once; render test `spot-shadow.png`), shadows from
   all-round lamps (up to 2 at once; `lamp-shadows.png`), cascaded sun shadows (a second, sharper map round the
   camera in big places, moved in whole pixels; render test `near-shadow.png`), lamps with a size (balls of light:
@@ -129,11 +125,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   panels (`Lamp::length` and `width`: lit from the light's nearest point, the shine where the reflection meets it,
   a panel only from its front; the editor's Lamp › Tube length, Panel width; render test `tube-light.png`,
   `panel-light.png`).
-- [~] Materials: `hearth-render` normal, rough-and-metal and glow maps (from glTF too; render test `normal-map.png`),
+- [x] Materials: `hearth-render` normal, rough-and-metal and glow maps (from glTF too; render test `normal-map.png`),
   material files (`hearth-game::materials`), see-through things drawn after solid ones, farthest first, without
   hiding each other (render test `see-through.png`), baked occlusion from packed occlusion-rough-metal pictures
-  (glTF's, and material files' `occlusion_in_red`; render test `occlusion-map.png`). Missing: Atom's material types
-  (enhanced, skin, eye, glass), height maps, occlusion in a picture of its own.
+  (glTF's, and material files' `occlusion_in_red`; render test `occlusion-map.png`). Material types (`MaterialKind`: enhanced with a clear coat, skin with light through it, eye, hair, glass; render test of skin and clear coat), height maps (parallax, and displacement up close), occlusion in a picture of its own (`occlusion_map`).
 - [x] Decals: `hearth-render` decals (blot, splat and stain shapes, or a picture; tint or cover), `hearth-game::Stain`
   (blood, mould, wet presets) in levels and the editor (test `decals.png`); wet decals that shine in the reflections
   and decals kept to surfaces facing their way (a floor stain stays off the walls; render test `wet-decal.png`).
@@ -149,8 +144,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   card, shadows included (`hearth-game` test `skinned-bent.png`).
 - [~] Hair (AtomTressFX): `hearth-game::hair` (strands grown on a patch, falling, swinging, blowing in the wind,
   springing back towards how they grew, keeping their length, bumping off solid things; drawn as thin ribbons facing
-  the camera; saved in levels; test `hair_falls_springs_back_blows_and_keeps_its_length`). Missing: TressFX's own
-  shading (the shine along strands, light through them), strands following a skinned head's bones.
+  the camera; saved in levels; test `hair_falls_springs_back_blows_and_keeps_its_length`). Strands following a skinned head's bones: `Hair::bone` (test `hair_grows_on_a_skinned_heads_bone_and_follows_it`). Missing: TressFX's own shading (the shine along strands, light through them).
 - [x] Cloth (NvCloth): `hearth-game::cloth` (a grid of linked points: pinned by an edge, corners or not at all;
   gravity, wind and force regions; kept out of balls, capsules, cylinders and boxes; both sides drawn, its mesh moved
   each frame with `Renderer::update_mesh`; in levels, the editor and games; tests in `hearth-game/tests/cloth.rs`).
@@ -169,12 +163,11 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   wind, soft, floor, water in the editor (tests `gpu_particles_rise_fall_and_stop_on_the_ground_and_the_water`,
   `gpu_particles_bounce_off_what_is_on_screen`). Not yet: sorting see-through GPU particles far to near, shadows
   on them. Missing: the approved look.
-- [~] Water (Iron Horizon, Dec 5): `hearth-render::Water` surfaces: the bottom seen through them, bent by the waves
+- [x] Water (Iron Horizon, Dec 5): `hearth-render::Water` surfaces: the bottom seen through them, bent by the waves
   and fading with depth into the water's colour (per-colour absorption), reflections traced across the screen and
   the sky, the sun's glitter, caustics on the bottom, foam in the shallows and from a foam map, the game's own
   waves from a compute shader's normal map; river and clear-lake presets (test
-  `water_shows_the_bottom_fading_with_depth_reflects_and_foams_in_the_shallows`). Not yet: seen from under the
-  water is now seen from under it too (everything fading into it, the sky through a window overhead; test `grass_sways_with_the_wind_and_under_water_everything_fades_into_it`); not yet: planar reflections for what's off screen, waves that move the surface itself.
+  `water_shows_the_bottom_fading_with_depth_reflects_and_foams_in_the_shallows`). Planar reflections for what's off screen (a half-size mirror view; render test `water-planar.png`) and big waves that move the surface itself (Gerstner waves on a grid, `wave_at` for floating things; test `big_waves_move_the_water_surface...`).
 - [x] Automation (Iron Horizon, Dec 5): the remote console's console lines from outside the game, plus `log [N]`
   (what the game said, a problem repeated a thousand times on one line) and `screenshot [FILE]`; watchers get a
   repeat only at 10, 100, 1000 times (tests `a_problem_repeated_a_thousand_times_is_one_line`,
@@ -200,11 +193,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   thing goes through the same copy-aware shaders. `rails::bend_along` lays a mesh (track, road, fence, wire) end to
   end along a curve (tests `many_copies_draw_like_separate_things_and_only_the_near_ones_when_asked`,
   `a_rail_piece_bends_along_a_curve_end_to_end`). `Material::sway` bends grass, crops and branches in the scene's wind. Plants (`foliage::Plants` on a terrain: kinds of model, where each grows, near and far models, sway) are painted with the terrain brush in the editor (Plant <kind>, Ctrl takes away) and drawn as copies (tests `the_brush_plants_evenly_on_the_ground_and_clears_where_it_rubs`, `plants_painted_on_a_terrain_are_drawn_as_copies_near_and_far`).
-- [~] The ground up close (Iron Horizon, Dec 5): `Material::height_map` traces the view into a height map (parallax
+- [x] The ground up close (Iron Horizon, Dec 5): `Material::height_map` traces the view into a height map (parallax
   occlusion: ballast and cobbles stand up and hide what's behind them, fading out by 20 m), and
   `Material::ground_blend` with `Scene::ground` makes a rock's or trunk's foot take the terrain's colour (test
-  `stones_stand_up_close_and_a_rock_grows_out_of_the_ground`). Not yet: virtual texturing (streaming huge ground
-  pictures), real tessellated displacement (wgpu has no tessellation; a finer mesh near the camera is the way).
+  `stones_stand_up_close_and_a_rock_grows_out_of_the_ground`). Virtual texturing: `hearth-render::vt` (huge ground pictures in 128-texel pages at every size, a page cache sized to the card and a page table, pages loading on other threads; render test `virtual-texture.png`); displacement up close (a finer mesh, each triangle in 16, pushed by the height map within 25 m; render test `displaced.png`).
 - [x] Safe asset swaps (Iron Horizon, Dec 5): the asset processor says it's building (`hearth_save::building`,
   ignored when its process is gone) and puts each asset's files in together (`hearth_processor::commit`); the game
   asks `models::assets_building`, waits to bring changed models in until it's done, and reads a changed file whole
@@ -218,7 +210,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   (`Scene::compute`), keeping its state between frames; its result is a texture materials use. Comes with WAVES
   (bow waves and wakes), RUTS (snow and mud tracks) and NORMALS (bumps from either) (test
   `game_compute_shaders_run_every_frame_and_their_result_is_a_texture`).
-- [~] Terrain (Terrain, GradientSignal, SurfaceData, FastNoise): `hearth-game::Terrain` (hills from layered noise,
+- [x] Terrain (Terrain, GradientSignal, SurfaceData, FastNoise): `hearth-game::Terrain` (hills from layered noise,
   built in chunks, drawn and solid, saved as settings, rebuilt when they change; test `terrain.png`); heightmaps from
   pictures (16-bit PNGs too) and heights painted by hand (`Terrain::paint`, saved with the level; test
   `terrain_comes_from_a_heightmap_and_can_be_painted_by_hand`), steep ground drawn as rock (`rock_slope`; test
@@ -229,8 +221,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `terrain_comes_from_a_heightmap_and_can_be_painted_by_hand`). Blended edges: the ground drawn with one picture
   per terrain (`Terrain::ground_picture`, `blend_at`): painted kinds fade into each other across a square, rock
   fades in over a few degrees, roughness blended too; made again after each stroke, the old one let go (test in
-  the same). Missing: pictures on each kind (grass, gravel textures), distant detail for huge terrains; vegetation
-  (Vegetation, LandscapeCanvas).
+  the same). Pictures on each kind (`TerrainLayer::picture`, `ground_picture`, `rock_picture`: streamed as the virtual texture, sharp up close however big; test `each_kind_of_ground_wears_its_own_picture...`), distant detail (each chunk with every 2nd and 4th point far off, skirted; test in `terrain_...`), vegetation (`hearth-game::foliage`: plants painted on, drawn as copies, far models).
 - [x] Video playback (VideoPlaybackFramework): `hearth-video` (H.264 films, raw or in .mp4, played at their own
   speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
   and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test
@@ -238,7 +229,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [x] Debug drawing in the world (DebugDraw): `hearth-game::debug::DebugDraw` (lines, boxes, spheres, capsules,
   arrows, text at a place in the world, for a frame or for a while, through walls or not; test
   `debug_text_sits_where_its_point_is_and_wears_off`).
-- [ ] Rendering on two graphics cards (AFR).
+- [x] Rendering on two graphics cards (AFR): `hearth-render::afr` (a renderer on each card, meshes and pictures on both, frames shared out in turn; render test). Needs testing on a computer with two cards.
 - [x] Built-in shapes and textures (PrimitiveAssets, DevTextures, AtomContent): `hearth-render::shapes` (cube, ball,
   plane, cylinder, cone, capsule, ring, ramp; test `the_built_in_shapes_are_closed_face_outward...`), the editor's Add
   menu with each (solid with matching physics shapes: cylinders and cones in `hearth-physics` too), the dev grid
@@ -357,20 +348,19 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [x] Game states (GameState, GameStateSamples): `hearth-game::states::GameStates` (a stack; pausing states stop
   gameplay while menus still run).
 - [x] Message popups (MessagePopup): `hearth-game::popups::Popups` (title, message, buttons, answers by id).
-- [~] Achievements, local users, presence, in-app purchases (Achievements, LocalUser, Presence, InAppPurchases):
+- [x] Achievements, local users, presence, in-app purchases (Achievements, LocalUser, Presence, InAppPurchases):
   `hearth-game::achievements`: achievements with goals, kept per local player (up to four, each with a controller
   and a folder; atomic, a backup, never over a broken file), "Achievement unlocked" notes, console commands, and
   presence written for Hearth OS, and the list screen in the game (done ones first, then the nearest, with progress
-  bars; hidden ones stay "???" until unlocked; console `achievements_screen`). Missing: in-app purchases, Steam
-  achievements.
-- [~] Multiplayer (Multiplayer, MultiplayerCompression, AzNetworking, CertificateManager): `hearth-net` (GGRS rollback
+  bars; hidden ones stay "???" until unlocked; console `achievements_screen`). In-app purchases (`hearth-game::store_link`: products, buy, restore, consume; the test store keeps them in the player's folder) and Steam achievements (Steam's own library opened when the game runs from Steam; needs testing on a device; tests `tests/store_link.rs`).
+- [x] Multiplayer (Multiplayer, MultiplayerCompression, AzNetworking, CertificateManager): `hearth-net` (GGRS rollback
   for order-based games) and `hearth-game::net` (a host and joining games: entities marked `Replicate` sent as they
   change with their components, parents and removal, moving things gliding between updates, each player's held
   actions and axes read by the host, messages both ways, a password, larger messages deflated; tests in
   `hearth-game/tests/net.rs`), the joining player's own movement predicted (`ControlledBy`, `Predicted`: moved by
   their input at once, eased back only when it drifts from the host; test
   `the_joining_players_own_thing_moves_at_once_and_is_only_corrected_when_it_drifts`). The co-op lobby is the editor's Co-op window.
-  Missing: encryption of the link itself (Tailscale or a VPN does it today).
+  Encryption of the link itself: X25519 keys, HKDF-SHA256 with the password, ChaCha20-Poly1305 (protocol 3; test in `tests/net.rs`).
 - [x] Genre kits (Hearth's): `hearth-rts`, `hearth-kits`, `hearth-levelgen` (tests in each crate).
 
 ## The editor (O3DE's editor and tools)
@@ -382,11 +372,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   new projects, working on a project's levels, each project's picture (from its project settings), building its
   files (the Asset Processor on it), taking one off the list with its folder kept (test
   `a_project_comes_off_the_list_and_its_folder_stays`). Missing: the approved look.
-- [~] Lua editor (LuaIDE): the editor's Scripts window for Hearth Script (Hearth's Lua): the folder's scripts,
+- [x] Lua editor (LuaIDE): the editor's Scripts window for Hearth Script (Hearth's Lua): the folder's scripts,
   colours, checked as you type with the mistake's line underlined and how to fix it, saved atomically, new scripts.
   Finding where a name is used (whole words, across the folder's scripts; click to open; test
-  `a_name_is_found_where_it_is_used_as_a_whole_word`). Missing: stepping through a script while the game runs (the
-  debugger).
+  `a_name_is_found_where_it_is_used_as_a_whole_word`). Stepping through a script while the game runs: stop points on lines, the run recorded with its values, Step, Step over, Step out, Back and Continue while the game waits (`hearth-script::debug`; tests `hearth-script/tests/debugger.rs` and the editor's).
 - [~] Grey-box modelling (WhiteBox): editing shapes' faces and edges: `hearth-game::whitebox` (faces pushed, pulled,
   extruded, made smaller or bigger; drawn and solid; saved in levels) and the editor's Add › Grey box (Alt+click a
   face, then Pull out, Push in, Extrude, Smaller, Bigger); edges and corners moved, faces cut in two (the faces round
@@ -427,8 +416,8 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 
 ## Hearth's own editor tools (`Code/Editor/Hearth*`)
 
-- [~] One window with tabs, tools pulled out into windows (HearthEditorShell, HearthWorkspace): `hearth-editor` is
-  one window. Missing: the tool tabs, pulling a tab out, game tabs (many games in one window, paused when hidden).
+- [x] One window with tabs, tools pulled out into windows (HearthEditorShell, HearthWorkspace): `hearth-editor` is
+  one window. The tool tabs (every open tool a tab beside the level; dragged down or from its menu it's pulled out into a window, and back), game tabs (Open in a new tab: many games in one window, the hidden ones paused); `hearth-editor::tabs`, tests in it.
 - [~] Hearth's look (Geist font, Hearth colours, cards, pill buttons, the flame): `hearth-editor::look` puts the
   approved screens' look on every window and panel (Geist and Geist Mono from the engine's own copies, the warm
   panels, the ember with dark words, rounded corners; ember and pill buttons, cards, chips, the flame tile; test
