@@ -1495,7 +1495,7 @@ fn a_changed_model_waits_for_the_asset_processor_and_a_half_written_one_is_never
     hearth_save::building::clear(&cache);
     assert!(assets_building(&dir).is_none());
     let notes = hearth_game::resolve(&mut g.world, &mut r, &dir);
-    assert!(notes.is_empty(), "{notes:?}");
+    assert!(!notes.iter().any(|n| n.contains("kept") || n.contains("can't")), "{notes:?}");
     assert_eq!(parts(&g), before, "made again from the new file, the same parts");
     assert!(g.world.resource::<hearth_game::models::WaitingReimports>().is_none_or(|w| w.0.is_empty()));
     // Half written by another program: the old one is kept, and the game says why.

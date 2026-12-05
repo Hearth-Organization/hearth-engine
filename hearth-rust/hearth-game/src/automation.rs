@@ -57,7 +57,7 @@ impl NoteLog {
 /// Whether a repeat is passed on to watchers: the first time, then at 10, 100, 1000 ...
 pub fn worth_telling(count: u64) -> bool {
     let mut n = count;
-    while n >= 10 && n % 10 == 0 {
+    while n >= 10 && n.is_multiple_of(10) {
         n /= 10;
     }
     n == 1
