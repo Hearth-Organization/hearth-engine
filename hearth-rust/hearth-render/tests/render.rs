@@ -1374,6 +1374,18 @@ fn water_shows_the_bottom_fading_with_depth_reflects_and_foams_in_the_shallows()
     save_png(&dir.join("water-reflection.png"), &shiny, w, h).unwrap();
     let sum = |img: &[u8], y0: u32, y1: u32| -> u64 { (y0..y1).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| bright(pixel(img, w, x, y)) as u64).sum() };
     assert!(sum(&shiny, 0, h) > sum(&plain, 0, h) + 2000, "the wall is reflected in the water: {} vs {}", sum(&shiny, 0, h), sum(&plain, 0, h));
+    // Planar: a glowing wall behind the camera (off screen, where tracing across the screen can't find it) shows in
+    // the water when the camera looks down at it.
+    let mut behind = base(5.0);
+    behind.camera = Camera { eye: Vec3::new(0.0, 0.0, 3.0), target: Vec3::new(0.0, 4.0, 0.0), up: Vec3::Z, ..Camera::default() };
+    behind.objects.push(Object { mesh: wall, transform: Mat4::from_scale_rotation_translation(Vec3::new(20.0, 0.5, 8.0), glam::Quat::IDENTITY, Vec3::new(0.0, -3.0, 4.0)), material: Material { color: [1.0, 1.0, 1.0, 1.0], emissive: [3.0, 3.0, 3.0], ..Material::default() } });
+    behind.water = vec![Water { roughness: 0.02, reflections: 1.0, ..calm }];
+    let traced = r.render(&behind).unwrap();
+    behind.water = vec![Water { roughness: 0.02, reflections: 1.0, planar: true, ..calm }];
+    let planar = r.render(&behind).unwrap();
+    save_png(&dir.join("water-planar.png"), &planar, w, h).unwrap();
+    assert!(hearth_render::mirror_height(&behind) == Some(0.0));
+    assert!(sum(&planar, h / 2, h) > sum(&traced, h / 2, h) + 2000, "the wall behind shows in the water only with planar reflections: {} vs {}", sum(&planar, h / 2, h), sum(&traced, h / 2, h));
     // Foam where it's shallow.
     let mut beach = base(0.15);
     beach.water = vec![Water { foam: 1.0, ..calm }];

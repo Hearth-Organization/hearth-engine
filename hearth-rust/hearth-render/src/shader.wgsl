@@ -33,6 +33,7 @@ struct Frame {
     wind: vec4<f32>,        // the wind (m/s), its time (s)
     cluster: vec4<f32>,      // clustered lamps: the camera's forward, the first slice's depth
     cluster_more: vec4<f32>, // the last slice's depth, the picture's width and height, any clustered lamps (1)
+    mirror: vec4<f32>,       // drawing the mirror view for water: on, the water's height
 };
 struct Object {
     model: mat4x4<f32>,
@@ -516,6 +517,10 @@ fn height_fog(dir: vec3<f32>, dist: f32) -> vec4<f32> {
 
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
+    // The mirror view for planar water reflections shows only what's above the water.
+    if (frame.mirror.x > 0.5 && i.world.z < frame.mirror.y - 0.02) {
+        discard;
+    }
     let suv0 = surface_uv(i.uv, i.world, normalize(i.normal));
     let dp1 = dpdx(i.world);
     let dp2 = dpdy(i.world);

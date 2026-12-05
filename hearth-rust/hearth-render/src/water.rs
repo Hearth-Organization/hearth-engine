@@ -30,6 +30,10 @@ pub struct Water {
     pub reflections: f32,
     /// Light rippling on the bottom (0 none).
     pub caustics: f32,
+    /// Mirror reflections of what's around, off screen too (the scene drawn again from under the surface): sharp
+    /// reflections of the far bank, the train on the causeway. Costs a second, half-size view. Off: traced across the
+    /// screen only.
+    pub planar: bool,
     /// Foam along shores and around things standing in it, and from `foam_map` (0 none).
     pub foam: f32,
     /// The game's own waves: a normal map over `map_center`/`map_size` (a compute shader's NORMALS: wakes).
@@ -54,6 +58,7 @@ impl Default for Water {
             refraction: 0.5,
             reflections: 1.0,
             caustics: 0.6,
+            planar: false,
             foam: 0.8,
             normal_map: None,
             foam_map: None,
@@ -66,11 +71,11 @@ impl Default for Water {
 impl Water {
     /// Muddy river water: brown, you see a foot or two into it, flowing.
     pub fn river() -> Water {
-        Water { absorb: [1.2, 1.4, 1.8], color: [0.06, 0.05, 0.02], caustics: 0.1, flow: [0.6, 0.0], roughness: 0.15, ..Water::default() }
+        Water { absorb: [1.2, 1.4, 1.8], color: [0.06, 0.05, 0.02], caustics: 0.1, flow: [0.6, 0.0], roughness: 0.15, planar: true, ..Water::default() }
     }
     /// A clear mountain lake: you see the stones far down.
     pub fn clear_lake() -> Water {
-        Water { absorb: [0.25, 0.05, 0.03], color: [0.005, 0.03, 0.05], ripples: 0.5, caustics: 0.9, ..Water::default() }
+        Water { absorb: [0.25, 0.05, 0.03], color: [0.005, 0.03, 0.05], ripples: 0.5, caustics: 0.9, planar: true, ..Water::default() }
     }
 }
 
@@ -91,6 +96,9 @@ struct Uniform {
     zenith: [f32; 4],
     horizon: [f32; 4],
     map: [f32; 4],
+    mirror_view_proj: [[f32; 4]; 4],
+    /// on, the height
+    mirror: [f32; 4],
 }
 
 /// The light around, for the water.
@@ -103,6 +111,8 @@ pub(crate) struct Around {
     pub ambient: Vec3,
     pub zenith: Vec3,
     pub horizon: Vec3,
+    /// Planar reflections this frame: the mirror view's picture, its view and projection, the height it's for.
+    pub mirror: Option<(wgpu::TextureView, Mat4, f32)>,
 }
 
 pub(crate) struct WaterPass {
@@ -129,6 +139,7 @@ impl WaterPass {
                 e(3, f, tex),
                 e(4, f, tex),
                 e(5, f, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                e(6, f, tex),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth water"), source: wgpu::ShaderSource::Wgsl(include_str!("water.wgsl").into()) });
@@ -202,6 +213,11 @@ impl WaterPass {
                 zenith: a.zenith.extend(if nm.is_some() { 1.0 } else { 0.0 }).to_array(),
                 horizon: a.horizon.extend(if fm.is_some() { 1.0 } else { 0.0 }).to_array(),
                 map: [wa.map_center[0], wa.map_center[1], wa.map_size[0].max(0.01), wa.map_size[1].max(0.01)],
+                mirror_view_proj: a.mirror.as_ref().map(|m| m.1).unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
+                mirror: match &a.mirror {
+                    Some(m) if wa.planar && (m.2 - wa.center.z).abs() < 0.05 => [1.0, m.2, 0.0, 0.0],
+                    _ => [0.0; 4],
+                },
             };
             let buffer = wgpu::util::DeviceExt::create_buffer_init(device, &wgpu::util::BufferInitDescriptor { label: Some("water"), contents: bytemuck::bytes_of(&u), usage: wgpu::BufferUsages::UNIFORM });
             let inside = a.eye.z < wa.center.z && (a.eye.x - wa.center.x).abs() <= wa.size[0] * 0.5 && (a.eye.y - wa.center.y).abs() <= wa.size[1] * 0.5;
@@ -215,6 +231,7 @@ impl WaterPass {
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&nmv) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&fmv) },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(sampler) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(a.mirror.as_ref().map(|m| &m.0).unwrap_or(&cview)) },
                 ],
             })));
         }

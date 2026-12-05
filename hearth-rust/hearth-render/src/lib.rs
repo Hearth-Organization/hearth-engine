@@ -532,6 +532,8 @@ struct GpuFrame {
     /// picture's width and height, and whether there are any.
     cluster: [f32; 4],
     cluster_more: [f32; 4],
+    /// Drawing the mirror view for planar water reflections: on, the water's height (what's below it isn't drawn).
+    mirror: [f32; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -628,6 +630,9 @@ pub struct Renderer {
     cluster_lights: wgpu::Buffer,
     cluster_ranges: wgpu::Buffer,
     cluster_items: wgpu::Buffer,
+    /// Planar water reflections: the frame as the mirror camera sees it, and its picture and depth (half size).
+    mirror_frame: wgpu::Buffer,
+    mirror: Option<(wgpu::Texture, wgpu::Texture, [u32; 2])>,
     shadow_view: wgpu::TextureView,
     spot_array: wgpu::TextureView,
     point_map: wgpu::Texture,
@@ -728,6 +733,19 @@ fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::Bi
 
 fn sampler_entry(binding: u32, kind: wgpu::SamplerBindingType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(kind), count: None }
+}
+
+/// The height of the water planar reflections are drawn for: the largest mirror-water the camera is above (None:
+/// none wants them).
+pub fn mirror_height(scene: &Scene) -> Option<f32> {
+    scene.water.iter().filter(|w| w.planar && scene.camera.eye.z > w.center.z + 0.05).max_by(|a, b| (a.size[0] * a.size[1]).total_cmp(&(b.size[0] * b.size[1]))).map(|w| w.center.z)
+}
+
+/// The camera reflected in a level surface at height `h` (an upright camera below it, looking up as the
+/// reflection does).
+pub fn mirror_camera(c: &Camera, h: f32) -> Camera {
+    let flip = |p: Vec3| Vec3::new(p.x, p.y, 2.0 * h - p.z);
+    Camera { eye: flip(c.eye), target: flip(c.target), up: Vec3::Z, ..*c }
 }
 
 fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -1156,6 +1174,8 @@ impl Renderer {
             cluster_lights: storage_buffer(&device, "cluster lamps", (std::mem::size_of::<GpuLight>() * clusters::MAX_CLUSTERED) as u64),
             cluster_ranges: storage_buffer(&device, "cluster ranges", (8 * clusters::CLUSTERS) as u64),
             cluster_items: storage_buffer(&device, "cluster items", (4 * clusters::CLUSTERS * clusters::PER_CLUSTER) as u64),
+            mirror_frame: device.create_buffer(&wgpu::BufferDescriptor { label: Some("mirror frame"), size: std::mem::size_of::<GpuFrame>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
+            mirror: None,
             shadow_view,
             spot_array,
             point_map,
@@ -1757,6 +1777,7 @@ impl Renderer {
                 [f.x, f.y, f.z, clusters::depth_range(&scene.camera).0]
             },
             cluster_more: [clusters::depth_range(&scene.camera).1, self.width as f32, self.height as f32, if scene.lights.len() > MAX_LIGHTS { 1.0 } else { 0.0 }],
+            mirror: [0.0; 4],
         }
     }
 
@@ -2004,12 +2025,16 @@ impl Renderer {
     }
 
     fn frame_group(&self) -> wgpu::BindGroup {
+        self.frame_group_with(&self.frame_buffer)
+    }
+
+    fn frame_group_with(&self, frame: &wgpu::Buffer) -> wgpu::BindGroup {
         let ao_view = self.ao.result.create_view(&wgpu::TextureViewDescriptor::default());
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame"),
             layout: &self.frame_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.frame_buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 0, resource: frame.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&self.shadow_view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.shadow_sampler) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.spot_array) },
@@ -2169,6 +2194,50 @@ impl Renderer {
         }
         drop(pass);
         self.gpu_mark(encoder, "ray traced shadows, sky and solid things");
+        // Planar reflections: the scene drawn again from under the nearest mirror-water's surface (the camera
+        // reflected in it), only what's above the water, at half size; the water reads it where it reflects.
+        let mirror_water = mirror_height(scene);
+        if let Some(h) = mirror_water {
+            let size = [(self.width / 2).max(1), (self.height / 2).max(1)];
+            if self.mirror.as_ref().is_none_or(|m| m.2 != size) {
+                let make = |label, format, usage| {
+                    self.device.create_texture(&wgpu::TextureDescriptor { label: Some(label), size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] })
+                };
+                self.mirror = Some((make("mirror picture", HDR, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING), make("mirror depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT), size));
+            }
+            let mcam = mirror_camera(&scene.camera, h);
+            let mvp = mcam.view_proj(size[0] as f32 / size[1] as f32);
+            let mut mf = self.frame_data(scene);
+            mf.view_proj = mvp.to_cols_array_2d();
+            mf.inv_view_proj = mvp.inverse().to_cols_array_2d();
+            mf.camera = [mcam.eye.x, mcam.eye.y, mcam.eye.z, 1.0];
+            mf.shadow[3] = 0.0; // the screen's occlusion and ray-traced shadows are the main view's
+            mf.rays_more[3] = 0.0;
+            mf.cluster_more[3] = 0.0; // the nearest lamps light it
+            mf.mirror = [1.0, h, 0.0, 0.0];
+            self.queue.write_buffer(&self.mirror_frame, 0, bytemuck::bytes_of(&mf));
+            let group = self.frame_group_with(&self.mirror_frame);
+            if let Some((mc, md, _)) = &self.mirror {
+                let mcv = mc.create_view(&Default::default());
+                let mdv = md.create_view(&Default::default());
+                let mut mp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("hearth mirror"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &mcv, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 }), store: wgpu::StoreOp::Store } })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &mdv, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                    multiview_mask: None,
+                });
+                mp.set_bind_group(0, &group, &[]);
+                if scene.sky.is_some() {
+                    mp.set_pipeline(&self.sky_pipeline);
+                    mp.draw(0..3, 0..1);
+                }
+                mp.set_pipeline(&self.pipeline);
+                Renderer::draw_items(&mut mp, items.iter().filter(|i| i.opaque && i.shader.is_none()), true);
+            }
+            self.gpu_mark(encoder, "mirror (planar reflections)");
+        }
         let cam = scene.camera;
         let textures = |t: Option<TextureId>| -> Option<wgpu::TextureView> {
             match t {
@@ -2200,7 +2269,11 @@ impl Renderer {
                 }
                 None => (Vec3::from(scene.ambient) * 3.0, Vec3::from(scene.ambient) * 3.0),
             };
-            let around = water::Around { view_proj: vp, eye: cam.eye, time: scene.time, sun_dir, sun_color, ambient: Vec3::from(scene.ambient), zenith, horizon };
+            let mirror = match (mirror_water, &self.mirror) {
+                (Some(h), Some((mc, _, size))) => Some((mc.create_view(&Default::default()), mirror_camera(&cam, h).view_proj(size[0] as f32 / size[1] as f32), h)),
+                _ => None,
+            };
+            let around = water::Around { view_proj: vp, eye: cam.eye, time: scene.time, sun_dir, sun_color, ambient: Vec3::from(scene.ambient), zenith, horizon, mirror };
             self.water_pass.draw(&self.device, encoder, &self.post.hdr, &self.depth, &scene.water, &around, &textures, &self.sampler);
             self.gpu_mark(encoder, "water");
         }

@@ -18,6 +18,8 @@ struct W {
     zenith: vec4<f32>,       // has a normal map
     horizon: vec4<f32>,      // has a foam map
     map: vec4<f32>,          // the maps' centre x, y and size x, y (m)
+    mirror_view_proj: mat4x4<f32>, // planar reflections: the mirror camera
+    mirror: vec4<f32>,       // on, the height it's for
 };
 
 @group(0) @binding(0) var<uniform> w: W;
@@ -26,6 +28,7 @@ struct W {
 @group(0) @binding(3) var normal_map: texture_2d<f32>;
 @group(0) @binding(4) var foam_map: texture_2d<f32>;
 @group(0) @binding(5) var samp: sampler;
+@group(0) @binding(6) var mirror_tex: texture_2d<f32>;
 
 struct Out { @builtin(position) clip: vec4<f32>, @location(0) world: vec3<f32> };
 
@@ -199,6 +202,17 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
                 }
                 break;
             }
+        }
+    }
+    // Planar: the mirror view (what's above the water, off screen too), bent by the waves.
+    if (w.mirror.x > 0.5) {
+        let q = vec3<f32>(i.world.xy + n.xy * (0.4 + w.absorb.w * 1.5), i.world.z);
+        let mc = w.mirror_view_proj * vec4<f32>(q, 1.0);
+        if (mc.w > 0.0) {
+            let ms = mc.xy / mc.w;
+            let muv = clamp(vec2<f32>(ms.x * 0.5 + 0.5, 0.5 - ms.y * 0.5), vec2<f32>(0.001), vec2<f32>(0.999));
+            let seen = textureSampleLevel(mirror_tex, samp, muv, 0.0).rgb;
+            reflected = mix(reflected, seen, clamp(w.screen.w, 0.0, 1.0));
         }
     }
     let rough = clamp(w.absorb.w, 0.02, 1.0);
