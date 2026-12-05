@@ -96,11 +96,14 @@ pub struct Material {
     /// Blends into the scene's ground (`Scene::ground`) over this many metres up from it: a rock or a tree trunk
     /// that looks grown out of the terrain, not set on it (0: no blend).
     pub ground_blend: f32,
+    /// Sways in the scene's wind (grass, crops, branches): how far a point 1 m up bends for 1 m/s of wind (0.02 is
+    /// grass in a breeze); the higher up, the more, measured from the object's own place (make the mesh's origin its foot).
+    pub sway: f32,
 }
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0 }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0 }
     }
 }
 
@@ -491,6 +494,8 @@ struct GpuFrame {
     stain_count: [f32; 4],
     /// Wetness, snow, dirt, puddles.
     weather: [f32; 4],
+    /// The wind (m/s) and the time (s), for swaying.
+    wind: [f32; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -525,6 +530,8 @@ struct GpuObject {
     /// The ground's area (min x, min y, size x, size y) and its heights (lowest, highest).
     ground: [f32; 4],
     ground_z: [f32; 4],
+    /// Sway in the wind.
+    motion: [f32; 4],
 }
 
 struct GpuDetail {
@@ -1671,6 +1678,7 @@ impl Renderer {
             stains,
             stain_count: [stain_count as f32, 0.0, 0.0, 0.0],
             weather: { let w = scene.weather; [w.wetness.clamp(0.0, 1.0), w.snow.clamp(0.0, 1.0), w.dirt.clamp(0.0, 1.0), w.puddles.clamp(0.0, 1.0)] },
+            wind: scene.wind.extend(scene.time).to_array(),
         }
     }
 
@@ -1686,6 +1694,7 @@ impl Renderer {
             relief: [m.height_scale.max(0.0), if m.height_map.is_some() { 1.0 } else { 0.0 }, m.ground_blend.max(0.0), if self.ground_now.is_some() { 1.0 } else { 0.0 }],
             ground: self.ground_now.map(|g| [g.min[0], g.min[1], g.size[0].max(0.001), g.size[1].max(0.001)]).unwrap_or([0.0, 0.0, 1.0, 1.0]),
             // no height map: flat at the lowest (the white stand-in reads as 1)
+            motion: [m.sway.max(0.0), 0.0, 0.0, 0.0],
             ground_z: self.ground_now.map(|g| [g.heights[0], if g.height.is_some() { g.heights[1] } else { g.heights[0] }, 0.0, 0.0]).unwrap_or([0.0; 4]),
         };
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("object"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });

@@ -93,6 +93,37 @@ fn noise(p: vec2<f32>) -> f32 {
     return mix(mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x), mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x), u.y);
 }
 
+// Under the water: everything seen fades into the water's colour with the distance through it.
+struct Full { @builtin(position) clip: vec4<f32> };
+
+@vertex
+fn vs_full(@builtin(vertex_index) vi: u32) -> Full {
+    var o: Full;
+    let p = vec2<f32>(f32((vi << 1u) & 2u), f32(vi & 2u));
+    o.clip = vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+    return o;
+}
+
+@fragment
+fn fs_under(f: Full) -> @location(0) vec4<f32> {
+    let eye = w.eye_time.xyz;
+    let uv = f.clip.xy / w.screen.xy;
+    let col = textureSampleLevel(scene_color, samp, uv, 0.0).rgb;
+    var far = 400.0;
+    if (depth_at(uv) < 1.0) {
+        far = distance(eye, world_at(uv));
+    }
+    let p = select(eye + normalize(world_at(uv) - eye) * far, world_at(uv), depth_at(uv) < 1.0);
+    // Only the part of the way that's under the surface.
+    var len = far;
+    if (p.z > w.center.z) {
+        len = far * clamp((w.center.z - eye.z) / max(p.z - eye.z, 1e-4), 0.0, 1.0);
+    }
+    let lit = w.ambient.rgb + w.sun_color.rgb * (0.25 + 0.5 * max(w.sun_dir.z, 0.0));
+    let fade = exp(-w.absorb.rgb * len);
+    return vec4<f32>(col * fade + w.scatter.rgb * lit * (1.0 - fade), 1.0);
+}
+
 @fragment
 fn fs_water(i: Out) -> @location(0) vec4<f32> {
     let t = w.eye_time.w;
@@ -109,6 +140,17 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     let n = normalize(vec3<f32>(-slope, 1.0));
     let v = normalize(eye - i.world);
     let surface_dist = distance(eye, i.world);
+    // Seen from under the water: the world above through a bright window straight overhead (bent by the waves),
+    // the water's own colour mirrored back beyond it, both dimmed by the water between.
+    if (eye.z < w.center.z) {
+        let up_cos = max(dot(-v, vec3<f32>(0.0, 0.0, 1.0)), 0.0);
+        let window = smoothstep(0.62, 0.72, up_cos); // past about 48 degrees from straight up, it's a mirror
+        let above = textureSampleLevel(scene_color, samp, uv + n.xy * 0.03, 0.0).rgb;
+        let lit_u = w.ambient.rgb + w.sun_color.rgb * (0.25 + 0.5 * max(w.sun_dir.z, 0.0));
+        let fade_u = exp(-w.absorb.rgb * surface_dist);
+        let seen = mix(w.scatter.rgb * lit_u, above, window);
+        return vec4<f32>(seen * fade_u + w.scatter.rgb * lit_u * (1.0 - fade_u), 1.0);
+    }
 
     // What's under it: straight through first, to know how deep it is here.
     let bottom0 = world_at(uv);

@@ -108,6 +108,8 @@ pub(crate) struct Around {
 pub(crate) struct WaterPass {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
+    /// Under the water (the camera in it): everything fades into the water's colour.
+    under: wgpu::RenderPipeline,
     /// Copies of the picture and its depth, as they were before the water.
     copies: Option<(wgpu::Texture, wgpu::Texture, [u32; 2])>,
 }
@@ -144,7 +146,18 @@ impl WaterPass {
             multiview_mask: None,
             cache: None,
         });
-        WaterPass { layout, pipeline, copies: None }
+        let under = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hearth under water"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_under"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState { format: depth, depth_write_enabled: Some(false), depth_compare: Some(wgpu::CompareFunction::Always), stencil: Default::default(), bias: Default::default() }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        WaterPass { layout, pipeline, under, copies: None }
     }
 
     /// Draws the water surfaces into `color` (the HDR picture) over what's there, writing `depth`.
@@ -191,7 +204,8 @@ impl WaterPass {
                 map: [wa.map_center[0], wa.map_center[1], wa.map_size[0].max(0.01), wa.map_size[1].max(0.01)],
             };
             let buffer = wgpu::util::DeviceExt::create_buffer_init(device, &wgpu::util::BufferInitDescriptor { label: Some("water"), contents: bytemuck::bytes_of(&u), usage: wgpu::BufferUsages::UNIFORM });
-            groups.push(device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let inside = a.eye.z < wa.center.z && (a.eye.x - wa.center.x).abs() <= wa.size[0] * 0.5 && (a.eye.y - wa.center.y).abs() <= wa.size[1] * 0.5;
+            groups.push((inside, device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("water"),
                 layout: &self.layout,
                 entries: &[
@@ -202,7 +216,7 @@ impl WaterPass {
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&fmv) },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(sampler) },
                 ],
-            }));
+            })));
         }
         let color_view = color.create_view(&Default::default());
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
@@ -214,8 +228,14 @@ impl WaterPass {
             timestamp_writes: None,
             multiview_mask: None,
         });
+        // The camera under one of them: the whole picture through its water first.
+        if let Some((_, g)) = groups.iter().find(|(inside, _)| *inside) {
+            pass.set_pipeline(&self.under);
+            pass.set_bind_group(0, g, &[]);
+            pass.draw(0..3, 0..1);
+        }
         pass.set_pipeline(&self.pipeline);
-        for g in &groups {
+        for (_, g) in &groups {
             pass.set_bind_group(0, g, &[]);
             pass.draw(0..6, 0..1);
         }

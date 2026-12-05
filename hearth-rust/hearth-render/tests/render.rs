@@ -1517,3 +1517,62 @@ fn stones_stand_up_close_and_a_rock_grows_out_of_the_ground() {
     assert!(foot[1] as i32 > foot[0] as i32 + 40, "its foot takes the ground's green: {foot:?}");
     assert!((top[1] as i32 - top[0] as i32).abs() < 12, "its top stays grey: {top:?}");
 }
+
+#[test]
+fn grass_sways_with_the_wind_and_under_water_everything_fades_into_it() {
+    use hearth_render::Water;
+    let (w, h) = (160, 120);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let cube = r.add_mesh(&shapes::cube()).unwrap();
+    // A tall thin stalk standing on its foot at (0, 0, 0), seen from the side against black.
+    let stalk = Mat4::from_scale_rotation_translation(Vec3::new(0.1, 0.1, 2.0), glam::Quat::IDENTITY, Vec3::new(0.0, 0.0, 1.0));
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -6.0, 1.0), target: Vec3::new(0.0, 0.0, 1.0), up: Vec3::Z, ..Camera::default() }, ambient: [1.0; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    let grass = Material { color: [0.3, 0.9, 0.3, 1.0], roughness: 1.0, sway: 0.5, ..Material::default() };
+    // Its foot is the object's own place, so give it one: a stalk object whose transform's place is its foot.
+    scene.objects = vec![Object { mesh: cube, transform: Mat4::from_translation(Vec3::ZERO) * stalk, material: grass }];
+    let still = r.render(&scene).unwrap();
+    scene.wind = Vec3::new(4.0, 0.0, 0.0);
+    let windy = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("grass-wind.png"), &windy, w, h).unwrap();
+    // Where the green is along the top rows: further along +x with the wind.
+    let mean_x = |img: &[u8], y0: u32, y1: u32| -> f32 {
+        let (mut s, mut n) = (0.0, 0.0);
+        for y in y0..y1 { for x in 0..w { let p = pixel(img, w, x, y); if p[1] > 80 && p[1] as i32 > p[0] as i32 + 30 { s += x as f32; n += 1.0; } } }
+        if n > 0.0 { s / n } else { -1.0 }
+    };
+    let view = scene.clone();
+    let (_, top_y) = on_screen(&view, w, h, Vec3::new(0.0, 0.0, 1.8));
+    let (_, low_y) = on_screen(&view, w, h, Vec3::new(0.0, 0.0, 0.2));
+    let (still_top, windy_top) = (mean_x(&still, top_y.saturating_sub(3), top_y + 3), mean_x(&windy, top_y.saturating_sub(3), top_y + 3));
+    assert!(still_top > 0.0 && windy_top > still_top + 3.0, "the top bends with the wind: {still_top} -> {windy_top}");
+    let (still_low, windy_low) = (mean_x(&still, low_y.saturating_sub(2), low_y + 2), mean_x(&windy, low_y.saturating_sub(2), low_y + 2));
+    assert!((windy_low - still_low).abs() < 2.0, "its foot stays put: {still_low} -> {windy_low}");
+    scene.objects[0].material.sway = 0.0;
+    assert_eq!(r.render(&scene).unwrap(), still, "no sway: wind changes nothing");
+
+    // Under the water: a near white block shows, a far one is lost in the water's colour.
+    let floor = r.add_mesh(&shapes::plane(200.0)).unwrap();
+    let white = Material { color: [1.0; 4], emissive: [2.0; 3], ..Material::default() };
+    let mut sea = Scene { camera: Camera { eye: Vec3::new(0.0, 0.0, -3.0), target: Vec3::new(0.0, 10.0, -3.0), up: Vec3::Z, ..Camera::default() }, ambient: [0.5; 3], shadows: false, ..Scene::default() };
+    sea.post = scene.post;
+    sea.objects = vec![
+        Object { mesh: floor, transform: Mat4::from_translation(Vec3::new(0.0, 0.0, -8.0)), material: Material { color: [0.6, 0.55, 0.4, 1.0], ..Material::default() } },
+        Object { mesh: cube, transform: Mat4::from_translation(Vec3::new(-1.5, 3.0, -3.0)), material: white },
+        Object { mesh: cube, transform: Mat4::from_translation(Vec3::new(1.5, 40.0, -3.0)) * Mat4::from_scale(Vec3::splat(8.0)), material: white },
+    ];
+    let dry = r.render(&sea).unwrap();
+    sea.water = vec![Water { size: [400.0, 400.0], ..Water::default() }];
+    let wet = r.render(&sea).unwrap();
+    save_png(&dir.join("under-water.png"), &wet, w, h).unwrap();
+    let v2 = sea.clone();
+    let at = |img: &[u8], p: Vec3| { let (x, y) = on_screen(&v2, w, h, p); bright(pixel(img, w, x, y)) };
+    let near = Vec3::new(-1.5, 2.5, -3.0);
+    let far = Vec3::new(1.5, 36.0, -3.0);
+    assert!(at(&wet, near) > 120, "the near block shows under water: {}", at(&wet, near));
+    assert!(at(&wet, far) + 60 < at(&dry, far), "the far one fades into the water: {} vs {} dry", at(&wet, far), at(&dry, far));
+}

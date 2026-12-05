@@ -172,7 +172,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   the sky, the sun's glitter, caustics on the bottom, foam in the shallows and from a foam map, the game's own
   waves from a compute shader's normal map; river and clear-lake presets (test
   `water_shows_the_bottom_fading_with_depth_reflects_and_foams_in_the_shallows`). Not yet: seen from under the
-  water, planar reflections for what's off screen, waves that move the surface itself.
+  water is now seen from under it too (everything fading into it, the sky through a window overhead; test `grass_sways_with_the_wind_and_under_water_everything_fades_into_it`); not yet: planar reflections for what's off screen, waves that move the surface itself.
 - [x] Automation (Iron Horizon, Dec 5): the remote console's console lines from outside the game, plus `log [N]`
   (what the game said, a problem repeated a thousand times on one line) and `screenshot [FILE]`; watchers get a
   repeat only at 10, 100, 1000 times (tests `a_problem_repeated_a_thousand_times_is_one_line`,
@@ -197,7 +197,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   (a near detailed mesh and a far simple one share a set with `min_distance`), drawn with one indirect draw; every
   thing goes through the same copy-aware shaders. `rails::bend_along` lays a mesh (track, road, fence, wire) end to
   end along a curve (tests `many_copies_draw_like_separate_things_and_only_the_near_ones_when_asked`,
-  `a_rail_piece_bends_along_a_curve_end_to_end`). Not yet: grass that waves, the editor's foliage brush.
+  `a_rail_piece_bends_along_a_curve_end_to_end`). `Material::sway` bends grass, crops and branches in the scene's wind. Not yet: the editor's foliage brush.
 - [~] The ground up close (Iron Horizon, Dec 5): `Material::height_map` traces the view into a height map (parallax
   occlusion: ballast and cobbles stand up and hide what's behind them, fading out by 20 m), and
   `Material::ground_blend` with `Scene::ground` makes a rock's or trunk's foot take the terrain's colour (test

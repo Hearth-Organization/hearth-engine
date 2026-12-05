@@ -30,6 +30,7 @@ struct Frame {
     stains: array<vec4<f32>, 16>,  // where stains are: centre, reach
     stain_count: vec4<f32>,
     weather: vec4<f32>,     // wetness, snow, dirt, puddles (0 to 1)
+    wind: vec4<f32>,        // the wind (m/s), its time (s)
 };
 struct Object {
     model: mat4x4<f32>,
@@ -42,6 +43,7 @@ struct Object {
     relief: vec4<f32>,   // height map depth (m), has a height map, ground blend (m), has a ground
     ground: vec4<f32>,   // the ground's area: min x, min y, size x, size y
     ground_z: vec4<f32>, // the ground's lowest and highest heights
+    motion: vec4<f32>,   // sway in the wind (how far 1 m up bends at 1 m/s)
 };
 
 // Picture coordinates: the model's, or laid on in the world's metres along the way the surface faces.
@@ -223,7 +225,14 @@ fn vs_main(v: VIn) -> VOut {
     var o: VOut;
     let b = bone_matrix(v.joints, v.weights);
     let place = copy_place(v);
-    let w = place * object.model * b * vec4<f32>(v.pos, 1.0);
+    var w = place * object.model * b * vec4<f32>(v.pos, 1.0);
+    // Grass, crops and trees sway in the wind: more the higher up (from the copy's foot), each copy in its own time.
+    if (object.motion.x > 0.0) {
+        let foot = (place * object.model)[3].xyz;
+        let up = max(w.z - foot.z, 0.0);
+        let gust = 0.65 + 0.35 * sin(frame.wind.w * 1.7 + foot.x * 0.37 + foot.y * 0.53) + 0.15 * sin(frame.wind.w * 4.3 + foot.x * 1.3);
+        w = vec4<f32>(w.xy + frame.wind.xy * object.motion.x * up * up * gust, w.z, w.w);
+    }
     o.world = w.xyz;
     o.clip = frame.view_proj * w;
     o.normal = (place * (object.normal * b * vec4<f32>(v.normal, 0.0))).xyz;
