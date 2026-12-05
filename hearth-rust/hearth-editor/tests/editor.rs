@@ -534,6 +534,24 @@ fn the_animation_editor_shows_a_models_clips_and_moves_through_them() {
     let heard = ed.notes.iter().any(|n| n.contains("footstep"));
     assert!(asked || heard, "the footstep is played as the clip passes it");
     ed.stop(&mut r);
+    // Make a clip (the first half, twice as fast) and key a part in it: saved beside the model, and the thing
+    // (and the model next time it loads) has it.
+    let nodes = ed.game.world.get::<hearth_game::ModelNodes>(e).unwrap().clone();
+    let own = nodes.clips[0].clone();
+    let model = ed.model_file(e).unwrap();
+    use hearth_game::made_clips::{ClipFile, MadeClip, PartKey};
+    let made = MadeClip { name: "Quick half".into(), from: own.name.clone(), start: 0.0, end: own.length / 2.0, speed: 2.0, keys: vec![PartKey { node: 1, at: 0.1, turn: glam::Quat::from_rotation_x(0.8).to_array(), base: glam::Quat::IDENTITY.to_array() }] };
+    let file = ClipFile { clips: vec![made] };
+    ed.set_made_clips(e, &model, &nodes, &ClipFile::default(), &file).unwrap();
+    let now = ed.game.world.get::<hearth_game::ModelNodes>(e).unwrap().clips.clone();
+    let quick = now.iter().find(|c| c.name == "Quick half").expect("the thing has the made clip");
+    assert!((quick.length - own.length / 4.0).abs() < 1e-3);
+    assert!(hearth_game::made_clips::path_for(&model).exists(), "kept beside the model");
+    let (again, notes) = hearth_game::made_clips::with_made(&hearth_editor::anim_pane::own_clips(&nodes, &ClipFile::default()), &hearth_game::made_clips::load(&model).unwrap());
+    assert!(notes.is_empty() && again.iter().any(|c| c.name == "Quick half"), "read back: {notes:?}");
+    ed.game.world.get_mut::<hearth_game::Animator>(e).unwrap().clip = "Quick half".into();
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 4).unwrap();
+    hearth_render::save_png(&out.with_file_name("screen-animation-made-clip.png"), &img, 1600, 1000).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

@@ -27,6 +27,7 @@ pub mod launch;
 pub mod ui;
 pub mod walker;
 pub mod levels;
+pub mod made_clips;
 pub mod materials;
 pub mod net;
 pub mod particles;

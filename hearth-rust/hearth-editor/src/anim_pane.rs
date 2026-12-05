@@ -6,6 +6,7 @@
 
 use glam::{Quat, Vec3};
 use hearth_game::animation::{pose, AnimEvent, AnimEvents};
+use hearth_game::made_clips::{self, ClipFile, MadeClip, PartKey};
 use hearth_game::{Animator, ModelNodes};
 use hearth_render::{Camera, Line, Renderer};
 use hearth_world::{Entity, GlobalTransform, Name, Parent};
@@ -29,11 +30,25 @@ pub struct AnimView {
     pub picture: Option<(wgpu::Texture, egui::TextureId, [u32; 2])>,
     /// The rule picked in "What it does when".
     pub rule: Option<usize>,
+    /// Make a clip: the one being made (from the clip shown).
+    pub make: Option<MadeClip>,
+    /// Key a part: which part and how far it's turned (degrees about x, y, z) from how it is now.
+    pub key_part: usize,
+    pub key_turn: [f32; 3],
+    /// What happened last (made, keyed, or why not).
+    pub said: Option<String>,
+}
+
+/// What the timeline asked for, done after it's drawn.
+enum MadeAsk {
+    Make(MadeClip),
+    Key(PartKey),
+    DropKey(usize),
 }
 
 impl Default for AnimView {
     fn default() -> AnimView {
-        AnimView { show: Show::Mesh, yaw: -35.0, distance: 0.0, picture: None, rule: None }
+        AnimView { show: Show::Mesh, yaw: -35.0, distance: 0.0, picture: None, rule: None, make: None, key_part: 0, key_turn: [0.0; 3], said: None }
     }
 }
 
@@ -248,6 +263,16 @@ impl Editor {
         let this_clip = |x: &AnimEvent| x.clip == clip.name || (x.clip.is_empty() && clip_i == 0);
         let graph = self.game.world.get::<hearth_game::AnimGraph>(e).cloned();
         let mut open_graph = false;
+        // Clips made here (beside the model file): the shown one may be one of them, and then its parts can be keyed.
+        let model = self.model_file(e);
+        let made_file: Result<ClipFile, String> = match &model {
+            Some(m) => made_clips::load(m),
+            None => Err("it isn't from a model file".into()),
+        };
+        let made_now = made_file.as_ref().ok().and_then(|f| f.clips.iter().position(|c| c.name == clip.name));
+        let made_keys: Vec<PartKey> = made_now.and_then(|i| made_file.as_ref().ok().map(|f| f.clips[i].keys.clone())).unwrap_or_default();
+        let parts: Vec<(usize, String)> = nodes.nodes.iter().enumerate().filter_map(|(k, n)| Some((k, self.game.world.get::<Name>((*n)?)?.0.clone()))).collect();
+        let mut ask: Option<MadeAsk> = None;
         let h = ui.available_height().min(ui.ctx().content_rect().height() - 130.0).max(420.0);
         let side_w = 232.0;
         let right_w = 300.0;
@@ -339,6 +364,79 @@ impl Editor {
                                 ui.separator();
                                 ui.checkbox(&mut a.looping, "Loop");
                             });
+                            ui.add_space(10.0);
+                            // Key a part (only a clip made here: a model file's own clips stay as they came).
+                            let why_not_key = match (&made_file, made_now) {
+                                (Err(e), _) => Some(format!("Its made clips can't be read: {e}")),
+                                (_, None) => Some("Only clips made here can be keyed: make one from this clip first".to_string()),
+                                _ if parts.is_empty() => Some("It has no parts to turn".to_string()),
+                                _ => None,
+                            };
+                            let key_b = ui.add_enabled(why_not_key.is_none(), look::pill_button("Key a part…")).on_hover_text("Turn a part of the body at this moment").on_disabled_hover_text(why_not_key.clone().unwrap_or_default());
+                            egui::Popup::menu(&key_b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                                ui.set_min_width(300.0);
+                                let v = &mut self.anim_view;
+                                let shown = parts.iter().find(|p| p.0 == v.key_part).map(|p| p.1.clone()).unwrap_or_else(|| "Choose a part".into());
+                                egui::ComboBox::from_id_salt("key part").selected_text(shown).width(260.0).show_ui(ui, |ui| {
+                                    for (k, n) in &parts {
+                                        ui.selectable_value(&mut v.key_part, *k, n);
+                                    }
+                                });
+                                for (axis, d) in ["Turn about x", "Turn about y", "Turn about z"].iter().zip(v.key_turn.iter_mut()) {
+                                    ui.label(egui::RichText::new(*axis).color(look::SOFT));
+                                    ui.add(egui::Slider::new(d, -180.0..=180.0).suffix("°"));
+                                }
+                                if ui.add(look::ember_button(&format!("Key it at {:.2} s", a.time))).clicked() {
+                                    let node = v.key_part;
+                                    let base = nodes.nodes.get(node).copied().flatten().and_then(|n| self.game.world.get::<hearth_world::Transform>(n)).map(|t| t.rotation).unwrap_or(Quat::IDENTITY);
+                                    let [x, y, z] = v.key_turn.map(f32::to_radians);
+                                    let turn = base * Quat::from_euler(glam::EulerRot::XYZ, x, y, z);
+                                    ask = Some(MadeAsk::Key(PartKey { node, at: a.time, turn: turn.to_array(), base: base.to_array() }));
+                                    v.key_turn = [0.0; 3];
+                                    ui.close();
+                                }
+                            });
+                            // Make a clip: a part of this one, faster or slower.
+                            let make_b = ui.add(look::pill_button("Make a clip…")).on_hover_text("A new clip from part of this one (kept beside the model)");
+                            if make_b.clicked() && self.anim_view.make.is_none() {
+                                let taken: Vec<String> = nodes.clips.iter().map(|c| c.name.clone()).collect();
+                                // Made from a made clip: from the model's own clip it came from.
+                                let base = match (made_now, made_file.as_ref()) {
+                                    (Some(i), Ok(f)) => f.clips[i].from.clone(),
+                                    _ => clip.name.clone(),
+                                };
+                                let end = nodes.clips.iter().find(|c| c.name == base).map(|c| c.length).unwrap_or(length);
+                                self.anim_view.make = Some(MadeClip { name: made_clips::free_name(&format!("{} (part)", clip_name(clip_i, &clip)), &taken), from: base, start: 0.0, end, speed: 1.0, keys: Vec::new() });
+                            }
+                            let make_open = egui::Popup::menu(&make_b).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                                ui.set_min_width(300.0);
+                                let Some(m) = self.anim_view.make.as_mut() else { return };
+                                ui.label(egui::RichText::new(format!("From \"{}\"", m.from)).color(look::SOFT));
+                                ui.text_edit_singleline(&mut m.name);
+                                let src_len = nodes.clips.iter().find(|c| c.name == m.from).map(|c| c.length).unwrap_or(length);
+                                ui.horizontal(|ui| {
+                                    ui.add(egui::DragValue::new(&mut m.start).range(0.0..=src_len).speed(0.01).suffix(" s").prefix("From "));
+                                    if ui.small_button("Here").on_hover_text("Where the timeline is").clicked() {
+                                        m.start = a.time.min(src_len);
+                                    }
+                                    ui.add(egui::DragValue::new(&mut m.end).range(0.0..=src_len).speed(0.01).suffix(" s").prefix("to "));
+                                    if ui.small_button("Here").clicked() {
+                                        m.end = a.time.min(src_len);
+                                    }
+                                });
+                                ui.add(egui::Slider::new(&mut m.speed, 0.25..=3.0).text("Speed").suffix("×"));
+                                let taken = nodes.clips.iter().any(|c| c.name == m.name);
+                                let short = m.end - m.start < 1.0 / made_clips::RATE;
+                                let why = if m.name.trim().is_empty() { Some("Give it a name") } else if taken { Some("A clip is already called that") } else if short { Some("From has to be before to") } else { None };
+                                if ui.add_enabled(why.is_none(), look::ember_button("Make it")).on_disabled_hover_text(why.unwrap_or_default()).clicked() {
+                                    ask = Some(MadeAsk::Make(m.clone()));
+                                    ui.close();
+                                }
+                            });
+                            // Closed without making it: the next one starts afresh.
+                            if make_open.is_none() && !make_b.clicked() {
+                                self.anim_view.make = None;
+                            }
                         });
                     });
                     ui.add_space(6.0);
@@ -362,6 +460,19 @@ impl Editor {
                         for (s, t) in spans(times, length) {
                             ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(x_of(s), y), egui::pos2(x_of(t).max(x_of(s) + 4.0), y + 11.0)), egui::CornerRadius::same(3), colour);
                         }
+                    }
+                    // Keyed parts (a made clip's): little diamonds; right-click one to take it off.
+                    for (k, key) in made_keys.iter().enumerate() {
+                        let c = egui::pos2(x_of(key.at), track.top() + 40.0);
+                        ui.painter().add(egui::Shape::convex_polygon(vec![c + egui::vec2(0.0, -5.0), c + egui::vec2(5.0, 0.0), c + egui::vec2(0.0, 5.0), c + egui::vec2(-5.0, 0.0)], look::EMBER_TEXT, egui::Stroke::NONE));
+                        let part_name = parts.iter().find(|p| p.0 == key.node).map(|p| p.1.clone()).unwrap_or_default();
+                        let kr = ui.interact(egui::Rect::from_center_size(c, egui::vec2(12.0, 12.0)), ui.scope_id().with(("part key", k)), egui::Sense::click()).on_hover_text(format!("{part_name} turned at {:.2} s (right-click to take it off)", key.at));
+                        kr.context_menu(|ui| {
+                            if ui.button("Take the key off").clicked() {
+                                ask = Some(MadeAsk::DropKey(k));
+                                ui.close();
+                            }
+                        });
                     }
                     let ev_y = track.top() + 50.0;
                     let mut drop_event = None;
@@ -409,6 +520,11 @@ impl Editor {
                         };
                         let words = if sounds.is_empty() { "Events: none (double-click the row to add one)".to_string() } else { format!("Events: {} sounds", sounds.join(", ")) };
                         let ev = ui.add(egui::Label::new(egui::RichText::new(words).color(egui::Color32::from_rgb(0xFF, 0xD9, 0x8A))).sense(egui::Sense::click())).on_hover_text("The clip's events: change their sounds, or add one here");
+                        if let Some(said) = &self.anim_view.said {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(said).small().color(look::DIM));
+                            });
+                        }
                         egui::Popup::menu(&ev).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
                             for x in events.events.iter_mut().filter(|x| x.clip == clip.name || (x.clip.is_empty() && clip_i == 0)) {
                                 ui.horizontal(|ui| {
@@ -475,6 +591,36 @@ impl Editor {
                 });
             });
         });
+        if let (Some(ask), Some(model)) = (ask, &model) {
+            let mut file = made_file.clone().unwrap_or_default();
+            let old = file.clone();
+            match ask {
+                MadeAsk::Make(m) => {
+                    a.clip = m.name.clone();
+                    a.time = 0.0;
+                    self.anim_view.make = None;
+                    file.clips.push(m);
+                }
+                MadeAsk::Key(k) => {
+                    if let Some(c) = made_now.and_then(|i| file.clips.get_mut(i)) {
+                        c.keys.retain(|x| !(x.node == k.node && (x.at - k.at).abs() < 1.0 / made_clips::RATE));
+                        c.keys.push(k);
+                        c.keys.sort_by(|a, b| a.at.total_cmp(&b.at));
+                    }
+                }
+                MadeAsk::DropKey(i) => {
+                    if let Some(c) = made_now.and_then(|n| file.clips.get_mut(n)) {
+                        if i < c.keys.len() {
+                            c.keys.remove(i);
+                        }
+                    }
+                }
+            }
+            self.anim_view.said = Some(match self.set_made_clips(e, model, &nodes, &old, &file) {
+                Ok(()) => format!("Saved in {}", made_clips::path_for(model).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
+                Err(why) => why,
+            });
+        }
         if open_graph {
             self.anim_graph = Some(crate::anim_graph_pane::AnimGraphPane { entity: e, picked: crate::anim_graph_pane::Picked::Nothing, new_value: String::new() });
         }
@@ -517,6 +663,38 @@ impl Editor {
         }
         close
     }
+}
+
+impl Editor {
+    /// The model file a thing was made from (from the level's folder), if it was.
+    pub(crate) fn model_file(&self, e: Entity) -> Option<std::path::PathBuf> {
+        let f = &self.game.world.get::<hearth_game::ModelRef>(e)?.file;
+        let p = std::path::PathBuf::from(f);
+        Some(if p.is_absolute() { p } else { self.folder.join(p) })
+    }
+
+    /// Saves a model's made clips and gives the thing (and what's placed from the model next) the clips baked
+    /// again; the file's own clips are kept as they came.
+    pub(crate) fn set_made_clips(&mut self, e: Entity, model: &std::path::Path, nodes: &ModelNodes, old: &ClipFile, new: &ClipFile) -> Result<(), String> {
+        let (all, notes) = made_clips::with_made(&own_clips(nodes, old), new);
+        made_clips::save(model, new)?;
+        let clips = std::sync::Arc::new(all);
+        if let Some(n) = self.game.world.get_mut::<ModelNodes>(e) {
+            n.clips = clips.clone();
+        }
+        if let Some(cache) = self.game.world.resource_mut::<hearth_game::ModelCache>() {
+            cache.set_clips(model, clips);
+        }
+        if let Some(first) = notes.into_iter().next() {
+            return Err(first);
+        }
+        Ok(())
+    }
+}
+
+/// A model's own clips (without the ones made here).
+pub fn own_clips(nodes: &ModelNodes, made: &ClipFile) -> Vec<hearth_assets::AnimationAsset> {
+    nodes.clips.iter().filter(|c| !made.clips.iter().any(|m| m.name == c.name)).cloned().collect()
 }
 
 /// The clip a state of the graph plays.

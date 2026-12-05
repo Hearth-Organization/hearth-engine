@@ -471,7 +471,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   Show around it); the picked part in short (light, colour, flicker, sound, model), what changed here against the
   file (`prefab_pane::changed`), and what saving does; its settings below to change them. Test
   `what_changed_in_a_prefab_is_said_in_words`.
-- [~] Animation editor (HearthAnimationPane): the approved Animation screen (`hearth-editor::anim_pane`): the chosen
+- [x] Animation editor (HearthAnimationPane): the approved Animation screen (`hearth-editor::anim_pane`): the chosen
   thing's clips with their lengths; the thing drawn by the engine playing the clip, as its mesh, its skeleton or
   both (drag to turn, scroll to zoom); the timeline (play or pause, where it is, Speed and Loop, the body's and the
   legs' keys, the clip's events: footstep sounds played as the clip passes them (`hearth-game::animation::AnimEvents`,
@@ -480,7 +480,12 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   clip; Change the rules opens the graph); Import clips; Try it in the level. Describe a behaviour for Claude is
   greyed until Claude is in the editor. Tests `the_animation_editor_shows_a_models_clips_and_moves_through_them`,
   `rows_rules_and_parts_read_plainly`, `clip_events_play_as_the_clip_passes_them`, picture `screen-animation.png`.
-  Missing: editing keys, making clips.
+  Making clips and keying parts (`hearth-game::made_clips`): Make a clip (part of the clip shown, faster or slower,
+  named), Key a part (turn a part of the body at a moment, easing in and out; diamonds on the timeline,
+  right-click to take one off; a model file's own clips stay as they came, so only made clips can be keyed, said
+  when greyed), kept beside the model as `<model>.clips.json` (atomic, a backup, never over a broken file) and
+  baked into real clips when the model loads. Tests `made_clips_cut_speed_up_and_turn_parts`, picture
+  `screen-animation-made-clip.png`.
 - [x] Cinematics (HearthCinematicsPane): the approved Cinematics screen (`hearth-editor::cine_pane`): the cutscene
   drawn by the engine through the shot's camera (the shot's name, the words being said); the timeline with play and
   where it is, and its rows: Cameras (shots), Voices (Voice Studio's lines: a line made longer or shorter there moves
@@ -521,7 +526,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   None, give any other command keys; keys another command had move over and it says so; the usual keys stop
   answering for a changed command; menus show the person's keys). Tests `keys_read_write_and_move_between_commands`
   and the viewport keys test.
-- [~] Project settings and engine parts (HearthProjectPane): `hearth-project`; engine parts turned on and off from
+- [x] Project settings and engine parts (HearthProjectPane): `hearth-project`; engine parts turned on and off from
   the Hub's Engine parts card; the Project settings window (File › Project settings: the project's name, the name
   people see, its picture and first level, in project.json with everything else kept and never over a broken one;
   tests `project_settings_change_only_their_own_keys_and_never_a_broken_file`,

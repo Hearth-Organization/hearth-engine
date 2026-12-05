@@ -329,6 +329,16 @@ impl ModelCache {
             let (settings, problem) = ImportSettings::for_model(path);
             up.settings = settings;
             notes.extend(problem);
+            // Clips made in the editor (`<model>.clips.json`), baked on after the file's own.
+            match crate::made_clips::load(path) {
+                Ok(made) if !made.clips.is_empty() => {
+                    let (all, n) = crate::made_clips::with_made(&up.clips, &made);
+                    up.clips = std::sync::Arc::new(all);
+                    notes.extend(n);
+                }
+                Ok(_) => {}
+                Err(e) => notes.push(e),
+            }
             self.loaded.insert(key.clone(), up);
         }
         Ok((&self.loaded[&key], notes))
@@ -336,6 +346,14 @@ impl ModelCache {
 
     pub fn len(&self) -> usize {
         self.loaded.len()
+    }
+
+    /// A loaded model's clips changed (the editor made or changed one): what's placed from it next gets them.
+    pub fn set_clips(&mut self, path: &Path, clips: std::sync::Arc<Vec<hearth_assets::AnimationAsset>>) {
+        let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if let Some(up) = self.loaded.get_mut(&key) {
+            up.clips = clips;
+        }
     }
 
     /// Forgets a file (its import settings changed, or the file did): it's read again the next time it's asked
