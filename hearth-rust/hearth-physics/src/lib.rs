@@ -515,6 +515,21 @@ impl Physics {
         problems
     }
 
+    /// The world's origin moved by `by` (`World::shift_origin`, hearth-game's floating origin): every body moves
+    /// back by it too, so nothing moves in the whole world. Call it with the world's shift, before the next step.
+    pub fn shift_origin(&mut self, by: Vec3) {
+        if by == Vec3::ZERO {
+            return;
+        }
+        for (_, b) in self.world.bodies.iter_mut() {
+            let t = from_r(b.translation()) - by;
+            if b.is_kinematic() {
+                b.set_next_kinematic_translation(to_r(t));
+            }
+            b.set_translation(to_r(t), false);
+        }
+    }
+
     /// One step of a force region's push on every dynamic thing inside it.
     fn push_inside(&mut self, e: Entity, region: &ForceRegion, t: &Transform, dt: f32) {
         let Some(h) = self.bodies.get(&e) else { return };

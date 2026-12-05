@@ -1506,3 +1506,41 @@ fn a_changed_model_waits_for_the_asset_processor_and_a_half_written_one_is_never
     assert_eq!(parts(&g), before, "still drawn from the old one");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn far_out_on_a_long_line_the_world_moves_back_under_the_camera() {
+    // Iron Horizon: 50 miles down the line, everything near the camera is near (0, 0, 0) again.
+    use hearth_game::{FloatingOrigin, ParticleEmitter, ParticleState};
+    use hearth_physics::{Body, Shape, ShapeKind};
+    let mut g = Game::new("long line");
+    let far = 80_467.0_f32;
+    let ground = g.world.spawn_named("Ground", Transform::at(Vec3::new(far, 0.0, -0.5)));
+    g.world.insert(ground, Body::Fixed);
+    g.world.insert(ground, Shape::new(ShapeKind::Box { half: Vec3::new(50.0, 50.0, 0.5) }));
+    let crate_ = g.world.spawn_named("Crate", Transform::at(Vec3::new(far, 0.0, 2.0)));
+    g.world.insert(crate_, Body::Dynamic);
+    g.world.insert(crate_, Shape::new(ShapeKind::Box { half: Vec3::splat(0.5) }));
+    let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(far + 3.0, -10.0, 4.0)));
+    g.world.insert(cam, View::default());
+    let smoke = g.world.spawn_named("Smoke", Transform::at(Vec3::new(far, 5.0, 1.0)));
+    g.world.insert(smoke, ParticleEmitter::smoke());
+    for _ in 0..90 {
+        g.tick(1.0 / 60.0);
+    }
+    let origin = g.world.origin();
+    assert!((origin.x - 80_500.0).abs() < 1.0, "moved by whole 100 m steps under the camera: {origin}");
+    let cam_at = g.world.get::<Transform>(cam).unwrap().translation;
+    assert!(cam_at.truncate().length() < 100.0, "the camera is near (0, 0, 0) now: {cam_at}");
+    // The crate fell and rests on the ground, at the same place in the whole world.
+    let c = g.world.get::<Transform>(crate_).unwrap().translation;
+    let global = g.world.global(c);
+    assert!((global.x - far as f64).abs() < 0.05 && (c.z - 0.5).abs() < 0.1, "the crate landed where it was: {global} (here {c})");
+    // The smoke moved with everything: all near its emitter, none left 80 km away.
+    let em = g.world.get::<Transform>(smoke).unwrap().translation;
+    assert!(g.world.get::<ParticleState>(smoke).unwrap().positions().all(|p| p.distance(em) < 40.0), "the smoke came along");
+    // Turned off: nothing moves.
+    g.world.insert_resource(FloatingOrigin { on: false, ..FloatingOrigin::default() });
+    g.world.get_mut::<Transform>(cam).unwrap().translation.x += 5000.0;
+    g.tick(1.0 / 60.0);
+    assert_eq!(g.world.origin(), origin);
+}

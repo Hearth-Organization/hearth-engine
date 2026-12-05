@@ -319,6 +319,19 @@ impl LightHere {
     }
 }
 
+/// The world's origin moved (the floating origin): live particles move back with everything else.
+pub fn shift(w: &mut World, by: Vec3) {
+    let list: Vec<Entity> = w.query::<ParticleState>().map(|(e, _)| e).collect();
+    for e in list {
+        if let Some(st) = w.get_mut::<ParticleState>(e) {
+            for p in &mut st.live {
+                p.pos -= by;
+                p.was -= by;
+            }
+        }
+    }
+}
+
 /// The batches to draw (hearth-game's `extract` calls this).
 pub fn batches(w: &World) -> Vec<ParticleBatch> {
     let mut out = Vec::new();

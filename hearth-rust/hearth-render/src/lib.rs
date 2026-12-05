@@ -318,6 +318,9 @@ pub struct Scene {
     pub compute: Vec<ComputeRun>,
     /// Water surfaces: the bottom seen through them, reflections, caustics, foam.
     pub water: Vec<Water>,
+    /// Where (0, 0, 0) is in the whole world (a huge world's floating origin): when it moves, GPU particles move
+    /// back with everything else.
+    pub origin: glam::DVec3,
 }
 
 /// A decal: the unit box placed by `transform` paints the surfaces inside it (projected along the box's -Z).
@@ -393,7 +396,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new() }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), origin: glam::DVec3::ZERO }
     }
 }
 
@@ -1884,6 +1887,7 @@ impl Renderer {
                 up: cam.up,
                 size: [self.width, self.height],
                 time: scene.time,
+                origin: scene.origin,
                 wind: scene.wind,
                 sun_dir,
                 sun_color: scene.sun.as_ref().map(|s| Vec3::from(s.color) * s.intensity).unwrap_or(Vec3::ZERO),

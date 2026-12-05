@@ -177,6 +177,11 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   (what the game said, a problem repeated a thousand times on one line) and `screenshot [FILE]`; watchers get a
   repeat only at 10, 100, 1000 times (tests `a_problem_repeated_a_thousand_times_is_one_line`,
   `the_console_gives_the_log_and_asks_for_a_screenshot`).
+- [x] Huge worlds without jitter (Iron Horizon, Dec 5): a floating origin. `hearth_world::Origin` (double precision)
+  with `World::shift_origin`, `global` and `local`; `Physics::shift_origin`; hearth-game's `FloatingOrigin` moves the
+  world, its physics, CPU and GPU particles back under the camera every 2 km (in 100 m steps), says so
+  (`OriginShifted`), and levels save their origin (tests `a_huge_world_keeps_what_is_near_exact_by_moving_its_origin`,
+  `far_out_on_a_long_line_the_world_moves_back_under_the_camera`).
 - [x] Safe asset swaps (Iron Horizon, Dec 5): the asset processor says it's building (`hearth_save::building`,
   ignored when its process is gone) and puts each asset's files in together (`hearth_processor::commit`); the game
   asks `models::assets_building`, waits to bring changed models in until it's done, and reads a changed file whole

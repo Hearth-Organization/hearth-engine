@@ -282,3 +282,30 @@ fn blanks_and_fields_of_saved_types() {
     assert!(reg.blank("Door").is_none(), "a door must be told whether it's locked");
     assert!(reg.blank("Nothing").is_none());
 }
+
+#[test]
+fn a_huge_world_keeps_what_is_near_exact_by_moving_its_origin() {
+    // Iron Horizon: 50 miles out (80 km), a 32-bit position is only good to about 8 mm; moved back, it's exact.
+    use glam::{DVec3, Vec3};
+    use hearth_world::{Parent, Transform, World};
+    let mut w = World::new();
+    let far = 80_467.0_f64; // 50 miles
+    let loco = w.spawn_named("Loco", Transform::at(Vec3::new(far as f32, 12.0, 3.0)));
+    let wheel = w.spawn_named("Wheel", Transform::at(Vec3::new(1.0, 0.0, -1.0)));
+    w.insert(wheel, Parent(loco));
+    w.update_transforms();
+    w.shift_origin(Vec3::new(80_000.0, 0.0, 0.0));
+    assert_eq!(w.origin(), DVec3::new(80_000.0, 0.0, 0.0));
+    let t = *w.get::<Transform>(loco).unwrap();
+    assert!((t.translation - Vec3::new(far as f32 - 80_000.0, 12.0, 3.0)).length() < 0.01, "moved back: {:?}", t.translation);
+    assert_eq!(w.get::<Transform>(wheel).unwrap().translation, Vec3::new(1.0, 0.0, -1.0), "children stay on their parents");
+    // Its true place is the same as before, and small steps near it are exact again.
+    assert!((w.global(t.translation) - DVec3::new(far, 12.0, 3.0)).length() < 0.01);
+    let step = Vec3::new(0.0005, 0.0, 0.0);
+    assert!(((t.translation + step).x - t.translation.x - step.x).abs() < 1e-4, "half a millimetre still counts here");
+    let unmoved = far as f32;
+    assert!(((unmoved + step.x) - unmoved - step.x).abs() > 1e-4, "where it was, it didn't");
+    assert!(w.local(DVec3::new(far + 0.0005, 12.0, 3.0)).x > t.translation.x);
+    w.shift_origin(Vec3::ZERO);
+    assert_eq!(w.origin().x, 80_000.0, "no move: nothing changes");
+}

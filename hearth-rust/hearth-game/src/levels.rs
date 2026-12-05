@@ -77,6 +77,11 @@ pub fn layer_names(folder: &Path) -> (hearth_physics::layers::Names, Option<Stri
 /// The world as a level (models' insides left out: they come from their files).
 pub fn save(world: &World, registry: &Registry) -> Value {
     let mut level = registry.save_where(world, |e| !world.has::<FromModel>(e));
+    // A huge world moved its origin: the positions are from there (saved with them, so they load where they were).
+    let o = world.origin();
+    if o != glam::DVec3::ZERO {
+        level["origin"] = serde_json::json!([o.x, o.y, o.z]);
+    }
     if let Some(env) = world.resource::<Environment>() {
         level["environment"] = serde_json::to_value(env).unwrap_or(Value::Null);
     }
@@ -106,6 +111,10 @@ pub fn load(world: &mut World, renderer: &mut Renderer, registry: &Registry, lev
 /// when it was saved, so an editor can find its selection again after undo).
 pub fn load_ids(world: &mut World, renderer: &mut Renderer, registry: &Registry, level: &Value, folder: &Path) -> Result<(std::collections::HashMap<u64, Entity>, Vec<String>), String> {
     let (ids, mut notes) = registry.load(world, level)?;
+    if let Some(o) = level.get("origin").and_then(|v| v.as_array()).filter(|a| a.len() == 3) {
+        let n = |i: usize| o[i].as_f64().unwrap_or(0.0);
+        world.insert_resource(hearth_world::Origin(glam::DVec3::new(n(0), n(1), n(2))));
+    }
     if let Some(env) = level.get("environment").filter(|v| !v.is_null()) {
         match serde_json::from_value::<Environment>(env.clone()) {
             Ok(env) => world.insert_resource(env),

@@ -181,6 +181,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.ray_tracing = env.ray_tracing;
     scene.fog = env.fog;
     scene.wind = Vec3::from(env.wind);
+    scene.origin = w.origin();
     scene.time = w.resource::<hearth_world::Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     // A cinematic's shot, else the camera picked, else the first camera; blended and shaken (cameras.rs).
     match crate::cameras::final_camera(w) {

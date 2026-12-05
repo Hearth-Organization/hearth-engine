@@ -69,6 +69,7 @@ pub use cameras::{Cameras, Follow, Orbit, Shake};
 pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, SunLight, View};
 pub use window::{run, Mode, Monitor, Screen, Settings};
 
+use glam::Vec3;
 use hearth_physics::Physics;
 use hearth_world::{Schedule, World};
 
@@ -235,6 +236,9 @@ impl Game {
             self.behind = 0.0;
         }
         if !paused {
+            // Huge worlds: far from (0, 0, 0), everything moves back (before the physics step, so its view of
+            // the world is made afresh with it).
+            self.recenter();
             let t0 = std::time::Instant::now();
             let problems = self.physics.step(&mut self.world, dt);
             parts.push(("physics".into(), t0.elapsed().as_secs_f32() * 1000.0));
@@ -308,6 +312,28 @@ impl Game {
         self.input_mut().end_frame();
     }
 
+    /// The floating origin (`FloatingOrigin`): when the camera is further than `every` metres from (0, 0, 0) across
+    /// the ground, the world, its physics and its particles move back under it, so what's near the camera stays
+    /// exact (Iron Horizon's lines over 50 miles). Gives how far (0, 0, 0) moved, if it did.
+    pub fn recenter(&mut self) -> Option<Vec3> {
+        let f = self.world.resource::<FloatingOrigin>().copied().unwrap_or_default();
+        if !f.on {
+            return None;
+        }
+        let cam = cameras::showing(&self.world)?;
+        let at = view::world_matrix(&self.world, cam).transform_point3(Vec3::ZERO);
+        if at.truncate().length() < f.every.max(100.0) {
+            return None;
+        }
+        let snap = f.snap.max(1.0);
+        let by = Vec3::new((at.x / snap).round() * snap, (at.y / snap).round() * snap, 0.0);
+        self.world.shift_origin(by);
+        self.physics.shift_origin(by);
+        particles::shift(&mut self.world, by);
+        self.world.insert_resource(OriginShifted(by));
+        Some(by)
+    }
+
     pub fn note(&mut self, mut problems: Vec<String>) {
         // Kept for `log` (repeats folded); anyone watching through the remote console sees each new one as it
         // happens, and a repeat only at 10, 100, 1000 times (a problem every frame doesn't drown the feed).
@@ -341,3 +367,26 @@ impl Game {
         }
     }
 }
+
+
+/// Keeps what's near the camera close to (0, 0, 0) in huge worlds (a world resource; on unless turned off).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct FloatingOrigin {
+    pub on: bool,
+    /// Moves when the camera is this many metres from (0, 0, 0) across the ground (2 km: well under a millimetre
+    /// of error anywhere near).
+    pub every: f32,
+    /// Moves by whole steps of this many metres (so the numbers stay round).
+    pub snap: f32,
+}
+
+impl Default for FloatingOrigin {
+    fn default() -> FloatingOrigin {
+        FloatingOrigin { on: true, every: 2000.0, snap: 100.0 }
+    }
+}
+
+/// The last move of (0, 0, 0) (a world resource): game code keeping positions of its own moves them back by it, or
+/// keeps them as whole-world places (`World::global`, `World::local`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct OriginShifted(pub Vec3);

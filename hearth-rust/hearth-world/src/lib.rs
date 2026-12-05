@@ -117,6 +117,13 @@ impl Transform {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlobalTransform(pub Mat4);
 
+/// Where the world's (0, 0, 0) is in the whole place, in metres, in double precision (a world resource; none is
+/// (0, 0, 0)). Huge worlds (Iron Horizon's lines over 50 miles) keep what's near the camera close to (0, 0, 0), where
+/// 32-bit numbers are exact to well under a millimetre, by moving everything back now and then
+/// (`World::shift_origin`); the true place of anything is this plus its position (`World::global`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Origin(pub glam::DVec3);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Parent(pub Entity);
 
@@ -229,6 +236,39 @@ impl World {
         self.alive[i] = false;
         self.generations[i] = self.generations[i].wrapping_add(1);
         self.free.push(e.index);
+    }
+
+    /// Where (0, 0, 0) is in the whole place (double precision).
+    pub fn origin(&self) -> glam::DVec3 {
+        self.resource::<Origin>().map(|o| o.0).unwrap_or(glam::DVec3::ZERO)
+    }
+
+    /// A position here as a place in the whole world (double precision).
+    pub fn global(&self, local: Vec3) -> glam::DVec3 {
+        self.origin() + local.as_dvec3()
+    }
+
+    /// A place in the whole world as a position here (near the camera: exact).
+    pub fn local(&self, global: glam::DVec3) -> Vec3 {
+        (global - self.origin()).as_vec3()
+    }
+
+    /// Moves (0, 0, 0) to `by` (from where it is now): every top-level thing moves back by `by` (children follow
+    /// their parents), so nothing moves in the whole world, only the numbers. The physics, particles and anything
+    /// else keeping positions of its own are moved by their owners (hearth-game's floating origin does them all).
+    pub fn shift_origin(&mut self, by: Vec3) {
+        if by == Vec3::ZERO {
+            return;
+        }
+        let roots: Vec<Entity> = self.query::<Transform>().map(|(e, _)| e).filter(|e| !self.has::<Parent>(*e)).collect();
+        for e in roots {
+            if let Some(t) = self.get_mut::<Transform>(e) {
+                t.translation -= by;
+            }
+        }
+        let o = self.origin() + by.as_dvec3();
+        self.insert_resource(Origin(o));
+        self.update_transforms();
     }
 
     fn storage<T: 'static>(&self) -> Option<&Storage<T>> {

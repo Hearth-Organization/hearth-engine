@@ -17,6 +17,7 @@ struct Sim {
     collide: vec4<f32>,        // floor height, water height, bounce, spin (rad/s)
     spawn: vec4<u32>,          // first slot, how many, capacity, seed
     more: vec4<f32>,           // dt, screen width, height, flags (1 screen, 2 die on hit, 4 die on water)
+    shift: vec4<f32>,          // how far (0, 0, 0) moved since last frame: alive ones move back by it
 };
 
 @group(0) @binding(0) var<uniform> sim: Sim;
@@ -78,7 +79,9 @@ fn simulate(@builtin(global_invocation_id) gid: vec3<u32>) {
         parts[i] = p;
         return;
     }
-    if (p.a.w >= p.b.w || dt <= 0.0) { return; }
+    if (p.a.w >= p.b.w) { return; }
+    p.a = vec4<f32>(p.a.xyz - sim.shift.xyz, p.a.w);
+    if (dt <= 0.0) { parts[i] = p; return; }
     var vel = p.b.xyz;
     vel.z = vel.z - 9.81 * sim.inherit_gravity.w * dt;
     vel = vel + (sim.wind_drag.xyz - vel) * min(sim.wind_drag.w * dt, 1.0);

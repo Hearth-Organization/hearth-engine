@@ -146,6 +146,8 @@ struct Sim {
     collide: [f32; 4],
     spawn: [u32; 4],
     more: [f32; 4],
+    /// How far (0, 0, 0) moved since last frame (the floating origin): alive particles move back by it.
+    shift: [f32; 4],
 }
 
 #[repr(C)]
@@ -179,6 +181,7 @@ struct Live {
     owed: f32,
     last_time: Option<f32>,
     frame: u32,
+    origin: Option<glam::DVec3>,
 }
 
 /// What the frame gives the pass.
@@ -189,6 +192,7 @@ pub(crate) struct FrameView<'a> {
     pub up: Vec3,
     pub size: [u32; 2],
     pub time: f32,
+    pub origin: glam::DVec3,
     pub wind: Vec3,
     pub sun_dir: Vec3,
     pub sun_color: Vec3,
@@ -308,13 +312,15 @@ impl GpuParticlePass {
                 let parts = device.create_buffer(&wgpu::BufferDescriptor { label: Some("gpu particles"), size: cap as u64 * PARTICLE_BYTES, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX, mapped_at_creation: false });
                 // all dead: zeroed (age 0 >= life 0)
                 let small = |label, size| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-                self.live.insert(em.id, Live { parts, sim: small("gpu particles: simulate", std::mem::size_of::<Sim>() as u64), look: small("gpu particles: look", std::mem::size_of::<Look>() as u64), cap, head: 0, owed: 0.0, last_time: None, frame: 0 });
+                self.live.insert(em.id, Live { parts, sim: small("gpu particles: simulate", std::mem::size_of::<Sim>() as u64), look: small("gpu particles: look", std::mem::size_of::<Look>() as u64), cap, head: 0, owed: 0.0, last_time: None, frame: 0, origin: None });
             }
             let Some(l) = self.live.get_mut(&em.id) else { continue };
             let dt = step(l.last_time, f.time);
             // The first frame gives its burst at once (nothing has moved yet).
             let (n, owed) = born(em.rate, dt, l.owed, em.burst, cap);
             l.last_time = Some(f.time);
+            let shift = l.origin.map(|o| (f.origin - o).as_vec3()).unwrap_or(Vec3::ZERO);
+            l.origin = Some(f.origin);
             l.owed = owed;
             l.frame = l.frame.wrapping_add(1);
             let flags = (em.collide.screen as u32) | ((em.collide.end_on_hit as u32) << 1) | ((em.collide.end_on_water as u32) << 2);
@@ -330,6 +336,7 @@ impl GpuParticlePass {
                 collide: [em.collide.floor.unwrap_or(off), em.collide.water.unwrap_or(off), em.collide.bounce.clamp(0.0, 1.0), em.spin.max(0.0)],
                 spawn: [l.head, n, cap, (em.id as u32) ^ l.frame.wrapping_mul(0x9e37_79b9)],
                 more: [dt, f.size[0] as f32, f.size[1] as f32, flags as f32],
+                shift: shift.extend(0.0).to_array(),
             };
             l.head = (l.head + n) % cap;
             queue.write_buffer(&l.sim, 0, bytemuck::bytes_of(&s));
