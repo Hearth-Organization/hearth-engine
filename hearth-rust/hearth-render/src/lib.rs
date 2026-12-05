@@ -2466,7 +2466,7 @@ impl Renderer {
             let placed: Vec<(&wgpu::Blas, Mat4)> = scene.objects.iter().chain(scene.skinned.iter().map(|s| &s.object)).filter_map(|o| self.rt_meshes.get(&o.mesh).map(|b| (&b.blas, o.transform))).collect();
             let vp = scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32);
             let out = self.rt_shadow.create_view(&wgpu::TextureViewDescriptor::default());
-            let lamps: Vec<Vec3> = scene.lights.iter().take(rt::TRACED_LAMPS).map(|l| l.position).collect();
+            let lamps: Vec<Option<Vec3>> = scene.lights.iter().take(rt::TRACED_LAMPS).map(|l| l.shadows.then_some(l.position)).collect();
             rtx.sun_shadows(&self.device, &self.queue, encoder, &placed, &self.depth, &self.ssr.surface, vp, scene.sun.map(|s| -s.direction), &lamps, &out);
         }
         if scene.post.ao > 0.0 {

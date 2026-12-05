@@ -105,7 +105,7 @@ impl RayTracing {
 
     /// Traces the sun's and the nearest lamps' shadows for this frame into `out` (1 lit, 0 shadowed).
     #[allow(clippy::too_many_arguments)]
-    pub fn sun_shadows(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, placed: &[(&wgpu::Blas, Mat4)], depth: &wgpu::Texture, surface: &wgpu::Texture, view_proj: Mat4, to_sun: Option<Vec3>, lamps: &[Vec3], out: &wgpu::TextureView) {
+    pub fn sun_shadows(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, placed: &[(&wgpu::Blas, Mat4)], depth: &wgpu::Texture, surface: &wgpu::Texture, view_proj: Mat4, to_sun: Option<Vec3>, lamps: &[Option<Vec3>], out: &wgpu::TextureView) {
         let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
             label: Some("scene rays"),
             max_instances: placed.len().max(1) as u32,
@@ -120,8 +120,11 @@ impl RayTracing {
         encoder.build_acceleration_structures(std::iter::empty(), std::iter::once(&tlas));
         let sun = to_sun.map(|d| d.normalize_or(Vec3::Z).extend(1.0)).unwrap_or(glam::Vec4::ZERO);
         let mut l = [[0.0f32; 4]; TRACED_LAMPS];
+        // a lamp with its shadows off stays unmarked (its channel stays lit)
         for (k, p) in lamps.iter().take(TRACED_LAMPS).enumerate() {
-            l[k] = [p.x, p.y, p.z, 1.0];
+            if let Some(p) = p {
+                l[k] = [p.x, p.y, p.z, 1.0];
+            }
         }
         queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&GpuView { inv_view_proj: view_proj.inverse().to_cols_array_2d(), to_sun: sun.to_array(), lamps: l }));
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
