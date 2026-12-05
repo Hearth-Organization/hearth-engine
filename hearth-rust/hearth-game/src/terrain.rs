@@ -43,6 +43,12 @@ pub struct Terrain {
     /// Which kind each square of the grid is, row by row (0: the ground's own, k: `layers[k - 1]`; `paint_layer`
     /// makes it). Empty: none painted.
     pub painted: Vec<u8>,
+    /// Pictures of the ground's own kind and of rock (files in the project folder), each repeated every
+    /// `picture_size` metres. With any picture (here or on a layer), the ground is streamed as a virtual texture:
+    /// sharp up close however big the terrain. Empty: their colours.
+    pub ground_picture: String,
+    pub rock_picture: String,
+    pub picture_size: f32,
 }
 
 /// A kind of ground painted on a terrain.
@@ -53,11 +59,15 @@ pub struct TerrainLayer {
     /// Linear colour.
     pub color: [f32; 4],
     pub roughness: f32,
+    /// A picture of it (grass, gravel; a file in the project folder) repeated every `picture_size` metres. Empty:
+    /// its colour.
+    pub picture: String,
+    pub picture_size: f32,
 }
 
 impl Default for TerrainLayer {
     fn default() -> TerrainLayer {
-        TerrainLayer { name: "Mud".into(), color: [0.12, 0.08, 0.05, 1.0], roughness: 0.6 }
+        TerrainLayer { name: "Mud".into(), color: [0.12, 0.08, 0.05, 1.0], roughness: 0.6, picture: String::new(), picture_size: 2.0 }
     }
 }
 
@@ -66,9 +76,9 @@ impl TerrainLayer {
     pub fn presets() -> Vec<TerrainLayer> {
         vec![
             TerrainLayer::default(),
-            TerrainLayer { name: "Path".into(), color: [0.32, 0.26, 0.18, 1.0], roughness: 0.9 },
-            TerrainLayer { name: "Sand".into(), color: [0.55, 0.48, 0.32, 1.0], roughness: 0.95 },
-            TerrainLayer { name: "Gravel".into(), color: [0.22, 0.22, 0.22, 1.0], roughness: 0.9 },
+            TerrainLayer { name: "Path".into(), color: [0.32, 0.26, 0.18, 1.0], roughness: 0.9, ..TerrainLayer::default() },
+            TerrainLayer { name: "Sand".into(), color: [0.55, 0.48, 0.32, 1.0], roughness: 0.95, ..TerrainLayer::default() },
+            TerrainLayer { name: "Gravel".into(), color: [0.22, 0.22, 0.22, 1.0], roughness: 0.9, ..TerrainLayer::default() },
         ]
     }
 }
@@ -106,6 +116,149 @@ impl HeightPicture {
     }
 }
 
+/// A kind of ground's picture for the streamed ground: its texels (sRGB), size, and their average (for blurry pages).
+#[derive(Clone, Debug)]
+pub struct KindPicture {
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+    pub average: [u8; 4],
+    /// Metres it covers before repeating.
+    pub size: f32,
+}
+
+impl KindPicture {
+    pub fn load(path: &Path, size: f32) -> Result<KindPicture, String> {
+        let img = image::open(path).map_err(|e| format!("can't read the ground picture {}: {e}", path.display()))?.into_rgba8();
+        let (width, height) = img.dimensions();
+        Ok(KindPicture::from_rgba(img.into_raw(), width, height, size))
+    }
+
+    pub fn from_rgba(rgba: Vec<u8>, width: u32, height: u32, size: f32) -> KindPicture {
+        let n = (width * height).max(1) as u64;
+        let mut sum = [0u64; 4];
+        for p in rgba.chunks(4) {
+            for c in 0..4 {
+                sum[c] += p[c] as u64;
+            }
+        }
+        KindPicture { average: sum.map(|v| (v / n) as u8), rgba, width: width.max(1), height: height.max(1), size: size.max(0.01) }
+    }
+
+    /// Its colour at a ground point (repeating), or its average when a texel of the page covers more than two of
+    /// its pixels (far pages: no shimmer).
+    fn at(&self, x: f32, y: f32, texel: f32) -> [u8; 4] {
+        let per = self.size / self.width as f32;
+        if texel > per * 2.0 {
+            return self.average;
+        }
+        let u = (x / self.size).rem_euclid(1.0);
+        let v = 1.0 - (y / self.size).rem_euclid(1.0);
+        let px = ((u * self.width as f32) as u32).min(self.width - 1);
+        let py = ((v * self.height as f32) as u32).min(self.height - 1);
+        let k = ((py * self.width + px) * 4) as usize;
+        [self.rgba[k], self.rgba[k + 1], self.rgba[k + 2], self.rgba[k + 3]]
+    }
+}
+
+fn linear_to_srgb(c: f32) -> u8 {
+    let c = c.clamp(0.0, 1.0);
+    let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0).round() as u8
+}
+
+/// The terrain's ground for the renderer's virtual texture: each page made when it's first wanted, every kind's
+/// picture (or colour) blended where kinds meet and rock on steep ground, as the blended ground picture does.
+pub struct TerrainPages {
+    pub terrain: Terrain,
+    pub heights: Option<Arc<HeightPicture>>,
+    /// [the ground's own, rock, each layer]: a picture, or None for its colour.
+    pub kinds: Vec<Option<Arc<KindPicture>>>,
+    pub pages: u32,
+}
+
+impl TerrainPages {
+    /// Pages across for a terrain (about 4 cm a texel at the sharpest, at most 1,024 pages).
+    pub fn pages_for(size: f32) -> u32 {
+        ((size / (hearth_render::vt::PAGE as f32 * 0.04)).ceil() as u32).clamp(1, 1024).next_power_of_two()
+    }
+
+    fn colour(&self, k: usize) -> [f32; 4] {
+        match k {
+            0 => self.terrain.color,
+            1 => self.terrain.slope_color,
+            l => self.terrain.layers.get(l - 2).map(|x| x.color).unwrap_or(self.terrain.color),
+        }
+    }
+}
+
+impl hearth_render::vt::PageSource for TerrainPages {
+    fn pages(&self) -> u32 {
+        self.pages
+    }
+
+    fn page(&self, mip: u32, x: u32, y: u32) -> Option<Vec<u8>> {
+        use hearth_render::vt::PAGE;
+        let n = (self.pages >> mip).max(1);
+        if x >= n || y >= n {
+            return None;
+        }
+        let half = self.terrain.size * 0.5;
+        let page_size = self.terrain.size / n as f32;
+        let texel = page_size / PAGE as f32;
+        // the kinds' blend on a coarse grid over the page (9 x 9), smoothly between
+        const G: usize = 9;
+        let x0 = -half + x as f32 * page_size;
+        // page row 0 is the ground's far (+y) side within the page, as the page table's v runs
+        let y0 = -half + y as f32 * page_size;
+        let mut grid: Vec<Vec<f32>> = Vec::with_capacity(G * G);
+        for j in 0..G {
+            for i in 0..G {
+                let (gx, gy) = (x0 + page_size * i as f32 / (G - 1) as f32, y0 + page_size * j as f32 / (G - 1) as f32);
+                grid.push(self.terrain.blend_at(self.heights.as_deref(), gx, gy));
+            }
+        }
+        let kinds = grid[0].len();
+        let flat: Vec<[u8; 4]> = (0..kinds).map(|k| self.colour(k)).map(|c| [linear_to_srgb(c[0]), linear_to_srgb(c[1]), linear_to_srgb(c[2]), 255]).collect();
+        let mut out = vec![0u8; (PAGE * PAGE * 4) as usize];
+        for ty in 0..PAGE {
+            for tx in 0..PAGE {
+                let (fx, fy) = ((tx as f32 + 0.5) / PAGE as f32, (ty as f32 + 0.5) / PAGE as f32);
+                let (wx, wy) = (x0 + fx * page_size, y0 + fy * page_size);
+                let (gx, gy) = (fx * (G - 1) as f32, fy * (G - 1) as f32);
+                let (i0, j0) = ((gx as usize).min(G - 2), (gy as usize).min(G - 2));
+                let (ax, ay) = (gx - i0 as f32, gy - j0 as f32);
+                let mut c = [0f32; 4];
+                let mut total = 0.0;
+                for k in 0..kinds {
+                    let w00 = grid[j0 * G + i0].get(k).copied().unwrap_or(0.0);
+                    let w10 = grid[j0 * G + i0 + 1].get(k).copied().unwrap_or(0.0);
+                    let w01 = grid[(j0 + 1) * G + i0].get(k).copied().unwrap_or(0.0);
+                    let w11 = grid[(j0 + 1) * G + i0 + 1].get(k).copied().unwrap_or(0.0);
+                    let w = (w00 * (1.0 - ax) + w10 * ax) * (1.0 - ay) + (w01 * (1.0 - ax) + w11 * ax) * ay;
+                    if w <= 1e-4 {
+                        continue;
+                    }
+                    let p = match self.kinds.get(k).and_then(|p| p.as_ref()) {
+                        Some(pic) => pic.at(wx, wy, texel),
+                        None => flat[k],
+                    };
+                    for ch in 0..3 {
+                        c[ch] += p[ch] as f32 * w;
+                    }
+                    total += w;
+                }
+                let o = ((ty * PAGE + tx) * 4) as usize;
+                for ch in 0..3 {
+                    out[o + ch] = (c[ch] / total.max(1e-4)).round().clamp(0.0, 255.0) as u8;
+                }
+                out[o + 3] = 255;
+            }
+        }
+        Some(out)
+    }
+}
+
 /// A terrain's heightmap, as last read (made by `build`; not saved).
 #[derive(Clone, Debug)]
 pub struct TerrainPicture {
@@ -115,7 +268,7 @@ pub struct TerrainPicture {
 
 impl Default for Terrain {
     fn default() -> Terrain {
-        Terrain { size: 128.0, spacing: 1.0, height: 12.0, hill_size: 40.0, roughness: 0.5, seed: 1, color: [0.18, 0.26, 0.1, 1.0], slope_color: [0.3, 0.28, 0.25, 1.0], rock_slope: 35.0, heightmap: String::new(), raised: Vec::new(), layers: Vec::new(), painted: Vec::new() }
+        Terrain { size: 128.0, spacing: 1.0, height: 12.0, hill_size: 40.0, roughness: 0.5, seed: 1, color: [0.18, 0.26, 0.1, 1.0], slope_color: [0.3, 0.28, 0.25, 1.0], rock_slope: 35.0, heightmap: String::new(), raised: Vec::new(), layers: Vec::new(), painted: Vec::new(), ground_picture: String::new(), rock_picture: String::new(), picture_size: 2.0 }
     }
 }
 
@@ -552,6 +705,28 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
             renderer.remove_texture(old.1);
         }
         let pictures = renderer.add_texture(&colour, side, side).and_then(|c| renderer.add_data_texture(&rough, side, side, DataKind::Linear).map(|r| (c, r)));
+        // Pictures of the kinds of ground: streamed as the renderer's virtual texture (sharp up close however big).
+        let streamed = {
+            let file = |f: &str| if Path::new(f).is_absolute() { Path::new(f).to_path_buf() } else { folder.join(f) };
+            let mut load = |f: &str, size: f32| -> Option<Arc<KindPicture>> {
+                if f.is_empty() {
+                    return None;
+                }
+                KindPicture::load(&file(f), size).map_err(|e| notes.push(e)).ok().map(Arc::new)
+            };
+            let mut kinds = vec![load(&t.ground_picture, t.picture_size), load(&t.rock_picture, t.picture_size)];
+            for l in &t.layers {
+                kinds.push(load(&l.picture, l.picture_size));
+            }
+            if kinds.iter().any(|k| k.is_some()) {
+                let src = TerrainPages { terrain: t.clone(), heights: picture.clone(), kinds, pages: TerrainPages::pages_for(t.size) };
+                let half = t.size * 0.5;
+                renderer.set_virtual_texture(Arc::new(src), hearth_render::vt::VtArea { min: glam::Vec2::new(at.translation.x - half, at.translation.y - half), size: glam::Vec2::splat(t.size) });
+                true
+            } else {
+                false
+            }
+        };
         if let Ok((tex, rough_map)) = pictures {
             world.insert(e, GroundPictures(tex, rough_map));
             // Far away, each chunk with fewer points (every 2nd, then every 4th, with skirts): huge terrains' distance.
@@ -578,7 +753,7 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
                 };
                 let c = world.spawn_named(&format!("Terrain chunk {k}"), Transform::at(mid));
                 world.insert(c, FromModel);
-                world.insert(c, Model { mesh: mesh_id, material: Material { color: [1.0; 4], roughness: 1.0, texture: Some(tex), metal_rough_map: Some(rough_map), ..Material::default() } });
+                world.insert(c, Model { mesh: mesh_id, material: Material { color: [1.0; 4], roughness: 1.0, texture: Some(tex), metal_rough_map: Some(rough_map), virtual_texture: streamed, ..Material::default() } });
                 let far: Vec<hearth_render::MeshId> = coarse
                     .iter()
                     .filter_map(|level| level.get(k).cloned())

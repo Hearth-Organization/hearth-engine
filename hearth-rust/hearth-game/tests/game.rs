@@ -1773,3 +1773,35 @@ fn a_hall_of_many_ceiling_lamps_draws_lit_with_no_black_spots() {
     println!("::notice::many lamps: {spots} black spots");
     assert_eq!(spots, 0, "black spots in a lit hall (see many-lamps.png)");
 }
+
+#[test]
+fn each_kind_of_ground_wears_its_own_picture_streamed_sharp_up_close() {
+    use hearth_game::terrain::{KindPicture, TerrainPages};
+    use hearth_render::vt::{PageSource, PAGE};
+    // Flat ground (no hills, no rock) wearing a red and blue checked picture, one metre a repeat.
+    let land = Terrain { size: 64.0, spacing: 1.0, height: 0.0, roughness: 0.0, rock_slope: 90.0, ..Terrain::default() };
+    let mut checks = Vec::new();
+    for y in 0..8u32 {
+        for x in 0..8u32 {
+            checks.extend_from_slice(if (x / 4 + y / 4) % 2 == 0 { &[255, 0, 0, 255] } else { &[0, 0, 255, 255] });
+        }
+    }
+    let pic = std::sync::Arc::new(KindPicture::from_rgba(checks, 8, 8, 1.0));
+    assert_eq!(pic.average, [127, 0, 127, 255]);
+    let pages = TerrainPages { terrain: land.clone(), heights: None, kinds: vec![Some(pic), None], pages: TerrainPages::pages_for(64.0) };
+    assert!(pages.pages() >= 8 && pages.pages().is_power_of_two(), "{}", pages.pages());
+    let sharp = pages.page(0, 3, 3).expect("a sharp page");
+    assert_eq!(sharp.len(), (PAGE * PAGE * 4) as usize);
+    let reds = sharp.chunks(4).filter(|p| p[0] > 200 && p[2] < 50).count();
+    let blues = sharp.chunks(4).filter(|p| p[2] > 200 && p[0] < 50).count();
+    assert!(reds > 1000 && blues > 1000, "the picture's checks up close: {reds} red, {blues} blue");
+    // The blurriest page: the picture's average (no shimmering checks far off).
+    let top = 32 - pages.pages().leading_zeros() - 1;
+    let far = pages.page(top, 0, 0).unwrap();
+    assert!(far.chunks(4).all(|p| p[0].abs_diff(127) < 3 && p[2].abs_diff(127) < 3), "{:?}", &far[..4]);
+    assert!(pages.page(0, 9999, 0).is_none(), "outside the ground: no page");
+    // Without a picture, a kind is its colour (sRGB of the linear colour).
+    let plain = TerrainPages { terrain: land, heights: None, kinds: vec![None, None], pages: 8 };
+    let p = plain.page(0, 0, 0).unwrap();
+    assert!(p[1] > p[0] && p[1] > p[2], "green ground: {:?}", &p[..4]);
+}
