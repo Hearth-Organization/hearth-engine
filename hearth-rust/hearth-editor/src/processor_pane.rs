@@ -68,7 +68,7 @@ impl ProcessorPane {
 
     /// Opens it building `jobs` files at once (0: one fewer than the cores).
     pub fn with_jobs(folder: &Path, jobs: usize) -> ProcessorPane {
-        let mut p = ProcessorPane { folder: folder.to_path_buf(), watch: false, paused: Arc::default(), shared: Arc::default(), last: Instant::now(), jobs, show: Show::All, picked: None, never_freeze: true };
+        let mut p = ProcessorPane { folder: folder.to_path_buf(), watch: false, paused: Arc::default(), shared: Arc::default(), last: Instant::now(), jobs, show: Show::All, picked: None, never_freeze: true, claude_ask: None };
         p.start();
         p
     }
