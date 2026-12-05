@@ -103,7 +103,7 @@ mod tests {
 
     #[test]
     fn the_planes_keep_what_the_camera_sees() {
-        let vp = Mat4::perspective_rh(60f32.to_radians(), 1.0, 0.1, 1000.0) * Mat4::look_at_rh(Vec3::ZERO, Vec3::new(0.0, 1.0, 0.0), Vec3::Z);
+        let vp = crate::Camera { eye: Vec3::ZERO, target: Vec3::new(0.0, 1.0, 0.0), up: Vec3::Z, fov: 60.0, near: 0.1, far: 1000.0 }.view_proj(1.0);
         let p = frustum_planes(vp);
         assert!(sphere_visible(&p, Vec3::new(0.0, 50.0, 0.0), 1.0), "straight ahead");
         assert!(!sphere_visible(&p, Vec3::new(0.0, -50.0, 0.0), 1.0), "behind");
