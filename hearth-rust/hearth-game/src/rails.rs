@@ -313,10 +313,11 @@ mod tests {
         let copies = (shape.length / 10.0).ceil() as usize;
         assert_eq!(bent.vertices.len(), piece.vertices.len() * copies);
         assert_eq!(bent.indices.len(), piece.indices.len() * copies);
-        // Every corner stays within its width of the curve (radius 200 +- 0.7 m), none cut across it.
+        // Every corner stays within its half width of the curve (radius 200), none cut across it.
+        let half = piece.vertices.iter().map(|v| v.pos[1].abs()).fold(0.0f32, f32::max) as f64;
         for v in &bent.vertices {
             let r = (v.pos[0] as f64).hypot(v.pos[1] as f64);
-            assert!((r - 200.0).abs() < 0.75, "off the curve: r = {r}");
+            assert!((r - 200.0).abs() < half + 0.05, "off the curve: r = {r} (half width {half})");
         }
         assert!(bent.indices.iter().all(|i| (*i as usize) < bent.vertices.len()));
     }
