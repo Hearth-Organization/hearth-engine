@@ -142,7 +142,8 @@ pub fn pack(params: &[f32]) -> [[f32; 4]; 16] {
 
 pub(crate) struct GameCompute {
     pub pipeline: wgpu::ComputePipeline,
-    pub textures: [wgpu::Texture; 2],
+    /// Kept with their views (what reads and writes them).
+    pub _textures: [wgpu::Texture; 2],
     pub views: [wgpu::TextureView; 2],
     /// Which of the two holds the latest result.
     pub current: usize,
@@ -209,7 +210,7 @@ pub(crate) fn make(device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::Bi
     }
     let views = [textures[0].create_view(&Default::default()), textures[1].create_view(&Default::default())];
     let uniform = device.create_buffer(&wgpu::BufferDescriptor { label: Some("game compute"), size: std::mem::size_of::<Uniform>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-    Ok(GameCompute { pipeline, textures, views, current: 0, size: [width, height], uniform, out, frame: 0, last_time: None })
+    Ok(GameCompute { pipeline, _textures: textures, views, current: 0, size: [width, height], uniform, out, frame: 0, last_time: None })
 }
 
 /// Runs one frame of it: reads the latest, writes the other, which becomes the latest (and the texture materials see).

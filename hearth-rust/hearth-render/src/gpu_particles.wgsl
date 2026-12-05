@@ -85,21 +85,21 @@ fn simulate(@builtin(global_invocation_id) gid: vec3<u32>) {
     var vel = p.b.xyz;
     vel.z = vel.z - 9.81 * sim.inherit_gravity.w * dt;
     vel = vel + (sim.wind_drag.xyz - vel) * min(sim.wind_drag.w * dt, 1.0);
-    let from = p.a.xyz;
-    var to = from + vel * dt;
+    let start = p.a.xyz;
+    var to = start + vel * dt;
     var age = p.a.w + dt;
     let flags = u32(sim.more.w);
     var hit = false;
     var n = vec3<f32>(0.0, 0.0, 1.0);
     var at = to;
     // The water: spray ends there (it joined the water) or bounces off it.
-    if (to.z < sim.collide.y && from.z >= sim.collide.y) {
+    if (to.z < sim.collide.y && start.z >= sim.collide.y) {
         if ((flags & 4u) != 0u) { age = p.b.w; }
         hit = true;
         at = vec3<f32>(to.xy, sim.collide.y);
     }
     // The ground plane (off screen too).
-    if (to.z < sim.collide.x && from.z >= sim.collide.x - 0.001) {
+    if (to.z < sim.collide.x && start.z >= sim.collide.x - 0.001) {
         hit = true;
         at = vec3<f32>(to.xy, sim.collide.x);
     }

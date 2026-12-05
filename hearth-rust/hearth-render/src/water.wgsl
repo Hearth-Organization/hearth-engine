@@ -57,8 +57,8 @@ fn depth_at(uv: vec2<f32>) -> f32 {
 fn ripples(p: vec2<f32>, t: f32) -> vec2<f32> {
     let k = 6.2831853 / max(w.sun_dir.w, 0.05);
     var slope = vec2<f32>(0.0);
-    let dirs = array<vec2<f32>, 5>(vec2<f32>(1.0, 0.2), vec2<f32>(-0.4, 1.0), vec2<f32>(0.7, -0.7), vec2<f32>(-0.9, -0.3), vec2<f32>(0.2, 0.95));
-    let scales = array<f32, 5>(1.0, 0.63, 0.41, 0.27, 0.17);
+    var dirs = array<vec2<f32>, 5>(vec2<f32>(1.0, 0.2), vec2<f32>(-0.4, 1.0), vec2<f32>(0.7, -0.7), vec2<f32>(-0.9, -0.3), vec2<f32>(0.2, 0.95));
+    var scales = array<f32, 5>(1.0, 0.63, 0.41, 0.27, 0.17);
     for (var i = 0; i < 5; i = i + 1) {
         let d = normalize(dirs[i]);
         let kk = k / scales[i];
