@@ -218,7 +218,8 @@ pub fn github_estimate(mb: f64) -> (u32, f64) {
 
 /// "about $1", "about 49¢".
 pub fn cost_words(dollars: f64) -> String {
-    if dollars >= 0.995 {
+    // Close to a dollar or more: in whole dollars (98¢ reads "about $1").
+    if dollars >= 0.95 {
         format!("about ${:.0}", dollars)
     } else {
         format!("about {:.0}¢", (dollars * 100.0).max(1.0))

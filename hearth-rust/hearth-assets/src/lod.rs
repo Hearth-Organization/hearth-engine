@@ -56,7 +56,8 @@ fn cluster(mesh: &MeshData, cells: f32) -> MeshData {
         v.normal = n.map(|x| x / l);
     }
     let mut seen = std::collections::HashSet::new();
-    for t in mesh.indices.chunks_exact(3) {
+    for k in 0..mesh.indices.len() / 3 {
+        let t = &mesh.indices[k * 3..k * 3 + 3];
         let (a, b, c) = (remap[t[0] as usize], remap[t[1] as usize], remap[t[2] as usize]);
         if a == b || b == c || a == c {
             continue;
