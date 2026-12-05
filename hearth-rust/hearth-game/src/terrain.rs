@@ -311,6 +311,14 @@ impl Terrain {
     }
 
     pub fn chunks_with(&self, picture: Option<&HeightPicture>, chunk: usize) -> Vec<MeshData> {
+        self.chunks_at(picture, chunk, 1, 0.0)
+    }
+
+    /// The same chunks with every `stride`th point only (fewer triangles, for far away: huge terrains' distant
+    /// detail), with a `skirt` (metres) hanging down round each chunk's edge so the joins to finer neighbours never
+    /// show a gap.
+    pub fn chunks_at(&self, picture: Option<&HeightPicture>, chunk: usize, stride: usize, skirt: f32) -> Vec<MeshData> {
+        let stride = stride.max(1);
         let ground = |x: f32, y: f32| self.ground_at(picture, x, y);
         let n = self.cells();
         let half = self.size * 0.5;
@@ -321,23 +329,54 @@ impl Terrain {
             let mut cx = 0;
             while cx < n {
                 let (w, h) = ((n - cx).min(chunk), (n - cy).min(chunk));
+                // the points used: every stride-th, and always the last (so chunks meet edge to edge)
+                let along = |len: usize| -> Vec<usize> {
+                    let mut v: Vec<usize> = (0..=len).step_by(stride).collect();
+                    if v.last() != Some(&len) {
+                        v.push(len);
+                    }
+                    v
+                };
+                let (xs, ys) = (along(w), along(h));
+                let e = step * 0.5;
                 let mut m = MeshData::default();
-                for j in 0..=h {
-                    for i in 0..=w {
+                for &j in &ys {
+                    for &i in &xs {
                         let (x, y) = (-half + (cx + i) as f32 * step, -half + (cy + j) as f32 * step);
                         let z = ground(x, y);
-                        let e = step * 0.5;
                         let normal = Vec3::new(ground(x - e, y) - ground(x + e, y), ground(x, y - e) - ground(x, y + e), 2.0 * e).normalize();
                         m.vertices.push(Vertex { pos: [x, y, z], normal: normal.to_array(), uv: [x / 4.0, y / 4.0] });
                     }
                 }
-                for j in 0..h {
-                    for i in 0..w {
-                        let a = (j * (w + 1) + i) as u32;
+                let cols = xs.len();
+                for j in 0..ys.len() - 1 {
+                    for i in 0..cols - 1 {
+                        let a = (j * cols + i) as u32;
                         let b = a + 1;
-                        let c = a + (w + 1) as u32;
+                        let c = a + cols as u32;
                         let d = c + 1;
                         m.indices.extend([a, b, d, a, d, c]);
+                    }
+                }
+                if skirt > 0.0 {
+                    // the edge's points, round the chunk, each with a copy hanging below it
+                    let mut ring: Vec<u32> = Vec::new();
+                    ring.extend((0..cols).map(|i| i as u32));
+                    ring.extend((1..ys.len()).map(|j| (j * cols + cols - 1) as u32));
+                    ring.extend((0..cols - 1).rev().map(|i| ((ys.len() - 1) * cols + i) as u32));
+                    ring.extend((1..ys.len() - 1).rev().map(|j| (j * cols) as u32));
+                    ring.push(0);
+                    let mut below = Vec::with_capacity(ring.len());
+                    for &k in &ring {
+                        let mut v = m.vertices[k as usize];
+                        v.pos[2] -= skirt;
+                        m.vertices.push(v);
+                        below.push(m.vertices.len() as u32 - 1);
+                    }
+                    for t in 0..ring.len() - 1 {
+                        let (a, b, c, d) = (ring[t], ring[t + 1], below[t], below[t + 1]);
+                        // both sides (seen from inside or out)
+                        m.indices.extend([a, c, b, b, c, d, a, b, c, b, d, c]);
                     }
                 }
                 out.push(m);
@@ -515,10 +554,21 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
         let pictures = renderer.add_texture(&colour, side, side).and_then(|c| renderer.add_data_texture(&rough, side, side, DataKind::Linear).map(|r| (c, r)));
         if let Ok((tex, rough_map)) = pictures {
             world.insert(e, GroundPictures(tex, rough_map));
-            for (k, mut mesh) in t.chunks_with(picture.as_deref(), 64).into_iter().enumerate() {
-                for v in &mut mesh.vertices {
-                    v.uv = t.ground_uv(v.pos[0], v.pos[1]);
-                }
+            // Far away, each chunk with fewer points (every 2nd, then every 4th, with skirts): huge terrains' distance.
+            let chunk = 64;
+            let coarse: Vec<Vec<MeshData>> = [2usize, 4].iter().map(|&st| t.chunks_at(picture.as_deref(), chunk, st, t.height.max(1.0) * 0.05 + t.spacing)).collect();
+            let chunk_size = chunk as f32 * t.size / t.cells().max(1) as f32;
+            for (k, mut mesh) in t.chunks_with(picture.as_deref(), chunk).into_iter().enumerate() {
+                // each chunk's entity sits at its middle (so far-away copies are picked by the chunk's own distance)
+                let (lo, hi) = mesh.vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(Vec3::from(v.pos)), hi.max(Vec3::from(v.pos))));
+                let mid = Vec3::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5, 0.0);
+                let place = |mesh: &mut MeshData| {
+                    for v in &mut mesh.vertices {
+                        v.uv = t.ground_uv(v.pos[0], v.pos[1]);
+                        v.pos = (Vec3::from(v.pos) - mid).to_array();
+                    }
+                };
+                place(&mut mesh);
                 let mesh_id = match renderer.add_mesh(&mesh) {
                     Ok(m) => m,
                     Err(err) => {
@@ -526,9 +576,20 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
                         continue;
                     }
                 };
-                let c = world.spawn_named(&format!("Terrain chunk {k}"), Transform::default());
+                let c = world.spawn_named(&format!("Terrain chunk {k}"), Transform::at(mid));
                 world.insert(c, FromModel);
                 world.insert(c, Model { mesh: mesh_id, material: Material { color: [1.0; 4], roughness: 1.0, texture: Some(tex), metal_rough_map: Some(rough_map), ..Material::default() } });
+                let far: Vec<hearth_render::MeshId> = coarse
+                    .iter()
+                    .filter_map(|level| level.get(k).cloned())
+                    .filter_map(|mut m| {
+                        place(&mut m);
+                        renderer.add_mesh(&m).ok()
+                    })
+                    .collect();
+                if far.len() == 2 {
+                    world.insert(c, crate::models::Lods { meshes: far, size: chunk_size });
+                }
                 let _ = world.set_parent(c, Some(e));
             }
         } else {

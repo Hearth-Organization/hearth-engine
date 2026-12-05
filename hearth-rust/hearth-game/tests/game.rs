@@ -560,6 +560,25 @@ fn terrain_is_built_drawn_walked_on_saved_and_rebuilt() {
     assert!(notes.is_empty(), "{notes:?}");
     let chunks = g.world.query::<hearth_world::Name>().filter(|(_, n)| n.0.starts_with("Terrain chunk")).count();
     assert_eq!(chunks, 4, "96 points a side in 64-point chunks");
+    // Huge terrains' distance: each chunk has fewer-point copies for far away, picked by the chunk's own distance.
+    let (c0, _) = g.world.query::<hearth_world::Name>().find(|(_, n)| n.0 == "Terrain chunk 0").unwrap();
+    let lods = g.world.get::<hearth_game::models::Lods>(c0).cloned().expect("far copies");
+    assert_eq!(lods.meshes.len(), 2);
+    let full = g.world.get::<hearth_game::Model>(c0).unwrap().mesh;
+    assert_eq!(lods.pick(full, 10.0, 1.0), full, "up close, every point");
+    assert_eq!(lods.pick(full, 5000.0, 1.0), lods.meshes[1], "far off, the fewest");
+    let fine = land.chunks_at(None, 64, 1, 0.0);
+    let half = land.chunks_at(None, 64, 2, 0.0);
+    let skirted = land.chunks_at(None, 64, 4, 1.0);
+    assert!(half[0].indices.len() * 3 < fine[0].indices.len(), "a quarter of the triangles: {} vs {}", half[0].indices.len(), fine[0].indices.len());
+    // edges meet: the coarse chunk's corners are the fine chunk's corners
+    let corners = |m: &hearth_render::MeshData| {
+        let (lo, hi) = m.vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(Vec3::from(v.pos)), hi.max(Vec3::from(v.pos))));
+        (lo.x, lo.y, hi.x, hi.y)
+    };
+    assert_eq!(corners(&half[1]), corners(&fine[1]), "the same ground covered");
+    let unskirted = land.chunks_at(None, 64, 4, 0.0);
+    assert_eq!(skirted[0].vertices.len(), unskirted[0].vertices.len() * 2 - (unskirted[0].vertices.len() - 4 * 16) + 1, "a copy of every edge point hangs below it (and the ring closes)");
     // A walker dropped on it lands on the ground at that spot.
     let p = g.world.spawn_named("Player", Transform::at(Vec3::new(10.0, -7.0, 30.0)));
     g.world.insert(p, Body::Moved);
