@@ -1685,7 +1685,8 @@ impl Renderer {
             more: [if m.fade_under_stains { 1.0 } else { 0.0 }, m.damp_height.max(0.0), m.damp_softness.clamp(0.01, 1.0), if m.sheltered { 1.0 } else { 0.0 }],
             relief: [m.height_scale.max(0.0), if m.height_map.is_some() { 1.0 } else { 0.0 }, m.ground_blend.max(0.0), if self.ground_now.is_some() { 1.0 } else { 0.0 }],
             ground: self.ground_now.map(|g| [g.min[0], g.min[1], g.size[0].max(0.001), g.size[1].max(0.001)]).unwrap_or([0.0, 0.0, 1.0, 1.0]),
-            ground_z: self.ground_now.map(|g| [g.heights[0], g.heights[1], 0.0, 0.0]).unwrap_or([0.0; 4]),
+            // no height map: flat at the lowest (the white stand-in reads as 1)
+            ground_z: self.ground_now.map(|g| [g.heights[0], if g.height.is_some() { g.heights[1] } else { g.heights[0] }, 0.0, 0.0]).unwrap_or([0.0; 4]),
         };
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("object"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
         let get = |t: Option<TextureId>, missing: &'static str| -> Result<&wgpu::TextureView, String> {

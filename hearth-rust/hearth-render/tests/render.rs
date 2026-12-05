@@ -1478,7 +1478,7 @@ fn stones_stand_up_close_and_a_rock_grows_out_of_the_ground() {
     // Ballast: a height map of round stones (white high) on a striped colour picture.
     let n = 64u32;
     let heights: Vec<u8> = (0..n * n).flat_map(|k| { let (x, y) = ((k % n) as f32 % 16.0 - 8.0, (k / n) as f32 % 16.0 - 8.0); let v = ((1.0 - (x * x + y * y).sqrt() / 8.0).max(0.0) * 255.0) as u8; [v, v, v, 255] }).collect();
-    let stripes: Vec<u8> = (0..n * n).flat_map(|k| if (k % n / 4) % 2 == 0 { [220, 220, 220, 255] } else { [40, 40, 40, 255] }).collect();
+    let stripes: Vec<u8> = (0..n * n).flat_map(|k| if (k % n / 4).is_multiple_of(2) { [220, 220, 220, 255] } else { [40, 40, 40, 255] }).collect();
     let hm = r.add_data_texture(&heights, n, n, hearth_render::DataKind::Linear).unwrap();
     let pic = r.add_texture(&stripes, n, n).unwrap();
     let floor = r.add_mesh(&shapes::plane(4.0)).unwrap();
