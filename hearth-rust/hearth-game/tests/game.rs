@@ -1715,7 +1715,7 @@ fn with_hundreds_of_lamps_the_nearest_to_the_camera_are_lit() {
     let lit = &scene.lights[..hearth_render::MAX_LIGHTS];
     let farthest_lit = lit.iter().map(|l| l.position.truncate().length()).fold(0.0f32, f32::max);
     assert!(farthest_lit < 20.0, "the lit ones are round the camera (farthest {farthest_lit} m)");
-    assert!(hearth_render::MAX_LIGHTS >= 64);
+    const { assert!(hearth_render::MAX_LIGHTS >= 64) };
 }
 
 #[test]

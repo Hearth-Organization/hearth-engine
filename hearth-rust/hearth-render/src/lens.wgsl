@@ -90,6 +90,25 @@ fn fs_lens(i: Out) -> @location(0) vec4<f32> {
             if (d < 1.0) {
                 way = textureLoad(velocity_tex, px, 0).xy;
             }
+            // A thing moving past smears over what's around it too (the background behind a passing car), not
+            // only over itself: the fastest-moving thing within reach along the rows and columns near here.
+            let dims = vec2<i32>(textureDimensions(velocity_tex));
+            for (var k = -4; k <= 4; k++) {
+                if (k == 0) { continue; }
+                for (var axis = 0; axis < 2; axis++) {
+                    var off = vec2<i32>(k * 6, 0);
+                    if (axis == 1) { off = vec2<i32>(0, k * 3); }
+                    let q = clamp(px + off, vec2<i32>(0), dims - vec2<i32>(1));
+                    if (textureLoad(depth_tex, q, 0) < 1.0) {
+                        let v = textureLoad(velocity_tex, q, 0).xy;
+                        // only one whose smear reaches this pixel
+                        let reach = length(v * size) * 0.5;
+                        if (length(v) > length(way) && length(vec2<f32>(off)) <= reach) {
+                            way = v;
+                        }
+                    }
+                }
+            }
             let moved = clamp(way * post.lens.w, -most, most);
             if (length(moved * size) > 0.5) {
                 var sum = col;

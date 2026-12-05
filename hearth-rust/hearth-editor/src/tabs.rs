@@ -77,7 +77,7 @@ impl Shell {
 }
 
 fn id() -> egui::Id {
-    egui::Id::new("hearth editor shell")
+    egui::Id::NULL.with("hearth editor shell")
 }
 
 pub fn with<R>(ctx: &egui::Context, f: impl FnOnce(&mut Shell) -> R) -> R {
