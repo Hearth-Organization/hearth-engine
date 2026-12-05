@@ -4,8 +4,89 @@
 //! what each part took on average and at worst.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Instant;
 
 use hearth_world::World;
+
+/// A piece of work on a thread during a frame (milliseconds from the frame's start).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ThreadSpan {
+    /// "main", or the worker's name ("worker 3").
+    pub thread: String,
+    pub label: String,
+    pub start_ms: f32,
+    pub end_ms: f32,
+}
+
+/// Whether work on other threads is being timed (the Profiler turns it on while it's open; off it costs nothing).
+static TIMELINE: AtomicBool = AtomicBool::new(false);
+static SPANS: Mutex<Vec<(String, String, Instant, Instant)>> = Mutex::new(Vec::new());
+
+/// Turns timing of each thread's work on or off.
+pub fn set_timeline(on: bool) {
+    TIMELINE.store(on, Ordering::Relaxed);
+    if !on {
+        if let Ok(mut s) = SPANS.lock() {
+            s.clear();
+        }
+    }
+}
+
+pub fn timeline_on() -> bool {
+    TIMELINE.load(Ordering::Relaxed)
+}
+
+/// This thread's name for the timeline: its own, or "worker N".
+fn thread_name() -> String {
+    let t = std::thread::current();
+    match t.name() {
+        Some("main") => "main".into(),
+        Some(n) => n.to_string(),
+        None => {
+            let id = format!("{:?}", t.id());
+            format!("worker {}", id.chars().filter(|c| c.is_ascii_digit()).collect::<String>())
+        }
+    }
+}
+
+/// Runs `f`, and while the timeline is on, keeps when it ran and on which thread.
+pub fn timed<R>(label: &str, f: impl FnOnce() -> R) -> R {
+    if !timeline_on() {
+        return f();
+    }
+    let start = Instant::now();
+    let r = f();
+    let end = Instant::now();
+    if let Ok(mut s) = SPANS.lock() {
+        // Never more than a few frames' worth if nobody collects them.
+        if s.len() < 20_000 {
+            s.push((thread_name(), label.to_string(), start, end));
+        }
+    }
+    r
+}
+
+/// The frame's timeline: the main thread's parts in the order they ran (laid end to end from the frame's start),
+/// and the other threads' work timed as it happened since `frame_start` (taken, so the next frame starts afresh).
+pub fn frame_timeline(frame_start: Instant, parts: &[(String, f32)]) -> Vec<ThreadSpan> {
+    let mut out = Vec::new();
+    let mut at = 0.0;
+    for (name, ms) in parts {
+        out.push(ThreadSpan { thread: "main".into(), label: name.clone(), start_ms: at, end_ms: at + ms });
+        at += ms;
+    }
+    let taken: Vec<(String, String, Instant, Instant)> = SPANS.lock().map(|mut s| std::mem::take(&mut *s)).unwrap_or_default();
+    for (thread, label, a, b) in taken {
+        if b < frame_start {
+            continue;
+        }
+        let ms = |t: Instant| t.saturating_duration_since(frame_start).as_secs_f32() * 1000.0;
+        out.push(ThreadSpan { thread, label, start_ms: ms(a), end_ms: ms(b) });
+    }
+    out
+}
 
 #[derive(Clone, Debug, Default)]
 pub struct Profile {
@@ -20,6 +101,8 @@ pub struct Profile {
     pub recording: Option<Recording>,
     /// Frames finished so far.
     pub count: u64,
+    /// The last frame's work on each thread (while the timeline is on).
+    pub threads: Vec<ThreadSpan>,
 }
 
 /// Frames as they were recorded: each frame's length and parts (milliseconds).
@@ -182,4 +265,32 @@ pub fn layer(ui: &mut egui::Ui, w: &mut World) {
             p.show(ui);
         });
     });
+}
+
+#[cfg(test)]
+mod timeline_tests {
+    use super::*;
+
+    #[test]
+    fn each_threads_work_is_timed_only_while_the_timeline_is_on() {
+        let start = Instant::now();
+        timed("off", || ());
+        set_timeline(true);
+        let names: Vec<String> = crate::jobs::par_map(&[1, 2, 3, 4, 5, 6, 7, 8], |n| {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            n.to_string()
+        });
+        assert_eq!(names.len(), 8);
+        let spans = frame_timeline(start, &[("physics".into(), 1.5), ("drawing".into(), 2.0)]);
+        set_timeline(false);
+        let main: Vec<&ThreadSpan> = spans.iter().filter(|s| s.thread == "main").collect();
+        assert_eq!(main.len(), 2);
+        assert!((main[1].start_ms - 1.5).abs() < 1e-4, "the main thread's parts in order, end to end");
+        assert!(!spans.iter().any(|s| s.label == "off"), "nothing kept while it's off");
+        if crate::jobs::cores() > 1 {
+            let workers: std::collections::HashSet<&str> = spans.iter().filter(|s| s.thread != "main").map(|s| s.thread.as_str()).collect();
+            assert!(!workers.is_empty(), "the spread-out work shows on its threads: {spans:?}");
+            assert!(spans.iter().filter(|s| s.thread != "main").all(|s| s.end_ms >= s.start_ms && s.start_ms >= 0.0));
+        }
+    }
 }

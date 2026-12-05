@@ -14,7 +14,7 @@ pub fn par_map<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec
     }
     let chunk = items.len().div_ceil(cores);
     std::thread::scope(|s| {
-        let handles: Vec<_> = items.chunks(chunk).map(|part| s.spawn(|| part.iter().map(&f).collect::<Vec<R>>())).collect();
+        let handles: Vec<_> = items.chunks(chunk).map(|part| s.spawn(|| crate::profile::timed("work spread over cores", || part.iter().map(&f).collect::<Vec<R>>()))).collect();
         handles.into_iter().flat_map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))).collect()
     })
 }
@@ -117,7 +117,7 @@ impl<'a> Graph<'a> {
                 }
             };
             let result = match work {
-                Some(w) => catch_unwind(AssertUnwindSafe(w)).map_err(|p| p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "it panicked".into())),
+                Some(w) => crate::profile::timed(&names[i], || catch_unwind(AssertUnwindSafe(w))).map_err(|p| p.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "it panicked".into())),
                 None => Ok(()),
             };
             let mut st = state.lock().unwrap_or_else(|p| p.into_inner());

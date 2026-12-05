@@ -327,15 +327,14 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   it, a handle on the picked face to drag it out or in, a handle on each of its edges to raise or lower it (ramps,
   sloped roofs; Shift: out or in across the face), and Join another grey box into this one). Missing: the approved
   look.
-- [~] Profiler (Profiler, ImGui's views): `hearth-game::profile::Profile` (each system, physics, walking, drawing;
+- [x] Profiler (Profiler, ImGui's views): `hearth-game::profile::Profile` (each system, physics, walking, drawing;
   frame-time graph), recordings (every frame's parts kept, saved, and looked through: the slowest frames, each
   part's average and worst; the Profiler tab's Record and Look through; test
   `a_profiler_recording_is_kept_saved_and_looked_through`); graphics card timings of each part of the frame
   (`hearth-render::gpu_times`: shadows, depth, solid things, decals and reflections, particles and lines, the
   finishing pass; read back without waiting; the Profiler tab's Graphics card; test
   `parts_are_the_time_between_marks`, and `the_graphics_card_times_its_frame` where the card can), kept as
-  "graphics card: …" parts in the profile and its recordings (the editor and games). Missing: the ImGui profiler's
-  timeline of each thread's work.
+  "graphics card: …" parts in the profile and its recordings (the editor and games). Each thread's work in a frame as lanes (main first; work spread over cores and graph jobs timed only while the Profiler is open: `profile::timed`, `frame_timeline`; tests `each_threads_work_is_timed_only_while_the_timeline_is_on`, `threads_go_in_lanes_main_first`).
 - [x] In-game debug views (ImGui): console `stats 1` (frames a second and the frame's parts over the game), console
   `world_view 1` (every thing in the world with its parts, and the picked one's settings, while playing; test
   `the_world_view_lists_things_with_their_parts`).

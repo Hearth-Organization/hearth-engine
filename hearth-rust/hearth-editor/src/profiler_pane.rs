@@ -16,6 +16,8 @@ pub struct Frame {
     pub parts: Vec<(String, f32)>,
     /// The editor's memory then (MB).
     pub memory: f32,
+    /// Each thread's work in it.
+    pub threads: Vec<hearth_game::profile::ThreadSpan>,
 }
 
 /// How many frames are kept and shown.
@@ -104,6 +106,19 @@ pub struct Advice {
     pub how_bad: u8,
     pub title: String,
     pub text: String,
+}
+
+/// A frame's thread work grouped into lanes: main first, then the workers by name.
+pub fn thread_lanes(spans: &[hearth_game::profile::ThreadSpan]) -> Vec<(String, Vec<hearth_game::profile::ThreadSpan>)> {
+    let mut lanes: Vec<(String, Vec<hearth_game::profile::ThreadSpan>)> = Vec::new();
+    for sp in spans {
+        match lanes.iter_mut().find(|l| l.0 == sp.thread) {
+            Some(l) => l.1.push(sp.clone()),
+            None => lanes.push((sp.thread.clone(), vec![sp.clone()])),
+        }
+    }
+    lanes.sort_by(|a, b| (a.0 != "main", &a.0).cmp(&(b.0 != "main", &b.0)));
+    lanes
 }
 
 fn median(mut v: Vec<f32>) -> f32 {
@@ -218,7 +233,7 @@ impl ProfilerPane {
         }
         self.seen = p.count;
         let memory = memory_now().map(|m| m.0).unwrap_or(0.0);
-        self.frames.push_back(Frame { ms: p.frames.back().copied().unwrap_or(0.0), parts: p.parts.clone(), memory });
+        self.frames.push_back(Frame { ms: p.frames.back().copied().unwrap_or(0.0), parts: p.parts.clone(), memory, threads: p.threads.clone() });
         while self.frames.len() > KEEP {
             self.frames.pop_front();
             self.picked = self.picked.and_then(|k| k.checked_sub(1));
@@ -228,7 +243,16 @@ impl ProfilerPane {
 
 impl Editor {
     pub(crate) fn profiler_window(&mut self, ui: &mut egui::Ui, renderer: &hearth_render::Renderer) {
-        let Some(mut pane) = self.profiler.take() else { return };
+        let Some(mut pane) = self.profiler.take() else {
+            if hearth_game::profile::timeline_on() {
+                hearth_game::profile::set_timeline(false);
+            }
+            return;
+        };
+        // Each thread's work is timed only while the Profiler is open.
+        if !hearth_game::profile::timeline_on() {
+            hearth_game::profile::set_timeline(true);
+        }
         let mut close = false;
         let mut save = false;
         let mut record: Option<bool> = None;
@@ -365,6 +389,34 @@ impl Editor {
                             p.galley(rect.left_center() + egui::vec2(6.0, -g.size().y / 2.0), g, text_colour);
                         }
                     }
+                    // Each thread's work in the frame: a lane each, main first.
+                    ui.add_space(12.0);
+                    ui.label(egui::RichText::new("Each thread").color(look::TEXT).strong());
+                    let lanes = thread_lanes(&f.threads);
+                    if lanes.is_empty() {
+                        ui.label(egui::RichText::new("No thread timings for this frame yet: they're taken while the Profiler is open.").color(look::DIM));
+                    } else {
+                        let end = f.threads.iter().map(|t| t.end_ms).fold(f.ms, f32::max).max(0.01);
+                        let name_w = 90.0;
+                        let (area, _) = ui.allocate_exact_size(egui::vec2(row_w, lanes.len() as f32 * 22.0), egui::Sense::hover());
+                        let p = ui.painter_at(area);
+                        let scale = (area.width() - name_w) / end;
+                        for (k, (thread, spans)) in lanes.iter().enumerate() {
+                            let y = area.top() + k as f32 * 22.0;
+                            p.text(egui::pos2(area.left(), y + 9.0), egui::Align2::LEFT_CENTER, thread, egui::FontId::monospace(11.0), look::DIM);
+                            for sp in spans {
+                                let x0 = area.left() + name_w + sp.start_ms * scale;
+                                let x1 = (area.left() + name_w + sp.end_ms * scale).max(x0 + 2.0);
+                                let rect = egui::Rect::from_min_max(egui::pos2(x0, y + 2.0), egui::pos2(x1 - 1.0, y + 17.0));
+                                let fill = if thread == "main" { egui::Color32::from_rgb(0x5E, 0x3E, 0x2A) } else { egui::Color32::from_rgb(0x3E, 0x52, 0x6A) };
+                                p.rect_filled(rect, egui::CornerRadius::same(3), fill);
+                                let g = p.layout_no_wrap(format!("{} {:.1}", sp.label, sp.end_ms - sp.start_ms), egui::FontId::monospace(10.5), look::TEXT);
+                                if g.size().x + 8.0 < rect.width() {
+                                    p.galley(rect.left_center() + egui::vec2(4.0, -g.size().y / 2.0), g, look::TEXT);
+                                }
+                            }
+                        }
+                    }
                 }));
                 // What to fix, and Show.
                 look::card().show(ui, |ui| ui.vertical(|ui| {
@@ -445,8 +497,16 @@ impl Editor {
 mod tests {
     use super::*;
 
+    #[test]
+    fn threads_go_in_lanes_main_first() {
+        let sp = |t: &str, l: &str| hearth_game::profile::ThreadSpan { thread: t.into(), label: l.into(), start_ms: 0.0, end_ms: 1.0 };
+        let lanes = thread_lanes(&[sp("worker 4", "navigation"), sp("main", "physics"), sp("worker 2", "a"), sp("main", "drawing")]);
+        assert_eq!(lanes.iter().map(|l| l.0.as_str()).collect::<Vec<_>>(), ["main", "worker 2", "worker 4"]);
+        assert_eq!(lanes[0].1.len(), 2);
+    }
+
     fn frame(ms: f32, parts: &[(&str, f32)]) -> Frame {
-        Frame { ms, parts: parts.iter().map(|(n, m)| (n.to_string(), *m)).collect(), memory: 800.0 }
+        Frame { ms, parts: parts.iter().map(|(n, m)| (n.to_string(), *m)).collect(), memory: 800.0, threads: Vec::new() }
     }
 
     #[test]

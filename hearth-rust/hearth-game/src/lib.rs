@@ -295,7 +295,9 @@ impl Game {
             self.world.insert_resource(d);
         }
         let frame_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
+        let threads = if profile::timeline_on() { profile::frame_timeline(frame_start, &parts) } else { Vec::new() };
         if let Some(p) = self.world.resource_mut::<profile::Profile>() {
+            p.threads = threads;
             for (name, ms) in parts {
                 p.add(&name, ms);
             }
