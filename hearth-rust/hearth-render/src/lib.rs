@@ -120,6 +120,9 @@ pub struct Material {
     /// channel: how open each point is to light from all round).
     pub scatter: [f32; 3],
     pub occlusion_map: Option<TextureId>,
+    /// Its colour from the renderer's virtual texture (`Renderer::set_virtual_texture`: a huge ground picture
+    /// streamed in pages), by where it is on the ground, instead of its own picture.
+    pub virtual_texture: bool,
 }
 
 /// A material shader (`Renderer::add_material_shader`).
@@ -179,7 +182,7 @@ impl MaterialKind {
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false }
     }
 }
 
@@ -586,6 +589,10 @@ struct GpuFrame {
     /// The camera's view and projection now (without TAA's jitter) and last frame: each pixel's movement.
     plain_view_proj: [[f32; 4]; 4],
     prev_view_proj: [[f32; 4]; 4],
+    /// Virtual texturing (vt.rs): the ground area it covers (min x, min y, size x, size y); its pages across, sizes,
+    /// on, and the cache's pages across.
+    vt: [f32; 4],
+    vt_more: [f32; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -628,6 +635,17 @@ struct GpuObject {
     /// picture; the skin's scattered colour.
     kind: [f32; 4],
     scatter: [f32; 4],
+}
+
+/// Virtual texturing on the card: the page cache (CPU side), the page slots' texture and the page table.
+struct VtGpu {
+    cache: vt::VtCache,
+    atlas: wgpu::Texture,
+    table: wgpu::Texture,
+    atlas_view: wgpu::TextureView,
+    table_view: wgpu::TextureView,
+    /// The page table version on the card.
+    sent: u64,
 }
 
 struct GpuDetail {
@@ -698,6 +716,9 @@ pub struct Renderer {
     velocity: Option<(wgpu::Texture, [u32; 2])>,
     /// Bound instead of the probes while drawing into them.
     probe_none: wgpu::TextureView,
+    /// Virtual texturing: the page cache and its textures (None: a picture of one texel each, bound for nothing).
+    vt: Option<VtGpu>,
+    vt_none: (wgpu::TextureView, wgpu::TextureView),
     shadow_view: wgpu::TextureView,
     spot_array: wgpu::TextureView,
     point_map: wgpu::Texture,
@@ -974,6 +995,9 @@ impl Renderer {
                 storage_entry(9),
                 wgpu::BindGroupLayoutEntry { binding: 10, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
                 sampler_entry(11, wgpu::SamplerBindingType::Filtering),
+                // virtual texturing: the page cache and the page table (every size a level)
+                texture_entry(12, wgpu::TextureSampleType::Float { filterable: true }),
+                texture_entry(13, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         let shadow_frame_layout = uniform_layout(&device, "shadow frame", wgpu::ShaderStages::VERTEX_FRAGMENT);
@@ -1239,6 +1263,10 @@ impl Renderer {
         let cluster_items = storage_buffer(&device, "cluster items", (4 * clusters::CLUSTERS * clusters::PER_CLUSTER) as u64);
         let mirror_frame = device.create_buffer(&wgpu::BufferDescriptor { label: Some("mirror frame"), size: std::mem::size_of::<GpuFrame>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         let probe_kit = probes::ProbeKit::new(&device, HDR, DEPTH, std::mem::size_of::<GpuFrame>() as u64);
+        let vt_none = {
+            let one = |label, format| device.create_texture(&wgpu::TextureDescriptor { label: Some(label), size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] }).create_view(&Default::default());
+            (one("no virtual texture", wgpu::TextureFormat::Rgba8UnormSrgb), one("no page table", wgpu::TextureFormat::Rgba8Unorm))
+        };
         let probe_none = device
             .create_texture(&wgpu::TextureDescriptor { label: Some("no probes"), size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: HDR, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] })
             .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
@@ -1268,6 +1296,8 @@ impl Renderer {
             prev_view_proj: None,
             velocity: None,
             probe_none,
+            vt: None,
+            vt_none,
             shadow_view,
             spot_array,
             point_map,
@@ -1880,6 +1910,8 @@ impl Renderer {
             probe_count: [scene.probes.len().min(probes::MAX_PROBES) as f32, (probes::PROBE_MIPS - 1) as f32, 0.0, 0.0],
             plain_view_proj: scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32).to_cols_array_2d(),
             prev_view_proj: self.prev_view_proj.unwrap_or_else(|| scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32)).to_cols_array_2d(),
+            vt: self.vt.as_ref().map(|v| [v.cache.area.min.x, v.cache.area.min.y, v.cache.area.size.x, v.cache.area.size.y]).unwrap_or([0.0; 4]),
+            vt_more: self.vt.as_ref().map(|v| [v.cache.pages as f32, v.cache.mips as f32, 1.0, vt::CACHE_PAGES as f32]).unwrap_or([0.0; 4]),
         }
     }
 
@@ -1901,7 +1933,7 @@ impl Renderer {
             // no height map: flat at the lowest (the white stand-in reads as 1)
             motion: [m.sway.max(0.0), 0.0, 0.0, 0.0],
             prev_model: prev.to_cols_array_2d(),
-            kind: [m.kind as u32 as f32, m.clear_coat.clamp(0.0, 1.0), if m.occlusion_map.is_some() { 1.0 } else { 0.0 }, 0.0],
+            kind: [m.kind as u32 as f32, m.clear_coat.clamp(0.0, 1.0), if m.occlusion_map.is_some() { 1.0 } else { 0.0 }, if m.virtual_texture { 1.0 } else { 0.0 }],
             scatter: [m.scatter[0], m.scatter[1], m.scatter[2], 0.0],
             ground_z: self.ground_now.map(|g| [g.heights[0], if g.height.is_some() { g.heights[1] } else { g.heights[0] }, 0.0, 0.0]).unwrap_or([0.0; 4]),
         };
@@ -2162,8 +2194,61 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 9, resource: self.cluster_items.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(probe_view) },
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::Sampler(&self.probes.sampler) },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(self.vt.as_ref().map(|v| &v.atlas_view).unwrap_or(&self.vt_none.0)) },
+                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(self.vt.as_ref().map(|v| &v.table_view).unwrap_or(&self.vt_none.1)) },
             ],
         })
+    }
+
+    /// Streams a huge ground picture (vt.rs) onto every material with `virtual_texture` on, by where it is on the
+    /// ground (`area`, world metres). Pages load on other threads and come in a few a frame.
+    pub fn set_virtual_texture(&mut self, source: std::sync::Arc<dyn vt::PageSource>, area: vt::VtArea) {
+        let cache = vt::VtCache::new(source, area);
+        let side = vt::CACHE_PAGES * vt::PAGE;
+        let atlas = self.device.create_texture(&wgpu::TextureDescriptor { label: Some("virtual texture pages"), size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
+        let table = self.device.create_texture(&wgpu::TextureDescriptor { label: Some("virtual texture page table"), size: wgpu::Extent3d { width: cache.pages, height: cache.pages, depth_or_array_layers: 1 }, mip_level_count: cache.mips, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
+        let atlas_view = atlas.create_view(&Default::default());
+        let table_view = table.create_view(&Default::default());
+        self.vt = Some(VtGpu { cache, atlas, table, atlas_view, table_view, sent: u64::MAX });
+    }
+
+    /// No virtual texture any more.
+    pub fn clear_virtual_texture(&mut self) {
+        self.vt = None;
+    }
+
+    /// How many virtual texture pages are on the card now (None: no virtual texture).
+    pub fn virtual_texture_pages(&self) -> Option<usize> {
+        self.vt.as_ref().map(|v| v.cache.resident.len())
+    }
+
+    fn update_virtual_texture(&mut self, cam: &Camera) {
+        let Some(v) = self.vt.as_mut() else { return };
+        let ppr = self.height.max(1) as f32 / cam.fov.to_radians().max(0.01);
+        v.cache.update(cam.eye, ppr);
+        for _ in 0..vt::UPLOADS_PER_FRAME {
+            let Some((slot, texels)) = v.cache.uploads.pop_front() else { break };
+            let origin = wgpu::Origin3d { x: (slot % vt::CACHE_PAGES) * vt::PAGE, y: (slot / vt::CACHE_PAGES) * vt::PAGE, z: 0 };
+            self.queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &v.atlas, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
+                &texels,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(vt::PAGE * 4), rows_per_image: Some(vt::PAGE) },
+                wgpu::Extent3d { width: vt::PAGE, height: vt::PAGE, depth_or_array_layers: 1 },
+            );
+        }
+        if v.sent != v.cache.table_version {
+            for (m, level) in v.cache.table.iter().enumerate() {
+                let n = (v.cache.pages >> m).max(1);
+                let bytes: Vec<u8> = level.iter().flatten().copied().collect();
+                self.queue.write_texture(
+                    wgpu::TexelCopyTextureInfo { texture: &v.table, mip_level: m as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    &bytes,
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 4), rows_per_image: Some(n) },
+                    wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
+                );
+            }
+            v.sent = v.cache.table_version;
+        }
     }
 
     /// Every probe photographs what's round it again (on the next frames, one a frame): after the level changed.
@@ -2173,6 +2258,7 @@ impl Renderer {
 
     /// Draws the scene into the renderer's picture.
     fn draw(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
+        self.update_virtual_texture(&scene.camera);
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame_data(scene)));
         // The lamps past the first MAX_LIGHTS, listed in the clusters they reach.
         if scene.lights.len() > MAX_LIGHTS {

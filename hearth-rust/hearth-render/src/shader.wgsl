@@ -38,6 +38,8 @@ struct Frame {
     probe_count: vec4<f32>,  // how many, their smallest size's level
     plain_view_proj: mat4x4<f32>, // the camera now without TAA's jitter
     prev_view_proj: mat4x4<f32>,  // and last frame
+    vt: vec4<f32>,           // virtual texturing: the ground area (min x, min y, size x, size y)
+    vt_more: vec4<f32>,      // its pages across, sizes, on, the cache's pages across
 };
 struct Object {
     model: mat4x4<f32>,
@@ -105,6 +107,32 @@ fn damp_noise(p: vec3<f32>) -> f32 {
 // Reflection and light probes (probes.rs): six views each, every size kept (blurrier the smaller).
 @group(0) @binding(10) var probe_tex: texture_2d_array<f32>;
 @group(0) @binding(11) var probe_samp: sampler;
+
+// Virtual texturing (vt.rs): the page cache and the page table (one level per size; each texel the slot holding
+// that page, or the best blurrier one loaded so far: slot x, slot y, its size, loaded).
+@group(0) @binding(12) var vt_pages: texture_2d<f32>;
+@group(0) @binding(13) var vt_table: texture_2d<f32>;
+
+// The virtual texture's colour at a ground point; `lod` the size wanted (0 sharpest, from how fast uv changes).
+fn vt_color(world_xy: vec2<f32>, lod: f32) -> vec4<f32> {
+    let uv = clamp((world_xy - frame.vt.xy) / max(frame.vt.zw, vec2<f32>(0.001)), vec2<f32>(0.0), vec2<f32>(0.99999));
+    let pages = frame.vt_more.x;
+    let mips = u32(frame.vt_more.y);
+    let m = min(u32(max(lod, 0.0)), mips - 1u);
+    let n = max(u32(pages) >> m, 1u);
+    let e = textureLoad(vt_table, vec2<u32>(uv * f32(n)), i32(m));
+    if (e.a < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let slot = vec2<f32>(round(e.r * 255.0), round(e.g * 255.0));
+    let pm = u32(round(e.b * 255.0));
+    let pn = f32(max(u32(pages) >> pm, 1u));
+    let page = 128.0;
+    // inside the page, kept half a texel from its edges (pages sit side by side in the cache)
+    let local = clamp(fract(uv * pn), vec2<f32>(0.5 / page), vec2<f32>(1.0 - 0.5 / page));
+    let cuv = (slot + local) / frame.vt_more.w;
+    return textureSampleLevel(vt_pages, probe_samp, cuv, 0.0);
+}
 
 // What a probe saw in direction d, `lod` sizes down (the faces as probes.rs's cameras drew them).
 fn probe_sample(k: u32, d: vec3<f32>, lod: f32) -> vec3<f32> {
@@ -635,6 +663,16 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     }
     let v = normalize(frame.camera.xyz - i.world);
     var albedo = object.color.rgb * tex.rgb;
+    // A huge ground picture streamed in pages, by where this is on the ground.
+    if (object.kind.w > 0.5 && frame.vt_more.z > 0.5) {
+        let vuv = (i.world.xy - frame.vt.xy) / max(frame.vt.zw, vec2<f32>(0.001));
+        let texels = frame.vt_more.x * 128.0;
+        let rate = max(length(dpdx(vuv)), length(dpdy(vuv))) * texels;
+        let g = vt_color(i.world.xy, log2(max(rate, 1.0)));
+        if (g.a > 0.0) {
+            albedo = object.color.rgb * g.rgb;
+        }
+    }
     var metallic = clamp(object.params.x * mr.b, 0.0, 1.0);
     var rough = clamp(object.params.y * mr.g, 0.04, 1.0);
     // Wear: yellowed with age, damp patches (darker and wetter), paler round stains.

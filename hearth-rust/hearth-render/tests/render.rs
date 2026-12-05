@@ -1776,3 +1776,49 @@ fn frames_are_shared_out_between_the_graphics_cards_and_look_the_same_on_each() 
     let diff: u64 = pictures[2].iter().zip(&pictures[3]).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64).sum();
     assert!(diff < (96 * 64 * 4 * 12) as u64, "{diff}");
 }
+
+#[test]
+fn a_huge_ground_picture_streams_in_pages_sharp_near_the_camera() {
+    use hearth_render::vt::{PageSource, VtArea, PAGE};
+    // Every size of the ground its own colour (red the sharpest, then green, blue, yellow...), so the picture shows
+    // which size each place got.
+    struct Sizes;
+    impl PageSource for Sizes {
+        fn pages(&self) -> u32 {
+            64
+        }
+        fn page(&self, mip: u32, _x: u32, _y: u32) -> Option<Vec<u8>> {
+            let c = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255], [255, 0, 255, 255], [0, 255, 255, 255], [128, 128, 128, 255]][mip.min(6) as usize];
+            Some((0..PAGE * PAGE).flat_map(|_| c).collect())
+        }
+    }
+    let (w, h) = (160, 120);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    r.set_virtual_texture(std::sync::Arc::new(Sizes), VtArea { min: glam::Vec2::splat(-512.0), size: glam::Vec2::splat(1024.0) });
+    let ground = r.add_mesh(&shapes::plane(1000.0)).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, 0.0, 1.0), target: Vec3::new(0.0, 6.0, 0.0), up: Vec3::Z, far: 2000.0, ..Camera::default() }, ambient: [1.0; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.objects.push(Object { mesh: ground, transform: Mat4::IDENTITY, material: Material { color: [1.0; 4], roughness: 1.0, virtual_texture: true, ..Material::default() } });
+    let mut img = Vec::new();
+    for _ in 0..120 {
+        img = r.render(&scene).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("virtual-texture.png"), &img, w, h).unwrap();
+    assert!(r.virtual_texture_pages().unwrap() > 3, "pages came onto the card: {:?}", r.virtual_texture_pages());
+    // Near the camera (the bottom of the picture): the sharp sizes (red or green), not the blurriest grey.
+    let near = pixel(&img, w, w / 2, h - 6);
+    assert!(near[0].max(near[1]) > 150 && near[2] < 120 && !(near[0].abs_diff(near[1]) < 20 && near[0] < 160), "sharp pages up close: {near:?}");
+    // Far off (just under the horizon) it's a blurrier size than up close.
+    let far = pixel(&img, w, w / 2, h / 2 + 3);
+    assert_ne!(far, near, "a different size far off: near {near:?} far {far:?}");
+    // Without it, the plain colour.
+    r.clear_virtual_texture();
+    let plain = r.render(&scene).unwrap();
+    let p = pixel(&plain, w, w / 2, h - 6);
+    assert!(p[0].abs_diff(p[2]) < 12, "plain grey-white without it: {p:?}");
+}

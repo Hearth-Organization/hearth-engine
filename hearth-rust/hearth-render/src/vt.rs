@@ -118,6 +118,8 @@ pub struct VtCache {
     /// The page table, every size: for each page, its slot x, slot y, the size it really is, 255 (RGBA8).
     pub table: Vec<Vec<[u8; 4]>>,
     pub table_dirty: bool,
+    /// Counts the page table's rebuilds (the renderer sends it to the card when this changes).
+    pub table_version: u64,
 }
 
 impl VtCache {
@@ -145,7 +147,7 @@ impl VtCache {
         }
         let slots = (CACHE_PAGES * CACHE_PAGES) as usize;
         let table = (0..mips).map(|m| vec![[0, 0, 255, 0]; ((pages >> m).max(1) * (pages >> m).max(1)) as usize]).collect();
-        let mut c = VtCache { source, area, pages, mips, resident: HashMap::new(), slot_used: vec![0; slots], slot_page: vec![None; slots], frame: 0, asked: HashSet::new(), to_load, loaded, uploads: VecDeque::new(), table, table_dirty: true };
+        let mut c = VtCache { source, area, pages, mips, resident: HashMap::new(), slot_used: vec![0; slots], slot_page: vec![None; slots], frame: 0, asked: HashSet::new(), to_load, loaded, uploads: VecDeque::new(), table, table_dirty: true, table_version: 0 };
         // the blurriest page, always there
         c.ask((mips - 1, 0, 0));
         c
@@ -245,6 +247,7 @@ impl VtCache {
             }
         }
         self.table_dirty = false;
+        self.table_version += 1;
     }
 }
 
