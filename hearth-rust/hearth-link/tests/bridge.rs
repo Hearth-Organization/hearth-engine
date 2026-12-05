@@ -43,7 +43,7 @@ fn reads_the_level_over_the_socket() {
         assert!(r["code"].as_str().unwrap().contains("get_current_level_name"));
         json!({ "ok": true, "output": "something printed\nHEARTH_LINK {\"name\": \"Level0\", \"playing\": true}\n" })
     });
-    let session = Session { port, token: "secret".into(), pid: None, started: None };
+    let session = Session { port, token: "secret".into(), pid: None, started: None, kind: String::new() };
     let editor = Editor::new(Bridge::with_session(&project, session).transport(Transport::Socket));
     let level = editor.level().unwrap();
     assert_eq!(level.name, "Level0");
@@ -54,7 +54,7 @@ fn reads_the_level_over_the_socket() {
 fn a_wrong_token_is_turned_away() {
     let project = temp_project("token");
     let port = fake_bridge("secret", 1, |_| json!({ "ok": true, "output": "pong" }));
-    let session = Session { port, token: "wrong".into(), pid: None, started: None };
+    let session = Session { port, token: "wrong".into(), pid: None, started: None, kind: String::new() };
     let bridge = Bridge::with_session(&project, session).transport(Transport::Socket);
     match bridge.ping() {
         Err(Error::Editor(why)) => assert!(why.contains("bad token")),
@@ -66,7 +66,7 @@ fn a_wrong_token_is_turned_away() {
 fn the_editors_own_error_comes_back_in_its_words() {
     let project = temp_project("error");
     let port = fake_bridge("secret", 1, |_| json!({ "ok": false, "error": "the owner paused Claude in the Script console" }));
-    let session = Session { port, token: "secret".into(), pid: None, started: None };
+    let session = Session { port, token: "secret".into(), pid: None, started: None, kind: String::new() };
     let editor = Editor::new(Bridge::with_session(&project, session).transport(Transport::Socket));
     let e = editor.play().unwrap_err();
     assert!(e.to_string().contains("paused Claude"), "{e}");
@@ -99,7 +99,7 @@ fn works_through_files_when_there_is_no_socket() {
         }
     });
     // Port 1 has nothing listening: Auto falls back to the files.
-    let session = Session { port: 1, token: "secret".into(), pid: None, started: None };
+    let session = Session { port: 1, token: "secret".into(), pid: None, started: None, kind: String::new() };
     let bridge = Bridge::with_session(&project, session).timeout(Duration::from_secs(5));
     bridge.ping().unwrap();
 }
@@ -113,7 +113,7 @@ fn places_an_entity_with_its_name_sent_as_data() {
         assert!(!code.contains("\nGym door\n"), "the name only travels inside the JSON values");
         json!({ "ok": true, "output": "HEARTH_LINK {\"id\": \"[42]\", \"name\": \"Gym door\", \"position\": [1.0, 2.0, 0.0]}" })
     });
-    let session = Session { port, token: "secret".into(), pid: None, started: None };
+    let session = Session { port, token: "secret".into(), pid: None, started: None, kind: String::new() };
     let editor = Editor::new(Bridge::with_session(&project, session).transport(Transport::Socket));
     let placed = editor.place("Gym door", [1.0, 2.0, 0.0]).unwrap();
     assert_eq!(placed.id, "[42]");

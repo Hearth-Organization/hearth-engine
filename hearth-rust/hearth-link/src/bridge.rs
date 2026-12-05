@@ -94,6 +94,11 @@ impl Bridge {
         &self.project
     }
 
+    /// Which editor it is: "rust" for the Rust editor, empty for the C++ one.
+    pub fn kind(&self) -> &str {
+        &self.session.kind
+    }
+
     /// Sends one request (`op` plus its fields) and waits for the editor's answer.
     pub fn request(&self, op: &str, fields: Map<String, Value>) -> Result<Reply> {
         let id = request_id();

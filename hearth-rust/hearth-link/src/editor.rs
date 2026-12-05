@@ -107,71 +107,80 @@ impl Editor {
         &self.bridge
     }
 
-    fn call(&self, body: &str, args: Value) -> Result<Value> {
+    /// One call: by name to the Rust editor (its bridge does each itself), as Python to the C++ editor.
+    fn call(&self, op: &str, body: &str, args: Value) -> Result<Value> {
+        if self.bridge.kind() == "rust" {
+            let fields = match args {
+                Value::Object(m) => m,
+                _ => Map::new(),
+            };
+            let reply = self.bridge.request(op, fields)?.into_result()?;
+            return result_of(reply.output());
+        }
         let mut fields = Map::new();
         fields.insert("code".into(), json!(program(body, &args)));
         let reply = self.bridge.request("python", fields)?.into_result()?;
         result_of(reply.output())
     }
 
-    fn call_with_info(&self, body: &str, args: Value) -> Result<Value> {
-        self.call(&format!("{ENTITY_INFO}{body}"), args)
+    fn call_with_info(&self, op: &str, body: &str, args: Value) -> Result<Value> {
+        self.call(op, &format!("{ENTITY_INFO}{body}"), args)
     }
 
     /// The open level and whether the game is playing in the editor.
     pub fn level(&self) -> Result<LevelInfo> {
-        Ok(serde_json::from_value(self.call(LEVEL, json!({}))?)?)
+        Ok(serde_json::from_value(self.call("level", LEVEL, json!({}))?)?)
     }
 
     /// Opens a level by name (like "Level0"), without asking to save the one that's open.
     pub fn open_level(&self, name: &str) -> Result<String> {
-        let v = self.call(OPEN_LEVEL, json!({ "name": name }))?;
+        let v = self.call("open_level", OPEN_LEVEL, json!({ "name": name }))?;
         Ok(v.get("name").and_then(Value::as_str).unwrap_or_default().to_string())
     }
 
     pub fn save_level(&self) -> Result<()> {
-        self.call(SAVE_LEVEL, json!({})).map(|_| ())
+        self.call("save_level", SAVE_LEVEL, json!({})).map(|_| ())
     }
 
     /// Plays the game in the editor's World tab.
     pub fn play(&self) -> Result<()> {
-        self.call(PLAY, json!({})).map(|_| ())
+        self.call("play", PLAY, json!({})).map(|_| ())
     }
 
     pub fn stop(&self) -> Result<()> {
-        self.call(STOP, json!({})).map(|_| ())
+        self.call("stop", STOP, json!({})).map(|_| ())
     }
 
     /// Opens one of the editor's tools by name ("Voice Studio"); Hearth's tools open as a tab in the one window.
     pub fn open_tool(&self, name: &str) -> Result<bool> {
-        Ok(self.call(OPEN_TOOL, json!({ "name": name }))?.as_bool().unwrap_or(false))
+        Ok(self.call("open_tool", OPEN_TOOL, json!({ "name": name }))?.as_bool().unwrap_or(false))
     }
 
     /// What's selected in the editor.
     pub fn selection(&self) -> Result<Vec<EntityInfo>> {
-        Ok(serde_json::from_value(self.call_with_info(SELECTION, json!({}))?)?)
+        Ok(serde_json::from_value(self.call_with_info("selection", SELECTION, json!({}))?)?)
     }
 
     /// The entities with this name.
     pub fn find(&self, name: &str) -> Result<Vec<EntityInfo>> {
-        Ok(serde_json::from_value(self.call_with_info(FIND, json!({ "name": name }))?)?)
+        Ok(serde_json::from_value(self.call_with_info("find", FIND, json!({ "name": name }))?)?)
     }
 
     /// Selects the entities with this name; returns how many there were.
     pub fn select(&self, name: &str) -> Result<usize> {
-        Ok(self.call(SELECT, json!({ "name": name }))?.as_u64().unwrap_or(0) as usize)
+        Ok(self.call("select", SELECT, json!({ "name": name }))?.as_u64().unwrap_or(0) as usize)
     }
 
     /// Makes a new, empty entity with this name at a place in the level (metres).
     pub fn place(&self, name: &str, at: [f64; 3]) -> Result<EntityInfo> {
         Ok(serde_json::from_value(
-            self.call_with_info(PLACE, json!({ "name": name, "x": at[0], "y": at[1], "z": at[2] }))?,
+            self.call_with_info("place", PLACE, json!({ "name": name, "x": at[0], "y": at[1], "z": at[2] }))?,
         )?)
     }
 
     /// Moves the entities with this name; returns how many moved.
     pub fn move_to(&self, name: &str, at: [f64; 3]) -> Result<usize> {
-        Ok(self.call(MOVE, json!({ "name": name, "x": at[0], "y": at[1], "z": at[2] }))?.as_u64().unwrap_or(0) as usize)
+        Ok(self.call("move", MOVE, json!({ "name": name, "x": at[0], "y": at[1], "z": at[2] }))?.as_u64().unwrap_or(0) as usize)
     }
 
     /// Runs one editor console command (like "r_displayInfo 0").

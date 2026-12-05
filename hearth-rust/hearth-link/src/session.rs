@@ -15,6 +15,9 @@ pub struct Session {
     pub pid: Option<u32>,
     #[serde(default)]
     pub started: Option<f64>,
+    /// "rust" for the Rust editor (it takes each call by name, no Python); empty for the C++ editor.
+    #[serde(default)]
+    pub kind: String,
 }
 
 impl Session {
