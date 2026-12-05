@@ -17,9 +17,11 @@ mod particles;
 mod post;
 pub mod rt;
 mod ssr;
+pub mod water;
 pub use compute::{ComputeId, ComputeRun};
 pub use gpu_particles::{GpuCollide, GpuEmitter};
 pub use post::{halton_jitter, Post};
+pub use water::Water;
 
 use std::collections::HashMap;
 
@@ -314,6 +316,8 @@ pub struct Scene {
     /// The game's compute shaders to run this frame, in order, before anything is drawn (their results are
     /// textures the materials use: waves, ruts). See `Renderer::add_compute`.
     pub compute: Vec<ComputeRun>,
+    /// Water surfaces: the bottom seen through them, reflections, caustics, foam.
+    pub water: Vec<Water>,
 }
 
 /// A decal: the unit box placed by `transform` paints the surfaces inside it (projected along the box's -Z).
@@ -389,7 +393,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new() }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new() }
     }
 }
 
@@ -549,6 +553,7 @@ pub struct Renderer {
     post: post::PostChain,
     particle_pass: particles::ParticlePass,
     gpu_particle_pass: gpu_particles::GpuParticlePass,
+    water_pass: water::WaterPass,
     compute_layout: wgpu::BindGroupLayout,
     computes: HashMap<ComputeId, compute::GameCompute>,
     decal_pass: decals::DecalPass,
@@ -631,7 +636,8 @@ fn targets(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wg
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        // Copied for the water (it sees what's under it).
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     (color, depth)
@@ -939,6 +945,7 @@ impl Renderer {
         let particle_pass = particles::ParticlePass::new(&device, HDR, DEPTH);
         let gpu_particle_pass = gpu_particles::GpuParticlePass::new(&device, HDR, DEPTH);
         let compute_layout = compute::layout(&device);
+        let water_pass = water::WaterPass::new(&device, HDR, DEPTH);
         let decal_pass = decals::DecalPass::new(&device, HDR);
         let ssr = ssr::SsrPass::new(&device, HDR, width, height);
         let line_layout = uniform_layout(&device, "lines", wgpu::ShaderStages::VERTEX);
@@ -1011,6 +1018,7 @@ impl Renderer {
             post,
             particle_pass,
             gpu_particle_pass,
+            water_pass,
             compute_layout,
             computes: HashMap::new(),
             decal_pass,
@@ -1852,6 +1860,21 @@ impl Renderer {
             self.ssr.run(&self.device, &self.queue, encoder, &self.depth, &self.post.hdr, vp, cam.eye, scene.post.reflections, scene.post.reflection_reach);
         }
         self.gpu_mark(encoder, "decals, bounced light and reflections");
+        // Water, from copies of the picture and depth as they are now (it sees the bottom and what's around).
+        if !scene.water.is_empty() {
+            let sun_color = scene.sun.as_ref().map(|s| Vec3::from(s.color) * s.intensity).unwrap_or(Vec3::ZERO);
+            let (zenith, horizon) = match &scene.sky {
+                Some(s) if !s.physical => (Vec3::from(s.zenith), Vec3::from(s.horizon)),
+                Some(_) => {
+                    let k = (sun_dir.z * 2.0 + 0.1).clamp(0.02, 1.0) * 1.5;
+                    (Vec3::new(0.15, 0.35, 0.75) * k, Vec3::new(0.6, 0.7, 0.85) * k)
+                }
+                None => (Vec3::from(scene.ambient) * 3.0, Vec3::from(scene.ambient) * 3.0),
+            };
+            let around = water::Around { view_proj: vp, eye: cam.eye, time: scene.time, sun_dir, sun_color, ambient: Vec3::from(scene.ambient), zenith, horizon };
+            self.water_pass.draw(&self.device, encoder, &self.post.hdr, &self.depth, &scene.water, &around, &textures, &self.sampler);
+            self.gpu_mark(encoder, "water");
+        }
         // Particles on the graphics card: moved (they bump into what the depth picture shows), then drawn.
         if !scene.gpu_particles.is_empty() || self.gpu_particle_pass.capacity() > 0 {
             let fv = gpu_particles::FrameView {

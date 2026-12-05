@@ -65,6 +65,7 @@ impl Default for Console {
             }
             out
         });
+        crate::automation::add_commands(&mut c);
         c.var("physics_view", Value::Switch(false), "draw every physics shape");
         c.var("world_view", Value::Switch(false), "list the world's things and show one's settings while playing");
         c.command("bind", "bind KEY LINE: pressing the key runs the line (bind F5 quicksave); bind KEY shows it", |w, words| {

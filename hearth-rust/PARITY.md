@@ -167,6 +167,16 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   wind, soft, floor, water in the editor (tests `gpu_particles_rise_fall_and_stop_on_the_ground_and_the_water`,
   `gpu_particles_bounce_off_what_is_on_screen`). Not yet: sorting see-through GPU particles far to near, shadows
   on them. Missing: the approved look.
+- [~] Water (Iron Horizon, Dec 5): `hearth-render::Water` surfaces: the bottom seen through them, bent by the waves
+  and fading with depth into the water's colour (per-colour absorption), reflections traced across the screen and
+  the sky, the sun's glitter, caustics on the bottom, foam in the shallows and from a foam map, the game's own
+  waves from a compute shader's normal map; river and clear-lake presets (test
+  `water_shows_the_bottom_fading_with_depth_reflects_and_foams_in_the_shallows`). Not yet: seen from under the
+  water, planar reflections for what's off screen, waves that move the surface itself.
+- [x] Automation (Iron Horizon, Dec 5): the remote console's console lines from outside the game, plus `log [N]`
+  (what the game said, a problem repeated a thousand times on one line) and `screenshot [FILE]`; watchers get a
+  repeat only at 10, 100, 1000 times (tests `a_problem_repeated_a_thousand_times_is_one_line`,
+  `the_console_gives_the_log_and_asks_for_a_screenshot`).
 - [x] Safe asset swaps (Iron Horizon, Dec 5): the asset processor says it's building (`hearth_save::building`,
   ignored when its process is gone) and puts each asset's files in together (`hearth_processor::commit`); the game
   asks `models::assets_building`, waits to bring changed models in until it's done, and reads a changed file whole

@@ -395,6 +395,18 @@ impl App {
 
     /// The playtest's keys that need the window: a screenshot of the picture, windowed or full screen.
     fn playtest_requests(&mut self) {
+        // `screenshot` from the console (here or over the remote console): the picture just drawn.
+        if let Some(path) = self.game.world.resource_mut::<crate::automation::ScreenshotRequest>().and_then(|r| r.0.take()) {
+            let said = match &self.renderer {
+                Some(r) => {
+                    let t = r.picture();
+                    let (w, h) = (t.width(), t.height());
+                    r.read_rgba(t).and_then(|rgba| crate::automation::save_png(&path, w, h, rgba)).map(|p| format!("Saved {}", p.display())).unwrap_or_else(|e| e)
+                }
+                None => "no picture to save yet".into(),
+            };
+            self.game.note(vec![said]);
+        }
         let Some(p) = self.game.world.resource_mut::<crate::playtest::Playtest>() else { return };
         let (shot, toggle, folder) = (std::mem::take(&mut p.screenshot), std::mem::take(&mut p.toggle_window), p.shots.clone());
         if shot {

@@ -1029,7 +1029,8 @@ fn tubes_and_panels_light_along_their_length() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
     save_png(&dir.join("tube-light.png"), &tube, w, h).unwrap();
     // 1.4 m out along the tube, against 1.4 m out across it: the tube lights its length, a bulb lights round.
-    let at = |img: &[u8], p: Vec3| { let (x, y) = on_screen(&scene, w, h, p); bright(pixel(img, w, x, y)) };
+    let view = scene.clone();
+    let at = |img: &[u8], p: Vec3| { let (x, y) = on_screen(&view, w, h, p); bright(pixel(img, w, x, y)) };
     let (t_along, t_across) = (at(&tube, Vec3::new(1.4, 0.0, 0.0)), at(&tube, Vec3::new(0.0, 1.4, 0.0)));
     let (b_along, b_across) = (at(&ball, Vec3::new(1.4, 0.0, 0.0)), at(&ball, Vec3::new(0.0, 1.4, 0.0)));
     assert!(t_along > t_across + 20, "a tube lights along its length: {t_along} along, {t_across} across");
@@ -1319,4 +1320,65 @@ fn a_lost_graphics_device_comes_back_with_everything_on_it() {
     assert_ne!(more, floor);
     scene.objects.push(Object { mesh: more, transform: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5)), material: Material::default() });
     r.render(&scene).unwrap();
+}
+
+#[test]
+fn water_shows_the_bottom_fading_with_depth_reflects_and_foams_in_the_shallows() {
+    use hearth_render::Water;
+    let (w, h) = (192, 144);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(30.0)).unwrap();
+    let base = |depth: f32| {
+        let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -6.0, 5.0), target: Vec3::new(0.0, 0.0, 0.0), up: Vec3::Z, ..Camera::default() }, ambient: [0.3; 3], shadows: false, ..Scene::default() };
+        scene.sun = Some(Sun { direction: Vec3::new(0.3, 0.5, -1.0).normalize(), color: [1.0, 1.0, 1.0], intensity: 2.0 });
+        scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+        scene.objects.push(Object { mesh: floor, transform: Mat4::from_translation(Vec3::new(0.0, 0.0, -depth)), material: Material { color: [0.8, 0.2, 0.1, 1.0], roughness: 1.0, ..Material::default() } });
+        scene
+    };
+    let calm = Water { size: [30.0, 30.0], ripples: 0.0, caustics: 0.0, foam: 0.0, reflections: 0.0, refraction: 0.0, roughness: 0.3, ..Water::default() };
+    let mid = |img: &[u8]| -> [u32; 3] {
+        let (mut s, mut n) = ([0u32; 3], 0u32);
+        for y in h / 2 - 8..h / 2 + 8 {
+            for x in w / 2 - 8..w / 2 + 8 {
+                let p = pixel(img, w, x, y);
+                s = [s[0] + p[0] as u32, s[1] + p[1] as u32, s[2] + p[2] as u32];
+                n += 1;
+            }
+        }
+        [s[0] / n, s[1] / n, s[2] / n]
+    };
+    let dry = r.render(&base(1.0)).unwrap();
+    let mut shallow = base(0.3);
+    shallow.water = vec![calm];
+    let mut deep = base(5.0);
+    deep.water = vec![calm];
+    let (dry_c, shallow_c, deep_c) = (mid(&dry), mid(&r.render(&shallow).unwrap()), mid(&r.render(&deep).unwrap()));
+    let deep_img = r.render(&deep).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("water-deep.png"), &deep_img, w, h).unwrap();
+    // Shallow: the red floor still shows; deep: the red is gone into the water's colour.
+    assert!(shallow_c[0] > shallow_c[2], "in the shallows the red bottom shows: {shallow_c:?}");
+    assert!(deep_c[0] + 30 < shallow_c[0], "deeper, the red fades: shallow {shallow_c:?} deep {deep_c:?}");
+    assert!(dry_c[0] > shallow_c[0], "water takes some light even in the shallows: dry {dry_c:?} shallow {shallow_c:?}");
+    // Reflections: a white wall standing behind the water shows in it.
+    let wall = r.add_mesh(&shapes::cube()).unwrap();
+    let mut mirror = base(5.0);
+    mirror.objects.push(Object { mesh: wall, transform: Mat4::from_scale_rotation_translation(Vec3::new(20.0, 0.5, 6.0), glam::Quat::IDENTITY, Vec3::new(0.0, 8.0, 3.0)), material: Material { color: [1.0, 1.0, 1.0, 1.0], emissive: [3.0, 3.0, 3.0], ..Material::default() } });
+    mirror.water = vec![Water { roughness: 0.02, ..calm }];
+    let plain = r.render(&mirror).unwrap();
+    mirror.water = vec![Water { roughness: 0.02, reflections: 1.0, ..calm }];
+    let shiny = r.render(&mirror).unwrap();
+    save_png(&dir.join("water-reflection.png"), &shiny, w, h).unwrap();
+    let sum = |img: &[u8], y0: u32, y1: u32| -> u64 { (y0..y1).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| bright(pixel(img, w, x, y)) as u64).sum() };
+    assert!(sum(&shiny, 0, h) > sum(&plain, 0, h) + 2000, "the wall is reflected in the water: {} vs {}", sum(&shiny, 0, h), sum(&plain, 0, h));
+    // Foam where it's shallow.
+    let mut beach = base(0.15);
+    beach.water = vec![Water { foam: 1.0, ..calm }];
+    let foamy = mid(&r.render(&beach).unwrap());
+    beach.water = vec![calm];
+    let bare = mid(&r.render(&beach).unwrap());
+    assert!(foamy[1] + foamy[2] > bare[1] + bare[2] + 10, "foam in the shallows: {foamy:?} vs {bare:?}");
 }

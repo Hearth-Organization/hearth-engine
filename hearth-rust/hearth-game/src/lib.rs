@@ -8,6 +8,7 @@
 //! - [`run`]: opens the window and plays (sound included).
 
 pub mod remote;
+pub mod automation;
 pub mod serialize;
 pub mod achievements;
 pub mod cameras;
@@ -308,12 +309,25 @@ impl Game {
     }
 
     pub fn note(&mut self, mut problems: Vec<String>) {
-        // Anyone watching through the remote console sees them as they happen.
+        // Kept for `log` (repeats folded); anyone watching through the remote console sees each new one as it
+        // happens, and a repeat only at 10, 100, 1000 times (a problem every frame doesn't drown the feed).
+        let now = self.world.resource::<hearth_world::Time>().map(|t| t.elapsed).unwrap_or(0.0);
+        if self.world.resource::<automation::NoteLog>().is_none() {
+            self.world.insert_resource(automation::NoteLog::default());
+        }
+        let counts: Vec<u64> = match self.world.resource_mut::<automation::NoteLog>() {
+            Some(l) => problems.iter().map(|p| l.add(p, now)).collect(),
+            None => vec![1; problems.len()],
+        };
         if let Some(r) = self.world.resource::<remote::RemoteConsole>() {
-            for p in &problems {
-                r.tell_watchers(p);
+            for (p, n) in problems.iter().zip(&counts) {
+                if automation::worth_telling(*n) {
+                    r.tell_watchers(&if *n > 1 { format!("{p} (x{n})") } else { p.clone() });
+                }
             }
         }
+        // The game's own list keeps one line per problem too (one already in it isn't added again).
+        problems.retain(|p| !self.notes.contains(p));
         // A joined game sends what went wrong to the host too (its co-op lobby shows it under the player).
         if let Some(j) = self.world.resource_mut::<net::Join>() {
             for p in &problems {

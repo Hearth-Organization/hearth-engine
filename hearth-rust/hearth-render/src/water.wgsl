@@ -1,0 +1,179 @@
+// Water (Iron Horizon's causeways, rivers and lakes): see the bottom through it, bent by the waves and fading into
+// the water's colour with depth; the sky and what's around reflected in it (traced across the screen, the sky where
+// that runs out), the sun's glitter, light rippling on the bottom (caustics) and foam along shores and wakes.
+// The world is Z-up, in metres; the surface is flat at its height, its waves are in its normals.
+
+struct W {
+    view_proj: mat4x4<f32>,
+    inv_view_proj: mat4x4<f32>,
+    eye_time: vec4<f32>,
+    screen: vec4<f32>,       // width, height, refraction, reflections
+    center: vec4<f32>,       // centre (z: the surface's height)
+    size_flow: vec4<f32>,    // size x, y, flow x, y (m/s)
+    absorb: vec4<f32>,       // how much each colour fades a metre, roughness
+    scatter: vec4<f32>,      // the water's own colour, ripples (how strong)
+    sun_dir: vec4<f32>,      // towards the sun, ripple size (m)
+    sun_color: vec4<f32>,    // caustics
+    ambient: vec4<f32>,      // foam
+    zenith: vec4<f32>,       // has a normal map
+    horizon: vec4<f32>,      // has a foam map
+    map: vec4<f32>,          // the maps' centre x, y and size x, y (m)
+};
+
+@group(0) @binding(0) var<uniform> w: W;
+@group(0) @binding(1) var scene_color: texture_2d<f32>;
+@group(0) @binding(2) var scene_depth: texture_depth_2d;
+@group(0) @binding(3) var normal_map: texture_2d<f32>;
+@group(0) @binding(4) var foam_map: texture_2d<f32>;
+@group(0) @binding(5) var samp: sampler;
+
+struct Out { @builtin(position) clip: vec4<f32>, @location(0) world: vec3<f32> };
+
+@vertex
+fn vs_water(@builtin(vertex_index) vi: u32) -> Out {
+    var corners = array<vec2<f32>, 6>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
+    let c = corners[vi];
+    let p = vec3<f32>(w.center.xy + c * w.size_flow.xy * 0.5, w.center.z);
+    var o: Out;
+    o.clip = w.view_proj * vec4<f32>(p, 1.0);
+    o.world = p;
+    return o;
+}
+
+fn world_at(uv: vec2<f32>) -> vec3<f32> {
+    let size = vec2<i32>(w.screen.xy);
+    let px = clamp(vec2<i32>(uv * w.screen.xy), vec2<i32>(0), size - 1);
+    let d = textureLoad(scene_depth, px, 0);
+    let q = w.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    return q.xyz / q.w;
+}
+
+fn depth_at(uv: vec2<f32>) -> f32 {
+    let size = vec2<i32>(w.screen.xy);
+    return textureLoad(scene_depth, clamp(vec2<i32>(uv * w.screen.xy), vec2<i32>(0), size - 1), 0);
+}
+
+// Small waves: a few travelling ripples, their slopes (the surface's tilt) worked out exactly.
+fn ripples(p: vec2<f32>, t: f32) -> vec2<f32> {
+    let k = 6.2831853 / max(w.sun_dir.w, 0.05);
+    var slope = vec2<f32>(0.0);
+    let dirs = array<vec2<f32>, 5>(vec2<f32>(1.0, 0.2), vec2<f32>(-0.4, 1.0), vec2<f32>(0.7, -0.7), vec2<f32>(-0.9, -0.3), vec2<f32>(0.2, 0.95));
+    let scales = array<f32, 5>(1.0, 0.63, 0.41, 0.27, 0.17);
+    for (var i = 0; i < 5; i = i + 1) {
+        let d = normalize(dirs[i]);
+        let kk = k / scales[i];
+        let speed = sqrt(9.81 / kk); // deep water: longer waves are faster
+        let ph = dot(d, p - w.size_flow.zw * t) * kk - speed * kk * t;
+        slope = slope + d * cos(ph) * scales[i] * 0.08;
+    }
+    return slope;
+}
+
+// Light on the bottom, focused by the waves into a moving net of bright lines.
+fn caustic(p: vec2<f32>, t: f32) -> f32 {
+    var c = 0.0;
+    var q = p * 1.3;
+    for (var i = 0; i < 3; i = i + 1) {
+        let a = sin(q.x + sin(q.y * 1.7 + t * 0.9) + t * 0.6);
+        let b = sin(q.y + sin(q.x * 1.3 - t * 0.7) - t * 0.5);
+        c = c + pow(1.0 - abs(a * b), 6.0);
+        q = q * 1.9 + vec2<f32>(3.1, 1.7);
+    }
+    return c / 3.0;
+}
+
+fn hash2(p: vec2<f32>) -> f32 {
+    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+}
+
+fn noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x), mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x), u.y);
+}
+
+@fragment
+fn fs_water(i: Out) -> @location(0) vec4<f32> {
+    let t = w.eye_time.w;
+    let eye = w.eye_time.xyz;
+    let uv = i.clip.xy / w.screen.xy;
+    // The surface's tilt: the ripples, and the game's own waves (a compute shader's normal map: wakes).
+    var slope = ripples(i.world.xy, t) * w.scatter.w;
+    let muv = (i.world.xy - w.map.xy) / max(w.map.zw, vec2<f32>(0.001)) + 0.5;
+    let in_map = all(muv >= vec2<f32>(0.0)) && all(muv <= vec2<f32>(1.0));
+    if (w.zenith.w > 0.5 && in_map) {
+        let nm = textureSampleLevel(normal_map, samp, muv, 0.0).xyz * 2.0 - 1.0;
+        slope = slope + nm.xy / max(nm.z, 0.2);
+    }
+    let n = normalize(vec3<f32>(-slope, 1.0));
+    let v = normalize(eye - i.world);
+    let surface_dist = distance(eye, i.world);
+
+    // What's under it: straight through first, to know how deep it is here.
+    let bottom0 = world_at(uv);
+    let sky0 = depth_at(uv) >= 1.0;
+    let deep0 = select(max(distance(eye, bottom0) - surface_dist, 0.0), 1000.0, sky0);
+    // Bent by the waves (more where it's deeper), but never onto something in front of the water.
+    var ruv = uv + n.xy * w.screen.z * 0.04 * clamp(deep0, 0.0, 1.0);
+    let bent = world_at(ruv);
+    if (depth_at(ruv) < 1.0 && distance(eye, bent) < surface_dist) {
+        ruv = uv;
+    }
+    let bottom = world_at(ruv);
+    let sky_under = depth_at(ruv) >= 1.0;
+    let deep = select(max(distance(eye, bottom) - surface_dist, 0.0), 1000.0, sky_under);
+    var under = textureSampleLevel(scene_color, samp, ruv, 0.0).rgb;
+    // Caustics on the bottom: brightest in the shallows, under the sun.
+    let sun_on = max(w.sun_dir.z, 0.0);
+    let below = max(i.world.z - bottom.z, 0.0);
+    under = under * (1.0 + w.sun_color.w * caustic(bottom.xy, t) * 2.0 * exp(-below * 0.35) * sun_on * select(1.0, 0.0, sky_under));
+    // Through the water: each colour fades with the distance travelled in it; the water's own colour comes in.
+    let fade = exp(-w.absorb.rgb * deep);
+    let lit = w.ambient.rgb + w.sun_color.rgb * (0.25 + 0.5 * sun_on);
+    let water = under * fade + w.scatter.rgb * lit * (1.0 - fade);
+
+    // Reflected: traced across the screen, the sky where that finds nothing.
+    let r = reflect(-v, n);
+    let up = clamp(r.z, 0.0, 1.0);
+    var reflected = mix(w.horizon.rgb, w.zenith.rgb, sqrt(up));
+    if (w.screen.w > 0.0) {
+        var p = i.world;
+        var stride = 0.3;
+        for (var k = 0; k < 40; k = k + 1) {
+            p = p + r * stride;
+            stride = stride * 1.12;
+            let c = w.view_proj * vec4<f32>(p, 1.0);
+            if (c.w <= 0.0) { break; }
+            let s = c.xyz / c.w;
+            let suv = vec2<f32>(s.x * 0.5 + 0.5, 0.5 - s.y * 0.5);
+            if (any(suv < vec2<f32>(0.0)) || any(suv > vec2<f32>(1.0))) { break; }
+            let d = depth_at(suv);
+            if (d < 1.0 && s.z > d) {
+                let hit = world_at(suv);
+                if (distance(hit, p) < stride * 2.0 + 0.2 && hit.z > i.world.z - 0.05) {
+                    let edge = min(min(suv.x, 1.0 - suv.x), min(suv.y, 1.0 - suv.y));
+                    reflected = mix(reflected, textureSampleLevel(scene_color, samp, suv, 0.0).rgb, smoothstep(0.0, 0.08, edge) * w.screen.w);
+                }
+                break;
+            }
+        }
+    }
+    let rough = clamp(w.absorb.w, 0.02, 1.0);
+    let fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+    var col = mix(water, reflected, fres * (1.0 - rough * 0.5));
+    // The sun's glitter on the waves.
+    let shine = pow(max(dot(r, normalize(w.sun_dir.xyz)), 0.0), mix(2000.0, 60.0, rough)) * mix(40.0, 3.0, rough);
+    col = col + w.sun_color.rgb * shine * sun_on;
+
+    // Foam: along shores and around what stands in the water (shallow), and where the game's foam map says (wakes).
+    var foam = 1.0 - smoothstep(0.0, 0.5, deep0);
+    if (w.horizon.w > 0.5 && in_map) {
+        foam = foam + textureSampleLevel(foam_map, samp, muv, 0.0).r;
+    }
+    let flowp = i.world.xy - w.size_flow.zw * t;
+    let pattern = smoothstep(0.35, 0.75, noise(flowp * 3.0 + vec2<f32>(t * 0.3, 0.0)) * 0.6 + noise(flowp * 9.0 - vec2<f32>(0.0, t * 0.5)) * 0.4);
+    let f = clamp(foam * w.ambient.w, 0.0, 1.0) * pattern;
+    col = mix(col, vec3<f32>(0.92, 0.95, 0.97) * lit, f);
+    return vec4<f32>(col, 1.0);
+}
