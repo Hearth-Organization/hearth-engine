@@ -1547,10 +1547,11 @@ fn grass_sways_with_the_wind_and_under_water_everything_fades_into_it() {
     };
     let view = scene.clone();
     let (_, top_y) = on_screen(&view, w, h, Vec3::new(0.0, 0.0, 1.8));
-    let (_, low_y) = on_screen(&view, w, h, Vec3::new(0.0, 0.0, 0.2));
+    // (a cube has corners only at its foot and top, so a point just above the foot moves only a little)
+    let (_, low_y) = on_screen(&view, w, h, Vec3::new(0.0, 0.0, 0.04));
     let (still_top, windy_top) = (mean_x(&still, top_y.saturating_sub(3), top_y + 3), mean_x(&windy, top_y.saturating_sub(3), top_y + 3));
     assert!(still_top > 0.0 && windy_top > still_top + 3.0, "the top bends with the wind: {still_top} -> {windy_top}");
-    let (still_low, windy_low) = (mean_x(&still, low_y.saturating_sub(2), low_y + 2), mean_x(&windy, low_y.saturating_sub(2), low_y + 2));
+    let (still_low, windy_low) = (mean_x(&still, low_y.saturating_sub(1), low_y + 1), mean_x(&windy, low_y.saturating_sub(1), low_y + 1));
     assert!((windy_low - still_low).abs() < 2.0, "its foot stays put: {still_low} -> {windy_low}");
     scene.objects[0].material.sway = 0.0;
     assert_eq!(r.render(&scene).unwrap(), still, "no sway: wind changes nothing");

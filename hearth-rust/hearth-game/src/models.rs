@@ -168,7 +168,7 @@ impl Uploaded {
             let m = parent * glam::Mat4::from_scale_rotation_translation(node.scale, node.rotation, node.translation);
             if let Some(parts) = node.mesh.and_then(|k| self.parts.get(k)) {
                 for p in parts {
-                    out.push((p.clone(), m));
+                    out.push((*p, m));
                 }
             }
             todo.extend(node.children.iter().map(|&c| (c, m, depth + 1)));
