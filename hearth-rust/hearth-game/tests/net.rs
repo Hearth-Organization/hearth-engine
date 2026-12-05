@@ -210,3 +210,30 @@ fn a_big_world_comes_over_in_parts_and_the_host_sees_how_far_along() {
     let boxes = jw.query::<hearth_world::Name>().filter(|(_, nm)| nm.0.starts_with("Box ")).count();
     assert_eq!(boxes, n, "every box arrived");
 }
+
+#[test]
+fn the_link_is_sealed_nothing_readable_travels_and_the_keys_differ_each_time() {
+    // What goes over the wire: the joiner's name and password never appear in it.
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut jw = World::new();
+    let mut join = Join::connect(&addr.to_string(), "SecretName", "hunter22", levels::registry()).unwrap();
+    let (mut sock, _) = listener.accept().unwrap();
+    sock.set_read_timeout(Some(std::time::Duration::from_millis(300))).unwrap();
+    // be a host just far enough to make keys: send a key of our own
+    use std::io::Write;
+    sock.write_all(&[7u8; 32]).unwrap();
+    let mut got = Vec::new();
+    for _ in 0..20 {
+        let _ = join.update(&mut jw, 0.05);
+        let mut buf = [0u8; 4096];
+        if let Ok(n) = sock.read(&mut buf) {
+            got.extend_from_slice(&buf[..n]);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(got.len() > 32 + 16, "a key and a sealed hello went: {} bytes", got.len());
+    let text = String::from_utf8_lossy(&got);
+    assert!(!text.contains("SecretName") && !text.contains("hunter22"), "nothing readable on the wire");
+}

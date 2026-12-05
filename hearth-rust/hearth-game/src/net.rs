@@ -7,8 +7,10 @@
 //! - A joining game gets those entities (marked `NetId`), places moving things smoothly between updates, and sends
 //!   its held actions and moving axes. The host reads them per player (`Host::held`, `Host::axis`).
 //! - Either side can send the other a message of its own (`say`: "opened the door", a chat line).
-//! - Joining takes the host's password. Messages are length-prefixed JSON, the larger ones deflated. The link
-//!   itself isn't encrypted: play over Tailscale (Hearth's own devices list) or another VPN across the internet.
+//! - Joining takes the host's password. Messages are length-prefixed JSON, the larger ones deflated, and the link
+//!   is encrypted: each side sends a fresh X25519 key, and both derive the keys (HKDF-SHA256 of the shared secret
+//!   and the host's password) that seal every message with ChaCha20-Poly1305. Without the password nobody in between
+//!   can read or change anything (a wrong password can't read the host's first reply, and is told so).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -21,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// The version of what travels; a host and a joining game must have the same.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 const COMPRESS_OVER: usize = 512;
 const MAX_FRAME: usize = 16 << 20;
 
@@ -87,21 +89,124 @@ pub enum NetEvent {
     Problem(String),
 }
 
-/// A link to one other computer: whole messages in and out over a non-blocking TCP stream.
+/// The link's seal: the keys each way and how many messages have gone each way (the nonces).
+struct Seal {
+    out: chacha20poly1305::ChaCha20Poly1305,
+    inn: chacha20poly1305::ChaCha20Poly1305,
+    sent: u64,
+    got: u64,
+}
+
+fn nonce(dir: u8, n: u64) -> chacha20poly1305::Nonce {
+    let mut b = [0u8; 12];
+    b[0] = dir;
+    b[4..].copy_from_slice(&n.to_le_bytes());
+    b.into()
+}
+
+/// The two keys (host to joiner, joiner to host) from the shared secret and the password.
+fn derive(shared: &[u8; 32], password: &str) -> ([u8; 32], [u8; 32]) {
+    let hk = hkdf::Hkdf::<sha2::Sha256>::new(Some(b"hearth co-op v3"), shared);
+    let mut okm = [0u8; 64];
+    let _ = hk.expand(password.as_bytes(), &mut okm);
+    let (mut a, mut b) = ([0u8; 32], [0u8; 32]);
+    a.copy_from_slice(&okm[..32]);
+    b.copy_from_slice(&okm[32..]);
+    (a, b)
+}
+
+/// A link to one other computer: whole messages in and out over a non-blocking TCP stream, sealed.
 struct Link {
     stream: TcpStream,
+    /// What's come, sealed (whole sealed frames are opened into `inbox`).
+    raw: Vec<u8>,
     inbox: Vec<u8>,
     outbox: Vec<u8>,
+    /// Messages waiting for the keys (before the other side's key has come).
+    waiting: Vec<u8>,
     closed: Option<String>,
     /// Close once what's queued has gone (a refusal).
     closing: bool,
+    host: bool,
+    password: String,
+    secret: Option<x25519_dalek::EphemeralSecret>,
+    seal: Option<Seal>,
 }
 
 impl Link {
-    fn new(stream: TcpStream) -> std::io::Result<Link> {
+    fn new(stream: TcpStream, host: bool, password: &str) -> std::io::Result<Link> {
         stream.set_nonblocking(true)?;
         let _ = stream.set_nodelay(true);
-        Ok(Link { stream, inbox: Vec::new(), outbox: Vec::new(), closed: None, closing: false })
+        let secret = x25519_dalek::EphemeralSecret::random();
+        let public = x25519_dalek::PublicKey::from(&secret);
+        Ok(Link { stream, raw: Vec::new(), inbox: Vec::new(), outbox: public.as_bytes().to_vec(), waiting: Vec::new(), closed: None, closing: false, host, password: password.to_string(), secret: Some(secret), seal: None })
+    }
+
+    /// Seals one plain frame onto the outbox (or keeps it until the keys are made).
+    fn put(&mut self, plain: &[u8]) {
+        use chacha20poly1305::aead::Aead;
+        let Some(seal) = self.seal.as_mut() else {
+            self.waiting.extend_from_slice(plain);
+            return;
+        };
+        let dir = if self.host { 1 } else { 2 };
+        match seal.out.encrypt(&nonce(dir, seal.sent), plain) {
+            Ok(sealed) => {
+                seal.sent += 1;
+                self.outbox.extend_from_slice(&(sealed.len() as u32).to_le_bytes());
+                self.outbox.extend_from_slice(&sealed);
+            }
+            Err(_) => self.closed = Some("couldn't seal a message".into()),
+        }
+    }
+
+    /// The other side's key has come: make the keys and send what waited.
+    fn keys(&mut self) {
+        use chacha20poly1305::KeyInit;
+        if self.seal.is_some() || self.raw.len() < 32 {
+            return;
+        }
+        let Some(secret) = self.secret.take() else { return };
+        let mut theirs = [0u8; 32];
+        theirs.copy_from_slice(&self.raw[..32]);
+        self.raw.drain(..32);
+        let shared = secret.diffie_hellman(&x25519_dalek::PublicKey::from(theirs));
+        let (host_to_join, join_to_host) = derive(shared.as_bytes(), &self.password);
+        let (out, inn) = if self.host { (host_to_join, join_to_host) } else { (join_to_host, host_to_join) };
+        self.seal = Some(Seal { out: chacha20poly1305::ChaCha20Poly1305::new(&out.into()), inn: chacha20poly1305::ChaCha20Poly1305::new(&inn.into()), sent: 0, got: 0 });
+        let waiting = std::mem::take(&mut self.waiting);
+        if !waiting.is_empty() {
+            self.put(&waiting);
+        }
+    }
+
+    /// Opens the whole sealed frames that have come into the plain inbox.
+    fn open(&mut self) {
+        use chacha20poly1305::aead::Aead;
+        self.keys();
+        let Some(seal) = self.seal.as_mut() else { return };
+        let dir = if self.host { 2 } else { 1 };
+        while self.raw.len() >= 4 {
+            let len = u32::from_le_bytes([self.raw[0], self.raw[1], self.raw[2], self.raw[3]]) as usize;
+            if len > MAX_FRAME + 64 {
+                self.closed = Some("the other side sent something far too big".into());
+                return;
+            }
+            if self.raw.len() < 4 + len {
+                return;
+            }
+            let sealed: Vec<u8> = self.raw.drain(..4 + len).skip(4).collect();
+            match seal.inn.decrypt(&nonce(dir, seal.got), sealed.as_slice()) {
+                Ok(plain) => {
+                    seal.got += 1;
+                    self.inbox.extend_from_slice(&plain);
+                }
+                Err(_) => {
+                    self.closed = Some("can't read what the other side sent: the password doesn't match (or something on the way changed it)".into());
+                    return;
+                }
+            }
+        }
     }
 
     fn send<T: Serialize>(&mut self, msg: &T) {
@@ -115,8 +220,9 @@ impl Link {
         } else {
             (json, 0)
         };
-        self.outbox.extend_from_slice(&(bytes.len() as u32 | flag).to_le_bytes());
-        self.outbox.extend_from_slice(&bytes);
+        let mut plain = (bytes.len() as u32 | flag).to_le_bytes().to_vec();
+        plain.extend_from_slice(&bytes);
+        self.put(&plain);
     }
 
     /// Sends what it can of what's queued (and closes after a refusal has gone).
@@ -144,12 +250,14 @@ impl Link {
         while self.closed.is_none() {
             match self.stream.read(&mut buf) {
                 Ok(0) => self.closed = Some("the other side closed the connection".into()),
-                Ok(n) => self.inbox.extend_from_slice(&buf[..n]),
+                Ok(n) => self.raw.extend_from_slice(&buf[..n]),
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => self.closed = Some(format!("the connection broke ({e})")),
             }
         }
+        self.open();
+        self.flush();
         let mut out = Vec::new();
         while let Some(head) = self.inbox.get(..4) {
             let word = u32::from_le_bytes([head[0], head[1], head[2], head[3]]);
@@ -324,7 +432,7 @@ impl Host {
     pub fn update(&mut self, w: &World, dt: f32) -> Vec<NetEvent> {
         let mut events = Vec::new();
         while let Ok((stream, addr)) = self.listener.accept() {
-            if let Ok(link) = Link::new(stream) {
+            if let Ok(link) = Link::new(stream, true, &self.password) {
                 let id = self.next_player;
                 self.next_player += 1;
                 self.players.push(Player { id, name: String::new(), link, joined: false, sent: HashMap::new(), held: HashSet::new(), axes: HashMap::new(), addr: Some(addr), ready: false, loading: None, ping_ms: None, ping_at: None, delayed: Default::default() });
@@ -470,7 +578,7 @@ impl Join {
         use std::net::ToSocketAddrs;
         let target = addr.to_socket_addrs().map_err(|e| format!("can't find {addr}: {e}"))?.next().ok_or_else(|| format!("can't find {addr}"))?;
         let stream = TcpStream::connect_timeout(&target, std::time::Duration::from_secs(5)).map_err(|e| format!("can't reach the host at {addr}: {e} (is it hosting, and on the same network or Tailscale?)"))?;
-        let link = Link::new(stream).map_err(|e| e.to_string())?;
+        let link = Link::new(stream, false, password).map_err(|e| e.to_string())?;
         Ok(Join { link, registry, me: None, map: HashMap::new(), heading: HashMap::new(), nudge: HashMap::new(), since_input: 0.0, name: name.to_string(), password: password.to_string(), hello: false, ready_sent: false })
     }
 
@@ -596,7 +704,14 @@ impl Join {
             t.translation.distance(to.translation) > 1e-4 || t.rotation.angle_between(to.rotation) > 1e-4
         });
         if let Some(why) = self.link.closed.take() {
-            events.push(NetEvent::Disconnected(why));
+            // Closed after the keys were made but before anything could be read: the host couldn't open our hello,
+            // so the passwords differ (the keys are made from it).
+            let unread = self.link.seal.as_ref().is_some_and(|s| s.got == 0);
+            if self.me.is_none() && (unread || why.contains("password")) {
+                events.push(NetEvent::Refused("that isn't the host's password".into()));
+            } else {
+                events.push(NetEvent::Disconnected(why));
+            }
         }
         events
     }

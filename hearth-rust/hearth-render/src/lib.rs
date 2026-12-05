@@ -11,6 +11,7 @@ mod ao;
 pub mod atmosphere;
 pub mod clusters;
 pub mod probes;
+pub mod afr;
 mod decals;
 pub mod gpu_times;
 pub mod compute;
@@ -21,6 +22,7 @@ mod post;
 pub mod rt;
 mod ssr;
 pub mod water;
+pub mod vt;
 pub use compute::{ComputeId, ComputeRun};
 pub use gpu_particles::{GpuCollide, GpuEmitter};
 pub use instancing::{Instanced, InstancesId};
@@ -39,6 +41,8 @@ pub const MAX_LIGHTS: usize = 64;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const HDR: wgpu::TextureFormat = post::HDR;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// How far each pixel moved since last frame (screen fractions): per-object motion blur.
+const VELOCITY: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
@@ -105,6 +109,17 @@ pub struct Material {
     pub sway: f32,
     /// The material's own shader (`Renderer::add_material_shader`): a game's WGSL that changes the surface.
     pub shader: Option<MaterialShaderId>,
+    /// Atom's material types: standard, enhanced (a clear coat over it), skin (light soaking in and coming out
+    /// reddened round the shadow's edge), eye (a wet clear cornea over the iris, a dark ring at its edge), hair
+    /// (Kajiya-Kay: the shine runs along strands; the mesh's normals are the strands' direction), glass (thin and
+    /// clear: mostly reflection at a glance, see-through face on; give it some see-through alpha).
+    pub kind: MaterialKind,
+    /// The clear coat's strength (enhanced and eye: 0 none, 1 a glossy varnish).
+    pub clear_coat: f32,
+    /// Skin: the colour light comes out as after soaking in (linear), and an occlusion picture of its own (red
+    /// channel: how open each point is to light from all round).
+    pub scatter: [f32; 3],
+    pub occlusion_map: Option<TextureId>,
 }
 
 /// A material shader (`Renderer::add_material_shader`).
@@ -134,9 +149,37 @@ pub fn material_shader_source(code: &str) -> Result<String, String> {
     Ok(format!("{}{}\n{}", &base[..a], code, &base[b..]))
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MaterialKind {
+    #[default]
+    Standard,
+    Enhanced,
+    Skin,
+    Eye,
+    Hair,
+    Glass,
+}
+
+impl MaterialKind {
+    pub const ALL: [MaterialKind; 6] = [MaterialKind::Standard, MaterialKind::Enhanced, MaterialKind::Skin, MaterialKind::Eye, MaterialKind::Hair, MaterialKind::Glass];
+    pub fn name(self) -> &'static str {
+        match self {
+            MaterialKind::Standard => "standard",
+            MaterialKind::Enhanced => "enhanced",
+            MaterialKind::Skin => "skin",
+            MaterialKind::Eye => "eye",
+            MaterialKind::Hair => "hair",
+            MaterialKind::Glass => "glass",
+        }
+    }
+    pub fn from_name(n: &str) -> MaterialKind {
+        MaterialKind::ALL.into_iter().find(|k| k.name() == n).unwrap_or_default()
+    }
+}
+
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None }
     }
 }
 
@@ -540,6 +583,9 @@ struct GpuFrame {
     /// The probes photographed so far: where each is and its reach; how many, and their smallest size's level.
     probes: [[f32; 4]; probes::MAX_PROBES],
     probe_count: [f32; 4],
+    /// The camera's view and projection now (without TAA's jitter) and last frame: each pixel's movement.
+    plain_view_proj: [[f32; 4]; 4],
+    prev_view_proj: [[f32; 4]; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -576,6 +622,12 @@ struct GpuObject {
     ground_z: [f32; 4],
     /// Sway in the wind.
     motion: [f32; 4],
+    /// Where it was last frame (per-object motion blur).
+    prev_model: [[f32; 4]; 4],
+    /// The material's type (0 standard, 1 enhanced, 2 skin, 3 eye, 4 hair, 5 glass), clear coat, has an occlusion
+    /// picture; the skin's scattered colour.
+    kind: [f32; 4],
+    scatter: [f32; 4],
 }
 
 struct GpuDetail {
@@ -640,6 +692,10 @@ pub struct Renderer {
     mirror_frame: wgpu::Buffer,
     mirror: Option<(wgpu::Texture, wgpu::Texture, [u32; 2])>,
     probes: probes::ProbeKit,
+    /// Each thing's place last frame and the camera's view then (per-object motion blur), and the velocity picture.
+    prev_places: HashMap<(MeshId, u32), Mat4>,
+    prev_view_proj: Option<Mat4>,
+    velocity: Option<(wgpu::Texture, [u32; 2])>,
     /// Bound instead of the probes while drawing into them.
     probe_none: wgpu::TextureView,
     shadow_view: wgpu::TextureView,
@@ -821,6 +877,12 @@ impl Renderer {
         Renderer::build(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), None, width, height)
     }
 
+    /// A renderer without a window on the other graphics card when there are two (a laptop's built-in one beside
+    /// its own card): the power-saving one. On a computer with one card, that card.
+    pub fn headless_second_card(width: u32, height: u32) -> Result<Renderer, String> {
+        Renderer::build_with(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), None, width, height, wgpu::PowerPreference::LowPower)
+    }
+
     /// A renderer that draws into a window. `display` is the windowing system's display (winit's
     /// `OwnedDisplayHandle`), `window` the window itself (an `Arc<winit::window::Window>`).
     pub fn for_window<D>(display: D, window: impl Into<wgpu::SurfaceTarget<'static>>, width: u32, height: u32) -> Result<Renderer, String>
@@ -833,10 +895,14 @@ impl Renderer {
     }
 
     fn build(instance: wgpu::Instance, surface: Option<wgpu::Surface<'static>>, width: u32, height: u32) -> Result<Renderer, String> {
+        Renderer::build_with(instance, surface, width, height, wgpu::PowerPreference::HighPerformance)
+    }
+
+    fn build_with(instance: wgpu::Instance, surface: Option<wgpu::Surface<'static>>, width: u32, height: u32, power: wgpu::PowerPreference) -> Result<Renderer, String> {
         if width == 0 || height == 0 {
             return Err("the picture needs a size".into());
         }
-        let options = wgpu::RequestAdapterOptions { compatible_surface: surface.as_ref(), power_preference: wgpu::PowerPreference::HighPerformance, ..Default::default() };
+        let options = wgpu::RequestAdapterOptions { compatible_surface: surface.as_ref(), power_preference: power, ..Default::default() };
         let adapter = pollster::block_on(instance.request_adapter(&options))
             .map_err(|e| format!("no graphics card was found ({e}); on a computer without one, install Mesa's Vulkan driver (lavapipe)"))?;
         let adapter_name = adapter.get_info().name;
@@ -930,6 +996,8 @@ impl Renderer {
                 texture_entry(7, wgpu::TextureSampleType::Float { filterable: true }),
                 texture_entry(8, wgpu::TextureSampleType::Float { filterable: true }),
                 texture_entry(9, wgpu::TextureSampleType::Float { filterable: true }),
+                // an occlusion picture of its own
+                texture_entry(10, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hearth pbr"), bind_group_layouts: &[Some(&frame_layout), Some(&object_layout)], immediate_size: 0 });
@@ -989,7 +1057,7 @@ impl Renderer {
             layout: Some(&layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &buffers },
             // Also each surface's facing and shine (for reflections).
-            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_prepass"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: ssr::SURFACE, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: ssr::TINT, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
+            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_prepass"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: ssr::SURFACE, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: ssr::TINT, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: VELOCITY, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
             primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() }),
             multisample: wgpu::MultisampleState::default(),
@@ -1196,6 +1264,9 @@ impl Renderer {
             mirror_frame,
             mirror: None,
             probes: probe_kit,
+            prev_places: HashMap::new(),
+            prev_view_proj: None,
+            velocity: None,
             probe_none,
             shadow_view,
             spot_array,
@@ -1807,10 +1878,16 @@ impl Renderer {
                 out
             },
             probe_count: [scene.probes.len().min(probes::MAX_PROBES) as f32, (probes::PROBE_MIPS - 1) as f32, 0.0, 0.0],
+            plain_view_proj: scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32).to_cols_array_2d(),
+            prev_view_proj: self.prev_view_proj.unwrap_or_else(|| scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32)).to_cols_array_2d(),
         }
     }
 
     fn object_group(&self, transform: &Mat4, m: &Material, bones: Option<&[Mat4]>) -> Result<wgpu::BindGroup, String> {
+        self.object_group_moved(transform, transform, m, bones)
+    }
+
+    fn object_group_moved(&self, transform: &Mat4, prev: &Mat4, m: &Material, bones: Option<&[Mat4]>) -> Result<wgpu::BindGroup, String> {
         let data = GpuObject {
             model: transform.to_cols_array_2d(),
             normal: transform.inverse().transpose().to_cols_array_2d(),
@@ -1823,6 +1900,9 @@ impl Renderer {
             ground: self.ground_now.map(|g| [g.min[0], g.min[1], g.size[0].max(0.001), g.size[1].max(0.001)]).unwrap_or([0.0, 0.0, 1.0, 1.0]),
             // no height map: flat at the lowest (the white stand-in reads as 1)
             motion: [m.sway.max(0.0), 0.0, 0.0, 0.0],
+            prev_model: prev.to_cols_array_2d(),
+            kind: [m.kind as u32 as f32, m.clear_coat.clamp(0.0, 1.0), if m.occlusion_map.is_some() { 1.0 } else { 0.0 }, 0.0],
+            scatter: [m.scatter[0], m.scatter[1], m.scatter[2], 0.0],
             ground_z: self.ground_now.map(|g| [g.heights[0], if g.height.is_some() { g.heights[1] } else { g.heights[0] }, 0.0, 0.0]).unwrap_or([0.0; 4]),
         };
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("object"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
@@ -1837,6 +1917,7 @@ impl Renderer {
         let metal_rough = get(m.metal_rough_map, "white")?;
         let glow = get(m.emissive_map, "white")?;
         let height = get(m.height_map, "white")?;
+        let occlusion = get(m.occlusion_map, "white")?;
         let ground_color = get(self.ground_now.map(|g| g.color), "white")?;
         let ground_height = get(self.ground_now.and_then(|g| g.height), "white")?;
         let bone_buffer = bones.map(|b| {
@@ -1862,6 +1943,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(height) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(ground_color) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(ground_height) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(occlusion) },
             ],
         }))
     }
@@ -1871,9 +1953,14 @@ impl Renderer {
         let mut items = Vec::with_capacity(scene.objects.len() + scene.details.len());
         let eye = scene.camera.eye;
         let far = |t: &Mat4, (lo, hi): (Vec3, Vec3)| t.transform_point3((lo + hi) * 0.5).distance(eye);
+        let mut seen: HashMap<MeshId, u32> = HashMap::new();
         for o in &scene.objects {
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
+            // Where it was last frame: the same mesh's same turn in the list (the scene's order is the world's).
+            let n = seen.entry(o.mesh).or_insert(0);
+            let prev = self.prev_places.get(&(o.mesh, *n)).copied().unwrap_or(o.transform);
+            *n += 1;
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group_moved(&o.transform, &prev, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
         }
         for s in &scene.skinned {
             let o = &s.object;
@@ -2109,6 +2196,15 @@ impl Renderer {
         self.ground_now = scene.ground;
         self.cull_instanced(scene, encoder);
         let items = self.items(scene)?;
+        // Where everything is now, for next frame's motion blur.
+        let mut places = HashMap::with_capacity(scene.objects.len());
+        let mut seen: HashMap<MeshId, u32> = HashMap::new();
+        for o in &scene.objects {
+            let n = seen.entry(o.mesh).or_insert(0);
+            places.insert((o.mesh, *n), o.transform);
+            *n += 1;
+        }
+        let this_view = scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32);
         self.last_triangles = items.iter().map(|i| i.count as u64 / 3).sum();
         self.last_draws = items.len() as u64;
         // The sun's shadow map first.
@@ -2149,8 +2245,8 @@ impl Renderer {
         }
         self.gpu_mark(encoder, "shadows");
         // Probes: one not yet photographed (or moved, or asked to look again) photographs its six views this frame.
-        for k in scene.probes.len().min(probes::MAX_PROBES)..probes::MAX_PROBES {
-            self.probes.captured[k] = None;
+        for c in self.probes.captured.iter_mut().skip(scene.probes.len().min(probes::MAX_PROBES)) {
+            *c = None;
         }
         if let Some((k, p)) = scene.probes.iter().copied().enumerate().take(probes::MAX_PROBES).find(|(k, p)| self.probes.captured[*k] != Some(*p)) {
             let depth_view = self.probes.depth.create_view(&Default::default());
@@ -2193,12 +2289,19 @@ impl Renderer {
         let depth_view = self.depth.create_view(&wgpu::TextureViewDescriptor::default());
         let surface_view = self.ssr.surface.create_view(&wgpu::TextureViewDescriptor::default());
         let tint_view = self.ssr.tint.create_view(&wgpu::TextureViewDescriptor::default());
+        let vsize = [self.width.max(1), self.height.max(1)];
+        if self.velocity.as_ref().is_none_or(|v| v.1 != vsize) {
+            let t = self.device.create_texture(&wgpu::TextureDescriptor { label: Some("velocity"), size: wgpu::Extent3d { width: vsize[0], height: vsize[1], depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: VELOCITY, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] });
+            self.velocity = Some((t, vsize));
+        }
+        let velocity_view = self.velocity.as_ref().map(|v| v.0.create_view(&Default::default())).expect("made above");
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hearth depth"),
                 color_attachments: &[
                     Some(wgpu::RenderPassColorAttachment { view: &surface_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
                     Some(wgpu::RenderPassColorAttachment { view: &tint_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::WHITE), store: wgpu::StoreOp::Store } }),
+                    Some(wgpu::RenderPassColorAttachment { view: &velocity_view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } }),
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
                 occlusion_query_set: None,
@@ -2406,7 +2509,9 @@ impl Renderer {
         // The finishing pass: from high range to the picture.
         let out = self.color.create_view(&wgpu::TextureViewDescriptor::default());
         let lens = post::LensView { view_proj: vp, plain_view_proj: plain, eye: cam.eye, time: scene.time };
-        self.post.run(&self.device, &self.queue, encoder, &scene.post, scene.exposure, &out, &self.depth, lens);
+        self.post.run(&self.device, &self.queue, encoder, &scene.post, scene.exposure, &out, &self.depth, &velocity_view, lens);
+        self.prev_places = places;
+        self.prev_view_proj = Some(this_view);
         self.gpu_mark(encoder, "finishing (bloom, lens, colour)");
         if let Some(Ok(mut t)) = self.gpu_times.as_ref().map(|t| t.lock()) {
             t.end(encoder);

@@ -1374,11 +1374,11 @@ fn water_shows_the_bottom_fading_with_depth_reflects_and_foams_in_the_shallows()
     save_png(&dir.join("water-reflection.png"), &shiny, w, h).unwrap();
     let sum = |img: &[u8], y0: u32, y1: u32| -> u64 { (y0..y1).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| bright(pixel(img, w, x, y)) as u64).sum() };
     assert!(sum(&shiny, 0, h) > sum(&plain, 0, h) + 2000, "the wall is reflected in the water: {} vs {}", sum(&shiny, 0, h), sum(&plain, 0, h));
-    // Planar: a glowing wall behind the camera (off screen, where tracing across the screen can't find it) shows in
-    // the water when the camera looks down at it.
+    // Planar: a glowing roof above and ahead (off screen: the camera looks down, so it's above the picture's top,
+    // where tracing across the screen can't find it) shows in the water, as a level mirror shows what's above it.
     let mut behind = base(5.0);
     behind.camera = Camera { eye: Vec3::new(0.0, 0.0, 3.0), target: Vec3::new(0.0, 4.0, 0.0), up: Vec3::Z, ..Camera::default() };
-    behind.objects.push(Object { mesh: wall, transform: Mat4::from_scale_rotation_translation(Vec3::new(20.0, 0.5, 8.0), glam::Quat::IDENTITY, Vec3::new(0.0, -3.0, 4.0)), material: Material { color: [1.0, 1.0, 1.0, 1.0], emissive: [3.0, 3.0, 3.0], ..Material::default() } });
+    behind.objects.push(Object { mesh: wall, transform: Mat4::from_scale_rotation_translation(Vec3::new(24.0, 19.0, 0.3), glam::Quat::IDENTITY, Vec3::new(0.0, 10.5, 7.0)), material: Material { color: [1.0, 1.0, 1.0, 1.0], emissive: [3.0, 3.0, 3.0], ..Material::default() } });
     behind.water = vec![Water { roughness: 0.02, reflections: 1.0, ..calm }];
     let traced = r.render(&behind).unwrap();
     behind.water = vec![Water { roughness: 0.02, reflections: 1.0, planar: true, ..calm }];
@@ -1625,7 +1625,7 @@ fn a_material_shader_changes_the_surface_and_a_broken_one_is_said() {
 
 
 #[test]
-fn a_probe_shows_the_red_wall_behind_the_camera_in_a_shiny_floor_and_lights_the_room_with_it() {
+fn a_probe_shows_a_red_roof_off_screen_in_a_shiny_floor_and_lights_the_room_with_it() {
     use hearth_render::probes::Probe;
     let (w, h) = (160, 120);
     let Ok(mut r) = Renderer::headless(w, h) else {
@@ -1637,8 +1637,10 @@ fn a_probe_shows_the_red_wall_behind_the_camera_in_a_shiny_floor_and_lights_the_
     let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, 0.0, 1.6), target: Vec3::new(0.0, 4.0, 0.0), up: Vec3::Z, ..Camera::default() }, ambient: [0.02; 3], shadows: false, ..Scene::default() };
     scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
     scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.9, 0.9, 0.9, 1.0], metallic: 1.0, roughness: 0.05, ..Material::default() } });
-    // A glowing red wall behind the camera: never on screen.
-    scene.objects.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(12.0, 0.3, 4.0), glam::Quat::IDENTITY, Vec3::new(0.0, -3.0, 2.0)), material: Material { color: [1.0, 0.1, 0.05, 1.0], emissive: [4.0, 0.3, 0.1], ..Material::default() } });
+    // A glowing red roof above and ahead: never on screen (above the picture's top), but a shiny floor shows it, as
+    // a level mirror shows what's above it (a wall behind the camera never could be: reflections off a floor go on
+    // away from the eye).
+    scene.objects.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(24.0, 19.0, 0.3), glam::Quat::IDENTITY, Vec3::new(0.0, 10.5, 6.0)), material: Material { color: [1.0, 0.1, 0.05, 1.0], emissive: [4.0, 0.3, 0.1], ..Material::default() } });
     let without = r.render(&scene).unwrap();
     scene.probes = vec![Probe { position: Vec3::new(0.0, 1.0, 1.2), radius: 10.0, version: 0 }];
     let _first = r.render(&scene).unwrap(); // photographed this frame
@@ -1646,7 +1648,7 @@ fn a_probe_shows_the_red_wall_behind_the_camera_in_a_shiny_floor_and_lights_the_
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
     save_png(&dir.join("probe-reflection.png"), &with, w, h).unwrap();
     let red = |img: &[u8]| -> u64 { (h / 2..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| { let p = pixel(img, w, x, y); (p[0] as i64 - p[2] as i64).max(0) as u64 }).sum() };
-    assert!(red(&with) > red(&without) + 3000, "the floor reflects the red wall behind the camera: {} vs {}", red(&with), red(&without));
+    assert!(red(&with) > red(&without) + 3000, "the floor reflects the red roof off screen: {} vs {}", red(&with), red(&without));
     // Moving it makes it look again; taking it away takes its light away.
     scene.probes.clear();
     let gone = r.render(&scene).unwrap();
@@ -1677,4 +1679,100 @@ fn big_waves_move_the_water_surface_and_floating_things_can_ask_where_it_is() {
     save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/water-waves.png"), &wavy, w, h).unwrap();
     let differ = flat.chunks(4).zip(wavy.chunks(4)).filter(|(a, b)| (a[0] as i32 - b[0] as i32).abs() + (a[2] as i32 - b[2] as i32).abs() > 12).count();
     assert!(differ > (w * h / 20) as usize, "the waves change the surface: {differ} pixels");
+}
+
+#[test]
+fn a_thing_moving_on_its_own_is_smeared_and_the_still_ones_beside_it_are_not() {
+    let (w, h) = (256, 160);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let block = r.add_mesh(&shapes::cube()).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::ZERO, target: Vec3::new(0.0, 1.0, 0.0), fov: 60.0, ..Camera::default() }, ambient: [0.0; 3], ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, smooth_edges: false, ao: 0.0, reflections: 0.0, bounce: 0.0, motion_blur: 1.0, ..hearth_render::Post::default() };
+    // Two rows of glowing stripes: the top row is a single moving thing, the bottom row stands still.
+    let stripes = |dx: f32, z: f32| -> Vec<Object> {
+        (-6..=6).filter(|k| k % 2 == 0).map(|k| Object { mesh: block, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.5, 0.2, 1.5), glam::Quat::IDENTITY, Vec3::new(k as f32 * 0.5 + dx, 10.0, z)), material: Material { color: [0.0, 0.0, 0.0, 1.0], emissive: [1.5; 3], ..Material::default() } }).collect()
+    };
+    let (top, bottom) = (h / 2 - 25, h / 2 + 25);
+    scene.objects = [stripes(0.0, 1.5), stripes(0.0, -1.5)].concat();
+    let _ = r.render(&scene).unwrap();
+    let still = r.render(&scene).unwrap();
+    scene.objects = [stripes(0.35, 1.5), stripes(0.0, -1.5)].concat();
+    let moving = r.render(&scene).unwrap();
+    save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/motion-blur-objects.png"), &moving, w, h).unwrap();
+    let (t0, t1) = (row_contrast(&still, w, top, 10, w - 10), row_contrast(&moving, w, top, 10, w - 10));
+    let (b0, b1) = (row_contrast(&still, w, bottom, 10, w - 10), row_contrast(&moving, w, bottom, 10, w - 10));
+    assert!(t1 * 10 < t0 * 8, "the moving stripes smear: {t0} to {t1}");
+    assert!(b1 * 10 > b0 * 9, "the still ones beside them don't: {b0} to {b1}");
+}
+
+#[test]
+fn skin_glows_red_past_the_shadows_edge_a_clear_coat_adds_a_sharp_shine_and_glass_reflects_at_a_glance() {
+    use hearth_render::MaterialKind;
+    let (w, h) = (128, 128);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let ball = r.add_mesh(&shapes::sphere(32, 48)).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -3.0, 0.0), target: Vec3::ZERO, ..Camera::default() }, ambient: [0.0; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    // lit from the right: the left half is in shadow
+    scene.sun = Some(Sun { direction: Vec3::new(-1.0, 0.0, 0.0), color: [1.0; 3], intensity: 3.0 });
+    let with = |scene: &mut Scene, m: Material| {
+        scene.objects = vec![Object { mesh: ball, transform: Mat4::IDENTITY, material: m }];
+    };
+    let pale = Material { color: [0.8, 0.65, 0.55, 1.0], roughness: 0.6, ..Material::default() };
+    with(&mut scene, pale);
+    let plain = r.render(&scene).unwrap();
+    with(&mut scene, Material { kind: MaterialKind::Skin, ..pale });
+    let skin = r.render(&scene).unwrap();
+    save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/material-skin.png"), &skin, w, h).unwrap();
+    // just past the edge of the light (a little left of the middle): skin is lit, and reddish
+    let p = |img: &[u8]| pixel(img, w, w / 2 - 6, h / 2);
+    assert!(p(&skin)[0] as i32 > p(&plain)[0] as i32 + 8, "skin soaks the light past the edge: {:?} vs {:?}", p(&skin), p(&plain));
+    assert!(p(&skin)[0] > p(&skin)[2], "and comes out reddened: {:?}", p(&skin));
+    // a clear coat: a brighter, tighter shine on a rough ball
+    let rough = Material { color: [0.2, 0.3, 0.6, 1.0], roughness: 0.9, ..Material::default() };
+    with(&mut scene, rough);
+    let dull = r.render(&scene).unwrap();
+    with(&mut scene, Material { kind: MaterialKind::Enhanced, clear_coat: 1.0, ..rough });
+    let coated = r.render(&scene).unwrap();
+    let peak = |img: &[u8]| img.chunks(4).map(|c| bright([c[0], c[1], c[2], 255])).max().unwrap();
+    assert!(peak(&coated) > peak(&dull) + 20, "the coat shines: {} vs {}", peak(&dull), peak(&coated));
+    // the eye and hair draw without trouble
+    with(&mut scene, Material { kind: MaterialKind::Eye, clear_coat: 1.0, ..pale });
+    let _ = r.render(&scene).unwrap();
+    with(&mut scene, Material { kind: MaterialKind::Hair, ..pale });
+    let _ = r.render(&scene).unwrap();
+    assert_eq!(MaterialKind::from_name("glass"), MaterialKind::Glass);
+    assert_eq!(MaterialKind::from_name("nonsense"), MaterialKind::Standard);
+}
+
+#[test]
+fn frames_are_shared_out_between_the_graphics_cards_and_look_the_same_on_each() {
+    use hearth_render::afr::Afr;
+    let Ok(mut afr) = Afr::new(96, 64) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    println!("::notice::graphics cards for AFR: {:?}", afr.names());
+    let cube = afr.add_mesh(&shapes::cube()).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -4.0, 1.0), target: Vec3::ZERO, ..Camera::default() }, ambient: [0.3; 3], ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, smooth_edges: false, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.objects.push(Object { mesh: cube, transform: Mat4::IDENTITY, material: Material { color: [0.8, 0.2, 0.1, 1.0], ..Material::default() } });
+    let n = afr.cards.len();
+    let mut drew = Vec::new();
+    let mut pictures = Vec::new();
+    for _ in 0..4 {
+        let (img, k) = afr.render(&scene).unwrap();
+        drew.push(k);
+        pictures.push(img);
+    }
+    assert_eq!(drew, (0..4).map(|f| f % n).collect::<Vec<_>>(), "in turn");
+    // the same scene looks the same whichever card drew it (within a little rounding)
+    let diff: u64 = pictures[2].iter().zip(&pictures[3]).map(|(a, b)| (*a as i32 - *b as i32).unsigned_abs() as u64).sum();
+    assert!(diff < (96 * 64 * 4 * 12) as u64, "{diff}");
 }

@@ -41,6 +41,7 @@ pub mod profile;
 pub mod playtest;
 pub mod scripting;
 pub mod lua;
+pub mod barrier;
 pub mod states;
 pub mod streaming;
 pub mod stains;
@@ -116,6 +117,7 @@ impl Game {
         let mut console = console::Console::default();
         console.var("stats", console::Value::Switch(false), "show frames a second and what each part of a frame takes");
         console.var("camera_shake", console::Value::Number(1.0), "how much cameras shake, 0 (never) to 1");
+        console.command("barrier", "join a Barrier server's keyboard and mouse: barrier host[:port] [name], barrier off", barrier::console_command);
         world.insert_resource(console);
         world.insert_resource(states::GameStates::default());
         world.insert_resource(popups::Popups::default());
@@ -139,6 +141,7 @@ impl Game {
         update.add("tweens", tweens::system);
         update.add("scripts", scripting::system);
         update.add("lua scripts", lua::system);
+        update.add("barrier", barrier::system);
         update.add("cinematics", cinematics::system);
         update.add("debug fly", debug_overlay::fly_system);
         update.add("flickering lights", view::flicker_system);

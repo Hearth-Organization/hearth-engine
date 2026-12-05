@@ -16,6 +16,8 @@ struct Post {
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var<uniform> post: Post;
+// How far each pixel moved since last frame (screen fractions), from each thing's own movement and the camera's.
+@group(0) @binding(4) var velocity_tex: texture_2d<f32>;
 
 struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> };
 
@@ -83,7 +85,12 @@ fn fs_lens(i: Out) -> @location(0) vec4<f32> {
         if (before.w > 0.0) {
             let was = vec2<f32>(before.x / before.w * 0.5 + 0.5, 0.5 - before.y / before.w * 0.5);
             let most = vec2<f32>(40.0) / size;
-            let moved = clamp((i.uv - was) * post.lens.w, -most, most);
+            // things: their own movement (the depth pass worked it out); the sky: the camera's turning
+            var way = i.uv - was;
+            if (d < 1.0) {
+                way = textureLoad(velocity_tex, px, 0).xy;
+            }
+            let moved = clamp(way * post.lens.w, -most, most);
             if (length(moved * size) > 0.5) {
                 var sum = col;
                 for (var k = 1; k < 8; k++) {

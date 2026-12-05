@@ -48,11 +48,17 @@ pub struct MaterialFile {
     pub shader: String,
     /// Made on the Material canvas: its blocks and wires (kept so the canvas opens it again).
     pub canvas: Option<serde_json::Value>,
+    /// Atom's material types: "standard", "enhanced", "skin", "eye", "hair" or "glass"; the clear coat; skin's
+    /// scattered colour; an occlusion picture of its own.
+    pub kind: String,
+    pub clear_coat: f32,
+    pub scatter: [f32; 3],
+    pub occlusion_map: Option<String>,
 }
 
 impl Default for MaterialFile {
     fn default() -> MaterialFile {
-        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: String::new(), canvas: None }
+        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: String::new(), canvas: None, kind: "standard".into(), clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None }
     }
 }
 
@@ -201,6 +207,10 @@ impl MaterialCache {
             ground_blend: f.ground_blend,
             sway: f.sway,
             shader,
+            kind: hearth_render::MaterialKind::from_name(&f.kind),
+            clear_coat: f.clear_coat,
+            scatter: f.scatter,
+            occlusion_map: pic(&f.occlusion_map, 2),
         }
     }
 

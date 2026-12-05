@@ -36,6 +36,8 @@ struct Frame {
     mirror: vec4<f32>,       // drawing the mirror view for water: on, the water's height
     probes: array<vec4<f32>, 8>, // reflection and light probes: where, reach (0: not photographed yet)
     probe_count: vec4<f32>,  // how many, their smallest size's level
+    plain_view_proj: mat4x4<f32>, // the camera now without TAA's jitter
+    prev_view_proj: mat4x4<f32>,  // and last frame
 };
 struct Object {
     model: mat4x4<f32>,
@@ -49,6 +51,9 @@ struct Object {
     ground: vec4<f32>,   // the ground's area: min x, min y, size x, size y
     ground_z: vec4<f32>, // the ground's lowest and highest heights
     motion: vec4<f32>,   // sway in the wind (how far 1 m up bends at 1 m/s)
+    prev_model: mat4x4<f32>, // where it was last frame (motion blur)
+    kind: vec4<f32>,     // 0 standard, 1 enhanced, 2 skin, 3 eye, 4 hair, 5 glass; clear coat; has an occlusion picture
+    scatter: vec4<f32>,  // skin: the colour light comes out as
 };
 
 // Picture coordinates: the model's, or laid on in the world's metres along the way the surface faces.
@@ -203,6 +208,7 @@ fn spot_lit(layer: i32, world: vec3<f32>, n: vec3<f32>) -> f32 {
 @group(1) @binding(7) var height_tex: texture_2d<f32>;
 @group(1) @binding(8) var ground_color_tex: texture_2d<f32>;
 @group(1) @binding(9) var ground_height_tex: texture_2d<f32>;
+@group(1) @binding(10) var occlusion_tex: texture_2d<f32>;
 
 // Close-up depth: the view traced down into the height map (white high) until it meets the surface, so stones stand
 // up and hide what's behind them as you move (parallax occlusion; Iron Horizon's ballast and cobbles).
@@ -290,6 +296,9 @@ struct VOut {
     @location(0) world: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    // where it is now and was last frame on screen (without jitter): its movement, for motion blur
+    @location(3) now_clip: vec4<f32>,
+    @location(4) was_clip: vec4<f32>,
 };
 
 @vertex
@@ -309,11 +318,14 @@ fn vs_main(v: VIn) -> VOut {
     o.clip = frame.view_proj * w;
     o.normal = (place * (object.normal * b * vec4<f32>(v.normal, 0.0))).xyz;
     o.uv = v.uv;
+    o.now_clip = frame.plain_view_proj * w;
+    let was = place * object.prev_model * b * vec4<f32>(v.pos, 1.0);
+    o.was_clip = frame.prev_view_proj * vec4<f32>(was.xyz + (w.xyz - (place * object.model * b * vec4<f32>(v.pos, 1.0)).xyz), 1.0);
     return o;
 }
 
 // The depth pass also notes each surface's facing and how shiny it is (for reflections).
-struct Prepass { @location(0) surface: vec4<f32>, @location(1) tint: vec4<f32> };
+struct Prepass { @location(0) surface: vec4<f32>, @location(1) tint: vec4<f32>, @location(2) velocity: vec2<f32> };
 
 @fragment
 fn fs_prepass(i: VOut) -> Prepass {
@@ -328,6 +340,10 @@ fn fs_prepass(i: VOut) -> Prepass {
     // The surface's colour and how metal it is: metals colour their reflections, and light bouncing off walls
     // takes the colour of what it lands on.
     o.tint = vec4<f32>(object.color.rgb * tex.rgb, metallic);
+    // how far it moved on screen since last frame (screen fractions, y down like the picture)
+    let now = i.now_clip.xy / max(i.now_clip.w, 1.0e-4);
+    let was = i.was_clip.xy / max(i.was_clip.w, 1.0e-4);
+    o.velocity = vec2<f32>(now.x - was.x, was.y - now.y) * 0.5;
     return o;
 }
 
@@ -361,6 +377,22 @@ fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, alb
     // v + l is zero when the light is exactly behind the eye's line: no half vector (it was NaN)
     let hv = v + l;
     let h = select(n, hv / sqrt(max(dot(hv, hv), 1.0e-12)), dot(hv, hv) > 1.0e-12);
+    let kind = u32(object.kind.x + 0.5);
+    if (kind == 4u) {
+        // Hair (Kajiya-Kay): n is the strand's direction; light wraps round it, the shine runs along it (a white
+        // one shifted toward the root, a coloured one toward the tip).
+        let t = n;
+        let tl = dot(t, l);
+        let diffuse = sqrt(max(1.0 - tl * tl, 0.0));
+        let t1 = normalize(t + vec3<f32>(0.0, 0.0, 0.08));
+        let t2 = normalize(t - vec3<f32>(0.0, 0.0, 0.12));
+        let th1 = dot(t1, h);
+        let th2 = dot(t2, h);
+        let e = mix(300.0, 20.0, rough);
+        let spec1 = pow(sqrt(max(1.0 - th1 * th1, 0.0)), e);
+        let spec2 = pow(sqrt(max(1.0 - th2 * th2, 0.0)), e * 0.4) * 0.5;
+        return (albedo / PI * diffuse * 0.7 + vec3<f32>(spec1 * 0.15) + albedo * spec2 * 0.25) * radiance;
+    }
     let nl = max(dot(n, l), 0.0);
     let nv = max(dot(n, v), 0.0001);
     let nh = max(dot(n, h), 0.0);
@@ -371,7 +403,21 @@ fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, alb
     let keep = (a / max(wide, 0.0001)) * (a / max(wide, 0.0001));
     let spec = d_ggx(nh, wide) * keep * g_smith(nv, nl, rough) * f / (4.0 * nv * max(nl, 0.0001));
     let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic);
-    return (kd * albedo / PI + spec) * radiance * nl;
+    var lit = (kd * albedo / PI + spec) * radiance * nl;
+    if (kind == 2u) {
+        // Skin: light soaks in and comes out past the shadow's edge, reddened (wrapped lighting).
+        let wrap = 0.5;
+        let soaked = max((dot(n, l) + wrap) / (1.0 + wrap), 0.0) - nl;
+        lit += kd * albedo / PI * object.scatter.rgb * max(soaked, 0.0) * radiance;
+    }
+    if ((kind == 1u || kind == 3u) && object.kind.y > 0.0) {
+        // A clear coat (enhanced, the eye's cornea): a second glossy layer on top.
+        let cc_a = 0.05;
+        let fc = 0.04 + 0.96 * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+        let cc = d_ggx(nh, max(cc_a, spread * 0.5)) * g_smith(nv, nl, 0.2) * fc / (4.0 * nv * max(nl, 0.0001));
+        lit = lit * (1.0 - fc * object.kind.y) + vec3<f32>(cc * object.kind.y) * radiance * nl;
+    }
+    return lit;
 }
 
 fn lamp_light(lt: Light, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough: f32) -> vec3<f32> {
@@ -660,6 +706,15 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     if (object.emissive.w > 0.5) {
         open *= mr.r;
     }
+    // ... or from an occlusion picture of its own.
+    if (object.kind.z > 0.5) {
+        open *= textureSampleGrad(occlusion_tex, base_sampler, suv, duv1, duv2).r;
+    }
+    // The eye: a dark ring where the iris meets the white (round the picture's middle).
+    if (u32(object.kind.x + 0.5) == 3u) {
+        let r = distance(i.uv, vec2<f32>(0.5));
+        albedo *= 1.0 - 0.6 * smoothstep(0.17, 0.2, r) * (1.0 - smoothstep(0.2, 0.26, r));
+    }
     // Light from all round and its reflection: the sky's, or a probe's (what's round here, off screen too).
     var env = false;
     var irradiance = frame.ambient.rgb;
@@ -723,7 +778,13 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let haze = air(i.world, i.clip.xy);
     c = c * haze.a + haze.rgb;
     // High range, before exposure: the finishing pass tone maps it.
-    return vec4<f32>(c, clamp(surf.alpha, 0.0, 1.0));
+    var alpha = clamp(surf.alpha, 0.0, 1.0);
+    if (u32(object.kind.x + 0.5) == 5u) {
+        // Thin glass: see-through face on, a mirror at a glance (more of what it reflects, less of what's behind).
+        let fres = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+        alpha = clamp(mix(alpha, 1.0, fres), 0.0, 1.0);
+    }
+    return vec4<f32>(c, alpha);
 }
 
 // The physical sky (the same maths as atmosphere.rs).

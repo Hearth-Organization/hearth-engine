@@ -193,6 +193,7 @@ impl PostChain {
                 entry(1, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 entry(3, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
+                entry(4, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
             ],
         });
         let lens_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth lens"), source: wgpu::ShaderSource::Wgsl(include_str!("lens.wgsl").into()) });
@@ -339,7 +340,7 @@ impl PostChain {
 
     /// From the high-range picture to the finished one in `out` (`depth`: the scene's depth picture, for the lens).
     #[allow(clippy::too_many_arguments)]
-    pub fn run(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, p: &Post, exposure: f32, out: &wgpu::TextureView, depth: &wgpu::Texture, view: LensView) {
+    pub fn run(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, p: &Post, exposure: f32, out: &wgpu::TextureView, depth: &wgpu::Texture, velocity: &wgpu::TextureView, view: LensView) {
         self.frame = self.frame.wrapping_add(1);
         let bloom_on = p.bloom > 0.0 && !self.bloom.is_empty();
         let prev = self.prev_view_proj.unwrap_or(view.plain_view_proj);
@@ -407,6 +408,7 @@ impl PostChain {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&d) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     wgpu::BindGroupEntry { binding: 3, resource: self.uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(velocity) },
                 ],
             });
             let target = self.hdr2.create_view(&Default::default());

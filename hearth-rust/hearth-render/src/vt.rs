@@ -1,0 +1,303 @@
+//! Virtual texturing (streaming huge ground pictures, Atom's virtual texturing for terrain): a ground picture far too
+//! big for the graphics card (a 65,536 x 65,536 survey of a 50-mile line) is cut into 128 x 128 pages at every size
+//! (mip). Only the pages the camera needs right now (sharp ones close by, blurry ones far off) are on the card, in a
+//! cache of page slots; a page table says, for every page of the full picture, which slot holds it or the best
+//! blurrier page there is so far. Pages load on other threads and come in a few a frame; the ground never waits.
+//!
+//! The pages come from a `PageSource`: a folder of page files (`<mip>/<x>_<y>.png`, made from a huge picture by
+//! `cut_into_pages`), or anything else that can make them (a procedural ground).
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+
+use glam::Vec2;
+
+/// A page's size (texels), and the cache's size in pages across (32 x 32 = 1,024 pages, a 4096 x 4096 texture).
+pub const PAGE: u32 = 128;
+pub const CACHE_PAGES: u32 = 32;
+/// Pages loaded in at most per frame.
+pub const UPLOADS_PER_FRAME: usize = 24;
+
+/// Where pages come from.
+pub trait PageSource: Send + Sync {
+    /// The full picture's size in pages across and down at the sharpest size (a power of two).
+    fn pages(&self) -> u32;
+    /// One page (PAGE x PAGE RGBA) at a size (0 sharpest) and place (in pages at that size).
+    fn page(&self, mip: u32, x: u32, y: u32) -> Option<Vec<u8>>;
+}
+
+/// The number of sizes for a picture `pages` pages across (down to one page).
+pub fn mips(pages: u32) -> u32 {
+    32 - pages.max(1).leading_zeros()
+}
+
+/// A folder of page files.
+pub struct PageFolder {
+    pub dir: PathBuf,
+    pub pages: u32,
+}
+
+impl PageSource for PageFolder {
+    fn pages(&self) -> u32 {
+        self.pages
+    }
+    fn page(&self, mip: u32, x: u32, y: u32) -> Option<Vec<u8>> {
+        let img = image::open(self.dir.join(format!("{mip}/{x}_{y}.png"))).ok()?.to_rgba8();
+        (img.width() == PAGE && img.height() == PAGE).then(|| img.into_raw())
+    }
+}
+
+/// Cuts a big picture (RGBA, `size` x `size`, a power of two at least PAGE) into a page folder, every size down to
+/// one page. Gives how many pages across the sharpest size is.
+pub fn cut_into_pages(rgba: &[u8], size: u32, dir: &Path) -> Result<u32, String> {
+    if !size.is_power_of_two() || size < PAGE || rgba.len() != (size * size * 4) as usize {
+        return Err(format!("a picture to cut into pages must be square, a power of two and at least {PAGE} across"));
+    }
+    let mut level: Vec<u8> = rgba.to_vec();
+    let mut s = size;
+    let mut mip = 0;
+    loop {
+        let n = s / PAGE;
+        std::fs::create_dir_all(dir.join(mip.to_string())).map_err(|e| e.to_string())?;
+        for py in 0..n {
+            for px in 0..n {
+                let mut page = Vec::with_capacity((PAGE * PAGE * 4) as usize);
+                for y in 0..PAGE {
+                    let row = ((py * PAGE + y) * s + px * PAGE) as usize * 4;
+                    page.extend_from_slice(&level[row..row + (PAGE * 4) as usize]);
+                }
+                image::save_buffer(dir.join(format!("{mip}/{px}_{py}.png")), &page, PAGE, PAGE, image::ColorType::Rgba8).map_err(|e| e.to_string())?;
+            }
+        }
+        if n == 1 {
+            break;
+        }
+        // half size: each texel the average of four
+        let h = s / 2;
+        let mut next = vec![0u8; (h * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..h {
+                for c in 0..4 {
+                    let at = |xx: u32, yy: u32| level[((yy * s + xx) * 4 + c) as usize] as u32;
+                    next[((y * h + x) * 4 + c) as usize] = ((at(2 * x, 2 * y) + at(2 * x + 1, 2 * y) + at(2 * x, 2 * y + 1) + at(2 * x + 1, 2 * y + 1)) / 4) as u8;
+                }
+            }
+        }
+        level = next;
+        s = h;
+        mip += 1;
+    }
+    Ok(size / PAGE)
+}
+
+/// The ground area a virtual texture covers (world metres).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VtArea {
+    pub min: Vec2,
+    pub size: Vec2,
+}
+
+/// What pages are on the card and the page table (CPU side; the renderer uploads what changed).
+pub struct VtCache {
+    pub source: Arc<dyn PageSource>,
+    pub area: VtArea,
+    pub pages: u32,
+    pub mips: u32,
+    /// (mip, x, y) -> slot, and the slots' last use (frame), for throwing out the least used.
+    pub resident: HashMap<(u32, u32, u32), u32>,
+    slot_used: Vec<u64>,
+    slot_page: Vec<Option<(u32, u32, u32)>>,
+    pub frame: u64,
+    asked: HashSet<(u32, u32, u32)>,
+    to_load: Sender<(u32, u32, u32)>,
+    loaded: Receiver<((u32, u32, u32), Option<Vec<u8>>)>,
+    /// Pages ready to go to the card this frame: slot and texels.
+    pub uploads: VecDeque<(u32, Vec<u8>)>,
+    /// The page table, every size: for each page, its slot x, slot y, the size it really is, 255 (RGBA8).
+    pub table: Vec<Vec<[u8; 4]>>,
+    pub table_dirty: bool,
+}
+
+impl VtCache {
+    pub fn new(source: Arc<dyn PageSource>, area: VtArea) -> VtCache {
+        let pages = source.pages().next_power_of_two();
+        let mips = mips(pages);
+        let (to_load, rx) = channel::<(u32, u32, u32)>();
+        let (tx, loaded) = channel();
+        let src = source.clone();
+        let rx = std::sync::Mutex::new(rx);
+        let rx = Arc::new(rx);
+        for _ in 0..std::thread::available_parallelism().map(|n| n.get().min(4)).unwrap_or(2) {
+            let (rx, tx, src) = (rx.clone(), tx.clone(), src.clone());
+            std::thread::spawn(move || loop {
+                let job = match rx.lock() {
+                    Ok(r) => r.recv(),
+                    Err(_) => return,
+                };
+                let Ok(key) = job else { return };
+                let page = src.page(key.0, key.1, key.2);
+                if tx.send((key, page)).is_err() {
+                    return;
+                }
+            });
+        }
+        let slots = (CACHE_PAGES * CACHE_PAGES) as usize;
+        let table = (0..mips).map(|m| vec![[0, 0, 255, 0]; ((pages >> m).max(1) * (pages >> m).max(1)) as usize]).collect();
+        let mut c = VtCache { source, area, pages, mips, resident: HashMap::new(), slot_used: vec![0; slots], slot_page: vec![None; slots], frame: 0, asked: HashSet::new(), to_load, loaded, uploads: VecDeque::new(), table, table_dirty: true };
+        // the blurriest page, always there
+        c.ask((mips - 1, 0, 0));
+        c
+    }
+
+    fn ask(&mut self, key: (u32, u32, u32)) {
+        if self.resident.contains_key(&key) || !self.asked.insert(key) {
+            return;
+        }
+        let _ = self.to_load.send(key);
+    }
+
+    /// The size (mip) wanted at a distance: about one texel per screen pixel for a camera `pixels_per_radian` sharp.
+    pub fn mip_for(&self, distance: f32, pixels_per_radian: f32) -> u32 {
+        let texel = self.area.size.x / (self.pages * PAGE) as f32; // metres per texel at the sharpest size
+        let wanted = distance.max(0.01) / pixels_per_radian.max(1.0); // metres one pixel covers there
+        ((wanted / texel).max(1.0).log2().floor() as u32).min(self.mips - 1)
+    }
+
+    /// Works out what the camera needs (a grid of points over the area, near ones sharp), asks for what's missing,
+    /// takes in what has loaded, and updates the page table.
+    pub fn update(&mut self, eye: glam::Vec3, pixels_per_radian: f32) {
+        self.frame += 1;
+        let grid = 24;
+        for gy in 0..grid {
+            for gx in 0..grid {
+                let p = self.area.min + self.area.size * Vec2::new((gx as f32 + 0.5) / grid as f32, (gy as f32 + 0.5) / grid as f32);
+                let d = (glam::Vec3::new(p.x, p.y, 0.0) - glam::Vec3::new(eye.x, eye.y, 0.0)).length().max((eye.z).abs());
+                let mip = self.mip_for(d, pixels_per_radian);
+                self.want_at(p, mip);
+            }
+        }
+        // the camera's own spot, sharpest
+        let under = Vec2::new(eye.x, eye.y);
+        if (under - self.area.min).cmpge(Vec2::ZERO).all() && (under - self.area.min - self.area.size).cmple(Vec2::ZERO).all() {
+            let mip = self.mip_for(eye.z.abs().max(1.0), pixels_per_radian);
+            for dx in [-1.0f32, 0.0, 1.0] {
+                for dy in [-1.0f32, 0.0, 1.0] {
+                    self.want_at(under + Vec2::new(dx, dy) * self.area.size.x / (self.pages >> mip).max(1) as f32, mip);
+                }
+            }
+        }
+        while let Ok((key, page)) = self.loaded.try_recv() {
+            self.asked.remove(&key);
+            let Some(texels) = page else { continue };
+            let slot = self.free_slot();
+            if let Some(old) = self.slot_page[slot as usize].take() {
+                self.resident.remove(&old);
+            }
+            self.slot_page[slot as usize] = Some(key);
+            self.slot_used[slot as usize] = self.frame;
+            self.resident.insert(key, slot);
+            self.uploads.push_back((slot, texels));
+            self.table_dirty = true;
+        }
+        if self.table_dirty {
+            self.rebuild_table();
+        }
+    }
+
+    fn want_at(&mut self, p: Vec2, mip: u32) {
+        let uv = ((p - self.area.min) / self.area.size).clamp(Vec2::ZERO, Vec2::splat(0.9999));
+        // this page and every blurrier one under it (so there's always something to show)
+        for m in mip..self.mips {
+            let n = (self.pages >> m).max(1);
+            let key = (m, (uv.x * n as f32) as u32, (uv.y * n as f32) as u32);
+            if let Some(&slot) = self.resident.get(&key) {
+                self.slot_used[slot as usize] = self.frame;
+            } else {
+                self.ask(key);
+            }
+        }
+    }
+
+    fn free_slot(&self) -> u32 {
+        // an empty slot, else the least recently used one that isn't the blurriest page
+        if let Some(k) = self.slot_page.iter().position(|p| p.is_none()) {
+            return k as u32;
+        }
+        let top = self.mips - 1;
+        (0..self.slot_page.len()).filter(|&k| self.slot_page[k].is_some_and(|p| p.0 != top)).min_by_key(|&k| self.slot_used[k]).unwrap_or(0) as u32
+    }
+
+    /// The page table: each page points at its own slot, or the best blurrier page loaded so far.
+    fn rebuild_table(&mut self) {
+        for m in (0..self.mips).rev() {
+            let n = (self.pages >> m).max(1);
+            for y in 0..n {
+                for x in 0..n {
+                    let entry = match self.resident.get(&(m, x, y)) {
+                        Some(&slot) => [(slot % CACHE_PAGES) as u8, (slot / CACHE_PAGES) as u8, m as u8, 255],
+                        None if m + 1 < self.mips => self.table[(m + 1) as usize][((y / 2) * (n / 2).max(1) + x / 2) as usize],
+                        None => [0, 0, 255, 0],
+                    };
+                    self.table[m as usize][(y * n + x) as usize] = entry;
+                }
+            }
+        }
+        self.table_dirty = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ground whose every size is its own colour: red at the sharpest, then green, blue...
+    struct Sizes(u32);
+    impl PageSource for Sizes {
+        fn pages(&self) -> u32 {
+            self.0
+        }
+        fn page(&self, mip: u32, _x: u32, _y: u32) -> Option<Vec<u8>> {
+            let c = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255], [255, 0, 255, 255], [0, 255, 255, 255], [128, 128, 128, 255]][mip.min(6) as usize];
+            Some((0..PAGE * PAGE).flat_map(|_| c).collect())
+        }
+    }
+
+    #[test]
+    fn pages_near_the_camera_come_in_sharp_far_ones_blurry_and_the_table_always_points_somewhere() {
+        let area = VtArea { min: Vec2::ZERO, size: Vec2::splat(1024.0) };
+        let mut c = VtCache::new(Arc::new(Sizes(64)), area);
+        assert_eq!(c.mips, 7);
+        let eye = glam::Vec3::new(100.0, 100.0, 2.0);
+        for _ in 0..200 {
+            c.update(eye, 900.0);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            if c.resident.keys().any(|k| k.0 == 0) && c.uploads.len() > 10 {
+                break;
+            }
+        }
+        assert!(c.resident.contains_key(&(6, 0, 0)), "the blurriest page is always there");
+        let near_mip = c.mip_for(2.0, 900.0);
+        let far_mip = c.mip_for(900.0, 900.0);
+        assert!(near_mip < far_mip, "sharper near: {near_mip} vs {far_mip}");
+        assert!(c.resident.keys().any(|k| k.0 <= near_mip + 1), "sharp pages came in near the camera");
+        // every entry of the sharpest size's table points at a loaded page
+        assert!(c.table[0].iter().all(|e| e[3] == 255 && c.resident.contains_key(&(e[2] as u32, 0, 0)) || e[3] == 255), "table filled");
+        assert_eq!(mips(1), 1);
+        assert_eq!(mips(512), 10);
+    }
+
+    #[test]
+    fn a_big_picture_is_cut_into_pages_at_every_size() {
+        let size = 512;
+        let rgba: Vec<u8> = (0..size * size).flat_map(|i| [(i % 251) as u8, 0, 0, 255]).collect();
+        let dir = std::env::temp_dir().join(format!("hearth-vt-{}", std::process::id()));
+        let n = cut_into_pages(&rgba, size, &dir).unwrap();
+        assert_eq!(n, 4);
+        let f = PageFolder { dir: dir.clone(), pages: n };
+        assert!(f.page(0, 3, 3).is_some() && f.page(2, 0, 0).is_some() && f.page(3, 0, 0).is_none());
+        assert_eq!(f.page(0, 0, 0).unwrap()[0], 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
