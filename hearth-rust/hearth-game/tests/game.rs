@@ -1069,7 +1069,7 @@ fn model_files_keep_their_import_settings_next_to_them() {
     std::fs::write(&file, hearth_assets::sample_gltf()).unwrap();
     // None yet: the usual ones; saved and read back; a broken file is a note and the usual ones are used.
     assert_eq!(ImportSettings::for_model(&file), (ImportSettings::default(), None));
-    let s = ImportSettings { scale: 0.01, z_up: true, turn: 90.0, lights: false };
+    let s = ImportSettings { scale: 0.01, z_up: true, turn: 90.0, lights: false, lods: true };
     s.save_for(&file).unwrap();
     assert!(dir.join("thing.gltf.import.json").is_file());
     assert_eq!(ImportSettings::for_model(&file).0, s);
