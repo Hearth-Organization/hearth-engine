@@ -202,6 +202,31 @@ pub fn checks(project: &Path) -> Vec<(bool, String)> {
 
 /// About how big the package will be: the project's files (not what can be built again), in words.
 pub fn size_words(project: &Path) -> String {
+    let mb = project_mb(project);
+    if mb >= 1024.0 { format!("about {:.1} GB", mb / 1024.0) } else { format!("about {:.0} MB", mb.max(1.0)) }
+}
+
+/// GitHub's 32-core Linux machine, dollars a minute (docs.github.com, Actions runner pricing, Dec 2026).
+pub const GITHUB_32_CORE_PER_MINUTE: f64 = 0.082;
+
+/// About how long packaging takes on GitHub's 32-core machine (minutes) and what it costs (dollars): setting up and
+/// the launcher, then the project's files.
+pub fn github_estimate(mb: f64) -> (u32, f64) {
+    let minutes = (6.0 + mb.max(0.0) / 200.0).ceil() as u32;
+    (minutes, minutes as f64 * GITHUB_32_CORE_PER_MINUTE)
+}
+
+/// "about $1", "about 49¢".
+pub fn cost_words(dollars: f64) -> String {
+    if dollars >= 0.995 {
+        format!("about ${:.0}", dollars)
+    } else {
+        format!("about {:.0}¢", (dollars * 100.0).max(1.0))
+    }
+}
+
+/// The project's files in MB (what goes in the package: editor-only folders left out).
+pub fn project_mb(project: &Path) -> f64 {
     fn walk(d: &Path, total: &mut u64) {
         let Ok(list) = std::fs::read_dir(d) else { return };
         for e in list.flatten() {
@@ -218,8 +243,7 @@ pub fn size_words(project: &Path) -> String {
     }
     let mut total = 0;
     walk(project, &mut total);
-    let mb = total as f64 / 1_048_576.0;
-    if mb >= 1024.0 { format!("about {:.1} GB", mb / 1024.0) } else { format!("about {:.0} MB", mb.max(1.0)) }
+    total as f64 / 1_048_576.0
 }
 
 /// The newest package made in a folder (its name and when), or None.
@@ -393,14 +417,19 @@ impl Editor {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(b).color(look::TEXT)));
                         });
                     };
-                    let size = ui.ctx().memory_mut(|m| m.data.get_temp::<String>(egui::Id::unique("package size"))).unwrap_or_else(|| {
-                        let s = size_words(&project);
-                        ui.ctx().memory_mut(|m| m.data.insert_temp(egui::Id::unique("package size"), s.clone()));
-                        s
+                    let mb = ui.ctx().memory_mut(|m| m.data.get_temp::<f64>(egui::Id::new(("package mb", &project)))).unwrap_or_else(|| {
+                        let mb = project_mb(&project);
+                        ui.ctx().memory_mut(|m| m.data.insert_temp(egui::Id::new(("package mb", &project)), mb));
+                        mb
                     });
+                    let size = if mb >= 1024.0 { format!("about {:.1} GB", mb / 1024.0) } else { format!("about {:.0} MB", mb.max(1.0)) };
                     pair(ui, "Download size", &size);
-                    pair(ui, "Made on", "this computer");
-                    pair(ui, "Cost", "nothing");
+                    // As approved: what it would take on GitHub's 32-core machine (packaging runs here today, for
+                    // nothing; the paid machine needs the owner's go-ahead).
+                    let (minutes, dollars) = github_estimate(mb);
+                    pair(ui, "Time on GitHub", &format!("about {minutes} min"));
+                    pair(ui, "Cost", &cost_words(dollars));
+                    ui.label(egui::RichText::new(format!("If built on GitHub's 32-core machine (${GITHUB_32_CORE_PER_MINUTE} a minute). Made on this computer it costs nothing.")).small().color(look::DIM));
                     ui.separator();
                     ui.label(look::heading("Last package", 14.0));
                     ui.label(egui::RichText::new(last_package(Path::new(&pane.out)).unwrap_or_else(|| "None yet".into())).color(look::DIM));
@@ -432,6 +461,16 @@ pub fn toggle(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_github_estimate_reads_like_the_approved_one() {
+        // About 1.1 GB: about 12 minutes, about $1 (as the approved Package screen).
+        let (m, d) = github_estimate(1126.0);
+        assert_eq!(m, 12);
+        assert_eq!(cost_words(d), "about $1");
+        assert_eq!(cost_words(0.49), "about 49¢");
+        assert_eq!(github_estimate(0.0).0, 6, "setting up takes a few minutes even for a tiny game");
+    }
 
     #[test]
     fn the_package_window_makes_a_game_to_try_from_the_project() {

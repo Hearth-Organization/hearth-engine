@@ -422,13 +422,13 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   engine yet); Run layout tests, Walk it in Play, Apply to level. Tests
   `the_place_is_dressed_connected_and_has_a_clear_base`, `layout_tests_pass_for_the_usual_place`,
   `the_generated_place_is_built_as_one_solid_grey_box`, picture `screen-levelgen.png`.
-- [~] Lighting and look (HearthLookPane): editor's "Sky and light" and "God rays", and the approved Lighting and
+- [x] Lighting and look (HearthLookPane): editor's "Sky and light" and "God rays", and the approved Lighting and
   look window (View › Lighting and look: changed live in the view, a before and after split with a handle; exposure,
   colour temperature, fog by how far you can see, film grain, vignette, bloom, ambient occlusion, shadows; the
   lights in the level, working, flickering (`view::Flicker`, the `flickering lights` system) and dead; four looks
   to start from and the project's own (Save as preset, `looks/*.look.json`); Apply, or Close puts it back; test
-  `a_look_goes_on_the_level_and_comes_back_the_same`). Missing: the Level Generator placing dead and flickering
-  lights (its settings).
+  `a_look_goes_on_the_level_and_comes_back_the_same`). The Level Generator places working, flickering, dying and
+  dead lights by its Horror settings (Darkness, Flickering lights, Dying lights; `hearth-game::generated`).
 - [~] Material editor and material canvas (HearthMaterialPane, HearthMaterialCanvasPane): `hearth-game::materials`
   (material files with colour, metal, rough, glow and four pictures; things use one with UseMaterial and follow it
   when it changes) and the approved Material screen (`hearth-editor::material_pane`): its name (a menu: other
@@ -539,13 +539,15 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `the_project_settings_window_saves_and_refuses_a_broken_file`), laid out as approved (The game: Name, Engine, First
   level, Players, Icon, Code and game repo; Engine parts as switches in three columns with how many are on; what's
   not saved, and Save in place of the C++ engine's Rebuild on GitHub, since parts in Rust need no rebuild).
-- [~] Package the game (HearthPackagePane): `hearth-pack`, and the editor's Package window (File › Package the game:
+- [x] Package the game (HearthPackagePane): `hearth-pack`, and the editor's Package window (File › Package the game:
   name, the version the owner types, Hearth Store AppImage with SHA256SUMS.txt, Steam depot or a .tar.gz to try, the
   level it starts in, a picture; the project's files with the launcher, made on its own thread; test
   `the_package_window_makes_a_game_to_try_from_the_project`), laid out as approved (Where it's for as three cards,
   What goes in with Levels, Starts in, Version ("Ask Dragongamer9"), Leave out editor-only files; Checks before
   packaging; the Estimate and Last package). Build on GitHub (32-core) is shown greyed: packaging is on this computer,
-  and the paid machines need the owner's go-ahead. Missing: the estimate of time and cost on GitHub.
+  and the paid machines need the owner's go-ahead. The Estimate as approved: Download size, Time on GitHub and Cost
+  for GitHub's 32-core machine at its published rate (`github_estimate`; test
+  `the_github_estimate_reads_like_the_approved_one`), noting that made here it costs nothing.
 - [x] Monster pathing (HearthPathingPane): `hearth-rts` flow fields, `hearth-nav` walk maps, monsters that hunt
   (`hearth_nav::hunt`: a Hunter hears footsteps, voice chat and other noises in its hearing range, sees Prey in its sight range,
   halved in the dark, with no wall between, hunts, searches where it heard something, hides in working lights when
@@ -574,7 +576,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   the game's memory at the bottom left, the keys at the bottom right (each clickable), and "… is driving" while
   someone else plays through the remote console (`drive WHO doing`, `press KEY`, `release KEY`, `undrive`: the keys
   they hold light up; Take back control lets every key go).
-- [~] Co-op test lobby (HearthCoopPane): the editor's Co-op test as approved (opening it plays and hosts the level
+- [x] Co-op test lobby (HearthCoopPane): the editor's Co-op test as approved (opening it plays and hosts the level
   with a fresh password; Players: you, each joined player from this computer or where from with their ping, Ready or
   Joining (`Host::player_info`: pings every two seconds, ready once their game has the world), empty seats up to
   four; the join log, also in Console and logs with what players say; Test settings: the level, the seed every
@@ -582,8 +584,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   (`Host::fake_lag_ms`, `fake_loss`), monsters on or off (console `monsters`), a second window on this computer;
   Copy invite, Start for everyone; tests `the_co_op_lobby_hosts_the_playtest...`,
   `the_lobby_sees_each_players_ping_and_readiness_and_tests_lag_and_loss`, `seeds_and_invites_read_easily`), and the
-  launcher's `--host` / `--join`. Missing: a joining player's loading percentage (shown as Joining until in), and
-  other players' own error logs sent to the host.
+  launcher's `--host` / `--join`. A joining player's share of the world so far ("Joining 42%": a big world goes
+  over in parts of `MOST_PER_UPDATE`, parents first; test `a_big_world_comes_over_in_parts_and_the_host_sees_how_far_along`).
+  Other players' games send what went wrong to the host (`net::LOG`), shown in the join log under the player and in
+  Console and logs.
 - [x] Add component (HearthAddComponent): `hearth-editor::add_component`, as approved (Level › Add component, and
   Add component… on a picked thing): Suggested for this thing, the game's own scripts (marked with its name), Lights,
   Physics, Audio, AI and pathing, Scripting, Rendering, Camera and animation, UI, each with what it does; found by a

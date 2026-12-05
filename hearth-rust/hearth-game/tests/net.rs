@@ -149,6 +149,7 @@ fn the_lobby_sees_each_players_ping_and_readiness_and_tests_lag_and_loss() {
     assert_eq!(info.len(), 1);
     assert!(info[0].ready && info[0].local && info[0].name == "Window 2", "{info:?}");
     assert!(info[0].ping_ms.is_some_and(|p| p < 1000.0), "{info:?}");
+    assert!(info[0].loading.is_none(), "ready: no loading share any more");
     // The same seed for everyone.
     host.send_seed(&mut hw, 8821_4407_1932);
     frames(&mut host, &hw, &mut join, &mut jw, 5);
@@ -172,4 +173,40 @@ fn the_lobby_sees_each_players_ping_and_readiness_and_tests_lag_and_loss() {
         frames(&mut host, &hw, &mut join, &mut jw, 1);
     }
     assert!(jw.get::<Transform>(c).unwrap().translation.distance(Vec3::new(6.0, 2.0, 0.5)) < 0.05, "they arrive late");
+}
+
+#[test]
+fn a_big_world_comes_over_in_parts_and_the_host_sees_how_far_along() {
+    let mut hw = World::new();
+    let n = hearth_game::net::MOST_PER_UPDATE * 3 + 10;
+    for k in 0..n {
+        let e = hw.spawn_named(&format!("Box {k}"), Transform::at(Vec3::new(k as f32, 0.0, 0.0)));
+        hw.insert(e, Replicate);
+    }
+    let mut host = Host::listen_on("127.0.0.1:0".parse().unwrap(), "secret", levels::registry()).unwrap();
+    let addr = format!("127.0.0.1:{}", host.port());
+    let mut jw = World::new();
+    jw.insert_resource(Input::game_defaults());
+    let mut join = Join::connect(&addr, "Window 2", "secret", levels::registry()).unwrap();
+    // Step until some of it is over but not all: the host sees a share between nothing and everything.
+    let mut seen_part = false;
+    for _ in 0..200 {
+        frames(&mut host, &hw, &mut join, &mut jw, 1);
+        let info = host.player_info();
+        if let Some(f) = info.first().and_then(|p| p.loading) {
+            assert!(f > 0.0 && f < 1.0, "{f}");
+            seen_part = true;
+        }
+        if info.first().is_some_and(|p| p.ready) {
+            break;
+        }
+    }
+    assert!(seen_part, "a share was said while joining");
+    assert!(host.player_info()[0].ready, "ready once it has everything");
+    // What goes wrong in the joined game reaches the host.
+    join.say(hearth_game::net::LOG, serde_json::Value::from("the model crate.glb wouldn't load"));
+    let (h, _) = frames(&mut host, &hw, &mut join, &mut jw, 5);
+    assert!(h.iter().any(|e| matches!(e, NetEvent::Said(_, k, v) if k == hearth_game::net::LOG && v.as_str().is_some_and(|t| t.contains("crate.glb")))), "{h:?}");
+    let boxes = jw.query::<hearth_world::Name>().filter(|(_, nm)| nm.0.starts_with("Box ")).count();
+    assert_eq!(boxes, n, "every box arrived");
 }

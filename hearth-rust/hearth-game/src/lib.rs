@@ -312,6 +312,12 @@ impl Game {
                 r.tell_watchers(p);
             }
         }
+        // A joined game sends what went wrong to the host too (its co-op lobby shows it under the player).
+        if let Some(j) = self.world.resource_mut::<net::Join>() {
+            for p in &problems {
+                j.say(net::LOG, serde_json::Value::from(p.clone()));
+            }
+        }
         self.notes.append(&mut problems);
         let len = self.notes.len();
         if len > 200 {

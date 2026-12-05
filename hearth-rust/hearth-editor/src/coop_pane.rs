@@ -222,7 +222,11 @@ impl Editor {
                     let colours = [egui::Color32::from_rgb(0x8F, 0xB5, 0xE8), egui::Color32::from_rgb(0xA6, 0xDD, 0x97), egui::Color32::from_rgb(0xE8, 0xC8, 0x8F)];
                     for (k, p) in players.iter().enumerate() {
                         let about = if p.local { "This computer · second game window".to_string() } else { format!("{} · {}", p.address, p.ping_ms.map(|ms| format!("ping {ms:.0} ms")).unwrap_or_else(|| "ping …".into())) };
-                        let (state, c) = if p.ready { ("Ready", look::GOOD_TEXT) } else { ("Joining", egui::Color32::from_rgb(0xF0, 0xC0, 0x6A)) };
+                        let joining = match p.loading {
+                            Some(f) => format!("Joining {:.0}%", f * 100.0),
+                            None => "Joining".to_string(),
+                        };
+                        let (state, c) = if p.ready { ("Ready", look::GOOD_TEXT) } else { (joining.as_str(), egui::Color32::from_rgb(0xF0, 0xC0, 0x6A)) };
                         seat(ui, &p.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), colours[k % 3], &p.name, &about, state, c);
                     }
                     for _ in (1 + players.len())..SEATS {
@@ -353,7 +357,14 @@ impl Editor {
         }).collect()).unwrap_or_default();
         for (p, k, v) in said {
             let who = players.iter().find(|x| x.id == p).map(|x| x.name.clone()).unwrap_or_else(|| format!("player {p}"));
-            self.log.push("Game", &format!("{who} said {k}: {v}"));
+            if k == hearth_game::net::LOG {
+                // A player's game told us what went wrong there.
+                let text = v.as_str().unwrap_or_default().to_string();
+                self.log.push("Game", &format!("{who}'s game: {text}"));
+                Editor::coop_log(&mut pane, offset, format!("{who}'s game: {text}"), true);
+            } else {
+                self.log.push("Game", &format!("{who} said {k}: {v}"));
+            }
         }
         if close {
             if let Some(mut c) = pane.window.take() {

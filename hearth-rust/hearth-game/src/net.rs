@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// The version of what travels; a host and a joining game must have the same.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 const COMPRESS_OVER: usize = 512;
 const MAX_FRAME: usize = 16 << 20;
 
@@ -65,7 +65,8 @@ enum ToHost {
 enum ToJoiner {
     Welcome { you: u32 },
     Refused { why: String },
-    Snapshot { tick: u64, changed: Vec<NetEntity>, removed: Vec<u64> },
+    /// `total`: how many things the host shares in all (so a joining game knows how far along it is).
+    Snapshot { tick: u64, changed: Vec<NetEntity>, removed: Vec<u64>, total: usize },
     Say { kind: String, data: Value },
 }
 
@@ -189,6 +190,8 @@ struct Player {
     addr: Option<SocketAddr>,
     /// Their game has the world and is playing.
     ready: bool,
+    /// While joining: how much of the world it has (0 to 1).
+    loading: Option<f32>,
     ping_ms: Option<f32>,
     ping_at: Option<std::time::Instant>,
     /// Updates held back by the fake lag, and when each goes.
@@ -205,6 +208,8 @@ pub struct PlayerInfo {
     pub local: bool,
     pub ping_ms: Option<f32>,
     pub ready: bool,
+    /// While joining: how much of the world their game has so far (0 to 1).
+    pub loading: Option<f32>,
 }
 
 /// The same seed for every player (a world resource the host sends; games build their rooms from it).
@@ -215,6 +220,12 @@ pub struct Seed(pub u64);
 const PING: &str = "hearth:ping";
 const PONG: &str = "hearth:pong";
 const READY: &str = "hearth:ready";
+const LOADING: &str = "hearth:loading";
+/// What went wrong in a joined game, sent to the host (given to it as `Said(player, LOG, text)`).
+pub const LOG: &str = "hearth:log";
+/// The most things sent in one update: a big world goes over a few, so a joining game can say how far along it is
+/// and the link isn't held up by one huge message.
+pub const MOST_PER_UPDATE: usize = 400;
 /// The seed every player uses (also given to the game as `Said(0, "seed", n)`).
 pub const SEED: &str = "seed";
 
@@ -265,7 +276,7 @@ impl Host {
         self.players
             .iter()
             .filter(|p| p.joined)
-            .map(|p| PlayerInfo { id: p.id, name: p.name.clone(), address: p.addr.map(|a| a.ip().to_string()).unwrap_or_default(), local: p.addr.is_some_and(|a| a.ip().is_loopback()), ping_ms: p.ping_ms, ready: p.ready })
+            .map(|p| PlayerInfo { id: p.id, name: p.name.clone(), address: p.addr.map(|a| a.ip().to_string()).unwrap_or_default(), local: p.addr.is_some_and(|a| a.ip().is_loopback()), ping_ms: p.ping_ms, ready: p.ready, loading: p.loading.filter(|_| !p.ready) })
             .collect()
     }
 
@@ -316,7 +327,7 @@ impl Host {
             if let Ok(link) = Link::new(stream) {
                 let id = self.next_player;
                 self.next_player += 1;
-                self.players.push(Player { id, name: String::new(), link, joined: false, sent: HashMap::new(), held: HashSet::new(), axes: HashMap::new(), addr: Some(addr), ready: false, ping_ms: None, ping_at: None, delayed: Default::default() });
+                self.players.push(Player { id, name: String::new(), link, joined: false, sent: HashMap::new(), held: HashSet::new(), axes: HashMap::new(), addr: Some(addr), ready: false, loading: None, ping_ms: None, ping_at: None, delayed: Default::default() });
             }
         }
         // How quick each link is (every two seconds).
@@ -351,6 +362,7 @@ impl Host {
                     }
                     ToHost::Say { kind, .. } if p.joined && kind == PONG => p.ping_ms = p.ping_at.take().map(|t| t.elapsed().as_secs_f32() * 1000.0),
                     ToHost::Say { kind, .. } if p.joined && kind == READY => p.ready = true,
+                    ToHost::Say { kind, data } if p.joined && kind == LOADING => p.loading = data.as_f64().map(|f| (f as f32).clamp(0.0, 1.0)),
                     ToHost::Say { kind, data } if p.joined => events.push(NetEvent::Said(p.id, kind, data)),
                     _ => {}
                 }
@@ -399,20 +411,36 @@ impl Host {
                 continue;
             }
             let mut changed: Vec<NetEntity> = now.values().filter(|n| p.sent.get(&n.id) != Some(*n)).cloned().collect();
-            // Parents before children, so a child always finds its parent.
+            // Parents before children, so a child always finds its parent (a child whose parent isn't sent yet
+            // waits for the next update).
             changed.sort_by_key(|n| (n.parent.is_some(), n.id));
+            let mut going: Vec<NetEntity> = Vec::new();
+            for n in changed {
+                if going.len() >= MOST_PER_UPDATE {
+                    break;
+                }
+                let parent_there = n.parent.is_none_or(|q| p.sent.contains_key(&q) || going.iter().any(|g| g.id == q));
+                if parent_there {
+                    going.push(n);
+                }
+            }
             let mut removed: Vec<u64> = p.sent.keys().filter(|id| !now.contains_key(id)).copied().collect();
             removed.sort();
-            if changed.is_empty() && removed.is_empty() {
+            if going.is_empty() && removed.is_empty() {
                 continue;
             }
-            let m = ToJoiner::Snapshot { tick, changed, removed };
+            for id in &removed {
+                p.sent.remove(id);
+            }
+            for n in &going {
+                p.sent.insert(n.id, n.clone());
+            }
+            let m = ToJoiner::Snapshot { tick, changed: going, removed, total: now.len() };
             if lag.is_zero() {
                 p.link.send(&m);
             } else {
                 p.delayed.push_back((std::time::Instant::now() + lag, m));
             }
-            p.sent = now.clone();
         }
     }
 }
@@ -483,10 +511,19 @@ impl Join {
                     }
                     events.push(NetEvent::Said(0, kind, data));
                 }
-                ToJoiner::Snapshot { changed, removed, .. } => {
+                ToJoiner::Snapshot { changed, removed, total, .. } => {
+                    // How far along: the things it has of all the host shares; ready once it has them all.
+                    let new = changed.iter().filter(|n| !self.map.contains_key(&n.id)).count();
+                    let gone = removed.iter().filter(|id| self.map.contains_key(id)).count();
+                    let have = (self.map.len() + new).saturating_sub(gone);
                     if !self.ready_sent {
-                        self.ready_sent = true;
-                        self.link.send(&ToHost::Say { kind: READY.into(), data: Value::Null });
+                        if have >= total {
+                            self.ready_sent = true;
+                            self.link.send(&ToHost::Say { kind: READY.into(), data: Value::Null });
+                        } else {
+                            let f = have as f64 / total.max(1) as f64;
+                            self.link.send(&ToHost::Say { kind: LOADING.into(), data: Value::from((f * 100.0).floor() / 100.0) });
+                        }
                     }
                     for id in removed {
                         if let Some(e) = self.map.remove(&id) {
