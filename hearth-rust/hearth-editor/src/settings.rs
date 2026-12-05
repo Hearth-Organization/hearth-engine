@@ -49,6 +49,18 @@ pub struct EditorSettings {
     pub snap_move: f32,
     pub snap_turn: f32,
     pub local_axes: bool,
+    /// Graphics in the view (the whole editor, every level): ray tracing where the card has it, the sharper
+    /// shadow near the camera, particles, and the air (god rays and fog). Off only makes the view lighter; the
+    /// level and the game keep their own.
+    pub view_ray_tracing: bool,
+    pub view_sharp_shadows: bool,
+    pub view_particles: bool,
+    pub view_air: bool,
+    /// Sound while a level plays in the editor, and how loud (decibels, 0 = as mixed).
+    pub play_sound: bool,
+    pub sound_volume: f32,
+    /// Keys changed from the usual ones: a command's name to its keys ("Ctrl+Shift+L"; empty: none).
+    pub keys: std::collections::BTreeMap<String, String>,
 }
 
 impl EditorSettings {
@@ -87,7 +99,7 @@ impl EditorSettings {
 
 impl Default for EditorSettings {
     fn default() -> Self {
-        EditorSettings { fly_speed: 6.0, fast_speed: 20.0, look_speed: 0.2, ui_scale: 1.0, vsync: true, open_last_level: true, recent: Vec::new(), welcomed: false, power: "balanced".into(), fps_cap: 0, render_scale: 100, pause_unfocused: true, build_jobs: 0, never_freeze: true, pause_processing_while_playing: true, gizmo_size: 1.0, show_grid: true, show_light_icons: true, snap: true, snap_move: 0.5, snap_turn: 15.0, local_axes: false }
+        EditorSettings { fly_speed: 6.0, fast_speed: 20.0, look_speed: 0.2, ui_scale: 1.0, vsync: true, open_last_level: true, recent: Vec::new(), welcomed: false, power: "balanced".into(), fps_cap: 0, render_scale: 100, pause_unfocused: true, build_jobs: 0, never_freeze: true, pause_processing_while_playing: true, gizmo_size: 1.0, show_grid: true, show_light_icons: true, snap: true, snap_move: 0.5, snap_turn: 15.0, local_axes: false, view_ray_tracing: true, view_sharp_shadows: true, view_particles: true, view_air: true, play_sound: true, sound_volume: 0.0, keys: Default::default() }
     }
 }
 

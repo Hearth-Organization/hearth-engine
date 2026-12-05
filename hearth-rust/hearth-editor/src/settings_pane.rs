@@ -72,6 +72,19 @@ impl Editor {
         }
         let mut close = false;
         let mut done = false;
+        // Choosing a command's new keys: the next keys pressed (not passed on to anything else).
+        if let Some(c) = self.key_capture {
+            if let Some(got) = crate::keys::pressed(ui) {
+                if let Some(k) = got {
+                    if let Some(said) = crate::keys::give(c, &k, &mut self.settings.values.keys) {
+                        self.note(said);
+                    }
+                    done = true;
+                }
+                self.key_capture = None;
+                ui.input_mut(|i| i.events.clear());
+            }
+        }
         let mut go_to: Option<String> = None;
         let graphics = renderer.adapter_name.clone();
         let project = crate::hub::project_of(&self.folder);
@@ -211,17 +224,77 @@ impl Editor {
                                     ui.add_space(4.0);
                                     ui.label(egui::RichText::new("Playing: F11 full screen with the playtest keys (F8 pause, F9 screenshot, F10 free camera), Ctrl G in the view, Ctrl F11 a standalone window.").color(look::DIM));
                                 }));
+                                ui.add_space(12.0);
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width().max(1.0));
+                                    ui.label(look::heading("Graphics in the view", 15.0));
+                                    ui.label(egui::RichText::new("For every level in the editor. Turning one off only makes the view lighter: the level and the finished game keep their own.").color(look::DIM).small());
+                                    done |= row(ui, "Ray tracing", "Sharp sun shadows through the real shapes, where the graphics card has it", &mut |ui| crate::package_pane::toggle(ui, &mut s.view_ray_tracing).changed());
+                                    done |= row(ui, "A sharper shadow near the camera", "In big places", &mut |ui| crate::package_pane::toggle(ui, &mut s.view_sharp_shadows).changed());
+                                    done |= row(ui, "Particles", "Sparks, dust and smoke", &mut |ui| crate::package_pane::toggle(ui, &mut s.view_particles).changed());
+                                    done |= row(ui, "The air", "God rays and fog", &mut |ui| crate::package_pane::toggle(ui, &mut s.view_air).changed());
+                                }));
+                                ui.add_space(12.0);
+                                look::card().show(ui, |ui| ui.vertical(|ui| {
+                                    ui.set_width(ui.available_width().max(1.0));
+                                    ui.label(look::heading("Sound", 15.0));
+                                    done |= row(ui, "Sound while a level plays in the editor", "The level's own mixer still decides the rest", &mut |ui| crate::package_pane::toggle(ui, &mut s.play_sound).changed());
+                                    let on = s.play_sound;
+                                    done |= row(ui, "Volume", if on { "On top of the level's mixer" } else { "Sound while playing is off" }, &mut |ui| {
+                                        ui.add_enabled_ui(on, |ui| {
+                                            ui.set_width(220.0);
+                                            let r = look::track(ui, &mut s.sound_volume, -40.0..=6.0);
+                                            ui.label(egui::RichText::new(format!("{:+.0} dB", s.sound_volume)).monospace().color(look::SOFT));
+                                            // Saved when the drag ends (or a click or key moves it), not every frame of a drag.
+                                            r.drag_stopped() || (r.changed() && !r.dragged())
+                                        })
+                                        .inner
+                                    });
+                                }));
                             }
                             3 => {
                                 look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Controls and keys", 15.0));
-                                    for (_, name, menu, keys) in crate::palette::COMMANDS.iter().filter(|c| !c.3.is_empty()) {
+                                    ui.label(egui::RichText::new("Change: press the new keys (Escape stops). Keys another command had move here and that one is left without.").color(look::DIM).small());
+                                    let capture = &mut self.key_capture;
+                                    let mut give_none: Option<crate::palette::Command> = None;
+                                    let mut back: Option<crate::palette::Command> = None;
+                                    for (c, name, menu, _) in crate::palette::COMMANDS.iter().filter(|c| !c.3.is_empty() || s.keys.contains_key(&format!("{:?}", c.0))) {
+                                        let now = crate::keys::of(*c, &s.keys);
+                                        let changed = s.keys.contains_key(&format!("{c:?}"));
                                         row(ui, name, menu, &mut |ui| {
-                                            ui.label(egui::RichText::new(*keys).monospace().color(look::SOFT));
+                                            if changed && ui.add(look::pill_button("Usual")).on_hover_text(format!("Back to {}", crate::keys::usual(*c))).clicked() {
+                                                back = Some(*c);
+                                            }
+                                            if !now.is_empty() && ui.add(look::pill_button("None")).on_hover_text("Take its keys off").clicked() {
+                                                give_none = Some(*c);
+                                            }
+                                            let choosing = *capture == Some(*c);
+                                            if ui.add(look::pill_button(if choosing { "Press the keys…" } else { "Change" })).clicked() {
+                                                *capture = if choosing { None } else { Some(*c) };
+                                            }
+                                            let shown = if now.is_empty() { "none".to_string() } else { now.clone() };
+                                            ui.label(egui::RichText::new(shown).monospace().color(if changed { look::EMBER_TEXT } else { look::SOFT }));
                                             false
                                         });
                                     }
+                                    if let Some(c) = back {
+                                        s.keys.remove(&format!("{c:?}"));
+                                        done = true;
+                                    }
+                                    if let Some(c) = give_none {
+                                        s.keys.insert(format!("{c:?}"), String::new());
+                                        done = true;
+                                    }
+                                    ui.add_space(4.0);
+                                    egui::ComboBox::from_id_salt("give a key").selected_text("Give another command keys…").width(320.0).show_ui(ui, |ui| {
+                                        for (c, name, ..) in crate::palette::COMMANDS.iter().filter(|c| c.3.is_empty() && !s.keys.contains_key(&format!("{:?}", c.0))) {
+                                            if ui.selectable_label(false, *name).clicked() {
+                                                *capture = Some(*c);
+                                            }
+                                        }
+                                    });
                                     for (k, what) in [("Right-drag", "Look around the view"), ("W A S D, Q E", "Fly while right-dragging (Shift: faster)"), ("Alt+click", "Pick a grey box's face"), ("Ctrl K", "Search or run a command")] {
                                         row(ui, what, "", &mut |ui| {
                                             ui.label(egui::RichText::new(k).monospace().color(look::SOFT));

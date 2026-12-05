@@ -26,6 +26,7 @@ pub mod blocks;
 pub mod graph;
 pub mod cine_pane;
 pub mod matcanvas_pane;
+pub mod keys;
 pub mod material_pane;
 pub mod prefab_pane;
 pub mod crash;
@@ -161,7 +162,7 @@ pub struct Editor {
     stable: Value,
     /// The level before Play (Stop puts it back).
     playing: Option<Value>,
-    scene: Scene,
+    pub scene: Scene,
     view_texture: Option<(egui::TextureId, [u32; 2])>,
     wanted_view: [u32; 2],
     view_rect: egui::Rect,
@@ -241,6 +242,10 @@ pub struct Editor {
     pub materials: Option<material_pane::MaterialPane>,
     /// The Material canvas, while it's open.
     pub matcanvas: Option<matcanvas_pane::MatCanvasPane>,
+    /// The command whose new keys are being chosen (Settings › Controls and keys: the next key pressed).
+    pub key_capture: Option<Command>,
+    /// The editor's sound volume last given to the sound (decibels).
+    sound_volume_set: Option<f32>,
     /// The graphics API the engine draws with ("Vulkan"), for what the editor says.
     pub graphics_api: String,
     /// The level waiting while a prefab is open on its own.
@@ -404,6 +409,8 @@ impl Editor {
             materials: None,
             matcanvas: None,
             graphics_api: String::new(),
+            key_capture: None,
+            sound_volume_set: None,
             prefab_edit: None,
             wants_prefab_edit: None,
             projects: None,
@@ -909,6 +916,17 @@ impl Editor {
             self.scene.lines.extend(viewport::grid_lines(self.camera.eye, 40));
         }
         self.scene.wireframe = self.wireframe;
+        // Settings › Viewport and play › Graphics in the view: only ever lighter than the level asks.
+        let g = &self.settings.values;
+        self.scene.ray_tracing &= g.view_ray_tracing;
+        self.scene.shadow_cascades &= g.view_sharp_shadows;
+        if !g.view_particles {
+            self.scene.particles.clear();
+        }
+        if !g.view_air {
+            self.scene.god_rays = None;
+            self.scene.fog = None;
+        }
         // Split 2 and Split 4: the other views first, so the picture left is the main view's.
         self.draw_splits(renderer);
         let draw_start = std::time::Instant::now();
@@ -1432,15 +1450,28 @@ impl Editor {
         if open {
             self.palette = if self.palette.is_some() { None } else { Some(Palette::default()) };
         }
-        if self.palette.is_some() || ui.ctx().egui_wants_keyboard_input() {
+        if self.palette.is_some() || ui.ctx().egui_wants_keyboard_input() || self.key_capture.is_some() {
             return;
         }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F11)) {
+        // The keys the person gave commands (Settings › Controls and keys) come first.
+        let mine: Vec<(Command, egui::Modifiers, egui::Key)> = self.settings.values.keys.iter().filter_map(|(name, k)| Some((keys::command_named(name)?, keys::parse(k)?))).map(|(c, (m, k))| (c, m, k)).collect();
+        for (c, m, k) in mine {
+            if ui.input_mut(|i| i.consume_key(m, k)) && self.can(c) {
+                self.run(c, renderer);
+            }
+        }
+        // A command whose keys were changed doesn't answer its usual ones any more.
+        let usual = |c: Command| !self.settings.values.keys.contains_key(&format!("{c:?}"));
+        let (u_standalone, u_full, u_play) = (usual(Command::PlayStandalone), usual(Command::PlayFullScreen), usual(Command::Play));
+        let (u_select, u_move, u_turn, u_size, u_x, u_f) = (usual(Command::ToolSelect), usual(Command::ToolMove), usual(Command::ToolTurn), usual(Command::ToolSize), usual(Command::WorldLocal), usual(Command::FocusSelection));
+        let (u_new, u_open, u_gen, u_build) = (usual(Command::NewLevel), usual(Command::Open), usual(Command::LevelGenerator), usual(Command::Build));
+        let (u_undo, u_redo, u_dup, u_del, u_save) = (usual(Command::Undo), usual(Command::Redo), usual(Command::Duplicate), usual(Command::Delete), usual(Command::Save));
+        if u_standalone && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F11)) {
             self.run(Command::PlayStandalone, renderer);
-        } else if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
+        } else if u_full && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F11)) {
             self.run(Command::PlayFullScreen, renderer);
         }
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::G)) {
+        if u_play && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::G)) {
             if self.playing.is_some() {
                 self.stop(renderer);
             } else {
@@ -1454,18 +1485,18 @@ impl Editor {
         let (tool, x, f) = ui.input(|i| {
             let plain = i.modifiers.is_none();
             let p = |k: Key| plain && !flying && i.key_pressed(k);
-            let tool = if p(Key::Num1) || p(Key::W) {
+            let tool = if u_move && (p(Key::Num1) || p(Key::W)) {
                 Some(Tool::Move)
-            } else if p(Key::Num2) || p(Key::E) {
+            } else if u_turn && (p(Key::Num2) || p(Key::E)) {
                 Some(Tool::Turn)
-            } else if p(Key::Num3) || p(Key::R) {
+            } else if u_size && (p(Key::Num3) || p(Key::R)) {
                 Some(Tool::Size)
-            } else if p(Key::Q) {
+            } else if u_select && p(Key::Q) {
                 Some(Tool::Select)
             } else {
                 None
             };
-            (tool, p(Key::X), p(Key::F))
+            (tool, u_x && p(Key::X), u_f && p(Key::F))
         });
         if let Some(t) = tool {
             self.tool = t;
@@ -1486,7 +1517,7 @@ impl Editor {
                 i.consume_key(Modifiers::COMMAND, Key::B),
             )
         });
-        for (pressed, c) in [(new, Command::NewLevel), (open, Command::Open), (gen, Command::LevelGenerator), (build, Command::Build)] {
+        for (pressed, c) in [(new && u_new, Command::NewLevel), (open && u_open, Command::Open), (gen && u_gen, Command::LevelGenerator), (build && u_build, Command::Build)] {
             if pressed {
                 self.run(c, renderer);
             }
@@ -1501,19 +1532,19 @@ impl Editor {
                 i.consume_key(Modifiers::COMMAND, Key::S),
             )
         });
-        if undo {
+        if undo && u_undo {
             self.undo(renderer);
         }
-        if redo || redo2 {
+        if (redo || redo2) && u_redo {
             self.redo(renderer);
         }
-        if dup {
+        if dup && u_dup {
             self.duplicate_selected(renderer);
         }
-        if del {
+        if del && u_del {
             self.delete_selected();
         }
-        if save {
+        if save && u_save {
             self.save_or_ask();
         }
     }
@@ -1809,9 +1840,14 @@ impl Editor {
         }
     }
 
+    /// A command's keys now (the person's from Settings › Controls and keys, else the usual ones).
+    pub fn key_of(&self, c: Command) -> String {
+        keys::of(c, &self.settings.values.keys)
+    }
+
     /// A menu item for a command: its name, its keys, greyed out when it can't be used.
     fn item(&mut self, ui: &mut egui::Ui, c: Command, name: &str, renderer: &mut Renderer) {
-        let keys = palette::COMMANDS.iter().find(|x| x.0 == c).map(|x| x.3).unwrap_or("");
+        let keys = self.key_of(c);
         // The keys on the right, as the approved menus show them.
         let b = egui::Button::new(name).shortcut_text(egui::RichText::new(keys).monospace().color(look::DIM));
         let r = ui.add_enabled(self.can(c), b);
@@ -2095,8 +2131,8 @@ impl Editor {
                         let (name, side) = hit.words();
                         let (kind, keys) = match hit {
                             palette::Hit::Command(c) => {
-                                let (_, _, menu, keys) = palette::COMMANDS.iter().find(|x| x.0 == *c).copied().unwrap_or((*c, "", "", ""));
-                                (menu.to_string(), keys.to_string())
+                                let menu = palette::COMMANDS.iter().find(|x| x.0 == *c).map(|x| x.2).unwrap_or("");
+                                (menu.to_string(), self.key_of(*c))
                             }
                             palette::Hit::File(f) => (if f.kind == files::Kind::Level { "Level".to_string() } else { "Asset".to_string() }, String::new()),
                             _ => (side.clone(), String::new()),

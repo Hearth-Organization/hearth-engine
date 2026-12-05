@@ -131,8 +131,10 @@ pub struct MixerPane {
 impl Editor {
     /// The level's sound while it plays in the view (started on Play, stopped on Stop).
     pub(crate) fn sound_frame(&mut self, dt: f32) {
-        if self.playing.is_none() {
+        // Settings › Viewport and play › Sound while playing.
+        if self.playing.is_none() || !self.settings.values.play_sound {
             self.sound = None;
+            self.sound_volume_set = None;
             return;
         }
         if self.sound.is_none() {
@@ -150,6 +152,11 @@ impl Editor {
             }
         }
         if let Some(Ok(a)) = &mut self.sound {
+            let volume = self.settings.values.sound_volume;
+            if self.sound_volume_set != Some(volume) {
+                a.set_volume(volume);
+                self.sound_volume_set = Some(volume);
+            }
             let mut problems = a.play_queued(&mut self.game.world);
             problems.extend(a.update(&self.game.world, Some(&self.game.physics), dt));
             self.note_all(problems);
@@ -170,6 +177,7 @@ impl Editor {
                 (a.stats.clone(), busy, now, format!("Listening in the view, {} playing", a.playing() + a.one_shots()))
             }
             Some(Err(e)) => (Default::default(), HashMap::new(), vec![false; list.len()], format!("No sound here: {e}")),
+            None if !self.settings.values.play_sound => (Default::default(), HashMap::new(), vec![false; list.len()], "Sound while playing is off in Settings › Viewport and play".into()),
             None => (Default::default(), HashMap::new(), vec![false; list.len()], "Not playing: Play to listen".into()),
         };
         let listening = matches!(&self.sound, Some(Ok(_)));

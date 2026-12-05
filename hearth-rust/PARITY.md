@@ -511,11 +511,16 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   errors (opened to look through), the console's commands at the bottom, the picked message with Copy for chat;
   test `messages_are_sorted_kept_and_read_back`. Missing: Claude's help on a message (Claude isn't in the editor;
   shown greyed), the Asset processing and Build sources filled by those tools' own messages.
-- [~] Settings (HearthSettingsPane): `hearth-editor::settings`, Edit › Settings: flying and turning speed, text
+- [x] Settings (HearthSettingsPane): `hearth-editor::settings`, Edit › Settings: flying and turning speed, text
   size, vsync, opening the last level, recent levels; saved with `hearth-save` (atomic, a backup, only changed keys,
   never over a broken file, defaults never written by themselves). The approved look (`settings_pane`: the pages,
   This laptop with Battery, Balanced and Full power, Memory safety, Viewport, the Engine and Claude cards; picture
-  `screen-settings.png`). Missing: engine-wide settings in it (graphics, sound, keys).
+  `screen-settings.png`). Engine-wide settings: Graphics in the view (ray tracing, the sharper near shadow,
+  particles, the air; only ever lighter than the level asks), Sound while playing in the editor and its volume
+  (`Audio::set_volume`), and every command's keys changeable (`hearth-editor::keys`: press the new keys, Usual,
+  None, give any other command keys; keys another command had move over and it says so; the usual keys stop
+  answering for a changed command; menus show the person's keys). Tests `keys_read_write_and_move_between_commands`
+  and the viewport keys test.
 - [~] Project settings and engine parts (HearthProjectPane): `hearth-project`; engine parts turned on and off from
   the Hub's Engine parts card; the Project settings window (File › Project settings: the project's name, the name
   people see, its picture and first level, in project.json with everything else kept and never over a broken one;

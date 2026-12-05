@@ -972,6 +972,20 @@ fn the_viewport_has_its_tools_split_views_and_options() {
     ed.camera.eye = glam::Vec3::new(0.0, -200.0, 50.0);
     d.frame(&mut ed, &mut r, key(egui::Key::F)).unwrap();
     assert!(ed.camera.eye.length() < 30.0, "F brings the camera to the chosen thing: {:?}", ed.camera.eye);
+    // Settings › Controls and keys: Move gets M (pressed while choosing); W then no longer moves.
+    ed.run(Command::Settings, &mut r);
+    ed.settings_page = 3;
+    ed.key_capture = Some(Command::ToolMove);
+    d.frame(&mut ed, &mut r, key(egui::Key::M)).unwrap();
+    assert_eq!(ed.settings.values.keys.get("ToolMove").map(String::as_str), Some("M"));
+    assert!(ed.key_capture.is_none() && ed.key_of(Command::ToolMove) == "M");
+    ed.show_settings = false;
+    ed.tool = Tool::Select;
+    d.frame(&mut ed, &mut r, key(egui::Key::W)).unwrap();
+    assert_eq!(ed.tool, Tool::Select, "W isn't Move's any more");
+    d.frame(&mut ed, &mut r, key(egui::Key::M)).unwrap();
+    assert_eq!(ed.tool, Tool::Move, "M is");
+    ed.settings.values.keys.clear();
     // Looking from the top.
     ed.look_as(ViewKind::Top);
     assert!(ed.camera.pitch < -80.0 && ed.view_kind == ViewKind::Top);
@@ -984,6 +998,14 @@ fn the_viewport_has_its_tools_split_views_and_options() {
         assert!(ed.why_not(Command::Wireframe).is_some());
     }
     ed.wireframe = false;
+    // Settings › Graphics in the view: off only ever takes away.
+    ed.scene.ray_tracing = true;
+    ed.settings.values.view_ray_tracing = false;
+    ed.settings.values.view_air = false;
+    d.frame(&mut ed, &mut r, Vec::new()).unwrap();
+    assert!(!ed.scene.ray_tracing && ed.scene.god_rays.is_none() && ed.scene.fog.is_none());
+    ed.settings.values.view_ray_tracing = true;
+    ed.settings.values.view_air = true;
     // Split 4: three more views, each drawn.
     ed.run(Command::SplitFour, &mut r);
     assert_eq!(ed.splits.len(), 3);

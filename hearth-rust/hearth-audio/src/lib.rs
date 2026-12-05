@@ -261,6 +261,12 @@ impl<B: Backend> Audio<B> {
 
     /// Brings the sound in step with the world: new emitters start, removed ones stop, everything moves with its
     /// entity, and the acoustics follow (walls between, the room's size). Needs `update_transforms` first.
+    /// Everything this plays, louder or quieter (decibels, 0 = as mixed): the editor's own volume, on top of the
+    /// level's mixer.
+    pub fn set_volume(&mut self, db: f32) {
+        self.manager.main_track().set_volume(db.clamp(mixer::SILENT, 12.0), smooth());
+    }
+
     pub fn update(&mut self, w: &World, physics: Option<&Physics>, dt: f32) -> Vec<String> {
         let mut problems = Vec::new();
         let mixer = w.resource::<Mixer>().cloned().unwrap_or_default();
