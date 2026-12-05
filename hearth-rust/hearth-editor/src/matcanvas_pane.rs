@@ -226,7 +226,7 @@ impl Editor {
         let cost = compiled.as_ref().map(crate::material_pane::shader_cost).unwrap_or("Heavy");
         let api = self.graphics_api.clone();
         if crate::tabs::shown(ui.ctx(), "Material canvas") {
-            crate::tabs::place(ui.ctx(), egui::Window::new("Material canvas").title_bar(false).default_size([1580.0, 880.0]).fade_in(false).show(ui.ctx(), |ui| {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Material canvas").title_bar(false).default_size([1580.0, 880.0]).fade_in(false), "Material canvas").show(ui.ctx(), |ui| {
                 ui.set_min_size(egui::vec2(1100.0, 640.0));
                 ui.horizontal(|ui| {
                     look::flame_tile(ui, 30.0);
@@ -423,7 +423,7 @@ impl Editor {
                         let at = pane.canvas.node(id).map(|n| box_of(n).left_bottom() + egui::vec2(0.0, 8.0));
                         let folder = pane.folder.clone();
                         if let (Some(at), Some(n)) = (at, pane.canvas.nodes.iter_mut().find(|n| n.id == id)) {
-                            egui::Area::new(ui.scope_id().with(("mat edit", id))).fixed_pos(at).order(egui::Order::Foreground), "Material canvas").show(ui.ctx(), |ui| {
+                            egui::Area::new(ui.scope_id().with(("mat edit", id))).fixed_pos(at).order(egui::Order::Foreground).show(ui.ctx(), |ui| {
                                 look::card().show(ui, |ui| {
                                     ui.set_width(260.0);
                                     match &mut n.block {
