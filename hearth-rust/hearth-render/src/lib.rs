@@ -214,6 +214,11 @@ pub struct PointLight {
     /// The glowing part's size (metres across; 0 = a point): a ball of light, whose shine on smooth things is a
     /// soft patch the size of the lamp instead of a pin-prick (an area light).
     pub size: f32,
+    /// A long light (a fluorescent tube): half its length, as the way it lies (0 = not long). With `across` too, a
+    /// flat panel (a ceiling panel, a window's glow) whose sides are these two halves; it shines from the side
+    /// `across` × `along` points to (its -Z when made from a lamp entity). Not for spots.
+    pub along: Vec3,
+    pub across: Vec3,
 }
 
 /// A light's cone.
@@ -385,6 +390,9 @@ struct GpuLight {
     spot: [f32; 4],
     /// The cosine of its inner angle, and 1 when it's a spot.
     spot_more: [f32; 4],
+    /// A tube's or panel's half sides, and its kind (along.w: 1 a tube, 2 a panel).
+    along: [f32; 4],
+    across: [f32; 4],
 }
 
 #[repr(C)]
@@ -1292,7 +1300,7 @@ impl Renderer {
             stains[stain_count] = [at.x, at.y, at.z, scale.abs().max_element() * 0.5];
             stain_count += 1;
         }
-        let mut lights = [GpuLight { pos_range: [0.0; 4], color: [0.0; 4], spot: [0.0; 4], spot_more: [0.0; 4] }; MAX_LIGHTS];
+        let mut lights = [GpuLight { pos_range: [0.0; 4], color: [0.0; 4], spot: [0.0; 4], spot_more: [0.0; 4], along: [0.0; 4], across: [0.0; 4] }; MAX_LIGHTS];
         let spot_shadow_layers = spot_shadow_list(scene);
         let point_shadow_slots = point_shadow_list(scene);
         let mut point_view_proj = [[[0.0f32; 4]; 4]; POINT_SHADOWS * 6];
@@ -1315,7 +1323,8 @@ impl Renderer {
                 }
                 None => ([0.0; 4], [0.0; 4]),
             };
-            *g = GpuLight { pos_range: [l.position.x, l.position.y, l.position.z, l.range.max(0.01)], color: [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity, l.size.max(0.0) * 0.5], spot, spot_more };
+            let kind = if l.along.length_squared() < 1e-8 { 0.0 } else if l.across.length_squared() < 1e-8 { 1.0 } else { 2.0 };
+            *g = GpuLight { pos_range: [l.position.x, l.position.y, l.position.z, l.range.max(0.01)], color: [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity, l.size.max(0.0) * 0.5], spot, spot_more, along: [l.along.x, l.along.y, l.along.z, kind], across: [l.across.x, l.across.y, l.across.z, 0.0] };
             if let (Some(_), true) = (l.spot, scene.shadows) {
                 if let Some(layer) = spot_shadow_layers.iter().position(|&x| x == k) {
                     g.spot_more[2] = layer as f32 + 1.0;

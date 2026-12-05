@@ -454,7 +454,7 @@ mod tests {
     fn a_line_looks_at_the_level_and_asks_for_changes() {
         let mut w = World::new();
         let bulb = w.spawn_named("Bulb", Transform::at(Vec3::new(1.0, 2.0, 3.0)));
-        w.insert(bulb, hearth_game::Lamp { color: [1.0; 3], intensity: 3.0, range: 7.0, cone: None, shadows: false, size: 0.0 });
+        w.insert(bulb, hearth_game::Lamp { color: [1.0; 3], intensity: 3.0, range: 7.0, cone: None, shadows: false, size: 0.0, length: 0.0, width: 0.0 });
         w.spawn_named("Wall", Transform::default());
         w.update_transforms();
         assert_eq!(run(&w, "count(\"lights\")").unwrap().0, "1");

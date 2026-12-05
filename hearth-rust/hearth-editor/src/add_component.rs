@@ -161,7 +161,7 @@ pub fn add(w: &mut World, e: Entity, part: &Part) -> String {
         w.insert(e, hearth_game::scripting::Script { file: part.key.clone() });
         return format!("gave it {}", part.name);
     }
-    let lamp = hearth_game::Lamp { color: [1.0, 0.85, 0.6], intensity: 6.0, range: 10.0, cone: None, shadows: false, size: 0.0 };
+    let lamp = hearth_game::Lamp { color: [1.0, 0.85, 0.6], intensity: 6.0, range: 10.0, cone: None, shadows: false, size: 0.0, length: 0.0, width: 0.0 };
     match part.key.as_str() {
         "point" => w.insert(e, lamp),
         "spot" => w.insert(e, hearth_game::Lamp { cone: Some([20.0, 35.0]), shadows: true, ..lamp }),
@@ -394,7 +394,7 @@ mod tests {
     fn parts_are_found_suggested_and_added() {
         let mut w = World::new();
         let e = w.spawn_named("Ceiling light 04", hearth_world::Transform::default());
-        w.insert(e, hearth_game::Lamp { color: [1.0; 3], intensity: 3.0, range: 7.0, cone: None, shadows: false, size: 0.0 });
+        w.insert(e, hearth_game::Lamp { color: [1.0; 3], intensity: 3.0, range: 7.0, cone: None, shadows: false, size: 0.0, length: 0.0, width: 0.0 });
         let dir = std::env::temp_dir().join(format!("hearth-add-component-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("scripts")).unwrap();

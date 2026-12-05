@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(w.get::<Navigator>(monster).unwrap().target, Some(Vec3::new(5.9, 0.0, 1.0)));
         // A light over Chris: seen from 10 m.
         let lamp = w.spawn_named("Lamp", Transform::at(Vec3::new(6.0, 0.0, 3.0)));
-        w.insert(lamp, Lamp { color: [1.0; 3], intensity: 3.0, range: 8.0, cone: None, shadows: false, size: 0.0 });
+        w.insert(lamp, Lamp { color: [1.0; 3], intensity: 3.0, range: 8.0, cone: None, shadows: false, size: 0.0, length: 0.0, width: 0.0 });
         w.update_transforms();
         system(&mut w);
         let h = w.get::<Hunter>(monster).unwrap().clone();
@@ -267,7 +267,7 @@ mod tests {
         let shy = w.spawn_named("Skin-stealer", Transform::at(Vec3::new(6.0, 30.0, 1.0)));
         w.insert(shy, Hunter { avoid_lights: true, sight: 1.0, hearing: 0.0, ..Hunter::default() });
         let lamp2 = w.spawn_named("Lamp 2", Transform::at(Vec3::new(6.0, 30.0, 3.0)));
-        w.insert(lamp2, Lamp { color: [1.0; 3], intensity: 3.0, range: 8.0, cone: None, shadows: false, size: 0.0 });
+        w.insert(lamp2, Lamp { color: [1.0; 3], intensity: 3.0, range: 8.0, cone: None, shadows: false, size: 0.0, length: 0.0, width: 0.0 });
         w.update_transforms();
         system(&mut w);
         assert_eq!(w.get::<Hunter>(shy).unwrap().state, HuntState::Hiding);

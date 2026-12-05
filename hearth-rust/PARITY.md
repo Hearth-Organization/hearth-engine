@@ -119,11 +119,13 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   drawn a fraction of a pixel off on Halton offsets, blended with the frames before where the camera lines them up,
   kept within the pixel's neighbours so nothing ghosts; render test `taa-on.png`); in the editor's Finish. Missing:
   motion blur from things moving on their own.
-- [~] Lights: `hearth-render` spot lights with shadows (up to 4 at once; render test `spot-shadow.png`), shadows from
+- [x] Lights: `hearth-render` spot lights with shadows (up to 4 at once; render test `spot-shadow.png`), shadows from
   all-round lamps (up to 2 at once; `lamp-shadows.png`), cascaded sun shadows (a second, sharper map round the
   camera in big places, moved in whole pixels; render test `near-shadow.png`), lamps with a size (balls of light:
-  a soft, wide shine on smooth things the size of the lamp; `Lamp::size`; render test `area-light.png`). Missing:
-  long and flat area lights (tubes and panels).
+  a soft, wide shine on smooth things the size of the lamp; `Lamp::size`; render test `area-light.png`), tubes and
+  panels (`Lamp::length` and `width`: lit from the light's nearest point, the shine where the reflection meets it,
+  a panel only from its front; the editor's Lamp › Tube length, Panel width; render test `tube-light.png`,
+  `panel-light.png`).
 - [~] Materials: `hearth-render` normal, rough-and-metal and glow maps (from glTF too; render test `normal-map.png`),
   material files (`hearth-game::materials`), see-through things drawn after solid ones, farthest first, without
   hiding each other (render test `see-through.png`), baked occlusion from packed occlusion-rough-metal pictures

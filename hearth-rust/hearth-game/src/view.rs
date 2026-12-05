@@ -73,6 +73,13 @@ pub struct Lamp {
     /// make softer, wider shine on things.
     #[serde(default)]
     pub size: f32,
+    /// A long light (a fluorescent tube) this many metres long, along the entity's X (0 = not long).
+    #[serde(default)]
+    pub length: f32,
+    /// With a length, a flat panel this many metres wide along the entity's Y, shining down its -Z (a ceiling
+    /// panel, a window's glow).
+    #[serde(default)]
+    pub width: f32,
 }
 
 /// A lamp that flickers (a dying tube): every so often its light dips, `speed` dips a second on average, down to
@@ -192,6 +199,9 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
             spot: l.cone.map(|[inner, outer]| Spot { direction: m.transform_vector3(Vec3::NEG_Z).normalize_or(Vec3::NEG_Z), inner, outer }),
             shadows: l.shadows,
             size: l.size,
+            // A tube along the lamp's X; a panel with its Y too, shining down its -Z.
+            along: m.transform_vector3(Vec3::X) * (l.length.max(0.0) * 0.5),
+            across: if l.length > 0.0 { m.transform_vector3(Vec3::Y) * (l.width.max(0.0) * 0.5) } else { Vec3::ZERO },
         }
     }));
     scene.particles = crate::particles::batches(w);

@@ -137,7 +137,7 @@ pub fn template(start: Start) -> World {
             for (k, x) in [-8.0, 0.0, 8.0].into_iter().enumerate() {
                 for (j, y) in [-4.0, 4.0].into_iter().enumerate() {
                     let l = w.spawn_named(&format!("Ceiling light {}", k * 2 + j + 1), Transform::at(Vec3::new(x, y, h - 0.3)));
-                    w.insert(l, Lamp { color: [0.85, 0.9, 1.0], intensity: 6.0, range: 9.0, cone: None, shadows: false, size: 0.6 });
+                    w.insert(l, Lamp { color: [0.85, 0.9, 1.0], intensity: 6.0, range: 9.0, cone: None, shadows: false, size: 0.6, length: 0.0, width: 0.0 });
                 }
             }
             let cam = w.spawn_named("Camera", Transform::at(Vec3::new(0.0, -6.0, 1.7)));

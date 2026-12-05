@@ -206,7 +206,7 @@ impl MaterialPane {
             Light::Dark => {
                 s.ambient = [0.015, 0.015, 0.02];
                 s.exposure = 1.0;
-                s.lights.push(PointLight { position: Vec3::new(-1.6, -1.8, 1.4), color: [1.0, 0.72, 0.42], intensity: 9.0, range: 8.0, spot: None, shadows: false, size: 0.2 });
+                s.lights.push(PointLight { position: Vec3::new(-1.6, -1.8, 1.4), color: [1.0, 0.72, 0.42], intensity: 9.0, range: 8.0, spot: None, shadows: false, size: 0.2, along: Vec3::ZERO, across: Vec3::ZERO });
             }
         }
         Some(s)

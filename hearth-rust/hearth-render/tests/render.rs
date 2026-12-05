@@ -29,7 +29,7 @@ fn a_lit_scene_renders_and_is_saved() {
         camera: Camera { eye: Vec3::new(0.0, -5.0, 2.0), target: Vec3::new(0.0, 0.0, 0.6), ..Camera::default() },
         sun: Some(Sun { direction: Vec3::new(-0.4, 0.6, -1.0), color: [1.0, 0.95, 0.85], intensity: 3.0 }),
         ambient: [0.05, 0.05, 0.07],
-        lights: vec![PointLight { position: Vec3::new(1.8, -1.0, 1.2), color: [1.0, 0.5, 0.2], intensity: 8.0, range: 6.0, spot: None, shadows: false, size: 0.0 }],
+        lights: vec![PointLight { position: Vec3::new(1.8, -1.0, 1.2), color: [1.0, 0.5, 0.2], intensity: 8.0, range: 6.0, spot: None, shadows: false, size: 0.0, along: Vec3::ZERO, across: Vec3::ZERO }],
         clear: [0.02, 0.02, 0.03, 1.0],
         ..Scene::default()
     };
@@ -290,7 +290,7 @@ fn spot_lights_bumps_and_material_maps() {
     let grey = Material { color: [0.6, 0.6, 0.6, 1.0], roughness: 0.9, ..Material::default() };
     scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: grey });
     // A spot pointing straight down from 3 metres, 20 degrees wide: a round patch, dark outside it.
-    scene.lights.push(PointLight { position: Vec3::new(0.0, 0.0, 3.0), color: [1.0; 3], intensity: 30.0, range: 12.0, spot: Some(Spot { direction: Vec3::NEG_Z, inner: 15.0, outer: 20.0 }), shadows: false, size: 0.0 });
+    scene.lights.push(PointLight { position: Vec3::new(0.0, 0.0, 3.0), color: [1.0; 3], intensity: 30.0, range: 12.0, spot: Some(Spot { direction: Vec3::NEG_Z, inner: 15.0, outer: 20.0 }), shadows: false, size: 0.0, along: Vec3::ZERO, across: Vec3::ZERO });
     let spot = r.render(&scene).unwrap();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
     save_png(&dir.join("spot-light.png"), &spot, w, h).unwrap();
@@ -447,7 +447,7 @@ fn lamps_cast_shadows_all_round() {
     for x in [-1.0f32, 1.0] {
         scene.objects.push(Object { mesh: block, transform: Mat4::from_translation(Vec3::new(x, 0.0, 1.0)) * Mat4::from_scale(Vec3::new(0.3, 0.6, 0.3)), material: grey });
     }
-    scene.lights.push(PointLight { position: Vec3::new(0.0, 0.0, 2.0), color: [1.0; 3], intensity: 25.0, range: 15.0, spot: None, shadows: true, size: 0.0 });
+    scene.lights.push(PointLight { position: Vec3::new(0.0, 0.0, 2.0), color: [1.0; 3], intensity: 25.0, range: 15.0, spot: None, shadows: true, size: 0.0, along: Vec3::ZERO, across: Vec3::ZERO });
     let shadowed = r.render(&scene).unwrap();
     scene.lights[0].shadows = false;
     let plain = r.render(&scene).unwrap();
@@ -557,7 +557,7 @@ fn shiny_floors_reflect_what_is_on_screen() {
     let block = r.add_mesh(&shapes::cube()).unwrap();
     let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -6.0, 1.2), target: Vec3::new(0.0, 0.0, 0.3), ..Camera::default() }, ambient: [0.05; 3], ..Scene::default() };
     scene.post.bloom = 0.0;
-    scene.lights.push(PointLight { position: Vec3::new(0.0, -2.0, 3.0), color: [1.0; 3], intensity: 30.0, range: 20.0, spot: None, shadows: false, size: 0.0 });
+    scene.lights.push(PointLight { position: Vec3::new(0.0, -2.0, 3.0), color: [1.0; 3], intensity: 30.0, range: 20.0, spot: None, shadows: false, size: 0.0, along: Vec3::ZERO, across: Vec3::ZERO });
     // A dark, polished floor (like a wet one) and a glowing red block standing on it.
     scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.05, 0.05, 0.06, 1.0], metallic: 1.0, roughness: 0.05, ..Material::default() } });
     scene.objects.push(Object { mesh: block, transform: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.75)) * Mat4::from_scale(Vec3::splat(1.5)), material: Material { color: [0.6, 0.05, 0.05, 1.0], emissive: [2.0, 0.1, 0.1], ..Material::default() } });
@@ -911,7 +911,7 @@ fn wet_decals_shine_and_floor_stains_stay_off_the_walls() {
     let block = r.add_mesh(&shapes::cube()).unwrap();
     let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -6.0, 1.2), target: Vec3::new(0.0, 0.0, 0.3), ..Camera::default() }, ambient: [0.05; 3], ..Scene::default() };
     scene.post.bloom = 0.0;
-    scene.lights.push(PointLight { position: Vec3::new(0.0, -2.0, 3.0), color: [1.0; 3], intensity: 30.0, range: 20.0, spot: None, shadows: false, size: 0.0 });
+    scene.lights.push(PointLight { position: Vec3::new(0.0, -2.0, 3.0), color: [1.0; 3], intensity: 30.0, range: 20.0, spot: None, shadows: false, size: 0.0, along: Vec3::ZERO, across: Vec3::ZERO });
     // A dull, dry floor and a glowing red block on it.
     scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.05, 0.05, 0.06, 1.0], roughness: 0.95, ..Material::default() } });
     scene.objects.push(Object { mesh: block, transform: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.75)) * Mat4::from_scale(Vec3::splat(1.5)), material: Material { color: [0.6, 0.05, 0.05, 1.0], emissive: [2.0, 0.1, 0.1], ..Material::default() } });
@@ -991,7 +991,7 @@ fn a_big_lamp_shines_on_a_smooth_floor_as_a_soft_wide_patch() {
     scene.post.reflections = 0.0;
     scene.post.bounce = 0.0;
     scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.05, 0.05, 0.05, 1.0], roughness: 0.12, ..Material::default() } });
-    let lamp = |size: f32| PointLight { position: Vec3::new(0.0, 0.0, 1.0), color: [1.0; 3], intensity: 6.0, range: 12.0, spot: None, shadows: false, size };
+    let lamp = |size: f32| PointLight { position: Vec3::new(0.0, 0.0, 1.0), color: [1.0; 3], intensity: 6.0, range: 12.0, spot: None, shadows: false, size, along: Vec3::ZERO, across: Vec3::ZERO };
     scene.lights = vec![lamp(0.0)];
     let point = r.render(&scene).unwrap();
     scene.lights = vec![lamp(1.0)];
@@ -1007,6 +1007,42 @@ fn a_big_lamp_shines_on_a_smooth_floor_as_a_soft_wide_patch() {
     assert!(pc > bc + 20, "a point lamp's shine is a sharp bright spot: {pc} vs {bc}");
     // Less peaked: the side is a bigger share of the middle with the big lamp.
     assert!((bs as f32 / bc.max(1) as f32) > (ps as f32 / pc.max(1) as f32) + 0.05, "a big lamp's spreads wider: {bs}/{bc} vs {ps}/{pc}");
+}
+
+#[test]
+fn tubes_and_panels_light_along_their_length() {
+    let (w, h) = (256, 192);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(20.0)).unwrap();
+    // Looking straight down at a matte floor, a light 1 m above it.
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -0.01, 6.0), target: Vec3::ZERO, ..Camera::default() }, ambient: [0.0; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.8, 0.8, 0.8, 1.0], roughness: 0.9, ..Material::default() } });
+    let light = |along: Vec3, across: Vec3, z: f32| PointLight { position: Vec3::new(0.0, 0.0, z), color: [1.0; 3], intensity: 4.0, range: 12.0, spot: None, shadows: false, size: 0.0, along, across };
+    scene.lights = vec![light(Vec3::ZERO, Vec3::ZERO, 1.0)];
+    let ball = r.render(&scene).unwrap();
+    scene.lights = vec![light(Vec3::new(1.5, 0.0, 0.0), Vec3::ZERO, 1.0)];
+    let tube = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("tube-light.png"), &tube, w, h).unwrap();
+    // 1.4 m out along the tube, against 1.4 m out across it: the tube lights its length, a bulb lights round.
+    let at = |img: &[u8], p: Vec3| { let (x, y) = on_screen(&scene, w, h, p); bright(pixel(img, w, x, y)) };
+    let (t_along, t_across) = (at(&tube, Vec3::new(1.4, 0.0, 0.0)), at(&tube, Vec3::new(0.0, 1.4, 0.0)));
+    let (b_along, b_across) = (at(&ball, Vec3::new(1.4, 0.0, 0.0)), at(&ball, Vec3::new(0.0, 1.4, 0.0)));
+    assert!(t_along > t_across + 20, "a tube lights along its length: {t_along} along, {t_across} across");
+    assert!(b_along.abs_diff(b_across) < 12, "a bulb lights the same all round: {b_along}, {b_across}");
+    // A panel facing down lights the floor below it; raised above a floor-level camera view it only lights its front.
+    scene.lights = vec![light(Vec3::new(0.8, 0.0, 0.0), Vec3::new(0.0, 0.8, 0.0), 1.0)];
+    let panel = r.render(&scene).unwrap();
+    save_png(&dir.join("panel-light.png"), &panel, w, h).unwrap();
+    assert!(at(&panel, Vec3::new(0.7, 0.7, 0.0)) > at(&ball, Vec3::new(0.7, 0.7, 0.0)), "a panel lights its whole square below it");
+    // Turned to face up (across x along points down... the other way), the floor below is behind it: dark.
+    scene.lights = vec![light(Vec3::new(0.0, 0.8, 0.0), Vec3::new(0.8, 0.0, 0.0), 1.0)];
+    let backwards = r.render(&scene).unwrap();
+    assert!(at(&backwards, Vec3::ZERO) + 30 < at(&panel, Vec3::ZERO), "a panel's back doesn't light: {} vs {}", at(&backwards, Vec3::ZERO), at(&panel, Vec3::ZERO));
 }
 
 #[test]

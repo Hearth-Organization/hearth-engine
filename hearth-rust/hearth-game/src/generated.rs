@@ -228,7 +228,7 @@ impl GeneratedLevel {
                 continue;
             }
             let e = world.spawn_named(&format!("Light {}", k + 1), Transform::at(Vec3::new(*x, *y, h - 0.15)));
-            world.insert(e, Lamp { color: [1.0, 0.95, 0.78], intensity: 6.0, range: s.cell_size * 2.2, cone: None, shadows: false, size: 0.6 });
+            world.insert(e, Lamp { color: [1.0, 0.95, 0.78], intensity: 6.0, range: s.cell_size * 2.2, cone: None, shadows: false, size: 0.6, length: 0.0, width: 0.0 });
             match state {
                 LightState::Flickering => world.insert(e, Flicker { speed: 2.0, depth: 0.8, base: None }),
                 LightState::Dying => world.insert(e, Flicker { speed: 0.6, depth: 0.97, base: None }),

@@ -612,7 +612,7 @@ impl Editor {
 
     pub fn add_lamp(&mut self, renderer: &mut Renderer) -> Entity {
         let e = self.game.world.spawn_named("Lamp", Transform::at(self.spot() + Vec3::Z * 2.0));
-        self.game.world.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None, shadows: false, size: 0.0 });
+        self.game.world.insert(e, Lamp { color: [1.0, 0.8, 0.55], intensity: 6.0, range: 10.0, cone: None, shadows: false, size: 0.0, length: 0.0, width: 0.0 });
         self.after_add(e, renderer)
     }
 
@@ -2770,6 +2770,14 @@ impl Editor {
                 done |= finished(&ui.add(egui::Slider::new(&mut l.range, 0.5..=100.0).logarithmic(true).text("Reach (m)")));
                 done |= ui.checkbox(&mut l.shadows, "Casts shadows (spots always do)").changed();
                 done |= finished(&ui.add(egui::Slider::new(&mut l.size, 0.0..=2.0).text("Size (m): softer shine")));
+                if l.cone.is_none() {
+                    done |= finished(&ui.add(egui::Slider::new(&mut l.length, 0.0..=4.0).text("Tube length (m, 0 = a bulb)")));
+                    ui.add_enabled_ui(l.length > 0.0, |ui| {
+                        done |= finished(&ui.add(egui::Slider::new(&mut l.width, 0.0..=4.0).text("Panel width (m, 0 = a tube)")));
+                    })
+                    .response
+                    .on_disabled_hover_text("Give it a length first: a panel is a tube with a width");
+                }
                 let mut spot = l.cone.is_some();
                 if ui.checkbox(&mut spot, "Spot (shines one way: turn it to aim)").changed() {
                     l.cone = if spot { Some([25.0, 35.0]) } else { None };

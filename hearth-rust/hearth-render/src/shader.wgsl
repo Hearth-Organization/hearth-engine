@@ -2,7 +2,8 @@
 // diffuse) like Atom's standard PBR, a shadow-mapped sun with soft edges, a sky that lights and is reflected, base
 // colour textures, drawn in high range (post.wgsl tone maps it).
 
-struct Light { pos_range: vec4<f32>, color: vec4<f32>, spot: vec4<f32>, spot_more: vec4<f32> };
+// along / across: a tube's or panel's half sides (xyz) and its kind in along.w (0 a ball, 1 a tube, 2 a panel).
+struct Light { pos_range: vec4<f32>, color: vec4<f32>, spot: vec4<f32>, spot_more: vec4<f32>, along: vec4<f32>, across: vec4<f32> };
 struct Frame {
     view_proj: mat4x4<f32>,
     inv_view_proj: mat4x4<f32>,
@@ -243,6 +244,39 @@ fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, alb
     return (kd * albedo / PI + spec) * radiance * nl;
 }
 
+// Long and flat lights (tubes, panels): the point on the light nearest a surface point (for how bright it is there)
+// and the point nearest the reflected ray (for where its shine sits), Karis's representative points.
+fn segment_nearest(a: vec3<f32>, b: vec3<f32>, p: vec3<f32>) -> vec3<f32> {
+    let ab = b - a;
+    return a + ab * clamp(dot(p - a, ab) / max(dot(ab, ab), 1.0e-6), 0.0, 1.0);
+}
+
+fn segment_near_ray(a: vec3<f32>, b: vec3<f32>, o: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
+    let ab = b - a;
+    let ao = a - o;
+    let rab = dot(r, ab);
+    let t = (dot(ao, r) * rab - dot(ao, ab)) / max(dot(ab, ab) - rab * rab, 1.0e-6);
+    return a + ab * clamp(t, 0.0, 1.0);
+}
+
+fn panel_clamp(c: vec3<f32>, u: vec3<f32>, v: vec3<f32>, q: vec3<f32>) -> vec3<f32> {
+    let du = clamp(dot(q - c, u) / max(dot(u, u), 1.0e-6), -1.0, 1.0);
+    let dv = clamp(dot(q - c, v) / max(dot(v, v), 1.0e-6), -1.0, 1.0);
+    return c + u * du + v * dv;
+}
+
+fn panel_near_ray(c: vec3<f32>, u: vec3<f32>, v: vec3<f32>, o: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
+    let nrm = normalize(cross(u, v));
+    let den = dot(r, nrm);
+    if (abs(den) > 1.0e-4) {
+        let s = dot(c - o, nrm) / den;
+        if (s > 0.0) {
+            return panel_clamp(c, u, v, o + r * s);
+        }
+    }
+    return panel_clamp(c, u, v, o);
+}
+
 // The sky in a direction (Z up): ground below, horizon to zenith above.
 fn sky(d: vec3<f32>) -> vec3<f32> {
     let up = d.z;
@@ -426,7 +460,26 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let count = u32(frame.counts.x);
     for (var k = 0u; k < count; k++) {
         let lt = frame.lights[k];
-        let d = lt.pos_range.xyz - i.world;
+        // A ball lights from its middle; a tube or panel from its nearest point, its shine from where the
+        // reflection meets it; a panel shines only from its front (its -Z, like a spot).
+        var near = lt.pos_range.xyz;
+        var shine = lt.pos_range.xyz;
+        var front = 1.0;
+        if (lt.along.w > 0.5 && lt.spot_more.y < 0.5) {
+            let r = reflect(-v, n);
+            if (lt.along.w < 1.5) {
+                let a = lt.pos_range.xyz - lt.along.xyz;
+                let b = lt.pos_range.xyz + lt.along.xyz;
+                near = segment_nearest(a, b, i.world);
+                shine = segment_near_ray(a, b, i.world, r);
+            } else {
+                near = panel_clamp(lt.pos_range.xyz, lt.along.xyz, lt.across.xyz, i.world);
+                shine = panel_near_ray(lt.pos_range.xyz, lt.along.xyz, lt.across.xyz, i.world, r);
+                let facing = -normalize(cross(lt.along.xyz, lt.across.xyz));
+                front = smoothstep(-0.05, 0.15, dot(normalize(i.world - near), facing));
+            }
+        }
+        let d = near - i.world;
         let dist = length(d);
         let range = lt.pos_range.w;
         var fall = pow(clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0), 2.0) / max(dist * dist, 0.01);
@@ -440,7 +493,8 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         } else if (lt.spot_more.w > 0.5) {
             fall *= lamp_lit(i32(lt.spot_more.w) - 1, lt.pos_range.xyz, i.world, n);
         }
-        c += shade_wide(n, v, d / max(dist, 0.0001), lt.color.rgb * fall, albedo, metallic, rough, clamp(lt.color.w / max(dist, 0.0001), 0.0, 2.0));
+        let to_shine = shine - i.world;
+        c += shade_wide(n, v, to_shine / max(length(to_shine), 0.0001), lt.color.rgb * fall * front, albedo, metallic, rough, clamp(lt.color.w / max(dist, 0.0001), 0.0, 2.0));
     }
     let to_point = i.world - frame.camera.xyz;
     let fogged = height_fog(to_point / max(length(to_point), 0.0001), length(to_point));

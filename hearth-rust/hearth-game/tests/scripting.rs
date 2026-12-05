@@ -230,7 +230,7 @@ when light_died(which) {
     let zone = g.world.spawn_named("ExitDoorZone", Transform::default());
     g.world.insert(zone, Script { file: "exit.hs".into() });
     let lamp = g.world.spawn_named("Hall lamp", Transform::default());
-    g.world.insert(lamp, hearth_game::Lamp { color: [1.0; 3], intensity: 5.0, range: 8.0, cone: None, shadows: false, size: 0.0 });
+    g.world.insert(lamp, hearth_game::Lamp { color: [1.0; 3], intensity: 5.0, range: 8.0, cone: None, shadows: false, size: 0.0, length: 0.0, width: 0.0 });
     run(&mut g, 0.1);
     assert_eq!(g.world.resource::<hearth_game::scripting::Spoken>().map(|s| s.text.clone()).as_deref(), Some("Reyes: Locked. There has to be a card somewhere."));
     assert_eq!(g.world.resource::<hearth_game::scripting::Inventory>().and_then(|i| i.0.get("Level 2 keycard").copied()), Some(1), "the card was given");
