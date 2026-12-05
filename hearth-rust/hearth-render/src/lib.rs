@@ -13,6 +13,7 @@ mod decals;
 pub mod gpu_times;
 pub mod compute;
 pub mod gpu_particles;
+pub mod instancing;
 mod particles;
 mod post;
 pub mod rt;
@@ -20,6 +21,7 @@ mod ssr;
 pub mod water;
 pub use compute::{ComputeId, ComputeRun};
 pub use gpu_particles::{GpuCollide, GpuEmitter};
+pub use instancing::{Instanced, InstancesId};
 pub use post::{halton_jitter, Post};
 pub use water::Water;
 
@@ -320,6 +322,8 @@ pub struct Scene {
     pub compute: Vec<ComputeRun>,
     /// Water surfaces: the bottom seen through them, reflections, caustics, foam.
     pub water: Vec<Water>,
+    /// Meshes drawn at every place in a set of copies (trees, grass, rocks by the million), only the ones in view.
+    pub instanced: Vec<Instanced>,
     /// The weather on every material out in it (rain making things wet and puddles, snow lying on what faces up,
     /// dirt): Iron Horizon's weather drives it; a `sheltered` material keeps out of it.
     pub weather: Weather,
@@ -414,7 +418,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO }
     }
 }
 
@@ -508,6 +512,11 @@ struct Item {
     ib: wgpu::Buffer,
     count: u32,
     group: wgpu::BindGroup,
+    /// Where its copies are (one, at its own place, for an ordinary thing), how many, and (instanced) the culled
+    /// copies' draw counted on the card; shadows use every copy.
+    places: wgpu::Buffer,
+    copies: u32,
+    culled: Option<(wgpu::Buffer, wgpu::Buffer)>,
     /// Not see-through (drawn in the depth pass too).
     opaque: bool,
     /// How far its middle is from the camera (see-through things are drawn farthest first).
@@ -577,6 +586,12 @@ pub struct Renderer {
     particle_pass: particles::ParticlePass,
     gpu_particle_pass: gpu_particles::GpuParticlePass,
     water_pass: water::WaterPass,
+    cull_pass: instancing::CullPass,
+    instance_sets: HashMap<InstancesId, instancing::Set>,
+    /// Each instanced mesh's culled copies this frame (by its place in `Scene::instanced`).
+    culled: HashMap<usize, instancing::Culled>,
+    /// One copy at its own place (what every ordinary thing is drawn with).
+    one_place: wgpu::Buffer,
     compute_layout: wgpu::BindGroupLayout,
     computes: HashMap<ComputeId, compute::GameCompute>,
     decal_pass: decals::DecalPass,
@@ -786,9 +801,17 @@ impl Renderer {
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint8x4, offset: 0, shader_location: 3 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 4, shader_location: 4 },
         ];
+        // Where each copy is (instancing: one copy at the object's own place for everything else).
+        let place_attributes = [
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 0, shader_location: 5 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 16, shader_location: 6 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 32, shader_location: 7 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 48, shader_location: 8 },
+        ];
         let buffers = [
             Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress, step_mode: wgpu::VertexStepMode::Vertex, attributes: &attributes }),
             Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &skin_attributes }),
+            Some(wgpu::VertexBufferLayout { array_stride: 64, step_mode: wgpu::VertexStepMode::Instance, attributes: &place_attributes }),
         ];
         let pbr = |label: &str, writes_depth: bool, lines: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -969,6 +992,8 @@ impl Renderer {
         let gpu_particle_pass = gpu_particles::GpuParticlePass::new(&device, HDR, DEPTH);
         let compute_layout = compute::layout(&device);
         let water_pass = water::WaterPass::new(&device, HDR, DEPTH);
+        let cull_pass = instancing::CullPass::new(&device);
+        let one_place = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("one copy"), contents: bytemuck::cast_slice(&Mat4::IDENTITY.to_cols_array()), usage: wgpu::BufferUsages::VERTEX });
         let decal_pass = decals::DecalPass::new(&device, HDR);
         let ssr = ssr::SsrPass::new(&device, HDR, width, height);
         let line_layout = uniform_layout(&device, "lines", wgpu::ShaderStages::VERTEX);
@@ -1042,6 +1067,10 @@ impl Renderer {
             particle_pass,
             gpu_particle_pass,
             water_pass,
+            cull_pass,
+            instance_sets: HashMap::new(),
+            culled: HashMap::new(),
+            one_place,
             compute_layout,
             computes: HashMap::new(),
             decal_pass,
@@ -1134,6 +1163,12 @@ impl Renderer {
         for (id, (wgsl, w, h)) in &kept.computes {
             fresh.forced_id = Some(*id);
             if let Err(e) = fresh.add_compute(wgsl, *w, *h) {
+                problems.push(e);
+            }
+        }
+        for (id, places) in &kept.instances {
+            fresh.forced_id = Some(*id);
+            if let Err(e) = fresh.add_instances(places) {
                 problems.push(e);
             }
         }
@@ -1655,12 +1690,12 @@ impl Renderer {
         let far = |t: &Mat4, (lo, hi): (Vec3, Vec3)| t.transform_point3((lo + hi) * 0.5).distance(eye);
         for o in &scene.objects {
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds) });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None });
         }
         for s in &scene.skinned {
             let o = &s.object;
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, Some(&s.bones))?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds) });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, Some(&s.bones))?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None });
         }
         // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
         let pixels_per_unit = self.height as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
@@ -1677,9 +1712,112 @@ impl Renderer {
                 continue;
             }
             let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
-            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds) });
+            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None });
+        }
+        // Many copies of a mesh: the ones in view, culled and counted on the card (cull_instanced).
+        for (k, inst) in scene.instanced.iter().enumerate() {
+            let mesh = self.meshes.get(&inst.mesh).ok_or_else(|| format!("instanced copies use mesh {:?}, which isn't on the graphics card", inst.mesh))?;
+            let Some(set) = self.instance_sets.get(&inst.set) else { return Err(format!("instanced copies use set {:?}, which isn't on the graphics card", inst.set)) };
+            let Some(c) = self.culled.get(&k) else { continue };
+            if set.count == 0 {
+                continue;
+            }
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&Mat4::IDENTITY, &inst.material, None)?, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())) });
         }
         Ok(items)
+    }
+
+    /// Culls each instanced mesh's copies to the ones the camera sees, on the card (before anything is drawn).
+    fn cull_instanced(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) {
+        self.culled.retain(|k, _| *k < scene.instanced.len());
+        if scene.instanced.is_empty() {
+            return;
+        }
+        let vp = scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32);
+        let planes = instancing::frustum_planes(vp).map(|p| p.to_array());
+        let mut pass_groups = Vec::new();
+        for (k, inst) in scene.instanced.iter().enumerate() {
+            let (Some(mesh), Some(set)) = (self.meshes.get(&inst.mesh), self.instance_sets.get(&inst.set)) else { continue };
+            if set.count == 0 {
+                continue;
+            }
+            if self.culled.get(&k).map(|c| c.count != set.count).unwrap_or(true) {
+                self.culled.insert(k, instancing::new_culled(&self.device, set.count));
+            }
+            let Some(c) = self.culled.get(&k) else { continue };
+            let (lo, hi) = mesh.bounds;
+            let center = (lo + hi) * 0.5;
+            let u = instancing::Cull { planes, center_radius: center.extend((hi - lo).length() * 0.5).to_array(), eye_max: scene.camera.eye.extend(inst.max_distance.max(0.0)).to_array(), near: [inst.min_distance.max(0.0), 0.0, 0.0, 0.0], count: [set.count, mesh.count, 0, 0] };
+            self.queue.write_buffer(&c.uniform, 0, bytemuck::bytes_of(&u));
+            self.queue.write_buffer(&c.args, 0, bytemuck::cast_slice(&[mesh.count, 0u32, 0, 0, 0]));
+            let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("instances: cull"),
+                layout: &self.cull_pass.layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: c.uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: set.src.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: c.dst.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 3, resource: c.args.as_entire_binding() },
+                ],
+            });
+            pass_groups.push((group, set.count));
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hearth instances: cull"), timestamp_writes: None });
+        pass.set_pipeline(&self.cull_pass.pipeline);
+        for (g, n) in &pass_groups {
+            pass.set_bind_group(0, g, &[]);
+            pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
+        }
+    }
+
+    /// Puts a set of copies' places on the graphics card (trees, grass, rocks: a million is fine): drawn wherever
+    /// `Scene::instanced` names it, only the ones in view.
+    pub fn add_instances(&mut self, places: &[Mat4]) -> Result<InstancesId, String> {
+        if places.len() > instancing::MAX_COPIES {
+            return Err(format!("{} copies is more than a set can hold ({}); split them into sets (by area, say)", places.len(), instancing::MAX_COPIES));
+        }
+        let id = InstancesId(self.next_id());
+        self.instance_sets.insert(id, instancing::new_set(&self.device, places));
+        self.kept.instances.insert(id.0, places.to_vec());
+        Ok(id)
+    }
+
+    /// Replaces a set's places (the same number: moved in place; a different number: made again).
+    pub fn update_instances(&mut self, id: InstancesId, places: &[Mat4]) -> Result<(), String> {
+        let set = self.instance_sets.get(&id).ok_or("that set of copies isn't on the graphics card")?;
+        if set.count as usize == places.len() && !places.is_empty() {
+            let data: Vec<[[f32; 4]; 4]> = places.iter().map(|m| m.to_cols_array_2d()).collect();
+            self.queue.write_buffer(&set.src, 0, bytemuck::cast_slice(&data));
+        } else {
+            self.instance_sets.insert(id, instancing::new_set(&self.device, places));
+        }
+        self.kept.instances.insert(id.0, places.to_vec());
+        Ok(())
+    }
+
+    pub fn remove_instances(&mut self, id: InstancesId) {
+        self.instance_sets.remove(&id);
+        self.kept.instances.remove(&id.0);
+    }
+
+    /// Draws items into a pass (their copies: all of them, or the ones the cull kept).
+    fn draw_items<'a>(pass: &mut wgpu::RenderPass<'_>, items: impl IntoIterator<Item = &'a Item>, all_copies: bool) {
+        for it in items {
+            pass.set_bind_group(1, &it.group, &[]);
+            pass.set_vertex_buffer(0, it.vb.slice(..));
+            pass.set_vertex_buffer(1, it.skin.slice(..));
+            pass.set_index_buffer(it.ib.slice(..), wgpu::IndexFormat::Uint32);
+            match (&it.culled, all_copies) {
+                (Some((dst, args)), false) => {
+                    pass.set_vertex_buffer(2, dst.slice(..));
+                    pass.draw_indexed_indirect(args, 0);
+                }
+                _ => {
+                    pass.set_vertex_buffer(2, it.places.slice(..));
+                    pass.draw_indexed(0..it.count, 0, 0..it.copies);
+                }
+            }
+        }
     }
 
     /// Draws the scene's depth from one light's view into one layer of a shadow map.
@@ -1696,13 +1834,7 @@ impl Renderer {
         });
         pass.set_pipeline(&self.spot_pipeline);
         pass.set_bind_group(0, &self.spot_groups[slot], &[]);
-        for Item { vb, skin, ib, count, group, .. } in items {
-            pass.set_bind_group(1, group, &[]);
-            pass.set_vertex_buffer(0, vb.slice(..));
-                pass.set_vertex_buffer(1, skin.slice(..));
-            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..*count, 0, 0..1);
-        }
+        Renderer::draw_items(&mut pass, items, true);
     }
 
     fn frame_group(&self) -> wgpu::BindGroup {
@@ -1733,6 +1865,7 @@ impl Renderer {
             self.run_computes(scene, encoder);
             self.gpu_mark(encoder, "game compute shaders");
         }
+        self.cull_instanced(scene, encoder);
         let items = self.items(scene)?;
         self.last_triangles = items.iter().map(|i| i.count as u64 / 3).sum();
         self.last_draws = items.len() as u64;
@@ -1754,13 +1887,7 @@ impl Renderer {
             if scene.shadows && scene.sun.is_some() {
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.shadow_frame_group, &[]);
-                for Item { vb, skin, ib, count, group, .. } in &items {
-                    pass.set_bind_group(1, group, &[]);
-                    pass.set_vertex_buffer(0, vb.slice(..));
-                pass.set_vertex_buffer(1, skin.slice(..));
-                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..*count, 0, 0..1);
-                }
+                Renderer::draw_items(&mut pass, &items, true);
             }
         }
         // The near sun shadow, sharper, in the map's second layer.
@@ -1797,13 +1924,7 @@ impl Renderer {
             });
             pass.set_pipeline(&self.depth_pipeline);
             pass.set_bind_group(0, &frame_group, &[]);
-            for Item { vb, skin, ib, count, group, .. } in items.iter().filter(|i| i.opaque) {
-                pass.set_bind_group(1, group, &[]);
-                pass.set_vertex_buffer(0, vb.slice(..));
-                pass.set_vertex_buffer(1, skin.slice(..));
-                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..*count, 0, 0..1);
-            }
+            Renderer::draw_items(&mut pass, items.iter().filter(|i| i.opaque), false);
         }
         self.gpu_mark(encoder, "depth");
         // Ray-traced sun shadows (only with ray tracing hardware).
@@ -1854,13 +1975,7 @@ impl Renderer {
         };
         for (pipeline, list) in [(solid, items.iter().filter(|i| i.opaque).collect::<Vec<_>>()), (&self.see_through_pipeline, see_through)] {
             pass.set_pipeline(pipeline);
-            for Item { vb, skin, ib, count, group, .. } in list {
-                pass.set_bind_group(1, group, &[]);
-                pass.set_vertex_buffer(0, vb.slice(..));
-                pass.set_vertex_buffer(1, skin.slice(..));
-                pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-                pass.draw_indexed(0..*count, 0, 0..1);
-            }
+            Renderer::draw_items(&mut pass, list, false);
         }
         drop(pass);
         self.gpu_mark(encoder, "ray traced shadows, sky and solid things");
@@ -2146,6 +2261,7 @@ struct Kept {
     textures: std::collections::BTreeMap<u32, (Vec<u8>, u32, u32, Option<DataKind>)>,
     videos: std::collections::BTreeMap<u32, (u32, u32)>,
     computes: std::collections::BTreeMap<u32, (String, u32, u32)>,
+    instances: std::collections::BTreeMap<u32, Vec<Mat4>>,
 }
 
 struct WindowTarget {

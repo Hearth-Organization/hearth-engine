@@ -192,6 +192,12 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   ends; Rapier built with enhanced determinism (tests
   `a_train_on_its_rails_runs_the_same_on_every_machine_and_its_cars_keep_their_gaps`,
   `a_train_stops_at_the_buffers_and_brakes_never_push_it_back`).
+- [x] Instancing and meshes along curves (Iron Horizon, Dec 5): `Renderer::add_instances` (up to 2 million copies a
+  set) drawn by `Scene::instanced`, culled on the card each frame to the copies in view and within `max_distance`
+  (a near detailed mesh and a far simple one share a set with `min_distance`), drawn with one indirect draw; every
+  thing goes through the same copy-aware shaders. `rails::bend_along` lays a mesh (track, road, fence, wire) end to
+  end along a curve (tests `many_copies_draw_like_separate_things_and_only_the_near_ones_when_asked`,
+  `a_rail_piece_bends_along_a_curve_end_to_end`). Not yet: grass that waves, the editor's foliage brush.
 - [x] Safe asset swaps (Iron Horizon, Dec 5): the asset processor says it's building (`hearth_save::building`,
   ignored when its process is gone) and puts each asset's files in together (`hearth_processor::commit`); the game
   asks `models::assets_building`, waits to bring changed models in until it's done, and reads a changed file whole

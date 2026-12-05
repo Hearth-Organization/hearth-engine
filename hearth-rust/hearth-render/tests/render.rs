@@ -1421,3 +1421,48 @@ fn rain_darkens_snow_lies_on_what_faces_up_and_shelter_keeps_it_off() {
     assert!((sw[2] as i32 - dw[2] as i32) < (g[2] as i32 - d[2] as i32) / 2, "much less on a wall: {sw:?} vs {dw:?}");
     assert_eq!(at(&snow, roofed), at(&dry, roofed), "under a roof, no snow");
 }
+
+#[test]
+fn many_copies_draw_like_separate_things_and_only_the_near_ones_when_asked() {
+    use hearth_render::Instanced;
+    let (w, h) = (160, 120);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let cube = r.add_mesh(&shapes::cube()).unwrap();
+    // A field of 40 x 40 "trees", some behind the camera.
+    let places: Vec<Mat4> = (0..40).flat_map(|i| (0..40).map(move |j| Mat4::from_scale_rotation_translation(Vec3::new(0.4, 0.4, 1.2), glam::Quat::from_rotation_z((i * 7 + j) as f32 * 0.3), Vec3::new(i as f32 * 2.0 - 40.0, j as f32 * 2.0 - 20.0, 0.6)))).collect();
+    let set = r.add_instances(&places).unwrap();
+    let green = Material { color: [0.2, 0.7, 0.25, 1.0], roughness: 0.8, ..Material::default() };
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -15.0, 6.0), target: Vec3::new(0.0, 10.0, 0.0), up: Vec3::Z, ..Camera::default() }, ambient: [0.5; 3], shadows: false, ..Scene::default() };
+    scene.sun = Some(Sun { direction: Vec3::new(0.3, 0.4, -1.0).normalize(), color: [1.0; 3], intensity: 1.5 });
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    // The same field as separate things.
+    scene.objects = places.iter().map(|m| Object { mesh: cube, transform: *m, material: green }).collect();
+    let separate = r.render(&scene).unwrap();
+    scene.objects.clear();
+    scene.instanced = vec![Instanced { mesh: cube, material: green, set, max_distance: 0.0, min_distance: 0.0 }];
+    let copies = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("instanced-field.png"), &copies, w, h).unwrap();
+    let diff: u64 = separate.iter().zip(&copies).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>() / separate.len() as u64;
+    assert!(diff <= 2, "copies look the same as separate things: {diff}");
+    let greenish = |img: &[u8]| (0..w * h).filter(|k| { let p = &img[*k as usize * 4..]; p[1] as u32 > p[0] as u32 + 30 }).count();
+    assert!(greenish(&copies) > 2000, "the field shows: {}", greenish(&copies));
+    // Only the near ones: fewer show.
+    scene.instanced[0].max_distance = 15.0;
+    let near = r.render(&scene).unwrap();
+    assert!(greenish(&near) * 3 < greenish(&copies) * 2, "far ones left out: {} vs {}", greenish(&near), greenish(&copies));
+    // And a far, simple mesh for the rest: the field is whole again.
+    let far = r.add_mesh(&shapes::cube()).unwrap();
+    scene.instanced.push(Instanced { mesh: far, material: green, set, max_distance: 0.0, min_distance: 15.0 });
+    let both = r.render(&scene).unwrap();
+    assert!(greenish(&both).abs_diff(greenish(&copies)) * 20 < greenish(&copies), "near and far together make the whole field");
+    // Moved, removed.
+    r.update_instances(set, &places[..10]).unwrap();
+    r.render(&scene).unwrap();
+    assert!(r.add_instances(&vec![Mat4::IDENTITY; hearth_render::instancing::MAX_COPIES + 1]).is_err(), "too many is said");
+    r.remove_instances(set);
+    assert!(r.render(&scene).is_err(), "a set that's gone is said");
+}

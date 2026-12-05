@@ -155,7 +155,11 @@ fn bumped(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, dp1: vec3<f32>, dp2: vec3<f
     return normalize(t * scale * tn.x + b * scale * tn.y + n * tn.z);
 }
 
-struct VIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) joints: vec4<u32>, @location(4) weights: vec4<f32> };
+// i0..i3: where this copy is (instancing; one copy at the object's own place for everything else).
+struct VIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) joints: vec4<u32>, @location(4) weights: vec4<f32>, @location(5) i0: vec4<f32>, @location(6) i1: vec4<f32>, @location(7) i2: vec4<f32>, @location(8) i3: vec4<f32> };
+fn copy_place(v: VIn) -> mat4x4<f32> {
+    return mat4x4<f32>(v.i0, v.i1, v.i2, v.i3);
+}
 struct Bones { m: array<mat4x4<f32>, 128> };
 @group(1) @binding(6) var<uniform> bones: Bones;
 
@@ -178,10 +182,11 @@ struct VOut {
 fn vs_main(v: VIn) -> VOut {
     var o: VOut;
     let b = bone_matrix(v.joints, v.weights);
-    let w = object.model * b * vec4<f32>(v.pos, 1.0);
+    let place = copy_place(v);
+    let w = place * object.model * b * vec4<f32>(v.pos, 1.0);
     o.world = w.xyz;
     o.clip = frame.view_proj * w;
-    o.normal = (object.normal * b * vec4<f32>(v.normal, 0.0)).xyz;
+    o.normal = (place * (object.normal * b * vec4<f32>(v.normal, 0.0))).xyz;
     o.uv = v.uv;
     return o;
 }
@@ -208,7 +213,7 @@ fn fs_prepass(i: VOut) -> Prepass {
 // The sun's view, for the shadow map.
 @vertex
 fn vs_shadow(v: VIn) -> @builtin(position) vec4<f32> {
-    return frame.light_view_proj * object.model * bone_matrix(v.joints, v.weights) * vec4<f32>(v.pos, 1.0);
+    return frame.light_view_proj * copy_place(v) * object.model * bone_matrix(v.joints, v.weights) * vec4<f32>(v.pos, 1.0);
 }
 
 const PI: f32 = 3.14159265;

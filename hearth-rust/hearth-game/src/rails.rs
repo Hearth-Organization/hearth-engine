@@ -267,9 +267,59 @@ fn put(w: &mut World, e: Entity, te: Entity, shape: &TrackShape, v: &RailVehicle
     }
 }
 
+/// A mesh bent along a curve (track, a road, a fence, a wire): the mesh runs along its +X (`piece` metres long), its Y
+/// across and Z up; copies of it are laid end to end from `from` to `to` metres along the shape, each bent to follow
+/// it, with the normals turned to match. One mesh for the whole stretch (draw it at the track's entity).
+pub fn bend_along(piece: &hearth_render::MeshData, length: f32, shape: &TrackShape, from: f64, to: f64) -> hearth_render::MeshData {
+    let mut out = hearth_render::MeshData::default();
+    let length = length.max(0.01) as f64;
+    let (lo_x, hi_x) = piece.vertices.iter().fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v.pos[0]), b.max(v.pos[0])));
+    let span = ((hi_x - lo_x) as f64).max(1e-6);
+    let to = to.min(shape.length).max(from);
+    let count = ((to - from) / length).ceil().max(1.0) as usize;
+    for k in 0..count {
+        let start = from + k as f64 * length;
+        let base = out.vertices.len() as u32;
+        for v in &piece.vertices {
+            // Along: where this corner falls in the piece, scaled so the copies meet end to end.
+            let d = (start + (v.pos[0] - lo_x) as f64 / span * length).min(to);
+            let at = shape.at(d);
+            let fwd = shape.direction(d);
+            let side = DVec3::Z.cross(fwd).try_normalize().unwrap_or(DVec3::Y);
+            let up = fwd.cross(side).normalize();
+            let p = at + side * v.pos[1] as f64 + up * v.pos[2] as f64;
+            let n = (fwd * v.normal[0] as f64 + side * v.normal[1] as f64 + up * v.normal[2] as f64).normalize_or_zero();
+            out.vertices.push(hearth_render::Vertex { pos: p.as_vec3().to_array(), normal: n.as_vec3().to_array(), uv: [v.uv[0] + k as f32, v.uv[1]] });
+        }
+        out.indices.extend(piece.indices.iter().map(|i| i + base));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rail_piece_bends_along_a_curve_end_to_end() {
+        // A quarter circle of radius 200 m (a mainline curve), and a 10 m piece of "rail" 1.4 m wide.
+        let q = Track { points: (0..=8).map(|k| { let a = k as f64 / 8.0 * std::f64::consts::FRAC_PI_2; [200.0 * a.cos(), 200.0 * a.sin(), 0.0] }).collect(), closed: false };
+        let shape = TrackShape::new(&q);
+        let mut piece = hearth_render::shapes::cube();
+        for v in &mut piece.vertices {
+            v.pos = [v.pos[0] * 10.0 + 5.0, v.pos[1] * 1.4, v.pos[2] * 0.2];
+        }
+        let bent = bend_along(&piece, 10.0, &shape, 0.0, shape.length);
+        let copies = (shape.length / 10.0).ceil() as usize;
+        assert_eq!(bent.vertices.len(), piece.vertices.len() * copies);
+        assert_eq!(bent.indices.len(), piece.indices.len() * copies);
+        // Every corner stays within its width of the curve (radius 200 +- 0.7 m), none cut across it.
+        for v in &bent.vertices {
+            let r = (v.pos[0] as f64).hypot(v.pos[1] as f64);
+            assert!((r - 200.0).abs() < 0.75, "off the curve: r = {r}");
+        }
+        assert!(bent.indices.iter().all(|i| (*i as usize) < bent.vertices.len()));
+    }
 
     fn line() -> Track {
         Track { points: vec![[0.0, 0.0, 0.0], [500.0, 0.0, 0.0], [1000.0, 0.0, 0.0]], closed: false }
