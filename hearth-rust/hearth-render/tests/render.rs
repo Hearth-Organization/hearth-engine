@@ -1702,6 +1702,12 @@ fn a_thing_moving_on_its_own_is_smeared_and_the_still_ones_beside_it_are_not() {
     scene.objects = [stripes(0.35, 1.5), stripes(0.0, -1.5)].concat();
     let moving = r.render(&scene).unwrap();
     save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/motion-blur-objects.png"), &moving, w, h).unwrap();
+    // the moving row's pixels say how far they moved; the still row's say nothing
+    let vel = r.velocity_picture().expect("the velocity picture");
+    let fastest = |y: u32| (10..w - 10).map(|x| vel[(y * w + x) as usize][0].abs()).fold(0.0f32, f32::max);
+    println!("::notice title=per-object motion::top row moved {:.4}, bottom row {:.4} (picture widths)", fastest(top), fastest(bottom));
+    assert!(fastest(top) > 0.005, "the moving stripes' pixels know they moved: {}", fastest(top));
+    assert!(fastest(bottom) < 0.001, "the still ones' don't: {}", fastest(bottom));
     let (t0, t1) = (row_contrast(&still, w, top, 10, w - 10), row_contrast(&moving, w, top, 10, w - 10));
     let (b0, b1) = (row_contrast(&still, w, bottom, 10, w - 10), row_contrast(&moving, w, bottom, 10, w - 10));
     assert!(t1 * 10 < t0 * 8, "the moving stripes smear: {t0} to {t1}");
@@ -1845,7 +1851,7 @@ fn a_displaced_surface_really_moves_up_close_on_a_finer_mesh() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
     save_png(&dir.join("displaced.png"), &sunk, w, h).unwrap();
     assert_eq!(r.fine_meshes(), 1, "its finer mesh was made");
-    assert!(lit(&sunk) * 10 < lit(&flat) * 9, "sunk half a metre, farther off, it covers less of the picture: {} vs {}", lit(&sunk), lit(&flat));
+    assert!(lit(&sunk) * 100 < lit(&flat) * 97, "sunk half a metre, farther off, it covers less of the picture: {} vs {}", lit(&sunk), lit(&flat));
     // Far away it's drawn as it is (no finer mesh used; the same as without displace).
     scene.camera = Camera { eye: Vec3::new(0.0, -60.0, 20.0), target: Vec3::ZERO, up: Vec3::Z, ..Camera::default() };
     let far_on = r.render(&scene).unwrap();

@@ -1924,7 +1924,7 @@ impl Renderer {
             plain_view_proj: scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32).to_cols_array_2d(),
             prev_view_proj: self.prev_view_proj.unwrap_or_else(|| scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32)).to_cols_array_2d(),
             vt: self.vt.as_ref().map(|v| [v.cache.area.min.x, v.cache.area.min.y, v.cache.area.size.x, v.cache.area.size.y]).unwrap_or([0.0; 4]),
-            vt_more: self.vt.as_ref().map(|v| [v.cache.pages as f32, v.cache.mips as f32, 1.0, vt::CACHE_PAGES as f32]).unwrap_or([0.0; 4]),
+            vt_more: self.vt.as_ref().map(|v| [v.cache.pages as f32, v.cache.mips as f32, 1.0, v.cache.cache_pages as f32]).unwrap_or([0.0; 4]),
         }
     }
 
@@ -2261,8 +2261,9 @@ impl Renderer {
     /// Streams a huge ground picture (vt.rs) onto every material with `virtual_texture` on, by where it is on the
     /// ground (`area`, world metres). Pages load on other threads and come in a few a frame.
     pub fn set_virtual_texture(&mut self, source: std::sync::Arc<dyn vt::PageSource>, area: vt::VtArea) {
-        let cache = vt::VtCache::new(source, area);
-        let side = vt::CACHE_PAGES * vt::PAGE;
+        let fits = (self.device.limits().max_texture_dimension_2d / vt::PAGE).min(vt::CACHE_PAGES);
+        let cache = vt::VtCache::with_cache(source, area, fits);
+        let side = cache.cache_pages * vt::PAGE;
         let atlas = self.device.create_texture(&wgpu::TextureDescriptor { label: Some("virtual texture pages"), size: wgpu::Extent3d { width: side, height: side, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8UnormSrgb, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
         let table = self.device.create_texture(&wgpu::TextureDescriptor { label: Some("virtual texture page table"), size: wgpu::Extent3d { width: cache.pages, height: cache.pages, depth_or_array_layers: 1 }, mip_level_count: cache.mips, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST, view_formats: &[] });
         let atlas_view = atlas.create_view(&Default::default());
@@ -2286,7 +2287,8 @@ impl Renderer {
         v.cache.update(cam.eye, ppr);
         for _ in 0..vt::UPLOADS_PER_FRAME {
             let Some((slot, texels)) = v.cache.uploads.pop_front() else { break };
-            let origin = wgpu::Origin3d { x: (slot % vt::CACHE_PAGES) * vt::PAGE, y: (slot / vt::CACHE_PAGES) * vt::PAGE, z: 0 };
+            let cp = v.cache.cache_pages;
+            let origin = wgpu::Origin3d { x: (slot % cp) * vt::PAGE, y: (slot / cp) * vt::PAGE, z: 0 };
             self.queue.write_texture(
                 wgpu::TexelCopyTextureInfo { texture: &v.atlas, mip_level: 0, origin, aspect: wgpu::TextureAspect::All },
                 &texels,
@@ -2436,7 +2438,7 @@ impl Renderer {
         let tint_view = self.ssr.tint.create_view(&wgpu::TextureViewDescriptor::default());
         let vsize = [self.width.max(1), self.height.max(1)];
         if self.velocity.as_ref().is_none_or(|v| v.1 != vsize) {
-            let t = self.device.create_texture(&wgpu::TextureDescriptor { label: Some("velocity"), size: wgpu::Extent3d { width: vsize[0], height: vsize[1], depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: VELOCITY, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] });
+            let t = self.device.create_texture(&wgpu::TextureDescriptor { label: Some("velocity"), size: wgpu::Extent3d { width: vsize[0], height: vsize[1], depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: VELOCITY, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC, view_formats: &[] });
             self.velocity = Some((t, vsize));
         }
         let velocity_view = self.velocity.as_ref().map(|v| v.0.create_view(&Default::default())).expect("made above");
@@ -2764,6 +2766,25 @@ impl Renderer {
     }
 
     /// Reads an RGBA8 texture back (it needs COPY_SRC): 8 bits a channel, top row first.
+    /// How far each pixel moved on screen last frame (picture fractions; per-object motion blur's input), read back:
+    /// for tests and the profiler's look at it.
+    pub fn velocity_picture(&self) -> Option<Vec<[f32; 2]>> {
+        let t = &self.velocity.as_ref()?.0;
+        let raw = self.read_rgba(t).ok()?;
+        let half = |lo: u8, hi: u8| -> f32 {
+            let h = u16::from_le_bytes([lo, hi]);
+            let sign = if h & 0x8000 != 0 { -1.0 } else { 1.0 };
+            let e = ((h >> 10) & 0x1F) as i32;
+            let m = (h & 0x3FF) as f32;
+            sign * match e {
+                0 => m / 1024.0 * 2f32.powi(-14),
+                31 => f32::INFINITY,
+                _ => (1.0 + m / 1024.0) * 2f32.powi(e - 15),
+            }
+        };
+        Some(raw.chunks(4).map(|c| [half(c[0], c[1]), half(c[2], c[3])]).collect())
+    }
+
     pub fn read_rgba(&self, texture: &wgpu::Texture) -> Result<Vec<u8>, String> {
         let (width, height) = (texture.width(), texture.height());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hearth read back") });

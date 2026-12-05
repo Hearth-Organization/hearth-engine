@@ -20,6 +20,9 @@ pub const CACHE_PAGES: u32 = 32;
 /// Pages loaded in at most per frame.
 pub const UPLOADS_PER_FRAME: usize = 24;
 
+/// A page that has loaded (or couldn't): its place and texels.
+type Loaded = ((u32, u32, u32), Option<Vec<u8>>);
+
 /// Where pages come from.
 pub trait PageSource: Send + Sync {
     /// The full picture's size in pages across and down at the sharpest size (a power of two).
@@ -112,7 +115,7 @@ pub struct VtCache {
     pub frame: u64,
     asked: HashSet<(u32, u32, u32)>,
     to_load: Sender<(u32, u32, u32)>,
-    loaded: Receiver<((u32, u32, u32), Option<Vec<u8>>)>,
+    loaded: Receiver<Loaded>,
     /// Pages ready to go to the card this frame: slot and texels.
     pub uploads: VecDeque<(u32, Vec<u8>)>,
     /// The page table, every size: for each page, its slot x, slot y, the size it really is, 255 (RGBA8).
@@ -120,10 +123,18 @@ pub struct VtCache {
     pub table_dirty: bool,
     /// Counts the page table's rebuilds (the renderer sends it to the card when this changes).
     pub table_version: u64,
+    /// The cache's size in pages across.
+    pub cache_pages: u32,
 }
 
 impl VtCache {
     pub fn new(source: Arc<dyn PageSource>, area: VtArea) -> VtCache {
+        VtCache::with_cache(source, area, CACHE_PAGES)
+    }
+
+    /// The same with a cache `cache_pages` pages across (fewer on graphics cards whose biggest picture is smaller).
+    pub fn with_cache(source: Arc<dyn PageSource>, area: VtArea, cache_pages: u32) -> VtCache {
+        let cache_pages = cache_pages.clamp(2, CACHE_PAGES);
         let pages = source.pages().next_power_of_two();
         let mips = mips(pages);
         let (to_load, rx) = channel::<(u32, u32, u32)>();
@@ -145,9 +156,9 @@ impl VtCache {
                 }
             });
         }
-        let slots = (CACHE_PAGES * CACHE_PAGES) as usize;
+        let slots = (cache_pages * cache_pages) as usize;
         let table = (0..mips).map(|m| vec![[0, 0, 255, 0]; ((pages >> m).max(1) * (pages >> m).max(1)) as usize]).collect();
-        let mut c = VtCache { source, area, pages, mips, resident: HashMap::new(), slot_used: vec![0; slots], slot_page: vec![None; slots], frame: 0, asked: HashSet::new(), to_load, loaded, uploads: VecDeque::new(), table, table_dirty: true, table_version: 0 };
+        let mut c = VtCache { source, area, pages, mips, resident: HashMap::new(), slot_used: vec![0; slots], slot_page: vec![None; slots], frame: 0, asked: HashSet::new(), to_load, loaded, uploads: VecDeque::new(), table, table_dirty: true, table_version: 0, cache_pages };
         // the blurriest page, always there
         c.ask((mips - 1, 0, 0));
         c
@@ -238,7 +249,7 @@ impl VtCache {
             for y in 0..n {
                 for x in 0..n {
                     let entry = match self.resident.get(&(m, x, y)) {
-                        Some(&slot) => [(slot % CACHE_PAGES) as u8, (slot / CACHE_PAGES) as u8, m as u8, 255],
+                        Some(&slot) => [(slot % self.cache_pages) as u8, (slot / self.cache_pages) as u8, m as u8, 255],
                         None if m + 1 < self.mips => self.table[(m + 1) as usize][((y / 2) * (n / 2).max(1) + x / 2) as usize],
                         None => [0, 0, 255, 0],
                     };

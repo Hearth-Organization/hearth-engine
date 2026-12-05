@@ -67,29 +67,6 @@ pub fn probe_for(probes: &[Probe], at: Vec3) -> Option<(usize, f32)> {
         .map(|(k, d)| (k, ((1.0 - d) / 0.2).clamp(0.0, 1.0)))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_direction_lands_where_the_face_camera_drew_it() {
-        let p = Probe { position: Vec3::new(1.0, 2.0, 3.0), radius: 10.0, version: 0 };
-        for d in [Vec3::new(1.0, 0.3, -0.2), Vec3::new(-0.2, 1.0, 0.5), Vec3::new(0.1, -0.4, -1.0), Vec3::new(-1.0, 0.9, 0.95), Vec3::new(0.2, 0.1, 1.0)] {
-            let d = d.normalize();
-            let (face, uv) = face_uv(d);
-            let clip = face_view_proj(&p, face) * (p.position + d * 5.0).extend(1.0);
-            let (nx, ny) = (clip.x / clip.w, clip.y / clip.w);
-            let want = [(nx + 1.0) * 0.5, (1.0 - ny) * 0.5];
-            assert!((uv[0] - want[0]).abs() < 1e-4 && (uv[1] - want[1]).abs() < 1e-4, "{d:?}: face {face} uv {uv:?} vs drawn {want:?}");
-            assert!((0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1]));
-        }
-        let probes = [Probe { position: Vec3::ZERO, radius: 5.0, version: 0 }, Probe { position: Vec3::new(8.0, 0.0, 0.0), radius: 5.0, version: 0 }];
-        assert_eq!(probe_for(&probes, Vec3::new(7.0, 0.0, 0.0)).map(|p| p.0), Some(1));
-        assert_eq!(probe_for(&probes, Vec3::new(1.0, 0.0, 0.0)), Some((0, 1.0)));
-        assert_eq!(probe_for(&probes, Vec3::new(20.0, 0.0, 0.0)), None);
-    }
-}
-
 /// The probes on the graphics card: their views (a 2D array, six layers a probe, every size kept), a depth for
 /// drawing them, a frame for each face, and the pass that makes the smaller sizes.
 pub(crate) struct ProbeKit {
@@ -182,5 +159,28 @@ impl ProbeKit {
                 pass.draw(0..3, 0..1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_direction_lands_where_the_face_camera_drew_it() {
+        let p = Probe { position: Vec3::new(1.0, 2.0, 3.0), radius: 10.0, version: 0 };
+        for d in [Vec3::new(1.0, 0.3, -0.2), Vec3::new(-0.2, 1.0, 0.5), Vec3::new(0.1, -0.4, -1.0), Vec3::new(-1.0, 0.9, 0.95), Vec3::new(0.2, 0.1, 1.0)] {
+            let d = d.normalize();
+            let (face, uv) = face_uv(d);
+            let clip = face_view_proj(&p, face) * (p.position + d * 5.0).extend(1.0);
+            let (nx, ny) = (clip.x / clip.w, clip.y / clip.w);
+            let want = [(nx + 1.0) * 0.5, (1.0 - ny) * 0.5];
+            assert!((uv[0] - want[0]).abs() < 1e-4 && (uv[1] - want[1]).abs() < 1e-4, "{d:?}: face {face} uv {uv:?} vs drawn {want:?}");
+            assert!((0.0..=1.0).contains(&uv[0]) && (0.0..=1.0).contains(&uv[1]));
+        }
+        let probes = [Probe { position: Vec3::ZERO, radius: 5.0, version: 0 }, Probe { position: Vec3::new(8.0, 0.0, 0.0), radius: 5.0, version: 0 }];
+        assert_eq!(probe_for(&probes, Vec3::new(7.0, 0.0, 0.0)).map(|p| p.0), Some(1));
+        assert_eq!(probe_for(&probes, Vec3::new(1.0, 0.0, 0.0)), Some((0, 1.0)));
+        assert_eq!(probe_for(&probes, Vec3::new(20.0, 0.0, 0.0)), None);
     }
 }
