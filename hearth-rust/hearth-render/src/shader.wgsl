@@ -412,7 +412,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     }
     let v = normalize(frame.camera.xyz - i.world);
     var albedo = object.color.rgb * tex.rgb;
-    let metallic = clamp(object.params.x * mr.b, 0.0, 1.0);
+    var metallic = clamp(object.params.x * mr.b, 0.0, 1.0);
     var rough = clamp(object.params.y * mr.g, 0.04, 1.0);
     // Wear: yellowed with age, damp patches (darker and wetter), paler round stains.
     albedo *= mix(vec3<f32>(1.0), vec3<f32>(1.0, 0.84, 0.52), object.wear.z * 0.85);
