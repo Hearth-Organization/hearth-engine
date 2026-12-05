@@ -147,6 +147,9 @@ pub struct Environment {
     /// Height fog (none when off).
     #[serde(default)]
     pub fog: Option<hearth_render::Fog>,
+    /// The wind (metres a second, along the ground mostly): it carries steam, smoke, mist and spray.
+    #[serde(default)]
+    pub wind: [f32; 3],
 }
 
 fn on() -> bool {
@@ -155,7 +158,7 @@ fn on() -> bool {
 
 impl Default for Environment {
     fn default() -> Environment {
-        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None }
+        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3] }
     }
 }
 
@@ -177,6 +180,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.post = env.post;
     scene.ray_tracing = env.ray_tracing;
     scene.fog = env.fog;
+    scene.wind = Vec3::from(env.wind);
     scene.time = w.resource::<hearth_world::Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     // A cinematic's shot, else the camera picked, else the first camera; blended and shaken (cameras.rs).
     match crate::cameras::final_camera(w) {
@@ -205,6 +209,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
         }
     }));
     scene.particles = crate::particles::batches(w);
+    scene.gpu_particles = crate::particles::gpu_emitters(w);
     scene.decals = crate::stains::decals(w);
     scene.lines = w.resource::<crate::debug::DebugDraw>().map(|d| d.lines()).unwrap_or_default();
     scene.objects.clear();

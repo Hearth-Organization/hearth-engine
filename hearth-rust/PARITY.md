@@ -160,7 +160,17 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   (`size_over_life`, `color_over_life`; test `curves_over_life_go_straight_between_their_points`) and the particle
   editor (its own window: the curves drawn and dragged, points added and taken away, ready-made curves, the colour
   along a life, the main settings, starting from sparks, dust, smoke or rain; test
-  `curve_points_stay_in_order_and_inside`). Missing: the approved look.
+  `curve_points_stay_in_order_and_inside`). GPU particles (Iron Horizon, Dec 5): `hearth-render::GpuEmitter`
+  (`gpu_particles.rs`), tens of thousands per emitter simulated by a compute pass each frame (gravity, drag, wind,
+  ground and water planes, bouncing off what's on screen through the depth picture), lit by the sun and sky, soft
+  where they meet surfaces; spray, mist, steam, smoke and sparks presets; `ParticleEmitter::gpu` with radius,
+  wind, soft, floor, water in the editor (tests `gpu_particles_rise_fall_and_stop_on_the_ground_and_the_water`,
+  `gpu_particles_bounce_off_what_is_on_screen`). Not yet: sorting see-through GPU particles far to near, shadows
+  on them. Missing: the approved look.
+- [x] Game compute shaders (Iron Horizon, Dec 5): `Renderer::add_compute` runs the game's WGSL every frame
+  (`Scene::compute`), keeping its state between frames; its result is a texture materials use. Comes with WAVES
+  (bow waves and wakes), RUTS (snow and mud tracks) and NORMALS (bumps from either) (test
+  `game_compute_shaders_run_every_frame_and_their_result_is_a_texture`).
 - [~] Terrain (Terrain, GradientSignal, SurfaceData, FastNoise): `hearth-game::Terrain` (hills from layered noise,
   built in chunks, drawn and solid, saved as settings, rebuilt when they change; test `terrain.png`); heightmaps from
   pictures (16-bit PNGs too) and heights painted by hand (`Terrain::paint`, saved with the level; test

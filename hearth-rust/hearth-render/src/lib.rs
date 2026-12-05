@@ -11,10 +11,14 @@ mod ao;
 pub mod atmosphere;
 mod decals;
 pub mod gpu_times;
+pub mod compute;
+pub mod gpu_particles;
 mod particles;
 mod post;
 pub mod rt;
 mod ssr;
+pub use compute::{ComputeId, ComputeRun};
+pub use gpu_particles::{GpuCollide, GpuEmitter};
 pub use post::{halton_jitter, Post};
 
 use std::collections::HashMap;
@@ -302,6 +306,14 @@ pub struct Scene {
     /// A second, sharper sun shadow close to the camera in big places (cascaded shadows); the whole place keeps
     /// the first.
     pub shadow_cascades: bool,
+    /// Particles simulated on the graphics card (spray, mist, steam, smoke, sparks: thousands each), kept there
+    /// between frames by each emitter's id.
+    pub gpu_particles: Vec<GpuEmitter>,
+    /// The wind (metres a second): it carries GPU particles (each emitter says how much).
+    pub wind: Vec3,
+    /// The game's compute shaders to run this frame, in order, before anything is drawn (their results are
+    /// textures the materials use: waves, ruts). See `Renderer::add_compute`.
+    pub compute: Vec<ComputeRun>,
 }
 
 /// A decal: the unit box placed by `transform` paints the surfaces inside it (projected along the box's -Z).
@@ -377,7 +389,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new() }
     }
 }
 
@@ -536,6 +548,9 @@ pub struct Renderer {
     depth: wgpu::Texture,
     post: post::PostChain,
     particle_pass: particles::ParticlePass,
+    gpu_particle_pass: gpu_particles::GpuParticlePass,
+    compute_layout: wgpu::BindGroupLayout,
+    computes: HashMap<ComputeId, compute::GameCompute>,
     decal_pass: decals::DecalPass,
     ssr: ssr::SsrPass,
     line_pipelines: [wgpu::RenderPipeline; 2],
@@ -900,6 +915,8 @@ impl Renderer {
         let ao = ao::AoPass::new(&device, width, height);
         let rt_shadow = rt_shadow_target(&device, width, height);
         let particle_pass = particles::ParticlePass::new(&device, HDR, DEPTH);
+        let gpu_particle_pass = gpu_particles::GpuParticlePass::new(&device, HDR, DEPTH);
+        let compute_layout = compute::layout(&device);
         let decal_pass = decals::DecalPass::new(&device, HDR);
         let ssr = ssr::SsrPass::new(&device, HDR, width, height);
         let line_layout = uniform_layout(&device, "lines", wgpu::ShaderStages::VERTEX);
@@ -971,6 +988,9 @@ impl Renderer {
             depth,
             post,
             particle_pass,
+            gpu_particle_pass,
+            compute_layout,
+            computes: HashMap::new(),
             decal_pass,
             ssr,
             line_pipelines,
@@ -1062,6 +1082,37 @@ impl Renderer {
         self.next_mesh += 1;
         self.textures.insert(id, view);
         Ok(id)
+    }
+
+    /// One of the game's compute shaders (see the `compute` module for what its WGSL gets), with a `width` x
+    /// `height` texture it writes every frame it's run (`Scene::compute`). Gives its id and the texture's, which
+    /// a material can use at once (zero until the first run). Err says what's wrong with the shader; the game
+    /// carries on without it.
+    pub fn add_compute(&mut self, wgsl: &str, width: u32, height: u32) -> Result<(ComputeId, TextureId), String> {
+        let out = TextureId(self.next_mesh);
+        let c = compute::make(&self.device, &self.queue, &self.compute_layout, wgsl, width, height, out)?;
+        self.next_mesh += 1;
+        let id = ComputeId(out.0);
+        self.textures.insert(out, c.views[c.current].clone());
+        self.computes.insert(id, c);
+        Ok((id, out))
+    }
+
+    /// Lets a compute shader go (its texture too).
+    pub fn remove_compute(&mut self, id: ComputeId) {
+        if let Some(c) = self.computes.remove(&id) {
+            self.textures.remove(&c.out);
+        }
+    }
+
+    /// Runs the scene's compute shaders, in order (each one's latest result is what materials and the next ones see).
+    fn run_computes(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) {
+        for r in &scene.compute {
+            let input = r.input.and_then(|t| self.textures.get(&t).cloned()).unwrap_or_else(|| self.white.clone());
+            let Some(c) = self.computes.get_mut(&r.id) else { continue };
+            compute::run(&self.device, &self.queue, encoder, &self.compute_layout, c, &r.params, &input, &self.sampler, scene.time);
+            self.textures.insert(c.out, c.views[c.current].clone());
+        }
     }
 
     /// A colour texture made to be replaced every frame (a video playing on a screen): one level, no mipmaps.
@@ -1526,6 +1577,11 @@ impl Renderer {
         if let Some(Ok(mut t)) = self.gpu_times.as_ref().map(|t| t.lock()) {
             t.begin(&self.device, encoder);
         }
+        // The game's compute shaders first: their results are textures the solid things are drawn with.
+        if !scene.compute.is_empty() {
+            self.run_computes(scene, encoder);
+            self.gpu_mark(encoder, "game compute shaders");
+        }
         let items = self.items(scene)?;
         self.last_triangles = items.iter().map(|i| i.count as u64 / 3).sum();
         self.last_draws = items.len() as u64;
@@ -1677,6 +1733,25 @@ impl Renderer {
             self.ssr.run(&self.device, &self.queue, encoder, &self.depth, &self.post.hdr, vp, cam.eye, scene.post.reflections, scene.post.reflection_reach);
         }
         self.gpu_mark(encoder, "decals, bounced light and reflections");
+        // Particles on the graphics card: moved (they bump into what the depth picture shows), then drawn.
+        if !scene.gpu_particles.is_empty() || self.gpu_particle_pass.capacity() > 0 {
+            let fv = gpu_particles::FrameView {
+                view_proj: vp,
+                eye: cam.eye,
+                forward: (cam.target - cam.eye).normalize_or(Vec3::Y),
+                up: cam.up,
+                size: [self.width, self.height],
+                time: scene.time,
+                wind: scene.wind,
+                sun_dir,
+                sun_color: scene.sun.as_ref().map(|s| Vec3::from(s.color) * s.intensity).unwrap_or(Vec3::ZERO),
+                ambient: Vec3::from(scene.ambient),
+                depth: &self.depth,
+            };
+            self.gpu_particle_pass.simulate(&self.device, &self.queue, encoder, &scene.gpu_particles, &fv);
+            self.gpu_particle_pass.draw(&self.device, &self.queue, encoder, &color_view, &scene.gpu_particles, &fv, &textures, &self.sampler);
+            self.gpu_mark(encoder, "GPU particles");
+        }
         // Particles and debug lines last, over everything solid (hidden behind walls by the depth picture).
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hearth over"),

@@ -55,6 +55,19 @@ pub struct ParticleEmitter {
     pub size_over_life: Vec<[f32; 2]>,
     /// The same for the colour, `color_start` to `color_end` (fade in and out, flash).
     pub color_over_life: Vec<[f32; 2]>,
+    /// Simulated on the graphics card: tens of thousands (spray, mist, steam, smoke), bumping into whatever is on
+    /// screen when `collide` is on, carried by the place's wind. Curves aren't used (start to end, evenly).
+    pub gpu: bool,
+    /// On the graphics card: born anywhere this many metres around the entity (0 = a point).
+    pub radius: f32,
+    /// On the graphics card: how much the wind carries them (0 none, 1 all of it).
+    pub wind: f32,
+    /// On the graphics card: fade over this many metres where they meet a surface.
+    pub soft: f32,
+    /// On the graphics card: a flat ground and a water surface (heights, metres) they stop on, off screen too;
+    /// spray ends in the water.
+    pub floor: Option<f32>,
+    pub water: Option<f32>,
 }
 
 /// A curve's value at `t` (0 to 1): straight between its points, flat past the ends; `t` itself when it has none.
@@ -95,6 +108,12 @@ impl Default for ParticleEmitter {
             lit: false,
             size_over_life: Vec::new(),
             color_over_life: Vec::new(),
+            gpu: false,
+            radius: 0.0,
+            wind: 1.0,
+            soft: 0.3,
+            floor: None,
+            water: None,
         }
     }
 }
@@ -140,6 +159,8 @@ pub struct ParticleState {
     owed: f32,
     seed: u64,
     burst_done: bool,
+    /// A GPU emitter's burst goes in this frame (it was just turned on).
+    burst_now: bool,
 }
 
 impl ParticleState {
@@ -166,8 +187,9 @@ fn between(r: f32, [a, b]: [f32; 2]) -> f32 {
 
 /// The system (Game::new adds it to `update`).
 pub fn system(w: &mut World) {
+    gpu_bursts(w);
     let dt = w.resource::<Time>().map(|t| t.delta).unwrap_or(0.0);
-    let emitters: Vec<(Entity, ParticleEmitter)> = w.query::<ParticleEmitter>().map(|(e, p)| (e, p.clone())).collect();
+    let emitters: Vec<(Entity, ParticleEmitter)> = w.query::<ParticleEmitter>().filter(|(_, p)| !p.gpu).map(|(e, p)| (e, p.clone())).collect();
     for (e, em) in emitters {
         let m = w.get::<GlobalTransform>(e).map(|g| g.0).unwrap_or(Mat4::IDENTITY);
         if !w.has::<ParticleState>(e) {
@@ -216,7 +238,7 @@ pub fn system(w: &mut World) {
 /// Particles bump into things on their way this frame (Game::tick calls this after the frame's systems, with the
 /// physics just stepped): they stop at the surface and bounce off it, or end there.
 pub fn bump(w: &mut World, physics: &hearth_physics::Physics) {
-    let emitters: Vec<(Entity, f32, bool)> = w.query::<ParticleEmitter>().filter(|(_, em)| em.collide).map(|(e, em)| (e, em.bounce.clamp(0.0, 1.0), em.die_on_hit)).collect();
+    let emitters: Vec<(Entity, f32, bool)> = w.query::<ParticleEmitter>().filter(|(_, em)| em.collide && !em.gpu).map(|(e, em)| (e, em.bounce.clamp(0.0, 1.0), em.die_on_hit)).collect();
     for (e, bounce, die) in emitters {
         let Some(st) = w.get_mut::<ParticleState>(e) else { continue };
         for p in &mut st.live {
@@ -302,6 +324,9 @@ pub fn batches(w: &World) -> Vec<ParticleBatch> {
     let mut out = Vec::new();
     let mut light: Option<LightHere> = None;
     for (e, em) in w.query::<ParticleEmitter>() {
+        if em.gpu {
+            continue;
+        }
         let Some(st) = w.get::<ParticleState>(e) else { continue };
         let mix = |a: [f32; 4], b: [f32; 4], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t];
         let lights = if em.lit && !em.glow { Some(&*light.get_or_insert_with(|| LightHere::gather(w))) } else { None };
@@ -324,9 +349,95 @@ pub fn batches(w: &World) -> Vec<ParticleBatch> {
     out
 }
 
+/// The emitters simulated on the graphics card, for the renderer (hearth-game's `extract` calls this). Each keeps its
+/// entity's number as its id, so its particles live on between frames; a burst goes once each time it's turned on.
+pub fn gpu_emitters(w: &World) -> Vec<hearth_render::GpuEmitter> {
+    let mut out = Vec::new();
+    for (e, em) in w.query::<ParticleEmitter>() {
+        if !em.gpu || !em.on {
+            continue;
+        }
+        let m = w.get::<GlobalTransform>(e).map(|g| g.0).unwrap_or(Mat4::IDENTITY);
+        let texture = w.get::<ParticlePicture>(e).filter(|pic| !em.picture.is_empty() && pic.file == em.picture).and_then(|pic| pic.texture);
+        // The burst goes in the frame after the emitter is turned on (or appears), once.
+        let burst = if w.get::<ParticleState>(e).map(|s| s.burst_now).unwrap_or(false) { em.burst } else { 0 };
+        out.push(gpu_emitter(e, em, m, texture, burst));
+    }
+    out
+}
+
+/// One emitter as the renderer takes it (its entity's +Z is the way out; the box `radius` turns with nothing).
+pub fn gpu_emitter(e: Entity, em: &ParticleEmitter, m: Mat4, texture: Option<TextureId>, burst: u32) -> hearth_render::GpuEmitter {
+    hearth_render::GpuEmitter {
+        id: ((e.generation as u64) << 32) | e.index as u64,
+        max: (em.max.max(1) as u32).min(hearth_render::gpu_particles::MAX_PARTICLES),
+        rate: em.rate,
+        burst,
+        position: m.transform_point3(Vec3::ZERO),
+        direction: m.transform_vector3(Vec3::Z).normalize_or(Vec3::Z),
+        spread: em.spread,
+        radius: em.radius,
+        speed: em.speed,
+        inherit: Vec3::ZERO,
+        lifetime: em.lifetime,
+        size: em.size,
+        color_start: em.color_start,
+        color_end: em.color_end,
+        // ParticleEmitter's gravity is metres a second each second; the card's is times Earth's.
+        gravity: em.gravity / 9.81,
+        drag: em.drag,
+        wind: em.wind,
+        collide: hearth_render::GpuCollide { screen: em.collide, floor: em.floor, water: em.water, end_on_water: true, bounce: em.bounce, end_on_hit: em.die_on_hit },
+        glow: em.glow,
+        lit: em.lit,
+        soft: em.soft,
+        texture,
+        spin: 1.0,
+    }
+}
+
+/// A GPU emitter's burst: due in the frame after it's turned on (or appears), then not again until it's turned off and
+/// on again (the particle system calls this first, each frame).
+pub fn gpu_bursts(w: &mut World) {
+    let list: Vec<(Entity, bool)> = w.query::<ParticleEmitter>().filter(|(_, em)| em.gpu).map(|(e, em)| (e, em.on)).collect();
+    for (e, on) in list {
+        if !w.has::<ParticleState>(e) {
+            w.insert(e, ParticleState::default());
+        }
+        if let Some(st) = w.get_mut::<ParticleState>(e) {
+            st.burst_now = on && !st.burst_done;
+            st.burst_done = on;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::curve_at;
+
+    #[test]
+    fn a_gpu_emitter_points_its_way_and_keeps_its_entity_as_its_id() {
+        use super::*;
+        let mut w = World::new();
+        let e = w.spawn();
+        let em = ParticleEmitter { gpu: true, gravity: 9.81, burst: 50, collide: true, water: Some(0.0), ..ParticleEmitter::default() };
+        // Turned to point along +X.
+        let m = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0)) * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let g = gpu_emitter(e, &em, m, None, 50);
+        assert!((g.position - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-5);
+        assert!((g.direction - Vec3::X).length() < 1e-5, "its +Z: {:?}", g.direction);
+        assert!((g.gravity - 1.0).abs() < 1e-5, "9.81 m/s² is Earth's");
+        assert!(g.collide.screen && g.collide.water == Some(0.0));
+        assert_eq!(g.id, gpu_emitter(e, &em, Mat4::IDENTITY, None, 0).id, "the same id every frame");
+        // In the world: drawn by the card, not simulated here; the burst goes once.
+        w.insert(e, em);
+        system(&mut w);
+        assert!(w.get::<ParticleState>(e).map(|s| s.live.is_empty()).unwrap_or(true), "not simulated on the CPU");
+        assert_eq!(gpu_emitters(&w)[0].burst, 50, "the frame it's turned on: its burst");
+        system(&mut w);
+        assert_eq!(gpu_emitters(&w)[0].burst, 0, "the burst went, once");
+        assert!(batches(&w).is_empty(), "nor drawn as CPU particles");
+    }
 
     #[test]
     fn curves_over_life_go_straight_between_their_points() {

@@ -1155,3 +1155,138 @@ fn wear_yellows_dampens_and_fades_round_stains() {
     assert!(sat(f) < sat(k) - 5.0, "paler round the stain: {k:?} to {f:?}");
     save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/wear.png"), &damp, w, h).unwrap();
 }
+
+#[test]
+fn gpu_particles_rise_fall_and_stop_on_the_ground_and_the_water() {
+    use hearth_render::{GpuCollide, GpuEmitter};
+    let (w, h) = (256, 192);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    // Looking along +Y from the side, level with the ground (z = 0), against black.
+    let base = Scene { camera: Camera { eye: Vec3::new(0.0, -8.0, 0.0), target: Vec3::new(0.0, 0.0, 0.0), up: Vec3::Z, ..Camera::default() }, ambient: [1.0; 3], shadows: false, ..Scene::default() };
+    let mut base = base;
+    base.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    let run = |r: &mut Renderer, em: GpuEmitter, frames: u32| -> Vec<u8> {
+        let mut scene = base.clone();
+        let mut img = Vec::new();
+        for f in 0..frames {
+            scene.time = f as f32 / 30.0;
+            scene.gpu_particles = vec![em];
+            img = r.render(&scene).unwrap();
+        }
+        img
+    };
+    let white = |a: f32| [1.0, 1.0, 1.0, a];
+    let at = |img: &[u8], p: Vec3| { let (x, y) = on_screen(&base, w, h, p); (-2..=2).flat_map(|dx| (-2..=2).map(move |dy| (dx, dy))).map(|(dx, dy)| bright(pixel(img, w, (x as i32 + dx).clamp(0, w as i32 - 1) as u32, (y as i32 + dy).clamp(0, h as i32 - 1) as u32))).max().unwrap_or(0) };
+    let band = |img: &[u8], z0: f32, z1: f32| -> u32 {
+        let (_, ya) = on_screen(&base, w, h, Vec3::new(0.0, 0.0, z1));
+        let (_, yb) = on_screen(&base, w, h, Vec3::new(0.0, 0.0, z0));
+        (ya.min(yb)..ya.max(yb)).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| bright(pixel(img, w, x, y))).sum()
+    };
+    // Steam rises: after two seconds the column is above the emitter, not below.
+    let steam = GpuEmitter { id: 1, position: Vec3::new(0.0, 0.0, -1.5), direction: Vec3::Z, color_start: white(0.8), color_end: white(0.4), lit: false, soft: 0.0, wind: 0.0, collide: GpuCollide { screen: false, ..GpuCollide::default() }, ..GpuEmitter::steam() };
+    let img = run(&mut r, steam, 60);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("gpu-steam.png"), &img, w, h).unwrap();
+    assert!(band(&img, -1.4, 1.0) > 2 * band(&img, -2.8, -1.6) + 1000, "steam rises: above {} below {}", band(&img, -1.4, 1.0), band(&img, -2.8, -1.6));
+    // Spray thrown up falls back. With a ground plane at z = 0 none get below it; without, they fall through.
+    let spray = |floor: Option<f32>| GpuEmitter { id: 2, position: Vec3::new(0.0, 0.0, 0.5), direction: Vec3::Z, speed: [2.0, 3.0], spread: 30.0, rate: 3000.0, lifetime: [3.0, 3.0], size: [0.12, 0.12], color_start: white(1.0), color_end: white(1.0), lit: false, soft: 0.0, wind: 0.0, drag: 0.0, collide: GpuCollide { screen: false, floor, water: None, bounce: 0.0, end_on_hit: false, end_on_water: false }, ..GpuEmitter::spray() };
+    let through = run(&mut r, spray(None), 75);
+    let stopped = run(&mut r, spray(Some(0.0)), 75);
+    save_png(&dir.join("gpu-spray-floor.png"), &stopped, w, h).unwrap();
+    let (below_through, below_stopped) = (band(&through, -3.0, -0.3), band(&stopped, -3.0, -0.3));
+    assert!(below_through > 5000, "without a ground they fall through: {below_through}");
+    assert!(below_stopped * 10 < below_through, "the ground stops them: {below_stopped} below vs {below_through} falling through");
+    assert!(band(&stopped, -0.15, 0.2) > 3000, "they lie on the ground: {}", band(&stopped, -0.15, 0.2));
+    // On water they end: nothing left lying on it.
+    let water = GpuEmitter { collide: GpuCollide { screen: false, floor: None, water: Some(0.0), bounce: 0.0, end_on_hit: false, end_on_water: true }, ..spray(None) };
+    let gone = run(&mut r, GpuEmitter { id: 3, ..water }, 75);
+    assert!(band(&gone, -3.0, -0.3) * 10 < below_through, "the water takes them");
+    assert!(band(&gone, -0.15, 0.2) * 2 < band(&stopped, -0.15, 0.2), "nothing piles up on the water");
+    // Glowing sparks light up black; covering smoke at full alpha shows.
+    let sparks = GpuEmitter { id: 4, position: Vec3::ZERO, collide: GpuCollide { screen: false, ..GpuCollide::default() }, ..GpuEmitter::sparks() };
+    let lit = run(&mut r, sparks, 10);
+    assert!(at(&lit, Vec3::new(0.0, 0.0, 0.6)) > 40 || band(&lit, 0.0, 2.0) > 2000, "sparks glow");
+}
+
+#[test]
+fn gpu_particles_bounce_off_what_is_on_screen() {
+    use hearth_render::{GpuCollide, GpuEmitter};
+    let (w, h) = (256, 192);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    // A real floor (a mesh, no plane given): spray falling onto it stays on top, seen from above at an angle.
+    let floor = r.add_mesh(&shapes::plane(20.0)).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -6.0, 3.0), target: Vec3::ZERO, up: Vec3::Z, ..Camera::default() }, ambient: [0.05; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.05, 0.05, 0.05, 1.0], roughness: 1.0, ..Material::default() } });
+    let em = GpuEmitter { id: 7, position: Vec3::new(0.0, 0.0, 1.5), direction: -Vec3::Z, speed: [0.5, 1.0], spread: 10.0, rate: 2000.0, lifetime: [4.0, 4.0], size: [0.08, 0.08], color_start: [1.0, 1.0, 1.0, 1.0], color_end: [1.0, 1.0, 1.0, 1.0], lit: false, soft: 0.0, wind: 0.0, drag: 0.0, collide: GpuCollide { screen: true, floor: None, water: None, bounce: 0.0, end_on_hit: false, end_on_water: false }, ..GpuEmitter::spray() };
+    let mut img = Vec::new();
+    for f in 0..60 {
+        scene.time = f as f32 / 30.0;
+        scene.gpu_particles = vec![em];
+        img = r.render(&scene).unwrap();
+    }
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("gpu-spray-on-floor.png"), &img, w, h).unwrap();
+    // Where they landed (straight below the emitter) is bright: they stayed on the floor, not hidden under it.
+    let (x, y) = on_screen(&scene, w, h, Vec3::ZERO);
+    let near: u32 = (-6..=6).flat_map(|dx| (-6..=6).map(move |dy| (dx, dy))).map(|(dx, dy)| bright(pixel(&img, w, (x as i32 + dx) as u32, (y as i32 + dy) as u32))).max().unwrap();
+    assert!(near > 150, "they lie on the floor where they landed: {near}");
+    // Removing the emitter lets its particles go.
+    scene.gpu_particles.clear();
+    let clear = r.render(&scene).unwrap();
+    let after: u32 = (-6..=6).flat_map(|dx| (-6..=6).map(move |dy| (dx, dy))).map(|(dx, dy)| bright(pixel(&clear, w, (x as i32 + dx) as u32, (y as i32 + dy) as u32))).max().unwrap();
+    assert!(after < 60, "an emitter left out is let go: {after}");
+}
+
+#[test]
+fn game_compute_shaders_run_every_frame_and_their_result_is_a_texture() {
+    use hearth_render::{compute, ComputeRun};
+    let (w, h) = (128, 128);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    // A mistake in the game's shader is said, not a crash.
+    let bad = r.add_compute("@compute @workgroup_size(8, 8) fn step(@builtin(global_invocation_id) id: vec3<u32>) { nope(); }", 64, 64);
+    assert!(bad.as_ref().err().is_some_and(|e| e.contains("mistake")), "{bad:?}");
+    assert!(r.add_compute("fn main() {}", 64, 64).is_err(), "no step: said");
+    // Waves pushed by a moving "train", then a normal map from them, shown unlit on a floor seen from above.
+    let (waves, waves_tex) = r.add_compute(compute::WAVES, 128, 128).unwrap();
+    let (normals, normals_tex) = r.add_compute(compute::NORMALS, 128, 128).unwrap();
+    let floor = r.add_mesh(&shapes::plane(10.0)).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -0.01, 8.0), target: Vec3::ZERO, ..Camera::default() }, ambient: [0.0; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [1.0, 1.0, 1.0, 1.0], roughness: 1.0, emissive: [1.0, 1.0, 1.0], emissive_map: Some(normals_tex), ..Material::default() } });
+    let spread = |img: &[u8]| -> u32 {
+        let v: Vec<u32> = (16..112).step_by(4).flat_map(|y| (16..112).step_by(4).map(move |x| (x, y))).map(|(x, y)| bright(pixel(img, w, x, y))).collect();
+        v.iter().max().unwrap() - v.iter().min().unwrap()
+    };
+    let mut still = Vec::new();
+    let mut moved = Vec::new();
+    for f in 0..80u32 {
+        scene.time = f as f32 / 60.0;
+        // nothing pushing for the first 20 frames: calm, one flat colour
+        let push = if f < 20 { vec![0.3, 0.02, 0.0, 0.0] } else { vec![0.3, 0.02, 0.0, 1.0, 0.2 + 0.006 * f as f32, 0.5, 0.06, 0.4] };
+        scene.compute = vec![ComputeRun { id: waves, params: push, input: None }, ComputeRun { id: normals, params: vec![40.0, 0.0], input: Some(waves_tex) }];
+        let img = r.render(&scene).unwrap();
+        if f == 19 {
+            still = img;
+        } else if f == 79 {
+            moved = img;
+        }
+    }
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("compute-wake.png"), &moved, w, h).unwrap();
+    assert!(spread(&still) < 12, "calm water: flat ({})", spread(&still));
+    assert!(spread(&moved) > 40, "a wake behind the pusher ({})", spread(&moved));
+    // Let go: the texture goes too, and the scene still draws.
+    r.remove_compute(waves);
+    scene.compute.retain(|c| c.id != waves);
+    r.render(&scene).unwrap();
+}

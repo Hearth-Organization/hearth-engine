@@ -3041,7 +3041,14 @@ impl Editor {
                     self.particle_editor = Some(e);
                 }
                 done |= ui.checkbox(&mut p.on, "On").changed();
-                done |= finished(&ui.add(egui::Slider::new(&mut p.rate, 0.0..=1000.0).logarithmic(true).text("A second")));
+                if ui.checkbox(&mut p.gpu, "On the graphics card (tens of thousands)").on_hover_text("Spray, mist, steam and smoke by the thousand, moved by the card each frame: they bump into what's on screen and go with the wind").changed() {
+                    if p.gpu && p.max < 10_000 {
+                        p.max = 20_000;
+                    }
+                    done = true;
+                }
+                let most = if p.gpu { 20_000.0 } else { 1000.0 };
+                done |= finished(&ui.add(egui::Slider::new(&mut p.rate, 0.0..=most).logarithmic(true).text("A second")));
                 done |= finished(&ui.add(egui::Slider::new(&mut p.speed[1], 0.0..=20.0).text("Speed")));
                 done |= finished(&ui.add(egui::Slider::new(&mut p.spread, 0.0..=180.0).text("Spread (°)")));
                 done |= finished(&ui.add(egui::Slider::new(&mut p.gravity, -5.0..=20.0).text("Falls")));
@@ -3060,7 +3067,30 @@ impl Editor {
                     ui.label("Picture");
                     done |= finished(&ui.add(egui::TextEdit::singleline(&mut p.picture).hint_text("none: soft dots").desired_width(160.0)));
                 });
-                done |= ui.checkbox(&mut p.collide, "Bump into things").changed();
+                if p.gpu {
+                    let mut most = p.max as f32;
+                    if finished(&ui.add(egui::Slider::new(&mut most, 100.0..=1_000_000.0).logarithmic(true).text("At most alive"))) {
+                        p.max = most as usize;
+                        done = true;
+                    }
+                    done |= finished(&ui.add(egui::Slider::new(&mut p.radius, 0.0..=10.0).text("Born within (m)")));
+                    done |= finished(&ui.add(egui::Slider::new(&mut p.drag, 0.0..=5.0).text("Air holds them")));
+                    done |= finished(&ui.add(egui::Slider::new(&mut p.wind, 0.0..=1.0).text("Wind carries them")));
+                    done |= finished(&ui.add(egui::Slider::new(&mut p.soft, 0.0..=3.0).text("Soft edges (m)")));
+                    for (label, v) in [("Ground at", &mut p.floor), ("Water at", &mut p.water)] {
+                        ui.horizontal(|ui| {
+                            let mut on = v.is_some();
+                            if ui.checkbox(&mut on, label).changed() {
+                                *v = if on { Some(0.0) } else { None };
+                                done = true;
+                            }
+                            if let Some(h) = v.as_mut() {
+                                done |= finished(&ui.add(egui::DragValue::new(h).speed(0.05).suffix(" m")));
+                            }
+                        });
+                    }
+                }
+                done |= ui.checkbox(&mut p.collide, if p.gpu { "Bump into what's on screen" } else { "Bump into things" }).changed();
                 if p.collide {
                     done |= ui.checkbox(&mut p.die_on_hit, "End where they hit").changed();
                     if !p.die_on_hit {
