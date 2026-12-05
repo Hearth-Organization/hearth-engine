@@ -1461,3 +1461,48 @@ fn a_canvas_on_a_thing_shows_while_the_thing_does() {
     assert_eq!(g.world.resource::<ShownCanvases>().map(|s| s.0.len()), Some(0), "hidden: off the screen");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_changed_model_waits_for_the_asset_processor_and_a_half_written_one_is_never_loaded() {
+    use hearth_game::models::{assets_building, reimport, Reimport};
+    use hearth_game::ModelRef;
+    let mut r = match hearth_render::Renderer::headless(64, 64) {
+        Ok(r) => r,
+        Err(err) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{err}");
+            return;
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("hearth-safe-swap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("engine.gltf"), hearth_assets::sample_gltf()).unwrap();
+    let mut g = Game::new("safe swap");
+    let e = g.world.spawn_named("Loco", Transform::default());
+    g.world.insert(e, ModelRef { file: "engine.gltf".into() });
+    hearth_game::resolve(&mut g.world, &mut r, &dir);
+    let parts = |g: &Game| g.world.query::<hearth_game::Model>().count();
+    let before = parts(&g);
+    assert!(before > 0);
+    // The processor is building: the game is told, and waits.
+    let cache = hearth_save::building::cache_of(&dir);
+    let b = hearth_save::building::Building { pid: std::process::id(), started: hearth_save::building::now(), touched: hearth_save::building::now(), done: 0, total: 2, files: vec!["engine.gltf".into()] };
+    hearth_save::building::write(&cache, &b).unwrap();
+    assert_eq!(assets_building(&dir).map(|b| b.total), Some(2), "the game can ask: still building");
+    assert_eq!(reimport(&mut g.world, &dir, "engine.gltf"), Reimport::Waiting);
+    hearth_game::resolve(&mut g.world, &mut r, &dir);
+    assert_eq!(parts(&g), before, "nothing changed while it builds");
+    // Done: brought in on the next frame by itself.
+    hearth_save::building::clear(&cache);
+    assert!(assets_building(&dir).is_none());
+    let notes = hearth_game::resolve(&mut g.world, &mut r, &dir);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(parts(&g), before, "made again from the new file, the same parts");
+    assert!(g.world.resource::<hearth_game::models::WaitingReimports>().is_none_or(|w| w.0.is_empty()));
+    // Half written by another program: the old one is kept, and the game says why.
+    std::fs::write(dir.join("engine.gltf"), &hearth_assets::sample_gltf()[..40]).unwrap();
+    let kept = reimport(&mut g.world, &dir, "engine.gltf");
+    assert!(matches!(&kept, Reimport::Kept(why) if why.contains("old one is kept")), "{kept:?}");
+    hearth_game::resolve(&mut g.world, &mut r, &dir);
+    assert_eq!(parts(&g), before, "still drawn from the old one");
+    let _ = std::fs::remove_dir_all(&dir);
+}

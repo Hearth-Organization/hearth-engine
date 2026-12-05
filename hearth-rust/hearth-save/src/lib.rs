@@ -212,3 +212,88 @@ impl Slots {
         out
     }
 }
+
+/// "Are assets still building?" (Iron Horizon: the game never picks up half-rebuilt assets). The asset processor
+/// writes `building.json` in its cache while it builds and takes it away when it's done; the game reads it and waits
+/// before bringing changed files in. A processor that stopped without tidying up (it crashed) isn't believed: the
+/// marker names its process, and a process that's gone, or a marker not touched for two minutes, means nothing is
+/// building.
+pub mod building {
+    use serde::{Deserialize, Serialize};
+    use std::path::{Path, PathBuf};
+
+    /// The marker's file name, in the processor's cache folder (`<project>/Cache/linux`).
+    pub const MARKER: &str = "building.json";
+
+    #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Building {
+        pub pid: u32,
+        /// Unix seconds it started, and when it last said how far it got.
+        pub started: u64,
+        pub touched: u64,
+        pub done: usize,
+        pub total: usize,
+        /// The files being built now (sources, relative to the project).
+        pub files: Vec<String>,
+    }
+
+    pub fn now() -> u64 {
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    }
+
+    /// The cache folder of a project.
+    pub fn cache_of(project: &Path) -> PathBuf {
+        project.join("Cache").join("linux")
+    }
+
+    /// Says it's building (written atomically: a reader never sees half of it).
+    pub fn write(cache: &Path, b: &Building) -> Result<(), String> {
+        let bytes = serde_json::to_vec(b).map_err(|e| e.to_string())?;
+        super::write_atomic(&cache.join(MARKER), &bytes)
+    }
+
+    /// Done: the marker goes.
+    pub fn clear(cache: &Path) {
+        let _ = std::fs::remove_file(cache.join(MARKER));
+    }
+
+    fn alive(pid: u32) -> bool {
+        if cfg!(target_os = "linux") {
+            Path::new(&format!("/proc/{pid}")).exists()
+        } else {
+            true
+        }
+    }
+
+    /// What's building in a cache right now, or None (nothing, or a marker left by a processor that's gone).
+    pub fn read(cache: &Path) -> Option<Building> {
+        let b: Building = serde_json::from_slice(&std::fs::read(cache.join(MARKER)).ok()?).ok()?;
+        (alive(b.pid) && now().saturating_sub(b.touched) < 120).then_some(b)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_marker_says_building_until_cleared_and_a_dead_processors_marker_is_ignored() {
+            let dir = std::env::temp_dir().join(format!("hearth-building-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            assert_eq!(read(&dir), None, "nothing building");
+            let b = Building { pid: std::process::id(), started: now(), touched: now(), done: 3, total: 10, files: vec!["Textures/rails.png".into()] };
+            write(&dir, &b).unwrap();
+            assert_eq!(read(&dir), Some(b.clone()));
+            clear(&dir);
+            assert_eq!(read(&dir), None, "done");
+            if cfg!(target_os = "linux") {
+                write(&dir, &Building { pid: u32::MAX - 7, ..b.clone() }).unwrap();
+                assert_eq!(read(&dir), None, "a processor that crashed doesn't hold the game up");
+            }
+            write(&dir, &Building { touched: now() - 600, ..b }).unwrap();
+            assert_eq!(read(&dir), None, "not touched for ten minutes: stuck, not building");
+            std::fs::write(dir.join(MARKER), "{ half").unwrap();
+            assert_eq!(read(&dir), None, "a broken marker isn't believed");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}

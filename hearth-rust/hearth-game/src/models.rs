@@ -310,17 +310,77 @@ pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result
     Ok(notes)
 }
 
-/// Brings a model file in again (after its import settings changed): every copy of it is made again on the next
-/// `resolve`.
-pub fn reimport(world: &mut World, folder: &Path, file: &str) {
+/// What bringing a model in again did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Reimport {
+    /// Read whole and checked: every copy is made again from it on the next `resolve`.
+    Swapped,
+    /// The asset processor is still building: it's brought in when it's done (`resolve` tries each frame).
+    Waiting,
+    /// The new file couldn't be read (half written, broken): the copies keep the old one, and this says why.
+    Kept(String),
+}
+
+/// Files waiting for the asset processor to finish before they're brought in again (a world resource).
+#[derive(Clone, Debug, Default)]
+pub struct WaitingReimports(pub Vec<String>);
+
+/// Whether the project's assets are still being built (the asset processor's "building" marker), and which.
+pub fn assets_building(folder: &Path) -> Option<hearth_save::building::Building> {
+    hearth_save::building::read(&hearth_save::building::cache_of(folder))
+}
+
+/// Brings a model file in again (after it or its import settings changed), safely (Iron Horizon: the game never
+/// loads half-rebuilt assets): while the asset processor is building it waits; then the new file is read whole and
+/// checked before anything changes, and only then is every copy made again from it. A file that can't be read
+/// (half written by another program, broken) leaves the copies as they were.
+pub fn reimport(world: &mut World, folder: &Path, file: &str) -> Reimport {
+    if assets_building(folder).is_some() {
+        let mut w = world.remove_resource::<WaitingReimports>().unwrap_or_default();
+        if !w.0.iter().any(|f| f == file) {
+            w.0.push(file.to_string());
+        }
+        world.insert_resource(w);
+        return Reimport::Waiting;
+    }
     let path = if Path::new(file).is_absolute() { PathBuf::from(file) } else { folder.join(file) };
+    // Read first: the old model stays on the card until the new one is known to be good.
+    let read = if path.exists() { Some(hearth_assets::load(&path)) } else { None };
+    if let Some(Err(e)) = &read {
+        return Reimport::Kept(format!("{file} didn't change: the new file can't be read ({e}), so the old one is kept"));
+    }
+    if world.resource::<ModelCache>().is_none() {
+        world.insert_resource(ModelCache::default());
+    }
     if let Some(c) = world.resource_mut::<ModelCache>() {
         c.forget(&path);
+        if let Some(Ok(m)) = read {
+            let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+            c.read.insert(key, Ok(m));
+        }
     }
     let copies: Vec<Entity> = world.query::<ModelRef>().filter(|(_, r)| r.file == file).map(|(e, _)| e).collect();
     for e in copies {
         world.remove::<Built>(e);
     }
+    Reimport::Swapped
+}
+
+/// Brings in what was waiting for the asset processor, once it's done (`resolve` calls this). Notes say what was
+/// kept and why.
+pub fn waiting_reimports(world: &mut World, folder: &Path) -> Vec<String> {
+    let waiting = world.resource::<WaitingReimports>().map(|w| w.0.clone()).unwrap_or_default();
+    if waiting.is_empty() || assets_building(folder).is_some() {
+        return Vec::new();
+    }
+    world.insert_resource(WaitingReimports::default());
+    let mut notes = Vec::new();
+    for f in waiting {
+        if let Reimport::Kept(why) = reimport(world, folder, &f) {
+            notes.push(why);
+        }
+    }
+    notes
 }
 
 /// Model files already on the graphics card, by file (a world resource: `Game::new` adds it).
@@ -481,7 +541,8 @@ pub fn spawn_model(world: &mut World, renderer: &mut Renderer, file: &ModelFile,
 /// `folder`). Run after loading a level, and whenever these may have changed (the editor does it every frame:
 /// it's quick when nothing changed). A model file that won't load is a note, once.
 pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<String> {
-    let mut notes = crate::prefabs::build(world, folder);
+    let mut notes = waiting_reimports(world, folder);
+    notes.extend(crate::prefabs::build(world, folder));
     let mut cache = world.remove_resource::<ModelCache>().unwrap_or_default();
     let prims: Vec<(Entity, Primitive)> = world.query::<Primitive>().map(|(e, p)| (e, *p)).collect();
     for (e, p) in prims {

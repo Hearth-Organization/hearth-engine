@@ -232,6 +232,23 @@ impl Processor {
         let results: Mutex<Vec<(String, Record)>> = Mutex::new(Vec::new());
         let total = plan.build.len();
         let (source, cache, pause) = (&self.source, &self.cache, &self.pause);
+        // "Still building" for the game (hearth_save::building): from the first file to the last record saved.
+        let now = hearth_save::building::now();
+        let marker = Mutex::new(hearth_save::building::Building { pid: std::process::id(), started: now, touched: now, done: 0, total, files: Vec::new() });
+        if total > 0 {
+            let _ = hearth_save::building::write(cache, &marker.lock().unwrap());
+        }
+        let say = |file: &str, start: bool| {
+            let mut m = marker.lock().unwrap();
+            if start {
+                m.files.push(file.to_string());
+            } else {
+                m.files.retain(|f| f != file);
+                m.done += 1;
+            }
+            m.touched = hearth_save::building::now();
+            let _ = hearth_save::building::write(cache, &m);
+        };
         std::thread::scope(|s| {
             for _ in 0..threads.clamp(1, 64).min(total.max(1)) {
                 s.spawn(|| loop {
@@ -241,7 +258,9 @@ impl Processor {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some((rel, kind)) = plan.build.get(i) else { break };
                     started(rel);
+                    say(rel, true);
                     let rec = build(source, cache, rel, *kind);
+                    say(rel, false);
                     let n = done.fetch_add(1, Ordering::SeqCst) + 1;
                     progress(Progress { done: n, total, file: rel.clone(), error: rec.error.clone() });
                     results.lock().unwrap().push((rel.clone(), rec));
@@ -270,6 +289,7 @@ impl Processor {
         }
         summary.failed.sort();
         let _ = self.save();
+        hearth_save::building::clear(&self.cache);
         summary
     }
 
@@ -377,21 +397,41 @@ pub fn build(source: &Path, cache: &Path, rel: &str, kind: Kind) -> Record {
     };
     match made {
         Ok(products) => {
+            let mut files = Vec::new();
             for (name, data) in products {
                 if let Some(note) = name.strip_prefix("note:") {
                     rec.notes.push(note.to_string());
                     continue;
                 }
-                if let Err(e) = hearth_save::write_atomic(&cache.join(&name), &data) {
-                    rec.error = Some(e);
-                    return rec;
-                }
-                rec.products.push(name);
+                files.push((name, data));
+            }
+            match commit(cache, &files) {
+                Ok(()) => rec.products = files.into_iter().map(|(n, _)| n).collect(),
+                Err(e) => rec.error = Some(e),
             }
         }
         Err(e) => rec.error = Some(e),
     }
     rec
+}
+
+/// Puts an asset's files in the cache together (a model and its check, a texture's parts): all written beside the
+/// old ones first, then each swapped in, so nothing reading the cache finds a new model with an old check. When one
+/// can't be written, none are swapped in and the old ones stay.
+pub fn commit(cache: &Path, files: &[(String, Vec<u8>)]) -> Result<(), String> {
+    let staged = |name: &str| cache.join(format!("{name}.hearth-new"));
+    for (i, (name, data)) in files.iter().enumerate() {
+        if let Err(e) = hearth_save::write_atomic(&staged(name), data) {
+            for (n, _) in &files[..i] {
+                let _ = std::fs::remove_file(staged(n));
+            }
+            return Err(e);
+        }
+    }
+    for (name, _) in files {
+        std::fs::rename(staged(name), cache.join(name)).map_err(|e| format!("can't put {name} in place: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Which kind of texture a picture is, from its name (as the engine's presets do): `_n`, `_normal`, `_nrm` are

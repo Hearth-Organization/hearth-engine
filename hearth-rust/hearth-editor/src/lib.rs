@@ -2775,7 +2775,11 @@ impl Editor {
             });
         }
         if let Some(file) = reimport {
-            hearth_game::models::reimport(w, &self.folder, &file);
+            match hearth_game::models::reimport(w, &self.folder, &file) {
+                hearth_game::models::Reimport::Kept(why) => self.notes.push(why),
+                hearth_game::models::Reimport::Waiting => self.notes.push(format!("{file}: brought in again when the asset processor finishes building")),
+                hearth_game::models::Reimport::Swapped => {}
+            }
         }
         if let Some(l) = w.get_mut::<Lamp>(e) {
             egui::CollapsingHeader::new("Lamp").default_open(true).show(ui, |ui| {

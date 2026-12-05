@@ -197,3 +197,33 @@ fn a_pictures_import_settings_keep_it_smaller_or_sharper() {
     assert_eq!(d.width, 64, "no settings: as big as it is");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_game_can_ask_whether_assets_are_still_building_and_never_sees_half_an_asset() {
+    // Iron Horizon: the game waits while the processor builds, and an asset's files go in together.
+    let dir = project("building");
+    png(&dir.join("textures/rails.png"), 32, 32, false);
+    let cache = dir.join("Cache/linux");
+    let mut p = Processor::for_project(&dir);
+    let plan = p.scan();
+    let seen_building = std::sync::Mutex::new(Vec::new());
+    p.run_watched(&plan, 1, &|f| seen_building.lock().unwrap().push((f.to_string(), hearth_save::building::read(&cache))), &|_| {});
+    let seen = seen_building.into_inner().unwrap();
+    assert_eq!(seen.len(), 1);
+    let b = seen[0].1.clone().expect("while it built, it said so");
+    assert_eq!((b.total, b.pid), (1, std::process::id()));
+    assert_eq!(hearth_save::building::read(&cache), None, "done: nothing building");
+    assert!(!cache.join(hearth_save::building::MARKER).exists());
+    // A set of files goes in together; when one can't be written the old ones all stay.
+    std::fs::write(cache.join("thing.glb"), b"old model").unwrap();
+    std::fs::write(cache.join("thing.glb.check.json"), b"old check").unwrap();
+    hearth_processor::commit(&cache, &[("thing.glb".into(), b"new model".to_vec()), ("thing.glb.check.json".into(), b"new check".to_vec())]).unwrap();
+    assert_eq!(std::fs::read(cache.join("thing.glb")).unwrap(), b"new model");
+    assert_eq!(std::fs::read(cache.join("thing.glb.check.json")).unwrap(), b"new check");
+    std::fs::create_dir_all(cache.join("blocked.hearth-new")).unwrap(); // a folder where a staged file must go
+    let r = hearth_processor::commit(&cache, &[("thing.glb".into(), b"newer".to_vec()), ("blocked".into(), b"x".to_vec())]);
+    assert!(r.is_err());
+    assert_eq!(std::fs::read(cache.join("thing.glb")).unwrap(), b"new model", "the old model stays when its set can't all go in");
+    assert!(!cache.join("thing.glb.hearth-new").exists(), "nothing half-done left lying around");
+    let _ = std::fs::remove_dir_all(&dir);
+}
