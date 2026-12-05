@@ -9,9 +9,9 @@ pub fn parse(text: &str) -> Option<(egui::Modifiers, egui::Key)> {
     let mut key = None;
     for part in text.split('+').map(str::trim).filter(|p| !p.is_empty()) {
         match part.to_ascii_lowercase().as_str() {
-            "ctrl" | "cmd" | "command" => m = m | egui::Modifiers::COMMAND,
-            "shift" => m = m | egui::Modifiers::SHIFT,
-            "alt" => m = m | egui::Modifiers::ALT,
+            "ctrl" | "cmd" | "command" => m |= egui::Modifiers::COMMAND,
+            "shift" => m |= egui::Modifiers::SHIFT,
+            "alt" => m |= egui::Modifiers::ALT,
             "del" => key = Some(egui::Key::Delete),
             _ => key = Some(egui::Key::from_name(part).or_else(|| egui::Key::from_name(&part.to_ascii_uppercase()))?),
         }
