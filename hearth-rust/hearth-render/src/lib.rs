@@ -31,7 +31,9 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
-pub const MAX_LIGHTS: usize = 16;
+/// Lamps lit at once (the nearest to the camera: `hearth-game`'s extract sorts them). Noclip Protocol's Level 0 has
+/// hundreds of ceiling lights in the chunks round the player; 64 covers the ones that light what's in view.
+pub const MAX_LIGHTS: usize = 64;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 const HDR: wgpu::TextureFormat = post::HDR;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;

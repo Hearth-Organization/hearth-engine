@@ -1645,3 +1645,25 @@ fn plants_painted_on_a_terrain_are_drawn_as_copies_near_and_far() {
     assert!(scene.instanced.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn with_hundreds_of_lamps_the_nearest_to_the_camera_are_lit() {
+    // Noclip Protocol's Level 0: a lamp every 4 m for 120 m round the player; the renderer lights MAX_LIGHTS of them.
+    let mut g = Game::new("lamps");
+    let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(0.0, 0.0, 1.6)));
+    g.world.insert(cam, View::default());
+    for x in -15..15 {
+        for y in -15..15 {
+            let l = g.world.spawn_named("Lamp", Transform::at(Vec3::new(x as f32 * 4.0 + 2.0, y as f32 * 4.0 + 2.0, 3.0)));
+            g.world.insert(l, Lamp { color: [1.0; 3], intensity: 10.0, range: 9.0, cone: None, shadows: false, size: 0.6, length: 0.0, width: 0.0 });
+        }
+    }
+    g.world.update_transforms();
+    let mut scene = hearth_render::Scene::default();
+    extract(&g.world, &mut scene);
+    assert_eq!(scene.lights.len(), 900);
+    let lit = &scene.lights[..hearth_render::MAX_LIGHTS];
+    let farthest_lit = lit.iter().map(|l| l.position.truncate().length()).fold(0.0f32, f32::max);
+    assert!(farthest_lit < 20.0, "the lit ones are round the camera (farthest {farthest_lit} m)");
+    assert!(hearth_render::MAX_LIGHTS >= 64);
+}

@@ -213,6 +213,10 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
             across: if l.length > 0.0 { m.transform_vector3(Vec3::Y) * (l.width.max(0.0) * 0.5) } else { Vec3::ZERO },
         }
     }));
+    // The renderer lights the first MAX_LIGHTS: the nearest to the camera (what reaches it first), so a level with
+    // hundreds of lamps lights what's round the player, not whichever came first.
+    let eye = scene.camera.eye;
+    scene.lights.sort_by(|a, b| ((a.position - eye).length() - a.range).total_cmp(&((b.position - eye).length() - b.range)));
     scene.particles = crate::particles::batches(w);
     scene.gpu_particles = crate::particles::gpu_emitters(w);
     scene.instanced = crate::foliage::instanced(w);

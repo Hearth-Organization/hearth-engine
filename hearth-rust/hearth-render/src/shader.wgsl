@@ -26,7 +26,7 @@ struct Frame {
     cascade: vec4<f32>,     // near sun shadow: on, bias, used within this far of the camera
     spot_view_proj: array<mat4x4<f32>, 4>,
     point_view_proj: array<mat4x4<f32>, 12>,
-    lights: array<Light, 16>,
+    lights: array<Light, 64>,  // MAX_LIGHTS
     stains: array<vec4<f32>, 16>,  // where stains are: centre, reach
     stain_count: vec4<f32>,
     weather: vec4<f32>,     // wetness, snow, dirt, puddles (0 to 1)
