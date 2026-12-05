@@ -158,7 +158,9 @@ pub fn mesh_of(s: &HairState, width: f32, world: Mat4, toward: Vec3) -> MeshData
             let p = into.transform_point3(*p);
             let along = if i + 1 < n { into.transform_point3(strand[i + 1]) - p } else { p - into.transform_point3(strand[i - 1]) };
             let side = along.cross(look).normalize_or(Vec3::X) * (width * 0.5 * (1.0 - i as f32 / n as f32));
-            let normal = side.cross(along).normalize_or(look).to_array();
+            // TressFX's shading reads the strand's direction where other surfaces have their facing (the shine
+            // runs along the strand, light wraps round it and comes through it).
+            let normal = along.normalize_or(Vec3::Z).to_array();
             let v = i as f32 / (n - 1) as f32;
             m.vertices.push(Vertex { pos: (p - side).to_array(), normal, uv: [0.0, v] });
             m.vertices.push(Vertex { pos: (p + side).to_array(), normal, uv: [1.0, v] });
@@ -192,7 +194,7 @@ pub fn upload(w: &mut World, renderer: &mut Renderer) -> Vec<String> {
                     if let Some(old) = s.mesh.replace(id) {
                         renderer.remove_mesh(old);
                     }
-                    w.insert(e, crate::Model { mesh: id, material: Material { color, roughness: 0.6, ..Material::default() } });
+                    w.insert(e, crate::Model { mesh: id, material: Material { color, roughness: 0.6, kind: hearth_render::MaterialKind::Hair, ..Material::default() } });
                 }
                 Err(err) => notes.push(format!("hair: {err}")),
             }

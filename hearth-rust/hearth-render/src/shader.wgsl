@@ -427,7 +427,9 @@ fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, alb
         let e = mix(300.0, 20.0, rough);
         let spec1 = pow(sqrt(max(1.0 - th1 * th1, 0.0)), e);
         let spec2 = pow(sqrt(max(1.0 - th2 * th2, 0.0)), e * 0.4) * 0.5;
-        return (albedo / PI * diffuse * 0.7 + vec3<f32>(spec1 * 0.15) + albedo * spec2 * 0.25) * radiance;
+        // light through the strands: a lamp behind the hair lights it from the far side, tinted by the hair
+        let through = pow(max(dot(-v, l), 0.0), 4.0) * 0.6;
+        return (albedo / PI * diffuse * 0.7 + vec3<f32>(spec1 * 0.15) + albedo * spec2 * 0.25 + albedo * through) * radiance;
     }
     let nl = max(dot(n, l), 0.0);
     let nv = max(dot(n, v), 0.0001);

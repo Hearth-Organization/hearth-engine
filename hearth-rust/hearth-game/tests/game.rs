@@ -1404,6 +1404,11 @@ fn hair_falls_springs_back_blows_and_keeps_its_length() {
     let m = mesh_of(s, 0.01, glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 1.0)), Vec3::Y);
     assert_eq!(m.vertices.len(), 20 * 9 * 2);
     assert_eq!(m.indices.len(), 20 * 8 * 12);
+    // TressFX's shading: each corner carries the strand's direction (the shine runs along it).
+    let first = &s.strands[0];
+    let along = (first[1] - first[0]).normalize();
+    let n = Vec3::from(m.vertices[0].normal);
+    assert!(n.dot(along) > 0.9, "the strand's way, not its facing: {n} vs {along}");
     // Saved in levels as its settings.
     let saved = hearth_game::levels::save(&g.world, &hearth_game::levels::registry()).to_string();
     assert!(saved.contains("\"Hair\"") && !saved.contains("strands\":[["));

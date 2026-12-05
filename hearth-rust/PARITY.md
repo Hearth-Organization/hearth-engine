@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 5): 95 done, 19 started, 1 not started, of 115.
+Count (Dec 5): 96 done, 18 started, 1 not started, of 115.
 
 ## The engine's core (O3DE's framework)
 
@@ -142,9 +142,9 @@ Count (Dec 5): 95 done, 19 started, 1 not started, of 115.
   (`Sky::moon`, `sky-moon.png`), or a colour gradient; set in the editor's Sky and light.
 - [x] Skinned meshes (animated characters drawn): `hearth-render` bends meshes by up to 128 bones on the graphics
   card, shadows included (`hearth-game` test `skinned-bent.png`).
-- [~] Hair (AtomTressFX): `hearth-game::hair` (strands grown on a patch, falling, swinging, blowing in the wind,
+- [x] Hair (AtomTressFX): `hearth-game::hair` (strands grown on a patch, falling, swinging, blowing in the wind,
   springing back towards how they grew, keeping their length, bumping off solid things; drawn as thin ribbons facing
-  the camera; saved in levels; test `hair_falls_springs_back_blows_and_keeps_its_length`). Strands following a skinned head's bones: `Hair::bone` (test `hair_grows_on_a_skinned_heads_bone_and_follows_it`). Missing: TressFX's own shading (the shine along strands, light through them).
+  the camera; saved in levels; test `hair_falls_springs_back_blows_and_keeps_its_length`). Strands following a skinned head's bones: `Hair::bone` (test `hair_grows_on_a_skinned_heads_bone_and_follows_it`). TressFX's own shading: strands carry their direction and are drawn as `MaterialKind::Hair` (Kajiya-Kay: two shines along the strand, light wrapping round it and coming through it from behind).
 - [x] Cloth (NvCloth): `hearth-game::cloth` (a grid of linked points: pinned by an edge, corners or not at all;
   gravity, wind and force regions; kept out of balls, capsules, cylinders and boxes; both sides drawn, its mesh moved
   each frame with `Renderer::update_mesh`; in levels, the editor and games; tests in `hearth-game/tests/cloth.rs`).
