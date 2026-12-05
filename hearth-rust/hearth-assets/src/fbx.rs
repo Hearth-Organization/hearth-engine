@@ -1,8 +1,8 @@
 //! FBX (and OBJ) models, through ufbx (MIT): Autodesk's format that Maya, 3ds Max, Mixamo and most stores export.
 //! Read into the same [`ModelFile`] as glTF: converted on load to glTF's right-handed Y-up in metres, so hearth-game
 //! puts it in a world the same way (its [`ModelFile::UP_FIX`]). Meshes are split by material, faces triangulated,
-//! textures read from inside the file or from beside it. Skins and animations aren't read from FBX yet: the model
-//! comes in posed as it was saved, and says so in its notes.
+//! textures read from inside the file or from beside it, skeletons (up to four bones a corner, the strongest kept)
+//! and every animation in the file, baked into keys on the bones.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,7 +10,7 @@ use std::path::Path;
 use glam::{Quat, Vec3};
 use hearth_render::{MeshData, Vertex};
 
-use crate::{Image, MaterialAsset, MeshAsset, ModelFile, NodeAsset};
+use crate::{AnimationAsset, Channel, Image, MaterialAsset, MeshAsset, ModelFile, NodeAsset, Property, SkinAsset};
 
 /// The options every FBX and OBJ is read with: glTF's axes and metres, geometry transforms folded into the mesh,
 /// normals made where the file has none.
@@ -46,6 +46,29 @@ pub fn from_bytes(bytes: &[u8], ext: &str) -> Result<ModelFile, String> {
 
 fn v3(v: ufbx::Vec3) -> [f32; 3] {
     [v.x as f32, v.y as f32, v.z as f32]
+}
+
+fn mat(m: &ufbx::Matrix) -> glam::Mat4 {
+    glam::Mat4::from_cols_array(&[
+        m.m00 as f32, m.m10 as f32, m.m20 as f32, 0.0, m.m01 as f32, m.m11 as f32, m.m21 as f32, 0.0, m.m02 as f32, m.m12 as f32, m.m22 as f32, 0.0, m.m03 as f32, m.m13 as f32, m.m23 as f32, 1.0,
+    ])
+}
+
+/// A corner's four strongest bones and how much each moves it (adding up to 1), from ufbx's (bone, weight) list.
+pub fn strongest_four(mut w: Vec<(u32, f32)>) -> ([u8; 4], [f32; 4]) {
+    w.retain(|&(b, x)| x > 0.0 && b < 256);
+    w.sort_by(|a, b| b.1.total_cmp(&a.1));
+    w.truncate(4);
+    let total: f32 = w.iter().map(|x| x.1).sum();
+    let (mut j, mut k) = ([0u8; 4], [0.0f32; 4]);
+    for (i, &(b, x)) in w.iter().enumerate() {
+        j[i] = b as u8;
+        k[i] = if total > 0.0 { x / total } else { 0.0 };
+    }
+    if total <= 0.0 {
+        k[0] = 1.0;
+    }
+    (j, k)
 }
 
 fn decode(bytes: &[u8]) -> Option<Image> {
@@ -130,6 +153,7 @@ fn convert(scene: &ufbx::Scene, base: Option<&Path>) -> ModelFile {
         let mut asset = MeshAsset { name: mesh.element.name.to_string(), parts: Vec::new() };
         let has_uv = mesh.vertex_uv.exists;
         let has_normal = mesh.vertex_normal.exists;
+        let skin: Option<&ufbx::SkinDeformer> = mesh.skin_deformers.as_ref().first().map(|d| &**d);
         let mut add_part = |faces: &mut dyn Iterator<Item = ufbx::Face>, material: Option<usize>, asset: &mut MeshAsset| {
             let mut data = MeshData::default();
             for face in faces {
@@ -140,6 +164,13 @@ fn convert(scene: &ufbx::Scene, base: Option<&Path>) -> ModelFile {
                     let normal = if has_normal { v3(mesh.vertex_normal[i]) } else { [0.0, 1.0, 0.0] };
                     data.indices.push(data.vertices.len() as u32);
                     data.vertices.push(Vertex { pos: v3(mesh.vertex_position[i]), normal, uv });
+                    if let Some(skin) = skin {
+                        let vert = mesh.vertex_indices[i] as usize;
+                        let list = skin.vertices.get(vert).map(|sv| (sv.weight_begin as usize..(sv.weight_begin + sv.num_weights) as usize).filter_map(|w| skin.weights.get(w)).map(|w| (w.cluster_index, w.weight as f32)).collect()).unwrap_or_default();
+                        let (j, k) = strongest_four(list);
+                        data.joints.push(j);
+                        data.weights.push(k);
+                    }
                 }
             }
             if !data.indices.is_empty() {
@@ -182,8 +213,65 @@ fn convert(scene: &ufbx::Scene, base: Option<&Path>) -> ModelFile {
         out.roots.push(root);
     }
 
-    if !scene.skin_deformers.as_ref().is_empty() {
-        out.notes.push("this FBX has a skeleton; FBX skins and animations aren't read yet, so it comes in posed as saved (export it as glTF to animate it)".into());
+    // Skeletons: each skinned mesh's bones (its clusters, in order: the corners' bone numbers) and their bind poses.
+    let mut skin_of: HashMap<u32, usize> = HashMap::new();
+    for mesh in &scene.meshes {
+        let Some(d) = mesh.skin_deformers.as_ref().first() else { continue };
+        let mut joints = Vec::new();
+        let mut inverse_bind = Vec::new();
+        for c in &d.clusters {
+            match c.bone_node.as_ref().and_then(|b| node_of.get(&b.element.element_id)) {
+                Some(&n) => {
+                    joints.push(n);
+                    inverse_bind.push(mat(&c.geometry_to_bone));
+                }
+                None => {
+                    out.notes.push(format!("a bone of \"{}\" has no node; it's left still", mesh.element.name));
+                    joints.push(*out.roots.first().unwrap_or(&0));
+                    inverse_bind.push(glam::Mat4::IDENTITY);
+                }
+            }
+        }
+        if joints.len() > 256 {
+            out.notes.push(format!("\"{}\" has {} bones; only the first 256 move it", mesh.element.name, joints.len()));
+        }
+        skin_of.insert(mesh.element.element_id, out.skins.len());
+        out.skins.push(SkinAsset { joints, inverse_bind });
+    }
+    for (i, n) in scene.nodes.as_ref().iter().enumerate() {
+        if let Some(m) = n.mesh.as_ref() {
+            out.nodes[i].skin = skin_of.get(&m.element.element_id).copied();
+        }
+    }
+
+    // Animations: every take in the file, baked into keys on the bones (seconds from its start).
+    for stack in &scene.anim_stacks {
+        let baked = match ufbx::bake_anim(scene, &stack.anim, ufbx::BakeOpts { trim_start_time: true, ..Default::default() }) {
+            Ok(b) => b,
+            Err(e) => {
+                out.notes.push(format!("the animation \"{}\" couldn't be read ({})", stack.element.name, e.description));
+                continue;
+            }
+        };
+        let mut clip = AnimationAsset { name: stack.element.name.to_string(), length: baked.playback_duration.max(0.0) as f32, channels: Vec::new() };
+        for bn in baked.nodes.iter() {
+            let Some(&node) = node_of.get(&bn.element_id) else { continue };
+            if !bn.constant_translation || bn.translation_keys.len() > 1 {
+                clip.channels.push(Channel { node, property: Property::Translation, times: bn.translation_keys.iter().map(|k| k.time as f32).collect(), values: bn.translation_keys.iter().map(|k| [k.value.x as f32, k.value.y as f32, k.value.z as f32, 1.0]).collect(), step: false });
+            }
+            if !bn.constant_rotation || bn.rotation_keys.len() > 1 {
+                clip.channels.push(Channel { node, property: Property::Rotation, times: bn.rotation_keys.iter().map(|k| k.time as f32).collect(), values: bn.rotation_keys.iter().map(|k| [k.value.x as f32, k.value.y as f32, k.value.z as f32, k.value.w as f32]).collect(), step: false });
+            }
+            if !bn.constant_scale || bn.scale_keys.len() > 1 {
+                clip.channels.push(Channel { node, property: Property::Scale, times: bn.scale_keys.iter().map(|k| k.time as f32).collect(), values: bn.scale_keys.iter().map(|k| [k.value.x as f32, k.value.y as f32, k.value.z as f32, 1.0]).collect(), step: false });
+            }
+        }
+        if !clip.channels.is_empty() {
+            if clip.length <= 0.0 {
+                clip.length = clip.channels.iter().flat_map(|c| c.times.last().copied()).fold(0.0, f32::max);
+            }
+            out.animations.push(clip);
+        }
     }
     out
 }
@@ -207,6 +295,16 @@ mod tests {
         // uv's V is flipped to glTF's (top-left origin)
         assert!(parts[0].0.vertices.iter().any(|v| (v.uv[1] - 1.0).abs() < 1e-5));
         assert!(!m.roots.is_empty());
+    }
+
+    #[test]
+    fn a_corner_keeps_its_four_strongest_bones() {
+        let (j, w) = strongest_four(vec![(3, 0.1), (7, 0.4), (1, 0.05), (9, 0.3), (2, 0.15)]);
+        assert_eq!(j, [7, 9, 2, 3]);
+        assert!((w.iter().sum::<f32>() - 1.0).abs() < 1e-5, "they add up to 1: {w:?}");
+        assert!(w[0] > w[1] && w[1] > w[2]);
+        let (j, w) = strongest_four(vec![]);
+        assert_eq!((j, w), ([0; 4], [1.0, 0.0, 0.0, 0.0]), "no bones: held by the first");
     }
 
     #[test]

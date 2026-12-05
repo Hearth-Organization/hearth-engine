@@ -22,4 +22,4 @@ notices kept next to the code (ideas only from closed engines).
 | 14 | Instant reloads, a simple node tree, an animate-anything timeline, a light laptop mode | Godot (MIT), Bevy | editor + engine | the timeline done (`hearth-anim::timeline`); the rest planned |
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
-| 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes and materials; FBX skins and animations planned) |
+| 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
