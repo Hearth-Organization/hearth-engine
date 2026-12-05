@@ -1290,3 +1290,33 @@ fn game_compute_shaders_run_every_frame_and_their_result_is_a_texture() {
     scene.compute.retain(|c| c.id != waves);
     r.render(&scene).unwrap();
 }
+
+#[test]
+fn a_lost_graphics_device_comes_back_with_everything_on_it() {
+    // Iron Horizon: a driver reset or a card that fell over comes back on the next frame, not a black screen.
+    let (w, h) = (96, 72);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(10.0)).unwrap();
+    let checker: Vec<u8> = (0..16 * 16).flat_map(|i| if (i / 16 + i % 16) % 2 == 0 { [230, 40, 40, 255] } else { [40, 40, 230, 255] }).collect();
+    let tex = r.add_texture(&checker, 16, 16).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -0.01, 6.0), target: Vec3::ZERO, ..Camera::default() }, ambient: [1.0; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [1.0; 4], roughness: 1.0, texture: Some(tex), ..Material::default() } });
+    let before = r.render(&scene).unwrap();
+    assert!(r.lost().is_none());
+    r.simulate_device_loss();
+    assert!(r.lost().is_some(), "the loss is seen");
+    let after = r.render(&scene).expect("the next frame makes the device again");
+    assert_eq!(r.recoveries, 1);
+    assert!(r.lost().is_none(), "a new device: not lost");
+    let diff: u64 = before.iter().zip(&after).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>() / before.len() as u64;
+    assert!(diff <= 2, "the same picture after: the floor and its texture were put back ({diff})");
+    // New things get new ids (none taken by what was put back).
+    let more = r.add_mesh(&shapes::cube()).unwrap();
+    assert_ne!(more, floor);
+    scene.objects.push(Object { mesh: more, transform: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.5)), material: Material::default() });
+    r.render(&scene).unwrap();
+}

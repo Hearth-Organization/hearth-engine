@@ -565,6 +565,16 @@ pub struct Renderer {
     rt: Option<rt::RayTracing>,
     /// Each mesh's triangles for rays (only with ray tracing).
     rt_meshes: HashMap<MeshId, rt::MeshBlas>,
+    /// Kept to make a new device on (a lost one), with the window's surface.
+    instance: wgpu::Instance,
+    /// Set by the card's driver when the device is lost (a driver reset, a card pulled, a crash): why.
+    lost: std::sync::Arc<std::sync::Mutex<Option<String>>>,
+    /// What's on the card, kept here to put back on a new device after a lost one.
+    kept: Kept,
+    /// An id to use for the next thing added (putting things back with their own ids).
+    forced_id: Option<u32>,
+    /// How many times the device was lost and made again.
+    pub recoveries: u32,
     rt_shadow: wgpu::Texture,
 }
 
@@ -668,6 +678,18 @@ impl Renderer {
             trace: wgpu::Trace::Off,
         }))
         .map_err(|e| format!("the graphics card wouldn't start: {e}"))?;
+        let lost = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        {
+            let l = lost.clone();
+            device.set_device_lost_callback(move |reason, message| {
+                // Dropping our own device (a renderer closed, or replaced after a loss) isn't a loss.
+                if !matches!(reason, wgpu::DeviceLostReason::Destroyed) {
+                    if let Ok(mut g) = l.lock() {
+                        g.get_or_insert_with(|| format!("{reason:?}: {message}"));
+                    }
+                }
+            });
+        }
 
         let (rt, rt_note) = if rt_capable {
             match rt::RayTracing::new(&device) {
@@ -1003,7 +1025,96 @@ impl Renderer {
             rt,
             rt_meshes: HashMap::new(),
             rt_shadow,
+            instance,
+            lost,
+            kept: Kept::default(),
+            forced_id: None,
+            recoveries: 0,
         })
+    }
+
+    /// The next id for something added (or the one it had, when it's being put back after a lost device).
+    fn next_id(&mut self) -> u32 {
+        match self.forced_id.take() {
+            Some(i) => i,
+            None => {
+                let i = self.next_mesh;
+                self.next_mesh += 1;
+                i
+            }
+        }
+    }
+
+    /// Why the graphics device was lost, when it was (it's made again on the next frame by itself).
+    pub fn lost(&self) -> Option<String> {
+        self.lost.lock().ok().and_then(|l| l.clone())
+    }
+
+    /// Loses the device on purpose (tests, and the editor's "check recovery"): the next frame makes it again.
+    pub fn simulate_device_loss(&self) {
+        if let Ok(mut l) = self.lost.lock() {
+            *l = Some("lost on purpose (a test)".into());
+        }
+        self.device.destroy();
+    }
+
+    /// Makes the graphics device again after it was lost (Iron Horizon: a driver reset or a card that fell over
+    /// comes back, not a black screen): a new device on the same window, and everything that was on the card put
+    /// back with the same ids (meshes, detail models, textures, video textures, compute shaders; GPU particles and
+    /// compute shaders start afresh). The frame calls this by itself.
+    pub fn recover(&mut self) -> Result<(), String> {
+        let why = self.lost().unwrap_or_default();
+        let window = self.window.take().map(|w| (w.surface, w.config.width, w.config.height, w.config.present_mode));
+        let (surface, size, mode) = match window {
+            Some((s, w, h, m)) => (Some(s), Some((w, h)), Some(m)),
+            None => (None, None, None),
+        };
+        let mut fresh = Renderer::build(self.instance.clone(), surface, self.width, self.height).map_err(|e| format!("the graphics card was lost ({why}) and couldn't be started again: {e}"))?;
+        if let (Some((w, h)), Some(m)) = (size, mode) {
+            fresh.resize_window(w, h);
+            fresh.set_vsync(m != wgpu::PresentMode::AutoNoVsync);
+        }
+        let kept = std::mem::take(&mut self.kept);
+        let mut problems = Vec::new();
+        for (id, m) in &kept.meshes {
+            fresh.forced_id = Some(*id);
+            if let Err(e) = fresh.add_mesh(m) {
+                problems.push(e);
+            }
+        }
+        for (id, d) in &kept.details {
+            fresh.forced_id = Some(*id);
+            if let Err(e) = fresh.add_detail(d.clone()) {
+                problems.push(e);
+            }
+        }
+        for (id, (rgba, w, h, kind)) in &kept.textures {
+            fresh.forced_id = Some(*id);
+            if let Err(e) = fresh.add_texture_as(rgba, *w, *h, *kind) {
+                problems.push(e);
+            }
+        }
+        for (id, (w, h)) in &kept.videos {
+            fresh.forced_id = Some(*id);
+            if let Err(e) = fresh.add_video_texture(*w, *h) {
+                problems.push(e);
+            }
+        }
+        for (id, (wgsl, w, h)) in &kept.computes {
+            fresh.forced_id = Some(*id);
+            if let Err(e) = fresh.add_compute(wgsl, *w, *h) {
+                problems.push(e);
+            }
+        }
+        fresh.forced_id = None;
+        fresh.next_mesh = self.next_mesh;
+        fresh.recoveries = self.recoveries + 1;
+        *self = fresh;
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("the graphics card was lost ({why}) and started again, but some things couldn't be put back: {}", problems.join("; ")))
+        }
     }
 
     /// Puts a mesh on the graphics card.
@@ -1032,8 +1143,7 @@ impl Renderer {
             }
         }
         let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skin"), contents: &skin_bytes, usage: wgpu::BufferUsages::VERTEX });
-        let id = MeshId(self.next_mesh);
-        self.next_mesh += 1;
+        let id = MeshId(self.next_id());
         let (lo, hi) = mesh.vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| {
             let p = Vec3::from(v.pos);
             (lo.min(p), hi.max(p))
@@ -1043,6 +1153,7 @@ impl Renderer {
             self.rt_meshes.insert(id, b);
         }
         self.meshes.insert(id, GpuMesh { vertices, indices, skin, count: mesh.indices.len() as u32, bounds: (lo, hi) });
+        self.kept.meshes.insert(id.0, mesh.clone());
         Ok(id)
     }
 
@@ -1054,9 +1165,9 @@ impl Renderer {
         let vertices: Vec<Vertex> = detail.vertices.iter().map(|v| Vertex { pos: v.pos, normal: v.normal, uv: v.uv }).collect();
         let (lo, hi) = vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(Vec3::from(v.pos)), hi.max(Vec3::from(v.pos))));
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail vertices"), contents: bytemuck::cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX });
-        let id = DetailId(self.next_mesh);
-        self.next_mesh += 1;
+        let id = DetailId(self.next_id());
         let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail skin"), contents: &vec![0u8; vertices.len() * 8], usage: wgpu::BufferUsages::VERTEX });
+        self.kept.details.insert(id.0, detail.clone());
         self.details.insert(id, GpuDetail { detail, vertices: buffer, skin, bounds: (lo, hi) });
         Ok(id)
     }
@@ -1078,9 +1189,9 @@ impl Renderer {
         }
         let pixels: Vec<[u8; 4]> = rgba.as_chunks::<4>().0.to_vec();
         let view = upload_texture(&self.device, &self.queue, &pixels, width, height, data);
-        let id = TextureId(self.next_mesh);
-        self.next_mesh += 1;
+        let id = TextureId(self.next_id());
         self.textures.insert(id, view);
+        self.kept.textures.insert(id.0, (rgba.to_vec(), width, height, data));
         Ok(id)
     }
 
@@ -1089,9 +1200,10 @@ impl Renderer {
     /// a material can use at once (zero until the first run). Err says what's wrong with the shader; the game
     /// carries on without it.
     pub fn add_compute(&mut self, wgsl: &str, width: u32, height: u32) -> Result<(ComputeId, TextureId), String> {
-        let out = TextureId(self.next_mesh);
-        let c = compute::make(&self.device, &self.queue, &self.compute_layout, wgsl, width, height, out)?;
-        self.next_mesh += 1;
+        let mut c = compute::make(&self.device, &self.queue, &self.compute_layout, wgsl, width, height, TextureId(self.next_mesh))?;
+        let out = TextureId(self.next_id());
+        c.out = out;
+        self.kept.computes.insert(out.0, (wgsl.to_string(), width, height));
         let id = ComputeId(out.0);
         self.textures.insert(out, c.views[c.current].clone());
         self.computes.insert(id, c);
@@ -1103,6 +1215,7 @@ impl Renderer {
         if let Some(c) = self.computes.remove(&id) {
             self.textures.remove(&c.out);
         }
+        self.kept.computes.remove(&id.0);
     }
 
     /// Runs the scene's compute shaders, in order (each one's latest result is what materials and the next ones see).
@@ -1130,10 +1243,10 @@ impl Renderer {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        let id = TextureId(self.next_mesh);
-        self.next_mesh += 1;
+        let id = TextureId(self.next_id());
         self.textures.insert(id, texture.create_view(&wgpu::TextureViewDescriptor::default()));
         self.video_textures.insert(id, (texture, width, height));
+        self.kept.videos.insert(id.0, (width, height));
         Ok(id)
     }
 
@@ -1161,6 +1274,9 @@ impl Renderer {
             return Err(format!("the mesh had {} corners, not {}", m.vertices.size() / std::mem::size_of::<Vertex>() as u64, vertices.len()));
         }
         self.queue.write_buffer(&m.vertices, 0, bytemuck::cast_slice(vertices));
+        if let Some(k) = self.kept.meshes.get_mut(&id.0) {
+            k.vertices = vertices.to_vec();
+        }
         m.bounds = vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(Vec3::from(v.pos)), hi.max(Vec3::from(v.pos))));
         Ok(())
     }
@@ -1169,11 +1285,14 @@ impl Renderer {
     pub fn remove_texture(&mut self, id: TextureId) {
         self.textures.remove(&id);
         self.video_textures.remove(&id);
+        self.kept.textures.remove(&id.0);
+        self.kept.videos.remove(&id.0);
     }
 
     pub fn remove_mesh(&mut self, id: MeshId) {
         self.rt_meshes.remove(&id);
         self.meshes.remove(&id);
+        self.kept.meshes.remove(&id.0);
     }
 
     /// Changes the picture size.
@@ -1822,6 +1941,10 @@ impl Renderer {
 
     /// Draws the scene into the renderer's own picture (for the editor's view, or before `present_with`).
     pub fn draw_offscreen(&mut self, scene: &Scene) -> Result<(), String> {
+        // A lost device is made again first (a frame late, not a black screen for good).
+        if self.lost().is_some() {
+            self.recover()?;
+        }
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hearth frame") });
         self.draw(scene, &mut encoder)?;
         self.queue.submit(Some(encoder.finish()));
@@ -1967,6 +2090,16 @@ fn spot_matrix(l: &PointLight) -> Mat4 {
 }
 
 /// The window: its surface, and the small pass that copies the finished picture onto it.
+/// What's on the card, kept to put back on a new device (after a lost one), by id.
+#[derive(Default)]
+struct Kept {
+    meshes: std::collections::BTreeMap<u32, MeshData>,
+    details: std::collections::BTreeMap<u32, hearth_detail::Detail>,
+    textures: std::collections::BTreeMap<u32, (Vec<u8>, u32, u32, Option<DataKind>)>,
+    videos: std::collections::BTreeMap<u32, (u32, u32)>,
+    computes: std::collections::BTreeMap<u32, (String, u32, u32)>,
+}
+
 struct WindowTarget {
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,

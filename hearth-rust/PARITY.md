@@ -167,6 +167,15 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   wind, soft, floor, water in the editor (tests `gpu_particles_rise_fall_and_stop_on_the_ground_and_the_water`,
   `gpu_particles_bounce_off_what_is_on_screen`). Not yet: sorting see-through GPU particles far to near, shadows
   on them. Missing: the approved look.
+- [x] Safe asset swaps (Iron Horizon, Dec 5): the asset processor says it's building (`hearth_save::building`,
+  ignored when its process is gone) and puts each asset's files in together (`hearth_processor::commit`); the game
+  asks `models::assets_building`, waits to bring changed models in until it's done, and reads a changed file whole
+  before swapping, keeping the old one when it's half written (tests
+  `the_game_can_ask_whether_assets_are_still_building_and_never_sees_half_an_asset`,
+  `a_changed_model_waits_for_the_asset_processor_and_a_half_written_one_is_never_loaded`).
+- [x] A lost graphics device comes back (Iron Horizon, Dec 5): `Renderer::lost`, and the next frame makes a new
+  device on the same window with every mesh, detail model, texture, video texture and compute shader put back under
+  its own id (test `a_lost_graphics_device_comes_back_with_everything_on_it`).
 - [x] Game compute shaders (Iron Horizon, Dec 5): `Renderer::add_compute` runs the game's WGSL every frame
   (`Scene::compute`), keeping its state between frames; its result is a texture materials use. Comes with WAVES
   (bow waves and wakes), RUTS (snow and mud tracks) and NORMALS (bumps from either) (test
