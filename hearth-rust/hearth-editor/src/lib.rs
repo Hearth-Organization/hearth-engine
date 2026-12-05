@@ -130,11 +130,13 @@ pub struct TerrainBrush {
     /// Painting a kind of ground instead of heights (0: rubbing out, back to the ground's own; k: the terrain's
     /// `layers[k - 1]`). None: raising and lowering.
     pub layer: Option<u8>,
+    /// Planting a kind of plant (the terrain's `Plants`, by place in its list); Ctrl takes them away.
+    pub plant: Option<usize>,
 }
 
 impl Default for TerrainBrush {
     fn default() -> TerrainBrush {
-        TerrainBrush { radius: 4.0, strength: 2.0, lower: false, at: None, stroking: false, layer: None }
+        TerrainBrush { radius: 4.0, strength: 2.0, lower: false, at: None, stroking: false, layer: None, plant: None }
     }
 }
 
@@ -2544,7 +2546,24 @@ impl Editor {
             if let Some(at) = b.at {
                 let dt = ui.input(|i| i.stable_dt).min(0.1);
                 let down = b.lower != ui.input(|i| i.modifiers.ctrl);
-                if let Some(t) = self.game.world.get_mut::<hearth_game::Terrain>(e) {
+                if let Some(k) = b.plant {
+                    // Planting (Ctrl: taking away) where the brush is, on the ground.
+                    let ground = self.game.world.get::<hearth_game::Terrain>(e).cloned();
+                    let seed = ui.input(|i| (i.time * 1000.0) as u64) ^ 0x9e37_79b9_7f4a_7c15;
+                    let clear = ui.input(|i| i.modifiers.ctrl);
+                    if let (Some(t), Some(p)) = (ground, self.game.world.get_mut::<hearth_game::foliage::Plants>(e)) {
+                        if let Some(kind) = p.kinds.get_mut(k) {
+                            let (x, y) = (at.x - middle.x, at.y - middle.y);
+                            if clear {
+                                kind.clear(x, y, b.radius);
+                            } else {
+                                let pic = picture.clone();
+                                kind.plant(x, y, b.radius, dt, seed, &|px, py| t.ground_at(pic.as_deref(), px, py));
+                            }
+                            b.stroking = true;
+                        }
+                    }
+                } else if let Some(t) = self.game.world.get_mut::<hearth_game::Terrain>(e) {
                     match b.layer {
                         Some(l) => t.paint_layer(at.x - middle.x, at.y - middle.y, b.radius, l),
                         None => t.paint(at.x - middle.x, at.y - middle.y, b.radius, b.strength * dt * if down { -1.0 } else { 1.0 }),
@@ -3036,6 +3055,83 @@ impl Editor {
                     } else {
                         ui.weak("Drag on the terrain to paint it. Each stroke is one Undo.");
                     }
+                }
+            });
+        }
+        if w.has::<hearth_game::Terrain>(e) {
+            egui::CollapsingHeader::new("Plants (trees, grass, bushes)").default_open(true).show(ui, |ui| {
+                if self.brush.is_none() {
+                    ui.weak("Turn on Terrain › Paint the ground in the view to plant with the brush.");
+                }
+                // Plants: kinds and where they grow (painted with the brush).
+                if !w.has::<hearth_game::foliage::Plants>(e) && ui.button("Add plants to this terrain").clicked() {
+                    w.insert(e, hearth_game::foliage::Plants::default());
+                    done = true;
+                }
+                let plant_names: Vec<String> = w.get::<hearth_game::foliage::Plants>(e).map(|p| p.kinds.iter().map(|k| k.name.clone()).collect()).unwrap_or_default();
+                if let Some(p) = w.get_mut::<hearth_game::foliage::Plants>(e) {
+                    let mut gone = None;
+                    for (k, kind) in p.kinds.iter_mut().enumerate() {
+                        egui::CollapsingHeader::new(format!("{} ({} planted)", kind.name, kind.places.len())).id_salt(("plant kind", k)).show(ui, |ui| {
+                            ui.horizontal(|ui| { ui.label("Name"); done |= finished(&ui.add(egui::TextEdit::singleline(&mut kind.name).desired_width(120.0))); });
+                            ui.horizontal(|ui| { ui.label("Model"); done |= finished(&ui.add(egui::TextEdit::singleline(&mut kind.model).hint_text("trees/oak.glb").desired_width(160.0))); });
+                            ui.horizontal(|ui| { ui.label("Far model"); done |= finished(&ui.add(egui::TextEdit::singleline(&mut kind.far_model).hint_text("none: the same").desired_width(140.0))); });
+                            if !kind.far_model.is_empty() {
+                                done |= finished(&ui.add(egui::Slider::new(&mut kind.far_from, 5.0..=500.0).text("Far model from (m)")));
+                            }
+                            done |= finished(&ui.add(egui::Slider::new(&mut kind.max_distance, 0.0..=3000.0).text("Drawn out to (m, 0: all)")));
+                            done |= finished(&ui.add(egui::Slider::new(&mut kind.density, 0.1..=2000.0).logarithmic(true).text("Planted per 100 m²")));
+                            done |= finished(&ui.add(egui::Slider::new(&mut kind.size[0], 0.1..=10.0).text("Smallest")));
+                            done |= finished(&ui.add(egui::Slider::new(&mut kind.size[1], 0.1..=10.0).text("Biggest")));
+                            done |= finished(&ui.add(egui::Slider::new(&mut kind.sway, 0.0..=0.2).text("Sways in the wind")));
+                            ui.horizontal(|ui| {
+                                if !kind.places.is_empty() && ui.button("Clear them all").clicked() {
+                                    kind.places.clear();
+                                    done = true;
+                                }
+                                if ui.small_button("Take this kind away").clicked() {
+                                    gone = Some(k);
+                                }
+                            });
+                        });
+                    }
+                    if let Some(k) = gone {
+                        p.kinds.remove(k);
+                        if let Some(b) = &mut self.brush {
+                            b.plant = None;
+                        }
+                        done = true;
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Add grass").clicked() {
+                            p.kinds.push(hearth_game::foliage::PlantKind::default());
+                            done = true;
+                        }
+                        if ui.button("Add trees").clicked() {
+                            p.kinds.push(hearth_game::foliage::PlantKind { name: "Trees".into(), density: 1.5, size: [0.8, 1.3], sway: 0.002, far_from: 120.0, ..hearth_game::foliage::PlantKind::default() });
+                            done = true;
+                        }
+                    });
+                }
+                if let Some(b) = &mut self.brush {
+                    if b.plant.is_some_and(|k| k >= plant_names.len()) {
+                        b.plant = None;
+                    }
+                    ui.horizontal_wrapped(|ui| {
+                        for (k, name) in plant_names.iter().enumerate() {
+                            if ui.radio(b.plant == Some(k), format!("Plant {name}")).clicked() {
+                                b.plant = Some(k);
+                                b.layer = None;
+                            }
+                        }
+                    });
+                    if b.plant.is_some() && ui.radio(false, "Shape the ground instead").clicked() {
+                        b.plant = None;
+                    }
+                }
+                if let Some(b) = self.brush.as_mut().filter(|b| b.plant.is_some()) {
+                    ui.add(egui::Slider::new(&mut b.radius, 0.5..=64.0).logarithmic(true).text("Brush size (m)"));
+                    ui.weak("Drag on the terrain to plant (Ctrl: take them away). Each stroke is one Undo.");
                 }
             });
         }

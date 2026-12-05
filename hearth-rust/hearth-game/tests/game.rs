@@ -1601,3 +1601,47 @@ fn a_train_stops_at_the_buffers_and_brakes_never_push_it_back() {
     }
     assert_eq!(g.world.get::<RailVehicle>(loco).unwrap().speed, 0.0, "brakes hold it, never push it");
 }
+
+#[test]
+fn plants_painted_on_a_terrain_are_drawn_as_copies_near_and_far() {
+    use hearth_game::foliage::{PlantKind, Plants, PlantsBuilt};
+    let mut r = match hearth_render::Renderer::headless(64, 64) {
+        Ok(r) => r,
+        Err(err) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{err}");
+            return;
+        }
+    };
+    let dir = std::env::temp_dir().join(format!("hearth-plants-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("tree.gltf"), hearth_assets::sample_gltf()).unwrap();
+    let mut g = Game::new("plants");
+    let land = g.world.spawn_named("Land", Transform::at(Vec3::new(10.0, 0.0, 0.0)));
+    let mut trees = PlantKind { name: "Trees".into(), model: "tree.gltf".into(), far_model: "tree.gltf".into(), far_from: 80.0, density: 5.0, ..PlantKind::default() };
+    trees.plant(0.0, 0.0, 30.0, 1.0, 3, &|_, _| 0.0);
+    let n = trees.places.len();
+    assert!(n > 20, "{n}");
+    g.world.insert(land, Plants { kinds: vec![trees] });
+    let notes = hearth_game::resolve(&mut g.world, &mut r, &dir);
+    assert!(!notes.iter().any(|n| n.contains("can't")), "{notes:?}");
+    let built = g.world.get::<PlantsBuilt>(land).unwrap();
+    assert_eq!(built.sets.len(), 1);
+    assert!(built.sets[0].iter().any(|s| !s.3) && built.sets[0].iter().any(|s| s.3), "a near and a far set");
+    let mut scene = hearth_render::Scene::default();
+    hearth_game::extract(&g.world, &mut scene);
+    assert!(!scene.instanced.is_empty());
+    assert!(scene.instanced.iter().any(|i| i.max_distance == 80.0 && i.min_distance == 0.0), "near out to 80 m");
+    assert!(scene.instanced.iter().any(|i| i.min_distance == 80.0), "far from 80 m");
+    assert!(scene.instanced.iter().all(|i| i.material.sway > 0.0), "they sway");
+    r.render(&scene).unwrap();
+    // Planting more builds again; taking the plants away lets the copies go.
+    g.world.get_mut::<Plants>(land).unwrap().kinds[0].plant(50.0, 0.0, 10.0, 1.0, 9, &|_, _| 0.0);
+    hearth_game::resolve(&mut g.world, &mut r, &dir);
+    g.world.remove::<Plants>(land);
+    hearth_game::resolve(&mut g.world, &mut r, &dir);
+    assert!(g.world.get::<PlantsBuilt>(land).is_none());
+    let mut scene = hearth_render::Scene::default();
+    hearth_game::extract(&g.world, &mut scene);
+    assert!(scene.instanced.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

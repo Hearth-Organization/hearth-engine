@@ -197,7 +197,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   (a near detailed mesh and a far simple one share a set with `min_distance`), drawn with one indirect draw; every
   thing goes through the same copy-aware shaders. `rails::bend_along` lays a mesh (track, road, fence, wire) end to
   end along a curve (tests `many_copies_draw_like_separate_things_and_only_the_near_ones_when_asked`,
-  `a_rail_piece_bends_along_a_curve_end_to_end`). `Material::sway` bends grass, crops and branches in the scene's wind. Not yet: the editor's foliage brush.
+  `a_rail_piece_bends_along_a_curve_end_to_end`). `Material::sway` bends grass, crops and branches in the scene's wind. Plants (`foliage::Plants` on a terrain: kinds of model, where each grows, near and far models, sway) are painted with the terrain brush in the editor (Plant <kind>, Ctrl takes away) and drawn as copies (tests `the_brush_plants_evenly_on_the_ground_and_clears_where_it_rubs`, `plants_painted_on_a_terrain_are_drawn_as_copies_near_and_far`).
 - [~] The ground up close (Iron Horizon, Dec 5): `Material::height_map` traces the view into a height map (parallax
   occlusion: ballast and cobbles stand up and hide what's behind them, fading out by 20 m), and
   `Material::ground_blend` with `Scene::ground` makes a rock's or trunk's foot take the terrain's colour (test

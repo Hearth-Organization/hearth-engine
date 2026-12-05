@@ -9,6 +9,7 @@
 
 pub mod remote;
 pub mod rails;
+pub mod foliage;
 pub mod automation;
 pub mod serialize;
 pub mod achievements;

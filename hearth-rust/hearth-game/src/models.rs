@@ -153,6 +153,30 @@ pub struct Uploaded {
     pub settings: ImportSettings,
 }
 
+impl Uploaded {
+    /// Every mesh part with its place inside the model (its node tree walked from the roots, upright as imported):
+    /// for drawing it as copies (plants).
+    pub fn flat_parts(&self) -> Vec<(Model, glam::Mat4)> {
+        let mut out = Vec::new();
+        let base = self.settings.upright().matrix();
+        let mut todo: Vec<(usize, glam::Mat4, u32)> = self.file.roots.iter().map(|&n| (n, base, 0)).collect();
+        while let Some((n, parent, depth)) = todo.pop() {
+            let Some(node) = self.file.nodes.get(n) else { continue };
+            if depth > 64 {
+                continue;
+            }
+            let m = parent * glam::Mat4::from_scale_rotation_translation(node.scale, node.rotation, node.translation);
+            if let Some(parts) = node.mesh.and_then(|k| self.parts.get(k)) {
+                for p in parts {
+                    out.push((p.clone(), m));
+                }
+            }
+            todo.extend(node.children.iter().map(|&c| (c, m, depth + 1)));
+        }
+        out
+    }
+}
+
 /// Puts a model's meshes and textures on the graphics card.
 pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String>) {
     let mut notes = file.notes.clone();
@@ -543,6 +567,7 @@ pub fn spawn_model(world: &mut World, renderer: &mut Renderer, file: &ModelFile,
 pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<String> {
     let mut notes = waiting_reimports(world, folder);
     notes.extend(crate::prefabs::build(world, folder));
+    notes.extend(crate::foliage::resolve(world, renderer, folder));
     let mut cache = world.remove_resource::<ModelCache>().unwrap_or_default();
     let prims: Vec<(Entity, Primitive)> = world.query::<Primitive>().map(|(e, p)| (e, *p)).collect();
     for (e, p) in prims {
