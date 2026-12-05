@@ -10,6 +10,7 @@ pub mod shapes;
 mod ao;
 pub mod atmosphere;
 pub mod clusters;
+pub mod probes;
 mod decals;
 pub mod gpu_times;
 pub mod compute;
@@ -375,6 +376,8 @@ pub struct Scene {
     /// Where (0, 0, 0) is in the whole world (a huge world's floating origin): when it moves, GPU particles move
     /// back with everything else.
     pub origin: glam::DVec3,
+    /// Reflection and light probes (probes.rs): what's round them reflected and lighting what's inside their reach.
+    pub probes: Vec<probes::Probe>,
 }
 
 /// The ground under everything (a terrain): its colour and its heights over an area of the world.
@@ -477,7 +480,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new() }
     }
 }
 
@@ -534,6 +537,9 @@ struct GpuFrame {
     cluster_more: [f32; 4],
     /// Drawing the mirror view for planar water reflections: on, the water's height (what's below it isn't drawn).
     mirror: [f32; 4],
+    /// The probes photographed so far: where each is and its reach; how many, and their smallest size's level.
+    probes: [[f32; 4]; probes::MAX_PROBES],
+    probe_count: [f32; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -633,6 +639,9 @@ pub struct Renderer {
     /// Planar water reflections: the frame as the mirror camera sees it, and its picture and depth (half size).
     mirror_frame: wgpu::Buffer,
     mirror: Option<(wgpu::Texture, wgpu::Texture, [u32; 2])>,
+    probes: probes::ProbeKit,
+    /// Bound instead of the probes while drawing into them.
+    probe_none: wgpu::TextureView,
     shadow_view: wgpu::TextureView,
     spot_array: wgpu::TextureView,
     point_map: wgpu::Texture,
@@ -897,6 +906,8 @@ impl Renderer {
                 storage_entry(7),
                 storage_entry(8),
                 storage_entry(9),
+                wgpu::BindGroupLayoutEntry { binding: 10, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
+                sampler_entry(11, wgpu::SamplerBindingType::Filtering),
             ],
         });
         let shadow_frame_layout = uniform_layout(&device, "shadow frame", wgpu::ShaderStages::VERTEX_FRAGMENT);
@@ -1155,6 +1166,14 @@ impl Renderer {
             None => None,
         };
         let gpu_times = timed.then(|| std::sync::Mutex::new(gpu_times::GpuTimes::new(&device, &queue)));
+        let cluster_lights = storage_buffer(&device, "cluster lamps", (std::mem::size_of::<GpuLight>() * clusters::MAX_CLUSTERED) as u64);
+        let cluster_ranges = storage_buffer(&device, "cluster ranges", (8 * clusters::CLUSTERS) as u64);
+        let cluster_items = storage_buffer(&device, "cluster items", (4 * clusters::CLUSTERS * clusters::PER_CLUSTER) as u64);
+        let mirror_frame = device.create_buffer(&wgpu::BufferDescriptor { label: Some("mirror frame"), size: std::mem::size_of::<GpuFrame>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+        let probe_kit = probes::ProbeKit::new(&device, HDR, DEPTH, std::mem::size_of::<GpuFrame>() as u64);
+        let probe_none = device
+            .create_texture(&wgpu::TextureDescriptor { label: Some("no probes"), size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: HDR, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] })
+            .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         Ok(Renderer {
             spot_pipeline,
             spot_map,
@@ -1171,11 +1190,13 @@ impl Renderer {
             object_layout,
             frame_buffer,
             frame_layout,
-            cluster_lights: storage_buffer(&device, "cluster lamps", (std::mem::size_of::<GpuLight>() * clusters::MAX_CLUSTERED) as u64),
-            cluster_ranges: storage_buffer(&device, "cluster ranges", (8 * clusters::CLUSTERS) as u64),
-            cluster_items: storage_buffer(&device, "cluster items", (4 * clusters::CLUSTERS * clusters::PER_CLUSTER) as u64),
-            mirror_frame: device.create_buffer(&wgpu::BufferDescriptor { label: Some("mirror frame"), size: std::mem::size_of::<GpuFrame>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }),
+            cluster_lights,
+            cluster_ranges,
+            cluster_items,
+            mirror_frame,
             mirror: None,
+            probes: probe_kit,
+            probe_none,
             shadow_view,
             spot_array,
             point_map,
@@ -1778,6 +1799,14 @@ impl Renderer {
             },
             cluster_more: [clusters::depth_range(&scene.camera).1, self.width as f32, self.height as f32, if scene.lights.len() > MAX_LIGHTS { 1.0 } else { 0.0 }],
             mirror: [0.0; 4],
+            probes: {
+                let mut out = [[0.0f32; 4]; probes::MAX_PROBES];
+                for (k, p) in scene.probes.iter().enumerate().take(probes::MAX_PROBES) {
+                    out[k] = [p.position.x, p.position.y, p.position.z, if self.probes.captured[k] == Some(*p) { p.radius.max(0.01) } else { 0.0 }];
+                }
+                out
+            },
+            probe_count: [scene.probes.len().min(probes::MAX_PROBES) as f32, (probes::PROBE_MIPS - 1) as f32, 0.0, 0.0],
         }
     }
 
@@ -2025,10 +2054,10 @@ impl Renderer {
     }
 
     fn frame_group(&self) -> wgpu::BindGroup {
-        self.frame_group_with(&self.frame_buffer)
+        self.frame_group_with(&self.frame_buffer, &self.probes.view)
     }
 
-    fn frame_group_with(&self, frame: &wgpu::Buffer) -> wgpu::BindGroup {
+    fn frame_group_with(&self, frame: &wgpu::Buffer, probe_view: &wgpu::TextureView) -> wgpu::BindGroup {
         let ao_view = self.ao.result.create_view(&wgpu::TextureViewDescriptor::default());
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("frame"),
@@ -2044,8 +2073,15 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 7, resource: self.cluster_lights.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 8, resource: self.cluster_ranges.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 9, resource: self.cluster_items.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(probe_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::Sampler(&self.probes.sampler) },
             ],
         })
+    }
+
+    /// Every probe photographs what's round it again (on the next frames, one a frame): after the level changed.
+    pub fn recapture_probes(&mut self) {
+        self.probes.captured.iter_mut().for_each(|c| *c = None);
     }
 
     /// Draws the scene into the renderer's picture.
@@ -2112,6 +2148,47 @@ impl Renderer {
             }
         }
         self.gpu_mark(encoder, "shadows");
+        // Probes: one not yet photographed (or moved, or asked to look again) photographs its six views this frame.
+        for k in scene.probes.len().min(probes::MAX_PROBES)..probes::MAX_PROBES {
+            self.probes.captured[k] = None;
+        }
+        if let Some((k, p)) = scene.probes.iter().copied().enumerate().take(probes::MAX_PROBES).find(|(k, p)| self.probes.captured[*k] != Some(*p)) {
+            let depth_view = self.probes.depth.create_view(&Default::default());
+            let c = scene.clear;
+            for face in 0..6 {
+                let fcam = probes::face_camera(&p, face);
+                let fvp = fcam.view_proj(1.0);
+                let mut ff = self.frame_data(scene);
+                ff.view_proj = fvp.to_cols_array_2d();
+                ff.inv_view_proj = fvp.inverse().to_cols_array_2d();
+                ff.camera = [p.position.x, p.position.y, p.position.z, 1.0];
+                ff.shadow[3] = 0.0;
+                ff.rays_more[3] = 0.0;
+                ff.cluster_more[3] = 0.0;
+                ff.probe_count[0] = 0.0; // no probe lights its own photograph
+                self.queue.write_buffer(&self.probes.frames[face], 0, bytemuck::bytes_of(&ff));
+                let group = self.frame_group_with(&self.probes.frames[face], &self.probe_none);
+                let target = self.probes.face_view((k * 6 + face) as u32, 0);
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("hearth probe"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 }), store: wgpu::StoreOp::Store } })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &group, &[]);
+                if scene.sky.is_some() {
+                    pass.set_pipeline(&self.sky_pipeline);
+                    pass.draw(0..3, 0..1);
+                }
+                pass.set_pipeline(&self.pipeline);
+                Renderer::draw_items(&mut pass, items.iter().filter(|i| i.opaque && i.shader.is_none()), true);
+            }
+            self.probes.make_smaller(&self.device, encoder, k);
+            self.probes.captured[k] = Some(p);
+            self.gpu_mark(encoder, "probe");
+        }
         let frame_group = self.frame_group();
         let depth_view = self.depth.create_view(&wgpu::TextureViewDescriptor::default());
         let surface_view = self.ssr.surface.create_view(&wgpu::TextureViewDescriptor::default());
@@ -2216,7 +2293,7 @@ impl Renderer {
             mf.cluster_more[3] = 0.0; // the nearest lamps light it
             mf.mirror = [1.0, h, 0.0, 0.0];
             self.queue.write_buffer(&self.mirror_frame, 0, bytemuck::bytes_of(&mf));
-            let group = self.frame_group_with(&self.mirror_frame);
+            let group = self.frame_group_with(&self.mirror_frame, &self.probes.view);
             if let Some((mc, md, _)) = &self.mirror {
                 let mcv = mc.create_view(&Default::default());
                 let mdv = md.create_view(&Default::default());

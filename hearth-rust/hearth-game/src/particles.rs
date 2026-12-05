@@ -161,6 +161,8 @@ pub struct ParticleState {
     burst_done: bool,
     /// A GPU emitter's burst goes in this frame (it was just turned on).
     burst_now: bool,
+    /// Where the emitter is this frame (set before the emitters are worked on every core at once).
+    at: Mat4,
 }
 
 impl ParticleState {
@@ -189,13 +191,28 @@ fn between(r: f32, [a, b]: [f32; 2]) -> f32 {
 pub fn system(w: &mut World) {
     gpu_bursts(w);
     let dt = w.resource::<Time>().map(|t| t.delta).unwrap_or(0.0);
-    let emitters: Vec<(Entity, ParticleEmitter)> = w.query::<ParticleEmitter>().filter(|(_, p)| !p.gpu).map(|(e, p)| (e, p.clone())).collect();
-    for (e, em) in emitters {
+    // Where each emitter is (one thread), then every emitter moved and fed on every core at once.
+    let emitters: Vec<Entity> = w.query::<ParticleEmitter>().filter(|(_, p)| !p.gpu).map(|(e, _)| e).collect();
+    for e in emitters {
         let m = w.get::<GlobalTransform>(e).map(|g| g.0).unwrap_or(Mat4::IDENTITY);
         if !w.has::<ParticleState>(e) {
             w.insert(e, ParticleState { seed: 0x9E37_79B9_7F4A_7C15 ^ ((e.index as u64 + 1) * 0x2545_F491_4F6C_DD1D), ..ParticleState::default() });
         }
-        let Some(st) = w.get_mut::<ParticleState>(e) else { continue };
+        if let Some(st) = w.get_mut::<ParticleState>(e) {
+            st.at = m;
+        }
+    }
+    w.par_join::<ParticleState, ParticleEmitter>(|_, st, em| {
+        if !em.gpu {
+            step(st, em, dt);
+        }
+    });
+}
+
+/// One emitter's particles for a frame: moved, aged, and new ones from where it is.
+fn step(st: &mut ParticleState, em: &ParticleEmitter, dt: f32) {
+    let m = st.at;
+    {
         // Move and age what's alive.
         let fall = Vec3::new(0.0, 0.0, -em.gravity);
         for p in &mut st.live {

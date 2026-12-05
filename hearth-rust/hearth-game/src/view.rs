@@ -82,6 +82,22 @@ pub struct Lamp {
     pub width: f32,
 }
 
+/// A reflection and light probe here (Atom's reflection probe, DiffuseProbeGrid's remembered light): it photographs
+/// what's round it, and what's within `radius` metres reflects that and is lit by the light it saw bouncing round.
+/// Change `version` to make it look again (after the room changed). Saved in levels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReflectionProbe {
+    pub radius: f32,
+    pub version: u32,
+}
+
+impl Default for ReflectionProbe {
+    fn default() -> ReflectionProbe {
+        ReflectionProbe { radius: 8.0, version: 0 }
+    }
+}
+
 /// A lamp that flickers (a dying tube): every so often its light dips, `speed` dips a second on average, down to
 /// `depth` of its brightness (1: right out). Saved in levels.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -217,6 +233,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     // hundreds of lamps lights what's round the player, not whichever came first.
     let eye = scene.camera.eye;
     scene.lights.sort_by(|a, b| ((a.position - eye).length() - a.range).total_cmp(&((b.position - eye).length() - b.range)));
+    scene.probes = w.query::<ReflectionProbe>().map(|(e, p)| hearth_render::probes::Probe { position: world_matrix(w, e).transform_point3(Vec3::ZERO), radius: p.radius.max(0.5), version: p.version }).collect();
     scene.particles = crate::particles::batches(w);
     scene.gpu_particles = crate::particles::gpu_emitters(w);
     scene.instanced = crate::foliage::instanced(w);

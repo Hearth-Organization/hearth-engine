@@ -271,6 +271,65 @@ impl World {
         self.update_transforms();
     }
 
+    /// Changes every `T` on every core at once (systems with heavy work per entity: particles, crowds, cloth): the
+    /// values are split into a part per core, each worked on its own thread. `f` must only touch its own value.
+    pub fn par_for_each_mut<T: Send + Sync + 'static>(&mut self, f: impl Fn(Entity, &mut T) + Sync) {
+        let st = self.storage_mut::<T>();
+        let n = st.values.len();
+        let cores = std::thread::available_parallelism().map(|c| c.get()).unwrap_or(1).min(n.max(1));
+        if cores <= 1 || n < 64 {
+            for (v, e) in st.values.iter_mut().zip(st.owners.iter()) {
+                f(*e, v);
+            }
+            return;
+        }
+        let chunk = n.div_ceil(cores);
+        let owners = &st.owners;
+        let f = &f;
+        std::thread::scope(|scope| {
+            for (k, part) in st.values.chunks_mut(chunk).enumerate() {
+                let who = &owners[k * chunk..(k * chunk + part.len())];
+                scope.spawn(move || {
+                    for (v, e) in part.iter_mut().zip(who) {
+                        f(*e, v);
+                    }
+                });
+            }
+        });
+    }
+
+    /// Like `par_for_each_mut`, with another component of the same entity to read (an emitter's settings beside its
+    /// state). Entities without a `B` are skipped.
+    pub fn par_join<A: Send + Sync + 'static, B: Sync + 'static>(&mut self, f: impl Fn(Entity, &mut A, &B) + Sync) {
+        assert_ne!(TypeId::of::<A>(), TypeId::of::<B>(), "par_join needs two different components");
+        self.storage_mut::<A>();
+        let b_ptr: *const Storage<B> = match self.storage::<B>() {
+            Some(b) => b,
+            None => return,
+        };
+        // SAFETY: A and B are different types, so their storages are different boxes in the map: the one changed
+        // (A, through `&mut self`) and the one read (B) never overlap, and the map isn't changed while both are held.
+        let b: &Storage<B> = unsafe { &*b_ptr };
+        let a = self.storage_mut::<A>();
+        let n = a.values.len();
+        let cores = std::thread::available_parallelism().map(|c| c.get()).unwrap_or(1).min(n.max(1));
+        let chunk = n.div_ceil(cores.max(1)).max(1);
+        let owners = &a.owners;
+        let f = &f;
+        std::thread::scope(|scope| {
+            for (k, part) in a.values.chunks_mut(chunk).enumerate() {
+                let who = &owners[k * chunk..(k * chunk + part.len())];
+                scope.spawn(move || {
+                    for (v, e) in part.iter_mut().zip(who) {
+                        if let Some(i) = b.index(*e) {
+                            f(*e, v, &b.values[i]);
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     fn storage<T: 'static>(&self) -> Option<&Storage<T>> {
         self.storages.get(&TypeId::of::<T>()).and_then(|s| s.as_any().downcast_ref())
     }

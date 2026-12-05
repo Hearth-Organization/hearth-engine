@@ -309,3 +309,33 @@ fn a_huge_world_keeps_what_is_near_exact_by_moving_its_origin() {
     w.shift_origin(Vec3::ZERO);
     assert_eq!(w.origin().x, 80_000.0, "no move: nothing changes");
 }
+
+#[test]
+fn components_are_worked_on_every_core_at_once_and_each_gets_its_own() {
+    use hearth_world::{Transform, World};
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Speed(f32);
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    struct Pos(f32, u32);
+    let mut w = World::new();
+    let mut ids = Vec::new();
+    for k in 0..5000u32 {
+        let e = w.spawn_named("thing", Transform::default());
+        w.insert(e, Pos(0.0, k));
+        if k % 2 == 0 {
+            w.insert(e, Speed(k as f32));
+        }
+        ids.push(e);
+    }
+    w.par_for_each_mut::<Pos>(|e, p| {
+        p.0 += 1.0;
+        assert_eq!(p.1, e.index, "each value with its own entity");
+    });
+    assert!(w.query::<Pos>().all(|(_, p)| p.0 == 1.0));
+    w.par_join::<Pos, Speed>(|_, p, s| p.0 += s.0);
+    for (k, e) in ids.iter().enumerate() {
+        let p = w.get::<Pos>(*e).unwrap();
+        let want = 1.0 + if k % 2 == 0 { k as f32 } else { 0.0 };
+        assert_eq!(p.0, want, "entity {k}");
+    }
+}

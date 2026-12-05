@@ -40,6 +40,7 @@ pub mod ragdoll;
 pub mod profile;
 pub mod playtest;
 pub mod scripting;
+pub mod lua;
 pub mod states;
 pub mod streaming;
 pub mod stains;
@@ -68,7 +69,7 @@ pub use walker::{FirstPerson, Walker};
 pub use models::{load_model, resolve, spawn_model, BasicShape, Built, FromModel, ImportSettings, ModelCache, ModelNodes, ModelRef, Primitive, Skinned};
 pub use input::{AxisSource, Control, Input, PadAxis, PadButton};
 pub use cameras::{Cameras, Follow, Orbit, Shake};
-pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, SunLight, View};
+pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, ReflectionProbe, SunLight, View};
 pub use window::{run, Mode, Monitor, Screen, Settings};
 
 use glam::Vec3;
@@ -122,6 +123,7 @@ impl Game {
         world.insert_resource(cameras::Cameras::default());
         world.insert_resource(streaming::Streaming::default());
         world.insert_resource(scripting::Scripts::default());
+        world.insert_resource(lua::LuaScripts::default());
         world.insert_resource(scripting::FrameTouches::default());
         world.insert_resource(net::NetEvents::default());
         let mut update = Schedule::default();
@@ -136,6 +138,7 @@ impl Game {
         update.add("particles", particles::system);
         update.add("tweens", tweens::system);
         update.add("scripts", scripting::system);
+        update.add("lua scripts", lua::system);
         update.add("cinematics", cinematics::system);
         update.add("debug fly", debug_overlay::fly_system);
         update.add("flickering lights", view::flicker_system);

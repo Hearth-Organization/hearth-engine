@@ -34,6 +34,8 @@ struct Frame {
     cluster: vec4<f32>,      // clustered lamps: the camera's forward, the first slice's depth
     cluster_more: vec4<f32>, // the last slice's depth, the picture's width and height, any clustered lamps (1)
     mirror: vec4<f32>,       // drawing the mirror view for water: on, the water's height
+    probes: array<vec4<f32>, 8>, // reflection and light probes: where, reach (0: not photographed yet)
+    probe_count: vec4<f32>,  // how many, their smallest size's level
 };
 struct Object {
     model: mat4x4<f32>,
@@ -95,6 +97,50 @@ fn damp_noise(p: vec3<f32>) -> f32 {
 @group(0) @binding(7) var<storage, read> cluster_lights: array<Light>;
 @group(0) @binding(8) var<storage, read> cluster_ranges: array<vec2<u32>>;
 @group(0) @binding(9) var<storage, read> cluster_items: array<u32>;
+// Reflection and light probes (probes.rs): six views each, every size kept (blurrier the smaller).
+@group(0) @binding(10) var probe_tex: texture_2d_array<f32>;
+@group(0) @binding(11) var probe_samp: sampler;
+
+// What a probe saw in direction d, `lod` sizes down (the faces as probes.rs's cameras drew them).
+fn probe_sample(k: u32, d: vec3<f32>, lod: f32) -> vec3<f32> {
+    let a = abs(d);
+    var face = 0u;
+    var f = vec3<f32>(1.0, 0.0, 0.0);
+    var up = vec3<f32>(0.0, 0.0, 1.0);
+    if (a.x >= a.y && a.x >= a.z) {
+        face = select(1u, 0u, d.x > 0.0);
+        f = vec3<f32>(sign(d.x), 0.0, 0.0);
+    } else if (a.y >= a.z) {
+        face = select(3u, 2u, d.y > 0.0);
+        f = vec3<f32>(0.0, sign(d.y), 0.0);
+    } else {
+        face = select(5u, 4u, d.z > 0.0);
+        f = vec3<f32>(0.0, 0.0, sign(d.z));
+        up = vec3<f32>(0.0, 1.0, 0.0);
+    }
+    let r = normalize(cross(f, up));
+    let u = cross(r, f);
+    let kk = max(dot(d, f), 1.0e-4);
+    let uv = vec2<f32>((dot(d, r) / kk + 1.0) * 0.5, (1.0 - dot(d, u) / kk) * 0.5);
+    return textureSampleLevel(probe_tex, probe_samp, clamp(uv, vec2<f32>(0.002), vec2<f32>(0.998)), i32(k * 6u + face), lod).rgb;
+}
+
+// The probe lighting a point (its number, how much: fading out at the edge of its reach), or -1.
+fn probe_for(world: vec3<f32>) -> vec2<f32> {
+    var best = -1.0;
+    var best_d = 1.0;
+    for (var k = 0u; k < u32(frame.probe_count.x); k++) {
+        let p = frame.probes[k];
+        if (p.w > 0.0) {
+            let d = distance(world, p.xyz) / p.w;
+            if (d < best_d) {
+                best_d = d;
+                best = f32(k);
+            }
+        }
+    }
+    return vec2<f32>(best, clamp((1.0 - best_d) / 0.2, 0.0, 1.0));
+}
 
 // Is this point lit by shadowed lamp `slot` at `from`? The lamp looked six ways; use the view this point is in.
 fn lamp_lit(slot: i32, bulb: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -614,13 +660,36 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     if (object.emissive.w > 0.5) {
         open *= mr.r;
     }
+    // Light from all round and its reflection: the sky's, or a probe's (what's round here, off screen too).
+    var env = false;
+    var irradiance = frame.ambient.rgb;
+    var reflected = frame.ambient.rgb;
     if (frame.sky_zenith.w > 0.5) {
-        // Light from the sky, and its reflection (blurrier the rougher the surface).
+        env = true;
+        irradiance = sky(n) * 0.5 + sky(vec3<f32>(0.0, 0.0, 1.0)) * 0.25 + sky(vec3<f32>(0.0, 0.0, -1.0)) * 0.25;
+        reflected = mix(sky(reflect(-v, n)), irradiance, rough * rough);
+    }
+    if (frame.probe_count.x > 0.5) {
+        let pk = probe_for(i.world);
+        if (pk.x >= 0.0) {
+            let top = frame.probe_count.y;
+            // irradiance: the light it saw from the side this point faces, in its blurriest sizes
+            let p_irr = probe_sample(u32(pk.x), n, top - 1.0);
+            let p_ref = probe_sample(u32(pk.x), reflect(-v, n), rough * (top - 1.0));
+            if (env) {
+                irradiance = mix(irradiance, p_irr, pk.y);
+                reflected = mix(reflected, p_ref, pk.y);
+            } else {
+                irradiance = mix(irradiance, p_irr + frame.ambient.rgb, pk.y);
+                reflected = mix(irradiance, p_ref, pk.y);
+            }
+            env = true;
+        }
+    }
+    if (env) {
         let f0 = mix(vec3<f32>(0.04), albedo, metallic);
         let nv = max(dot(n, v), 0.0);
         let fres = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
-        let irradiance = sky(n) * 0.5 + sky(vec3<f32>(0.0, 0.0, 1.0)) * 0.25 + sky(vec3<f32>(0.0, 0.0, -1.0)) * 0.25;
-        let reflected = mix(sky(reflect(-v, n)), irradiance, rough * rough);
         c += ((vec3<f32>(1.0) - fres) * (1.0 - metallic) * albedo * irradiance + fres * reflected) * open;
     } else {
         c += frame.ambient.rgb * albedo * open;

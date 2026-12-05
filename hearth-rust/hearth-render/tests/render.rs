@@ -1622,3 +1622,59 @@ fn a_material_shader_changes_the_surface_and_a_broken_one_is_said() {
     assert_eq!(again.len(), hot.len());
     assert!((0..w).map(|x| pixel(&again, w, x, row)[0]).max().unwrap() > 200, "the material shader came back");
 }
+
+
+#[test]
+fn a_probe_shows_the_red_wall_behind_the_camera_in_a_shiny_floor_and_lights_the_room_with_it() {
+    use hearth_render::probes::Probe;
+    let (w, h) = (160, 120);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(12.0)).unwrap();
+    let cube = r.add_mesh(&shapes::cube()).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, 0.0, 1.6), target: Vec3::new(0.0, 4.0, 0.0), up: Vec3::Z, ..Camera::default() }, ambient: [0.02; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.9, 0.9, 0.9, 1.0], metallic: 1.0, roughness: 0.05, ..Material::default() } });
+    // A glowing red wall behind the camera: never on screen.
+    scene.objects.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(12.0, 0.3, 4.0), glam::Quat::IDENTITY, Vec3::new(0.0, -3.0, 2.0)), material: Material { color: [1.0, 0.1, 0.05, 1.0], emissive: [4.0, 0.3, 0.1], ..Material::default() } });
+    let without = r.render(&scene).unwrap();
+    scene.probes = vec![Probe { position: Vec3::new(0.0, 1.0, 1.2), radius: 10.0, version: 0 }];
+    let _first = r.render(&scene).unwrap(); // photographed this frame
+    let with = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("probe-reflection.png"), &with, w, h).unwrap();
+    let red = |img: &[u8]| -> u64 { (h / 2..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| { let p = pixel(img, w, x, y); (p[0] as i64 - p[2] as i64).max(0) as u64 }).sum() };
+    assert!(red(&with) > red(&without) + 3000, "the floor reflects the red wall behind the camera: {} vs {}", red(&with), red(&without));
+    // Moving it makes it look again; taking it away takes its light away.
+    scene.probes.clear();
+    let gone = r.render(&scene).unwrap();
+    assert!(red(&gone) < red(&with), "no probe, no red");
+}
+
+#[test]
+fn big_waves_move_the_water_surface_and_floating_things_can_ask_where_it_is() {
+    use hearth_render::water::{wave_at, Water};
+    // The height swings by about the waves' height and the slope matches the height's change.
+    let (z0, s0) = wave_at(1.0, 12.0, [1.0, 0.0], 3.0, 2.0, 1.5);
+    let (z1, _) = wave_at(1.0, 12.0, [1.0, 0.0], 3.01, 2.0, 1.5);
+    assert!(((z1 - z0) / 0.01 - s0[0]).abs() < 0.05, "slope matches: {} vs {}", (z1 - z0) / 0.01, s0[0]);
+    let highest = (0..200).map(|k| wave_at(1.0, 12.0, [1.0, 0.0], k as f32 * 0.37, 0.0, 0.0).0).fold(f32::MIN, f32::max);
+    assert!(highest > 0.4 && highest <= 1.0001, "{highest}");
+    let (w, h) = (160, 120);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -14.0, 2.0), target: Vec3::new(0.0, 0.0, 0.0), up: Vec3::Z, ..Camera::default() }, ambient: [0.3; 3], shadows: false, ..Scene::default() };
+    scene.sun = Some(Sun { direction: Vec3::new(0.3, 0.5, -1.0).normalize(), color: [1.0; 3], intensity: 2.0 });
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.water = vec![Water { size: [40.0, 40.0], ripples: 0.0, ..Water::default() }];
+    let flat = r.render(&scene).unwrap();
+    scene.water = vec![Water { size: [40.0, 40.0], ripples: 0.0, waves: 1.2, wave_length: 10.0, ..Water::default() }];
+    let wavy = r.render(&scene).unwrap();
+    save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/water-waves.png"), &wavy, w, h).unwrap();
+    let differ = flat.chunks(4).zip(wavy.chunks(4)).filter(|(a, b)| (a[0] as i32 - b[0] as i32).abs() + (a[2] as i32 - b[2] as i32).abs() > 12).count();
+    assert!(differ > (w * h / 20) as usize, "the waves change the surface: {differ} pixels");
+}

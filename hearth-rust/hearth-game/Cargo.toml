@@ -26,6 +26,8 @@ hearth-assets = { path = "../hearth-assets" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 hearth-save = { path = "../hearth-save" }
 hearth-script = { path = "../hearth-script" }
+# Lua 5.4, built in (mlua: MIT; Lua: MIT): the game's existing Lua scripts, run as O3DE runs them.
+mlua = { version = "0.10", features = ["lua54", "vendored"] }
 hearth-video = { path = "../hearth-video" }
 hearth-levelgen = { path = "../hearth-levelgen" }
 serde = { version = "1", features = ["derive"] }

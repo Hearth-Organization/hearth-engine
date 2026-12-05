@@ -20,6 +20,7 @@ struct W {
     map: vec4<f32>,          // the maps' centre x, y and size x, y (m)
     mirror_view_proj: mat4x4<f32>, // planar reflections: the mirror camera
     mirror: vec4<f32>,       // on, the height it's for
+    waves: vec4<f32>,        // big waves: height, longest length, grid cells across
 };
 
 @group(0) @binding(0) var<uniform> w: W;
@@ -30,16 +31,53 @@ struct W {
 @group(0) @binding(5) var samp: sampler;
 @group(0) @binding(6) var mirror_tex: texture_2d<f32>;
 
-struct Out { @builtin(position) clip: vec4<f32>, @location(0) world: vec3<f32> };
+struct Out { @builtin(position) clip: vec4<f32>, @location(0) world: vec3<f32>, @location(1) wave_slope: vec2<f32> };
+
+// The big waves (water.rs `wave_at`, the same sums): height and slope.
+fn gerstner(p: vec2<f32>, t: f32) -> vec4<f32> {
+    let base = atan2(w.size_flow.w, w.size_flow.z);
+    var lf = array<f32, 4>(1.0, 0.61, 0.37, 0.23);
+    var af = array<f32, 4>(0.5, 0.27, 0.15, 0.08);
+    var turn = array<f32, 4>(0.0, 0.6, -0.9, 1.7);
+    var z = 0.0;
+    var slope = vec2<f32>(0.0);
+    for (var k = 0; k < 4; k++) {
+        let a = base + turn[k];
+        let d = vec2<f32>(cos(a), sin(a));
+        let wl = max(w.waves.y * lf[k], 0.1);
+        let kk = 6.2831853 / wl;
+        let c = sqrt(9.8 / kk);
+        let ph = kk * (dot(d, p) - c * t);
+        let amp = w.waves.x * af[k];
+        z += amp * sin(ph);
+        slope += amp * kk * d * cos(ph);
+    }
+    return vec4<f32>(z, slope, 0.0);
+}
 
 @vertex
 fn vs_water(@builtin(vertex_index) vi: u32) -> Out {
     var corners = array<vec2<f32>, 6>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
-    let c = corners[vi];
-    let p = vec3<f32>(w.center.xy + c * w.size_flow.xy * 0.5, w.center.z);
     var o: Out;
+    o.wave_slope = vec2<f32>(0.0);
+    if (w.waves.x <= 0.0) {
+        let c = corners[vi];
+        let p = vec3<f32>(w.center.xy + c * w.size_flow.xy * 0.5, w.center.z);
+        o.clip = w.view_proj * vec4<f32>(p, 1.0);
+        o.world = p;
+        return o;
+    }
+    // A grid of cells whose corners ride the waves.
+    let g = u32(w.waves.z);
+    let cell = vi / 6u;
+    let corner = (corners[vi % 6u] + 1.0) * 0.5;
+    let cxy = (vec2<f32>(f32(cell % g), f32(cell / g)) + corner) / f32(g) * 2.0 - 1.0;
+    let flat = w.center.xy + cxy * w.size_flow.xy * 0.5;
+    let wave = gerstner(flat, w.eye_time.w);
+    let p = vec3<f32>(flat, w.center.z + wave.x);
     o.clip = w.view_proj * vec4<f32>(p, 1.0);
     o.world = p;
+    o.wave_slope = wave.yz;
     return o;
 }
 
@@ -133,7 +171,7 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     let eye = w.eye_time.xyz;
     let uv = i.clip.xy / w.screen.xy;
     // The surface's tilt: the ripples, and the game's own waves (a compute shader's normal map: wakes).
-    var slope = ripples(i.world.xy, t) * w.scatter.w;
+    var slope = ripples(i.world.xy, t) * w.scatter.w + i.wave_slope;
     let muv = (i.world.xy - w.map.xy) / max(w.map.zw, vec2<f32>(0.001)) + 0.5;
     let in_map = all(muv >= vec2<f32>(0.0)) && all(muv <= vec2<f32>(1.0));
     if (w.zenith.w > 0.5 && in_map) {

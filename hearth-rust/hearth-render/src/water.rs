@@ -34,6 +34,10 @@ pub struct Water {
     /// reflections of the far bank, the train on the causeway. Costs a second, half-size view. Off: traced across the
     /// screen only.
     pub planar: bool,
+    /// Big waves that move the surface itself (four travelling waves across the flow): how high (metres,
+    /// 0 a flat surface) and how long the longest are (metres). The sea along a causeway, a wind-blown lake.
+    pub waves: f32,
+    pub wave_length: f32,
     /// Foam along shores and around things standing in it, and from `foam_map` (0 none).
     pub foam: f32,
     /// The game's own waves: a normal map over `map_center`/`map_size` (a compute shader's NORMALS: wakes).
@@ -59,6 +63,8 @@ impl Default for Water {
             reflections: 1.0,
             caustics: 0.6,
             planar: false,
+            waves: 0.0,
+            wave_length: 12.0,
             foam: 0.8,
             normal_map: None,
             foam_map: None,
@@ -99,6 +105,30 @@ struct Uniform {
     mirror_view_proj: [[f32; 4]; 4],
     /// on, the height
     mirror: [f32; 4],
+    /// big waves: height, longest length, grid cells across
+    waves: [f32; 4],
+}
+
+/// Cells across a wavy surface's grid (its corners move with the waves).
+pub const WAVE_GRID: u32 = 96;
+
+/// The big waves' height and slope at a place and time (as water.wgsl moves the surface): for floating things.
+pub fn wave_at(height: f32, length: f32, flow: [f32; 2], x: f32, y: f32, t: f32) -> (f32, [f32; 2]) {
+    let base = flow[1].atan2(flow[0]);
+    let (mut z, mut slope) = (0.0, [0.0, 0.0]);
+    for (lf, af, turn) in [(1.0f32, 0.5f32, 0.0f32), (0.61, 0.27, 0.6), (0.37, 0.15, -0.9), (0.23, 0.08, 1.7)] {
+        let a = base + turn;
+        let d = [a.cos(), a.sin()];
+        let wl = (length * lf).max(0.1);
+        let kk = std::f32::consts::TAU / wl;
+        let c = (9.8 / kk).sqrt();
+        let ph = kk * (d[0] * x + d[1] * y - c * t);
+        let amp = height * af;
+        z += amp * ph.sin();
+        slope[0] += amp * kk * d[0] * ph.cos();
+        slope[1] += amp * kk * d[1] * ph.cos();
+    }
+    (z, slope)
 }
 
 /// The light around, for the water.
@@ -214,6 +244,7 @@ impl WaterPass {
                 horizon: a.horizon.extend(if fm.is_some() { 1.0 } else { 0.0 }).to_array(),
                 map: [wa.map_center[0], wa.map_center[1], wa.map_size[0].max(0.01), wa.map_size[1].max(0.01)],
                 mirror_view_proj: a.mirror.as_ref().map(|m| m.1).unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
+                waves: [wa.waves.max(0.0), wa.wave_length.max(0.5), WAVE_GRID as f32, 0.0],
                 mirror: match &a.mirror {
                     Some(m) if wa.planar && (m.2 - wa.center.z).abs() < 0.05 => [1.0, m.2, 0.0, 0.0],
                     _ => [0.0; 4],
@@ -221,7 +252,8 @@ impl WaterPass {
             };
             let buffer = wgpu::util::DeviceExt::create_buffer_init(device, &wgpu::util::BufferInitDescriptor { label: Some("water"), contents: bytemuck::bytes_of(&u), usage: wgpu::BufferUsages::UNIFORM });
             let inside = a.eye.z < wa.center.z && (a.eye.x - wa.center.x).abs() <= wa.size[0] * 0.5 && (a.eye.y - wa.center.y).abs() <= wa.size[1] * 0.5;
-            groups.push((inside, device.create_bind_group(&wgpu::BindGroupDescriptor {
+            let verts = if wa.waves > 0.0 { 6 * WAVE_GRID * WAVE_GRID } else { 6 };
+            groups.push((inside, verts, device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("water"),
                 layout: &self.layout,
                 entries: &[
@@ -246,15 +278,15 @@ impl WaterPass {
             multiview_mask: None,
         });
         // The camera under one of them: the whole picture through its water first.
-        if let Some((_, g)) = groups.iter().find(|(inside, _)| *inside) {
+        if let Some((_, _, g)) = groups.iter().find(|(inside, _, _)| *inside) {
             pass.set_pipeline(&self.under);
             pass.set_bind_group(0, g, &[]);
             pass.draw(0..3, 0..1);
         }
         pass.set_pipeline(&self.pipeline);
-        for (_, g) in &groups {
+        for (_, verts, g) in &groups {
             pass.set_bind_group(0, g, &[]);
-            pass.draw(0..6, 0..1);
+            pass.draw(0..*verts, 0..1);
         }
     }
 }
