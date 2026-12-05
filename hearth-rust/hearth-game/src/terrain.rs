@@ -230,7 +230,7 @@ impl hearth_render::vt::PageSource for TerrainPages {
                 let (ax, ay) = (gx - i0 as f32, gy - j0 as f32);
                 let mut c = [0f32; 4];
                 let mut total = 0.0;
-                for k in 0..kinds {
+                for (k, flat_k) in flat.iter().enumerate() {
                     let w00 = grid[j0 * G + i0].get(k).copied().unwrap_or(0.0);
                     let w10 = grid[j0 * G + i0 + 1].get(k).copied().unwrap_or(0.0);
                     let w01 = grid[(j0 + 1) * G + i0].get(k).copied().unwrap_or(0.0);
@@ -241,7 +241,7 @@ impl hearth_render::vt::PageSource for TerrainPages {
                     }
                     let p = match self.kinds.get(k).and_then(|p| p.as_ref()) {
                         Some(pic) => pic.at(wx, wy, texel),
-                        None => flat[k],
+                        None => *flat_k,
                     };
                     for ch in 0..3 {
                         c[ch] += p[ch] as f32 * w;

@@ -1699,7 +1699,8 @@ fn a_thing_moving_on_its_own_is_smeared_and_the_still_ones_beside_it_are_not() {
     scene.objects = [stripes(0.0, 1.5), stripes(0.0, -1.5)].concat();
     let _ = r.render(&scene).unwrap();
     let still = r.render(&scene).unwrap();
-    scene.objects = [stripes(0.35, 1.5), stripes(0.0, -1.5)].concat();
+    // moved a stripe and a half since last frame: the smear spans more than a stripe and its gap
+    scene.objects = [stripes(1.5, 1.5), stripes(0.0, -1.5)].concat();
     let moving = r.render(&scene).unwrap();
     save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/motion-blur-objects.png"), &moving, w, h).unwrap();
     // the moving row's pixels say how far they moved; the still row's say nothing
