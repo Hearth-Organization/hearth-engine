@@ -30,13 +30,20 @@ fn vs_full(@builtin(vertex_index) i: u32) -> Out {
     return o;
 }
 
+// A colour with no NaN or infinity in it: one bad pixel (a lamp's maths at a grazing angle) must never spread
+// through the bloom into a black square with a glowing edge.
+fn finite3(c: vec3<f32>) -> vec3<f32> {
+    let ok = (c == c) & (abs(c) < vec3<f32>(1.0e20));
+    return select(vec3<f32>(0.0), c, ok);
+}
+
 // Four bilinear samples around the point: a 4 x 4 average, smooth when shrinking.
 fn box4(uv: vec2<f32>) -> vec3<f32> {
     let t = 1.0 / vec2<f32>(textureDimensions(src));
-    var c = textureSampleLevel(src, samp, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb;
-    c += textureSampleLevel(src, samp, uv + vec2<f32>(t.x, -t.y), 0.0).rgb;
-    c += textureSampleLevel(src, samp, uv + vec2<f32>(-t.x, t.y), 0.0).rgb;
-    c += textureSampleLevel(src, samp, uv + vec2<f32>(t.x, t.y), 0.0).rgb;
+    var c = finite3(textureSampleLevel(src, samp, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
+    c += finite3(textureSampleLevel(src, samp, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
+    c += finite3(textureSampleLevel(src, samp, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
+    c += finite3(textureSampleLevel(src, samp, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
     return c * 0.25;
 }
 
@@ -85,7 +92,7 @@ fn fs_lum(i: Out) -> @location(0) vec4<f32> {
     for (var y = 0; y < 16; y++) {
         for (var x = 0; x < 16; x++) {
             let uv = (vec2<f32>(f32(x), f32(y)) + vec2<f32>(0.5)) / 16.0;
-            let c = textureSampleLevel(src, samp, uv, 0.0).rgb;
+            let c = finite3(textureSampleLevel(src, samp, uv, 0.0).rgb);
             total += log(max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0001));
         }
     }
@@ -102,9 +109,9 @@ fn fs_compose(i: Out) -> @location(0) vec4<f32> {
         let used_to = exp(textureLoad(eye_tex, vec2<i32>(0, 0), 0).r) * post.grade.x;
         exposure *= clamp(0.18 / max(used_to, 0.0001), post.adapt.z, post.adapt.w);
     }
-    var hdr = textureSampleLevel(src, samp, i.uv, 0.0).rgb * exposure;
+    var hdr = finite3(textureSampleLevel(src, samp, i.uv, 0.0).rgb) * exposure;
     if (post.bloom.w > 0.5) {
-        hdr += textureSampleLevel(extra, samp, i.uv, 0.0).rgb * post.bloom.x;
+        hdr += finite3(textureSampleLevel(extra, samp, i.uv, 0.0).rgb) * post.bloom.x;
     }
     var c = aces(hdr);
     let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));

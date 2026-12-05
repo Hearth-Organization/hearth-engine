@@ -1667,3 +1667,59 @@ fn with_hundreds_of_lamps_the_nearest_to_the_camera_are_lit() {
     assert!(farthest_lit < 20.0, "the lit ones are round the camera (farthest {farthest_lit} m)");
     assert!(hearth_render::MAX_LIGHTS >= 64);
 }
+
+#[test]
+fn a_hall_of_many_ceiling_lamps_draws_lit_with_no_black_spots() {
+    // Noclip's Level 0 at the size that showed black squares with glowing edges (bad pixels spread by the bloom).
+    use hearth_game::{BasicShape, Environment, Primitive};
+    use hearth_render::Renderer;
+    let (w, h) = (640u32, 360u32);
+    let mut r = match Renderer::headless(w, h) {
+        Ok(r) => r,
+        Err(e) => {
+            assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "{e}");
+            return;
+        }
+    };
+    let mut g = Game::new("lamps");
+    if let Some(env) = g.world.resource_mut::<Environment>() {
+        env.sky = None;
+        env.ambient = [0.16, 0.13, 0.07];
+    }
+    let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(2.0, 2.0, 1.6)));
+    g.world.insert(cam, View::default());
+    let slab = |g: &mut Game, at: Vec3, size: Vec3, color: [f32; 4]| {
+        let e = g.world.spawn_named("Slab", Transform { translation: at, scale: size, ..Transform::default() });
+        g.world.insert(e, Primitive { color, roughness: 0.9, ..Primitive::new(BasicShape::Cube) });
+    };
+    slab(&mut g, Vec3::new(2.0, 40.0, -0.05), Vec3::new(120.0, 120.0, 0.1), [0.36, 0.29, 0.14, 1.0]);
+    slab(&mut g, Vec3::new(2.0, 40.0, 3.05), Vec3::new(120.0, 120.0, 0.1), [0.7, 0.67, 0.52, 1.0]);
+    for k in 0..12 {
+        slab(&mut g, Vec3::new(-4.0 + (k % 2) as f32 * 12.0, 4.0 + (k / 2) as f32 * 8.0, 1.5), Vec3::new(0.2, 4.2, 3.0), [0.62, 0.52, 0.22, 1.0]);
+    }
+    for x in -14..15 {
+        for y in -2..28 {
+            let l = g.world.spawn_named("Lamp", Transform::at(Vec3::new(x as f32 * 4.0 + 2.0, y as f32 * 4.0 + 2.0, 2.95)));
+            g.world.insert(l, Lamp { color: [1.0, 0.93, 0.75], intensity: 14.0, range: 9.0, cone: None, shadows: false, size: 0.6, length: 0.0, width: 0.0 });
+        }
+    }
+    hearth_game::resolve(&mut g.world, &mut r, std::path::Path::new("."));
+    let img = hearth_game::ui::screenshot(&mut g, &mut r, 3).unwrap();
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/many-lamps.png");
+    hearth_render::save_png(&out, &img, w, h).unwrap();
+    // No black pixel ringed by bright ones (what a NaN spread by the bloom looks like).
+    let px = |x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        img[i] as u32 + img[i + 1] as u32 + img[i + 2] as u32
+    };
+    let mut spots = 0;
+    for y in (4..h - 4).step_by(2) {
+        for x in (4..w - 4).step_by(2) {
+            if px(x, y) < 15 && [px(x - 4, y), px(x + 4, y), px(x, y - 4), px(x, y + 4)].iter().all(|&n| n > 300) {
+                spots += 1;
+            }
+        }
+    }
+    println!("::notice::many lamps: {spots} black spots");
+    assert_eq!(spots, 0, "black spots in a lit hall (see many-lamps.png)");
+}

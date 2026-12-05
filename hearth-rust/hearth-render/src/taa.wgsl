@@ -44,7 +44,7 @@ fn unsquash(c: vec3<f32>) -> vec3<f32> {
 fn fs_taa(i: Out) -> @location(0) vec4<f32> {
     let size = vec2<i32>(textureDimensions(src));
     let px = vec2<i32>(i.clip.xy);
-    let cur = squash(textureLoad(src, px, 0).rgb);
+    let cur = squash(finite3(textureLoad(src, px, 0).rgb));
     if (post.taa.y < 0.5) {
         return vec4<f32>(unsquash(cur), 1.0);
     }
@@ -53,7 +53,7 @@ fn fs_taa(i: Out) -> @location(0) vec4<f32> {
     var hi = cur;
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
-            let c = squash(textureLoad(src, clamp(px + vec2<i32>(dx, dy), vec2<i32>(0), size - vec2<i32>(1)), 0).rgb);
+            let c = squash(finite3(textureLoad(src, clamp(px + vec2<i32>(dx, dy), vec2<i32>(0), size - vec2<i32>(1)), 0).rgb));
             lo = min(lo, c);
             hi = max(hi, c);
         }
@@ -70,6 +70,12 @@ fn fs_taa(i: Out) -> @location(0) vec4<f32> {
     if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) {
         return vec4<f32>(unsquash(cur), 1.0);
     }
-    let old = clamp(squash(textureSampleLevel(history, samp, uv, 0.0).rgb), lo, hi);
+    let old = clamp(squash(finite3(textureSampleLevel(history, samp, uv, 0.0).rgb)), lo, hi);
     return vec4<f32>(unsquash(mix(old, cur, clamp(post.taa.z, 0.02, 1.0))), 1.0);
+}
+
+// No NaN or infinity carried into the history (it would stay on screen).
+fn finite3(c: vec3<f32>) -> vec3<f32> {
+    let ok = (c == c) & (abs(c) < vec3<f32>(1.0e20));
+    return select(vec3<f32>(0.0), c, ok);
 }

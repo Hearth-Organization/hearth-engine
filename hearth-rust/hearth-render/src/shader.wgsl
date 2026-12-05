@@ -288,7 +288,8 @@ const PI: f32 = 3.14159265;
 
 fn d_ggx(nh: f32, a: f32) -> f32 {
     let a2 = a * a;
-    let d = nh * nh * (a2 - 1.0) + 1.0;
+    // never 0 / 0 (a mirror-smooth surface seen exactly along its shine)
+    let d = max(nh * nh * (a2 - 1.0) + 1.0, 1.0e-4);
     return a2 / (PI * d * d);
 }
 
@@ -304,7 +305,9 @@ fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, albedo: 
 // The same, for a ball of light `spread` wide as seen from here (its radius over its distance): the shine is
 // widened to the lamp's size and kept to the same total brightness (Karis's sphere lights).
 fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough: f32, spread: f32) -> vec3<f32> {
-    let h = normalize(v + l);
+    // v + l is zero when the light is exactly behind the eye's line: no half vector (it was NaN)
+    let hv = v + l;
+    let h = select(n, hv / sqrt(max(dot(hv, hv), 1.0e-12)), dot(hv, hv) > 1.0e-12);
     let nl = max(dot(n, l), 0.0);
     let nv = max(dot(n, v), 0.0001);
     let nh = max(dot(n, h), 0.0);
