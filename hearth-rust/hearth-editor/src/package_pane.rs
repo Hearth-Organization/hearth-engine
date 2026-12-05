@@ -418,9 +418,9 @@ impl Editor {
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(b).color(look::TEXT)));
                         });
                     };
-                    let mb = ui.ctx().memory_mut(|m| m.data.get_temp::<f64>(egui::Id::new(("package mb", &project)))).unwrap_or_else(|| {
+                    let mb = ui.ctx().memory_mut(|m| m.data.get_temp::<f64>(egui::Id::unique(("package mb", &project)))).unwrap_or_else(|| {
                         let mb = project_mb(&project);
-                        ui.ctx().memory_mut(|m| m.data.insert_temp(egui::Id::new(("package mb", &project)), mb));
+                        ui.ctx().memory_mut(|m| m.data.insert_temp(egui::Id::unique(("package mb", &project)), mb));
                         mb
                     });
                     let size = if mb >= 1024.0 { format!("about {:.1} GB", mb / 1024.0) } else { format!("about {:.0} MB", mb.max(1.0)) };

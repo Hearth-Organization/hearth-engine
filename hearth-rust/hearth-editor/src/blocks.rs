@@ -181,7 +181,7 @@ enum Edit {
 /// Asks the window to move a block from one list to another once it's drawn (the lists are nested, so only the
 /// window can reach both).
 fn ask_move(ui: &egui::Ui, from: (String, usize), to: (String, usize)) {
-    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hearth blocks move"), (from, to)));
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("hearth blocks move"), (from, to)));
 }
 
 /// A list of blocks by its id: "stack0" (a When's), "stack0-2-then", "stack0-2-else", "stack0-2-body" (inside the
@@ -537,7 +537,7 @@ impl Pane {
                     self.blocks.stacks.remove(k);
                 }
                 // A block dragged into another list (asked for while drawing).
-                if let Some(((fid, fk), (tid, tk))) = ui.ctx().data_mut(|d| d.remove_temp::<((String, usize), (String, usize))>(egui::Id::new("hearth blocks move"))) {
+                if let Some(((fid, fk), (tid, tk))) = ui.ctx().data_mut(|d| d.remove_temp::<((String, usize), (String, usize))>(egui::Id::unique("hearth blocks move"))) {
                     if let Err(why) = move_between(&mut self.blocks.stacks, (&fid, fk), (&tid, tk)) {
                         self.output.push(format!("Not moved: {why}"));
                     }
