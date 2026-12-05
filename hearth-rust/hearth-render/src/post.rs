@@ -32,6 +32,10 @@ pub struct Post {
     pub ao_radius: f32,
     /// Smooth the jagged edges (FXAA).
     pub smooth_edges: bool,
+    /// Smooth edges over time (TAA): each frame is drawn a fraction of a pixel off, and the frames are blended
+    /// where the camera says they line up; shimmering edges and thin things settle. Best with the camera moving
+    /// smoothly; things that move on their own are kept sharp by not blending past what's around them.
+    pub temporal: bool,
     /// Reflections of what's on screen in shiny surfaces (0 = off, 1 = normal).
     pub reflections: f32,
     /// How far reflections look (metres).
@@ -59,7 +63,7 @@ pub struct Post {
 
 impl Default for Post {
     fn default() -> Post {
-        Post { bloom: 0.06, bloom_threshold: 1.0, saturation: 1.0, contrast: 1.0, warmth: 0.0, vignette: 0.0, grain: 0.0, ao: 1.0, ao_radius: 0.5, smooth_edges: true, reflections: 1.0, reflection_reach: 40.0, bounce: 1.0, bounce_reach: 3.0, focus_distance: 0.0, focus_range: 2.0, focus_blur: 0.01, motion_blur: 0.0, eye_adaptation: false, adapt_speed: 1.0, adapt_min: 0.25, adapt_max: 4.0 }
+        Post { bloom: 0.06, bloom_threshold: 1.0, saturation: 1.0, contrast: 1.0, warmth: 0.0, vignette: 0.0, grain: 0.0, ao: 1.0, ao_radius: 0.5, smooth_edges: true, temporal: false, reflections: 1.0, reflection_reach: 40.0, bounce: 1.0, bounce_reach: 3.0, focus_distance: 0.0, focus_range: 2.0, focus_blur: 0.01, motion_blur: 0.0, eye_adaptation: false, adapt_speed: 1.0, adapt_min: 0.25, adapt_max: 4.0 }
     }
 }
 
@@ -74,12 +78,32 @@ struct GpuPost {
     camera: [f32; 4],
     inv_view_proj: [[f32; 4]; 4],
     prev_view_proj: [[f32; 4]; 4],
+    /// TAA: on, the frame's history usable (0 after a resize or when it was off), how much of this frame (0..1).
+    taa: [f32; 4],
+}
+
+/// The sub-pixel offsets TAA draws each frame at (Halton 2 and 3, -0.5..0.5 of a pixel), eight then round again.
+pub fn halton_jitter(frame: u32) -> (f32, f32) {
+    let h = |mut i: u32, b: u32| {
+        let (mut f, mut r) = (1.0f32, 0.0f32);
+        while i > 0 {
+            f /= b as f32;
+            r += f * (i % b) as f32;
+            i /= b;
+        }
+        r
+    };
+    let i = frame % 8 + 1;
+    (h(i, 2) - 0.5, h(i, 3) - 0.5)
 }
 
 /// Where the camera is this frame (for the lens) and the game's clock (for the eye's adjusting).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LensView {
+    /// What the scene was drawn with (TAA's sub-pixel offset in it).
     pub view_proj: Mat4,
+    /// The same without the offset (what the next frame lines up against).
+    pub plain_view_proj: Mat4,
     pub eye: Vec3,
     pub time: f32,
 }
@@ -109,6 +133,11 @@ pub(crate) struct PostChain {
     adapted: bool,
     prev_view_proj: Option<Mat4>,
     last_time: Option<f32>,
+    taa_layout: wgpu::BindGroupLayout,
+    taa: wgpu::RenderPipeline,
+    /// The blended picture so far (TAA), and whether it can be used this frame.
+    history: wgpu::Texture,
+    history_ok: bool,
 }
 
 fn texture(device: &wgpu::Device, label: &str, w: u32, h: u32) -> wgpu::Texture {
@@ -179,6 +208,29 @@ impl PostChain {
             multiview_mask: None,
             cache: None,
         });
+        let taa_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("taa"),
+            entries: &[
+                entry(0, tex),
+                entry(1, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                entry(3, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
+                entry(4, tex),
+            ],
+        });
+        let taa_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth taa"), source: wgpu::ShaderSource::Wgsl(include_str!("taa.wgsl").into()) });
+        let taa_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("taa"), bind_group_layouts: &[Some(&taa_layout)], immediate_size: 0 });
+        let taa = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("fs_taa"),
+            layout: Some(&taa_pl),
+            vertex: wgpu::VertexState { module: &taa_shader, entry_point: Some("vs_full"), compilation_options: Default::default(), buffers: &[] },
+            fragment: Some(wgpu::FragmentState { module: &taa_shader, entry_point: Some("fs_taa"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth post"), source: wgpu::ShaderSource::Wgsl(include_str!("post.wgsl").into()) });
         let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("post"), bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let make = |entry: &str, format: wgpu::TextureFormat, blend: Option<wgpu::BlendState>| {
@@ -221,6 +273,10 @@ impl PostChain {
             adapted: false,
             prev_view_proj: None,
             last_time: None,
+            taa_layout,
+            taa,
+            history: texture(device, "hearth taa history", w, h),
+            history_ok: false,
             layout,
             sampler,
             uniform,
@@ -234,6 +290,18 @@ impl PostChain {
         (self.hdr, self.bloom) = chain(device, w, h);
         self.hdr2 = texture(device, "hearth lens", w, h);
         self.ldr = ldr_texture(device, self.ldr.format(), w, h);
+        self.history = texture(device, "hearth taa history", w, h);
+        self.history_ok = false;
+    }
+
+    /// This frame's sub-pixel offset for drawing the scene (TAA), as a matrix put in front of the camera's; the same
+    /// all frame, the next one at the next `run`. Nothing when TAA is off.
+    pub fn jitter(&self, p: &Post, w: u32, h: u32) -> Mat4 {
+        if !p.temporal || w == 0 || h == 0 {
+            return Mat4::IDENTITY;
+        }
+        let (jx, jy) = halton_jitter(self.frame.wrapping_add(1));
+        Mat4::from_translation(Vec3::new(2.0 * jx / w as f32, 2.0 * jy / h as f32, 0.0))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -274,8 +342,8 @@ impl PostChain {
     pub fn run(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, p: &Post, exposure: f32, out: &wgpu::TextureView, depth: &wgpu::Texture, view: LensView) {
         self.frame = self.frame.wrapping_add(1);
         let bloom_on = p.bloom > 0.0 && !self.bloom.is_empty();
-        let prev = self.prev_view_proj.unwrap_or(view.view_proj);
-        self.prev_view_proj = Some(view.view_proj);
+        let prev = self.prev_view_proj.unwrap_or(view.plain_view_proj);
+        self.prev_view_proj = Some(view.plain_view_proj);
         let dt = self.last_time.map(|t| (view.time - t).clamp(0.0, 0.5)).unwrap_or(0.0);
         self.last_time = Some(view.time);
         // The first frame the eye adjusts at once; then over time.
@@ -290,8 +358,44 @@ impl PostChain {
             camera: [view.eye.x, view.eye.y, view.eye.z, 1.0],
             inv_view_proj: view.view_proj.inverse().to_cols_array_2d(),
             prev_view_proj: prev.to_cols_array_2d(),
+            taa: [if p.temporal { 1.0 } else { 0.0 }, if p.temporal && self.history_ok { 1.0 } else { 0.0 }, 0.1, 0.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
+        // TAA first: this frame blended with the ones before, where they line up, into hdr2; kept as the history and
+        // copied back over the picture.
+        if p.temporal {
+            let (src, d, hist) = (self.hdr.create_view(&Default::default()), depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() }), self.history.create_view(&Default::default()));
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("taa"),
+                layout: &self.taa_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&src) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&d) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    wgpu::BindGroupEntry { binding: 3, resource: self.uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&hist) },
+                ],
+            });
+            let target = self.hdr2.create_view(&Default::default());
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("hearth taa"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } })],
+                    depth_stencil_attachment: None,
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&self.taa);
+                pass.set_bind_group(0, &group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            encoder.copy_texture_to_texture(self.hdr2.as_image_copy(), self.history.as_image_copy(), self.history.size());
+            encoder.copy_texture_to_texture(self.hdr2.as_image_copy(), self.hdr.as_image_copy(), self.hdr.size());
+            self.history_ok = true;
+        } else {
+            self.history_ok = false;
+        }
         // The lens: depth of field and motion blur, into hdr2 and back over the picture.
         if p.focus_distance > 0.0 || p.motion_blur > 0.0 {
             let (src, d) = (self.hdr.create_view(&Default::default()), depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() }));

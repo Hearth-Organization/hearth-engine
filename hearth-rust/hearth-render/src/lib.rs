@@ -15,7 +15,7 @@ mod particles;
 mod post;
 pub mod rt;
 mod ssr;
-pub use post::Post;
+pub use post::{halton_jitter, Post};
 
 use std::collections::HashMap;
 
@@ -1335,7 +1335,8 @@ impl Renderer {
             None => ([0.0, 0.0, -1.0, 0.0], [0.0; 4]),
         };
         let e = scene.camera.eye;
-        let vp = scene.camera.view_proj(self.width as f32 / self.height as f32);
+        // Drawn a fraction of a pixel off each frame when TAA is on (post.rs `jitter`).
+        let vp = self.post.jitter(&scene.post, self.width, self.height) * scene.camera.view_proj(self.width as f32 / self.height as f32);
         let light = if scene.shadows { self.sun_view(scene) } else { None };
         let near = if light.is_some() { self.sun_near_view(scene) } else { None };
         let sky = scene.sky;
@@ -1655,7 +1656,8 @@ impl Renderer {
             }
         };
         // Decals onto the solid things (they read the depth picture to find the surfaces).
-        let vp = cam.view_proj(self.width as f32 / self.height.max(1) as f32);
+        let plain = cam.view_proj(self.width as f32 / self.height.max(1) as f32);
+        let vp = self.post.jitter(&scene.post, self.width, self.height) * plain;
         let sun_dir = scene.sun.as_ref().map(|s| -s.direction.normalize_or_zero()).unwrap_or(Vec3::new(0.3, -0.4, 0.85).normalize());
         self.decal_pass.draw(&self.device, &self.queue, encoder, [&color_view, &surface_view], &self.depth, &scene.decals, vp, [self.width, self.height], sun_dir, &textures, &self.sampler);
         // Light bouncing off what's near (walls lit red light the floor red), then reflections in shiny surfaces.
@@ -1697,7 +1699,7 @@ impl Renderer {
         self.gpu_mark(encoder, "particles and lines");
         // The finishing pass: from high range to the picture.
         let out = self.color.create_view(&wgpu::TextureViewDescriptor::default());
-        let lens = post::LensView { view_proj: vp, eye: cam.eye, time: scene.time };
+        let lens = post::LensView { view_proj: vp, plain_view_proj: plain, eye: cam.eye, time: scene.time };
         self.post.run(&self.device, &self.queue, encoder, &scene.post, scene.exposure, &out, &self.depth, lens);
         self.gpu_mark(encoder, "finishing (bloom, lens, colour)");
         if let Some(Ok(mut t)) = self.gpu_times.as_ref().map(|t| t.lock()) {

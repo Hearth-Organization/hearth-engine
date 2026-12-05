@@ -398,6 +398,39 @@ fn corners_darken_softly_and_edges_are_smooth() {
 }
 
 #[test]
+fn temporal_smoothing_settles_jagged_edges_over_frames() {
+    let (w, h) = (192, 128);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    let block = r.add_mesh(&shapes::cube()).unwrap();
+    // A white block turned 20 degrees against black: its long edges are stair-steps without smoothing.
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -6.0, 0.0), target: Vec3::ZERO, ..Camera::default() }, ambient: [0.0; 3], clear: [0.0, 0.0, 0.0, 1.0], ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, smooth_edges: false, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.objects.push(Object { mesh: block, transform: Mat4::from_rotation_y(0.35) * Mat4::from_scale(Vec3::new(2.5, 1.0, 1.2)), material: Material { color: [0.0, 0.0, 0.0, 1.0], emissive: [1.0, 1.0, 1.0], ..Material::default() } });
+    let jagged = r.render(&scene).unwrap();
+    scene.post.temporal = true;
+    let mut settled = Vec::new();
+    for _ in 0..16 {
+        settled = r.render(&scene).unwrap();
+    }
+    save_png(&dir.join("taa-off.png"), &jagged, w, h).unwrap();
+    save_png(&dir.join("taa-on.png"), &settled, w, h).unwrap();
+    // With TAA the edge pixels take in-between shades (more pixels with a small change), like real coverage.
+    let between = |img: &[u8]| (0..w * h).filter(|i| { let b = bright(pixel(img, w, i % w, i / w)); b > 40 && b < 600 }).count();
+    assert!(between(&settled) > between(&jagged), "TAA gives the edges in-between shades: {} with, {} without", between(&settled), between(&jagged));
+    // And the block stays where it was (blending lines frames up, it doesn't smear).
+    let lit = |img: &[u8]| (0..w * h).filter(|i| bright(pixel(img, w, i % w, i / w)) > 300).count() as i64;
+    assert!((lit(&settled) - lit(&jagged)).abs() < lit(&jagged) / 8, "the block keeps its size: {} with, {} without", lit(&settled), lit(&jagged));
+    // The offsets cover the pixel evenly.
+    let offs: Vec<(f32, f32)> = (0..8).map(hearth_render::halton_jitter).collect();
+    assert!(offs.iter().all(|(x, y)| x.abs() <= 0.5 && y.abs() <= 0.5));
+    assert!(offs.iter().filter(|(x, _)| *x < 0.0).count() >= 3 && offs.iter().filter(|(x, _)| *x > 0.0).count() >= 3);
+}
+
+#[test]
 fn lamps_cast_shadows_all_round() {
     let (w, h) = (256, 192);
     let Ok(mut r) = Renderer::headless(w, h) else {

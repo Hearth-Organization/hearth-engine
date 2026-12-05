@@ -115,8 +115,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   film grain; render test `bloom.png`), ambient occlusion (`ambient-occlusion.png`), FXAA edge smoothing
   (`edges-smooth.png`), the lens (`lens.wgsl`: depth of field that keeps sharp things in front sharp-edged, motion
   blur from the camera's movement; `depth-of-field.png`, `motion-blur.png`), eye adaptation (exposure following the
-  picture's brightness over time, within limits; `eye-adapted.png`); in the editor's Finish. Missing: TAA, motion
-  blur from things moving on their own.
+  picture's brightness over time, within limits; `eye-adapted.png`), TAA (`Post::temporal`, taa.wgsl: each frame
+  drawn a fraction of a pixel off on Halton offsets, blended with the frames before where the camera lines them up,
+  kept within the pixel's neighbours so nothing ghosts; render test `taa-on.png`); in the editor's Finish. Missing:
+  motion blur from things moving on their own.
 - [~] Lights: `hearth-render` spot lights with shadows (up to 4 at once; render test `spot-shadow.png`), shadows from
   all-round lamps (up to 2 at once; `lamp-shadows.png`), cascaded sun shadows (a second, sharper map round the
   camera in big places, moved in whole pixels; render test `near-shadow.png`), lamps with a size (balls of light:

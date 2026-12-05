@@ -3286,6 +3286,7 @@ impl Editor {
             done |= finished(&ui.add(egui::Slider::new(&mut p.ao, 0.0..=2.0).text("Shade in corners (AO)")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.ao_radius, 0.1..=3.0).text("AO reach (m)")));
             done |= ui.checkbox(&mut p.smooth_edges, "Smooth jagged edges").changed();
+            done |= ui.checkbox(&mut p.temporal, "Smooth edges over time (TAA)").changed();
             done |= finished(&ui.add(egui::Slider::new(&mut p.reflections, 0.0..=2.0).text("Reflections")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.bounce, 0.0..=3.0).text("Bounced light")));
             ui.separator();
