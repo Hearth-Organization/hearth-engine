@@ -31,6 +31,8 @@ struct Frame {
     stain_count: vec4<f32>,
     weather: vec4<f32>,     // wetness, snow, dirt, puddles (0 to 1)
     wind: vec4<f32>,        // the wind (m/s), its time (s)
+    cluster: vec4<f32>,      // clustered lamps: the camera's forward, the first slice's depth
+    cluster_more: vec4<f32>, // the last slice's depth, the picture's width and height, any clustered lamps (1)
 };
 struct Object {
     model: mat4x4<f32>,
@@ -88,6 +90,10 @@ fn damp_noise(p: vec3<f32>) -> f32 {
 @group(0) @binding(4) var ao_tex: texture_2d<f32>;
 @group(0) @binding(5) var lamp_shadows: texture_depth_2d_array;
 @group(0) @binding(6) var rt_shadow_tex: texture_2d<f32>;
+// The lamps past the first 64, and the clusters' lists of them (clusters.rs: 16 x 9 tiles, 24 depth slices).
+@group(0) @binding(7) var<storage, read> cluster_lights: array<Light>;
+@group(0) @binding(8) var<storage, read> cluster_ranges: array<vec2<u32>>;
+@group(0) @binding(9) var<storage, read> cluster_items: array<u32>;
 
 // Is this point lit by shadowed lamp `slot` at `from`? The lamp looked six ways; use the view this point is in.
 fn lamp_lit(slot: i32, bulb: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -319,6 +325,44 @@ fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, alb
     let spec = d_ggx(nh, wide) * keep * g_smith(nv, nl, rough) * f / (4.0 * nv * max(nl, 0.0001));
     let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic);
     return (kd * albedo / PI + spec) * radiance * nl;
+}
+
+fn lamp_light(lt: Light, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough: f32) -> vec3<f32> {
+    // A ball lights from its middle; a tube or panel from its nearest point, its shine from where the
+    // reflection meets it; a panel shines only from its front (its -Z, like a spot).
+    var near = lt.pos_range.xyz;
+    var shine = lt.pos_range.xyz;
+    var front = 1.0;
+    if (lt.along.w > 0.5 && lt.spot_more.y < 0.5) {
+        let r = reflect(-v, n);
+        if (lt.along.w < 1.5) {
+            let a = lt.pos_range.xyz - lt.along.xyz;
+            let b = lt.pos_range.xyz + lt.along.xyz;
+            near = segment_nearest(a, b, world);
+            shine = segment_near_ray(a, b, world, r);
+        } else {
+            near = panel_clamp(lt.pos_range.xyz, lt.along.xyz, lt.across.xyz, world);
+            shine = panel_near_ray(lt.pos_range.xyz, lt.along.xyz, lt.across.xyz, world, r);
+            let facing = -normalize(cross(lt.along.xyz, lt.across.xyz));
+            front = smoothstep(-0.05, 0.15, dot(normalize(world - near), facing));
+        }
+    }
+    let d = near - world;
+    let dist = length(d);
+    let range = lt.pos_range.w;
+    var fall = pow(clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0), 2.0) / max(dist * dist, 0.01);
+    if (lt.spot_more.y > 0.5) {
+        // A spot: full inside the inner angle, fading to nothing at the outer one.
+        let along = dot(-d / max(dist, 0.0001), lt.spot.xyz);
+        fall *= smoothstep(lt.spot.w, lt.spot_more.x, along);
+        if (lt.spot_more.z > 0.5) {
+            fall *= spot_lit(i32(lt.spot_more.z) - 1, world, n);
+        }
+    } else if (lt.spot_more.w > 0.5) {
+        fall *= lamp_lit(i32(lt.spot_more.w) - 1, lt.pos_range.xyz, world, n);
+    }
+    let to_shine = shine - world;
+    return shade_wide(n, v, to_shine / max(length(to_shine), 0.0001), lt.color.rgb * fall * front, albedo, metallic, rough, clamp(lt.color.w / max(dist, 0.0001), 0.0, 2.0));
 }
 
 // Long and flat lights (tubes, panels): the point on the light nearest a surface point (for how bright it is there)
@@ -581,42 +625,23 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     }
     let count = u32(frame.counts.x);
     for (var k = 0u; k < count; k++) {
-        let lt = frame.lights[k];
-        // A ball lights from its middle; a tube or panel from its nearest point, its shine from where the
-        // reflection meets it; a panel shines only from its front (its -Z, like a spot).
-        var near = lt.pos_range.xyz;
-        var shine = lt.pos_range.xyz;
-        var front = 1.0;
-        if (lt.along.w > 0.5 && lt.spot_more.y < 0.5) {
-            let r = reflect(-v, n);
-            if (lt.along.w < 1.5) {
-                let a = lt.pos_range.xyz - lt.along.xyz;
-                let b = lt.pos_range.xyz + lt.along.xyz;
-                near = segment_nearest(a, b, i.world);
-                shine = segment_near_ray(a, b, i.world, r);
-            } else {
-                near = panel_clamp(lt.pos_range.xyz, lt.along.xyz, lt.across.xyz, i.world);
-                shine = panel_near_ray(lt.pos_range.xyz, lt.along.xyz, lt.across.xyz, i.world, r);
-                let facing = -normalize(cross(lt.along.xyz, lt.across.xyz));
-                front = smoothstep(-0.05, 0.15, dot(normalize(i.world - near), facing));
-            }
+        c += lamp_light(frame.lights[k], i.world, n, v, albedo, metallic, rough);
+    }
+    if (frame.cluster_more.w > 0.5) {
+        // The rest of the lamps: only the ones listed for this pixel's cluster.
+        let near = frame.cluster.w;
+        let far = frame.cluster_more.x;
+        let z = dot(i.world - frame.camera.xyz, frame.cluster.xyz);
+        var slice = 0u;
+        if (z > near) {
+            slice = u32(clamp(floor(log(z / near) / log(far / near) * 24.0), 0.0, 23.0));
         }
-        let d = near - i.world;
-        let dist = length(d);
-        let range = lt.pos_range.w;
-        var fall = pow(clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0), 2.0) / max(dist * dist, 0.01);
-        if (lt.spot_more.y > 0.5) {
-            // A spot: full inside the inner angle, fading to nothing at the outer one.
-            let along = dot(-d / max(dist, 0.0001), lt.spot.xyz);
-            fall *= smoothstep(lt.spot.w, lt.spot_more.x, along);
-            if (lt.spot_more.z > 0.5) {
-                fall *= spot_lit(i32(lt.spot_more.z) - 1, i.world, n);
-            }
-        } else if (lt.spot_more.w > 0.5) {
-            fall *= lamp_lit(i32(lt.spot_more.w) - 1, lt.pos_range.xyz, i.world, n);
+        let tx = min(u32(i.clip.x / frame.cluster_more.y * 16.0), 15u);
+        let ty = min(u32(i.clip.y / frame.cluster_more.z * 9.0), 8u);
+        let range = cluster_ranges[(slice * 9u + ty) * 16u + tx];
+        for (var j = 0u; j < range.y; j++) {
+            c += lamp_light(cluster_lights[cluster_items[range.x + j]], i.world, n, v, albedo, metallic, rough);
         }
-        let to_shine = shine - i.world;
-        c += shade_wide(n, v, to_shine / max(length(to_shine), 0.0001), lt.color.rgb * fall * front, albedo, metallic, rough, clamp(lt.color.w / max(dist, 0.0001), 0.0, 2.0));
     }
     let to_point = i.world - frame.camera.xyz;
     let fogged = height_fog(to_point / max(length(to_point), 0.0001), length(to_point));

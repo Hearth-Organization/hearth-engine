@@ -9,6 +9,7 @@
 pub mod shapes;
 mod ao;
 pub mod atmosphere;
+pub mod clusters;
 mod decals;
 pub mod gpu_times;
 pub mod compute;
@@ -527,6 +528,10 @@ struct GpuFrame {
     weather: [f32; 4],
     /// The wind (m/s) and the time (s), for swaying.
     wind: [f32; 4],
+    /// Clustered lamps (clusters.rs): the camera's forward and the first slice's depth; the last slice's depth, the
+    /// picture's width and height, and whether there are any.
+    cluster: [f32; 4],
+    cluster_more: [f32; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -619,6 +624,10 @@ pub struct Renderer {
     object_layout: wgpu::BindGroupLayout,
     frame_buffer: wgpu::Buffer,
     frame_layout: wgpu::BindGroupLayout,
+    /// The lamps past MAX_LIGHTS, and the clusters' lists of them (clusters.rs).
+    cluster_lights: wgpu::Buffer,
+    cluster_ranges: wgpu::Buffer,
+    cluster_items: wgpu::Buffer,
     shadow_view: wgpu::TextureView,
     spot_array: wgpu::TextureView,
     point_map: wgpu::Texture,
@@ -719,6 +728,29 @@ fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::Bi
 
 fn sampler_entry(binding: u32, kind: wgpu::SamplerBindingType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(kind), count: None }
+}
+
+fn storage_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only: true }, has_dynamic_offset: false, min_binding_size: None }, count: None }
+}
+
+fn storage_buffer(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: size.max(16), usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })
+}
+
+/// A lamp as the shaders read it (no shadow slots: those are set by the caller).
+fn gpu_light(l: &PointLight) -> GpuLight {
+    let (spot, spot_more) = match l.spot {
+        Some(s) => {
+            let d = s.direction.normalize_or(Vec3::NEG_Z);
+            let outer = s.outer.clamp(0.5, 89.0);
+            let inner = s.inner.clamp(0.0, outer - 0.25);
+            ([d.x, d.y, d.z, outer.to_radians().cos()], [inner.to_radians().cos(), 1.0, 0.0, 0.0])
+        }
+        None => ([0.0; 4], [0.0; 4]),
+    };
+    let kind = if l.along.length_squared() < 1e-8 { 0.0 } else if l.across.length_squared() < 1e-8 { 1.0 } else { 2.0 };
+    GpuLight { pos_range: [l.position.x, l.position.y, l.position.z, l.range.max(0.01)], color: [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity, l.size.max(0.0) * 0.5], spot, spot_more, along: [l.along.x, l.along.y, l.along.z, kind], across: [l.across.x, l.across.y, l.across.z, 0.0] }
 }
 
 fn uniform_entry() -> wgpu::BindGroupLayoutEntry {
@@ -844,6 +876,9 @@ impl Renderer {
                     ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false },
                     count: None,
                 },
+                storage_entry(7),
+                storage_entry(8),
+                storage_entry(9),
             ],
         });
         let shadow_frame_layout = uniform_layout(&device, "shadow frame", wgpu::ShaderStages::VERTEX_FRAGMENT);
@@ -1118,6 +1153,9 @@ impl Renderer {
             object_layout,
             frame_buffer,
             frame_layout,
+            cluster_lights: storage_buffer(&device, "cluster lamps", (std::mem::size_of::<GpuLight>() * clusters::MAX_CLUSTERED) as u64),
+            cluster_ranges: storage_buffer(&device, "cluster ranges", (8 * clusters::CLUSTERS) as u64),
+            cluster_items: storage_buffer(&device, "cluster items", (4 * clusters::CLUSTERS * clusters::PER_CLUSTER) as u64),
             shadow_view,
             spot_array,
             point_map,
@@ -1638,17 +1676,7 @@ impl Renderer {
             spot_view_proj[layer] = spot_matrix(&scene.lights[k]).to_cols_array_2d();
         }
         for (k, (g, l)) in lights.iter_mut().zip(scene.lights.iter().take(MAX_LIGHTS)).enumerate() {
-            let (spot, spot_more) = match l.spot {
-                Some(s) => {
-                    let d = s.direction.normalize_or(Vec3::NEG_Z);
-                    let outer = s.outer.clamp(0.5, 89.0);
-                    let inner = s.inner.clamp(0.0, outer - 0.25);
-                    ([d.x, d.y, d.z, outer.to_radians().cos()], [inner.to_radians().cos(), 1.0, 0.0, 0.0])
-                }
-                None => ([0.0; 4], [0.0; 4]),
-            };
-            let kind = if l.along.length_squared() < 1e-8 { 0.0 } else if l.across.length_squared() < 1e-8 { 1.0 } else { 2.0 };
-            *g = GpuLight { pos_range: [l.position.x, l.position.y, l.position.z, l.range.max(0.01)], color: [l.color[0] * l.intensity, l.color[1] * l.intensity, l.color[2] * l.intensity, l.size.max(0.0) * 0.5], spot, spot_more, along: [l.along.x, l.along.y, l.along.z, kind], across: [l.across.x, l.across.y, l.across.z, 0.0] };
+            *g = gpu_light(l);
             if let (Some(_), true) = (l.spot, scene.shadows) {
                 if let Some(layer) = spot_shadow_layers.iter().position(|&x| x == k) {
                     g.spot_more[2] = layer as f32 + 1.0;
@@ -1724,6 +1752,11 @@ impl Renderer {
             stain_count: [stain_count as f32, 0.0, 0.0, 0.0],
             weather: { let w = scene.weather; [w.wetness.clamp(0.0, 1.0), w.snow.clamp(0.0, 1.0), w.dirt.clamp(0.0, 1.0), w.puddles.clamp(0.0, 1.0)] },
             wind: scene.wind.extend(scene.time).to_array(),
+            cluster: {
+                let f = (scene.camera.target - scene.camera.eye).normalize_or(Vec3::Y);
+                [f.x, f.y, f.z, clusters::depth_range(&scene.camera).0]
+            },
+            cluster_more: [clusters::depth_range(&scene.camera).1, self.width as f32, self.height as f32, if scene.lights.len() > MAX_LIGHTS { 1.0 } else { 0.0 }],
         }
     }
 
@@ -1983,6 +2016,9 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&ao_view) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.point_array) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&self.rt_shadow.create_view(&wgpu::TextureViewDescriptor::default())) },
+                wgpu::BindGroupEntry { binding: 7, resource: self.cluster_lights.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 8, resource: self.cluster_ranges.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 9, resource: self.cluster_items.as_entire_binding() },
             ],
         })
     }
@@ -1990,6 +2026,17 @@ impl Renderer {
     /// Draws the scene into the renderer's picture.
     fn draw(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame_data(scene)));
+        // The lamps past the first MAX_LIGHTS, listed in the clusters they reach.
+        if scene.lights.len() > MAX_LIGHTS {
+            let extra = &scene.lights[MAX_LIGHTS..];
+            let gpu: Vec<GpuLight> = extra.iter().take(clusters::MAX_CLUSTERED).map(gpu_light).collect();
+            let binned = clusters::bin(extra, &scene.camera, self.width as f32 / self.height.max(1) as f32);
+            self.queue.write_buffer(&self.cluster_lights, 0, bytemuck::cast_slice(&gpu));
+            self.queue.write_buffer(&self.cluster_ranges, 0, bytemuck::cast_slice(&binned.ranges));
+            if !binned.items.is_empty() {
+                self.queue.write_buffer(&self.cluster_items, 0, bytemuck::cast_slice(&binned.items));
+            }
+        }
         if let Some(Ok(mut t)) = self.gpu_times.as_ref().map(|t| t.lock()) {
             t.begin(&self.device, encoder);
         }
