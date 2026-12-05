@@ -105,7 +105,7 @@ Count (Dec 5): 96 done, 18 started, 1 not started, of 115.
   with ray tracing (sun shadows traced through the real triangles; the shader checked on the build machines by
   `the_ray_tracing_shader_is_valid...`), shadow maps elsewhere; the editor says which and has a switch. The build machines'
   software graphics card has ray tracing too, so `ray_traced_sun_shadows_match_the_shadow_maps` draws them there
-  (needs testing on a device: the owner's RTX 5070). Missing: ray traced reflections, bounced light and lamp shadows, detail models
+  (needs testing on a device: the owner's RTX 5070). Lamp shadows traced too (the nearest three lamps; render test `rt-lamp-shadow.png`). Missing: ray traced reflections, bounced light, detail models
   and bending characters in the rays.
 - [~] Global illumination (DiffuseProbeGrid): `hearth-render` bounced light from what's on screen (a lit red wall
   tints the floor; test `bounce-light.png`). Light probes that remember bounced light from off screen: the reflection probes light what's in their reach (irradiance from their blurriest sizes; test `a_probe_shows_a_red_roof_off_screen...`). Missing: ray traced bounces.
@@ -296,11 +296,11 @@ Count (Dec 5): 96 done, 18 started, 1 not started, of 115.
 
 ## Scripting
 
-- [~] Scripts: `hearth-script` (Hearth Script, reloads when saved), run in the game (`hearth-game::scripting`: a
+- [x] Scripts: `hearth-script` (Hearth Script, reloads when saved), run in the game (`hearth-game::scripting`: a
   `Script` on an entity hears start, tick, touches, presses, timers and other scripts' events, and moves, hides,
   destroys, sends events, waits, runs console lines; mistakes are notes and the last good version keeps running),
   script events (ScriptEvents: `send`, `when`), expression evaluation (ExpressionEvaluation: `evaluate`, `eval`);
-  tests in `hearth-game/tests/scripting.rs`. Missing: Lua (the game's existing Lua).
+  tests in `hearth-game/tests/scripting.rs`. Lua (the game's existing Lua): `hearth-game::lua` (Lua 5.4, O3DE-style tables with OnActivate, OnTick, OnDeactivate, OnEvent; reloaded when saved).
 - [x] Script Canvas (visual scripting: ScriptCanvas, ScriptCanvasPhysics, ScriptCanvasDeveloper, ScriptCanvasTesting):
   started as script blocks (stacks that become Hearth Script); node graphs with wires (`hearth-editor::graph`: When,
   Say, Set, Change, If with yes and no, Repeat, Do boxes; wires followed into blocks and Hearth Script; circles and

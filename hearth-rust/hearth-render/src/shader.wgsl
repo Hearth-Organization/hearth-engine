@@ -801,8 +801,18 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         c += shade(n, v, normalize(-frame.sun_dir.xyz), frame.sun_color.rgb, albedo, metallic, rough) * sun_visible(i.world, n, i.clip.xy);
     }
     let count = u32(frame.counts.x);
+    // the nearest lamps' shadows, ray traced this frame (graphics cards with ray tracing): green, blue, alpha
+    let traced = u32(frame.counts.z);
+    var lamp_rays = vec4<f32>(1.0);
+    if (traced > 0u) {
+        lamp_rays = textureLoad(rt_shadow_tex, vec2<i32>(i.clip.xy), 0);
+    }
     for (var k = 0u; k < count; k++) {
-        c += lamp_light(frame.lights[k], i.world, n, v, albedo, metallic, rough);
+        var seen = 1.0;
+        if (k < traced) {
+            seen = select(select(lamp_rays.a, lamp_rays.b, k == 1u), lamp_rays.g, k == 0u);
+        }
+        c += lamp_light(frame.lights[k], i.world, n, v, albedo, metallic, rough) * seen;
     }
     if (frame.cluster_more.w > 0.5) {
         // The rest of the lamps: only the ones listed for this pixel's cluster.

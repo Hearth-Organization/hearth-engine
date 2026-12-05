@@ -1880,7 +1880,7 @@ impl Renderer {
             sun_dir,
             sun_color,
             ambient: [scene.ambient[0], scene.ambient[1], scene.ambient[2], 0.0],
-            counts: [scene.lights.len().min(MAX_LIGHTS) as f32, scene.exposure, 0.0, 0.0],
+            counts: [scene.lights.len().min(MAX_LIGHTS) as f32, scene.exposure, if self.rt.is_some() && scene.ray_tracing && scene.shadows { scene.lights.len().min(rt::TRACED_LAMPS) as f32 } else { 0.0 }, 0.0],
             sky_zenith: c3(sky_colours.0, sky.is_some()),
             sky_horizon: c3(sky_colours.1, sky.is_some()),
             // w: 1 for the physical sky; the stars' brightness rides along in rays_more.y.
@@ -2407,6 +2407,7 @@ impl Renderer {
                 ff.camera = [p.position.x, p.position.y, p.position.z, 1.0];
                 ff.shadow[3] = 0.0;
                 ff.rays_more[3] = 0.0;
+                ff.counts[2] = 0.0; // the traced lamp shadows are the main view's
                 ff.cluster_more[3] = 0.0;
                 ff.probe_count[0] = 0.0; // no probe lights its own photograph
                 self.queue.write_buffer(&self.probes.frames[face], 0, bytemuck::bytes_of(&ff));
@@ -2461,11 +2462,12 @@ impl Renderer {
         }
         self.gpu_mark(encoder, "depth");
         // Ray-traced sun shadows (only with ray tracing hardware).
-        if let (Some(rtx), true, true, Some(sun)) = (&self.rt, scene.ray_tracing, scene.shadows, scene.sun) {
+        if let (Some(rtx), true, true, true) = (&self.rt, scene.ray_tracing, scene.shadows, scene.sun.is_some() || !scene.lights.is_empty()) {
             let placed: Vec<(&wgpu::Blas, Mat4)> = scene.objects.iter().chain(scene.skinned.iter().map(|s| &s.object)).filter_map(|o| self.rt_meshes.get(&o.mesh).map(|b| (&b.blas, o.transform))).collect();
             let vp = scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32);
             let out = self.rt_shadow.create_view(&wgpu::TextureViewDescriptor::default());
-            rtx.sun_shadows(&self.device, &self.queue, encoder, &placed, &self.depth, &self.ssr.surface, vp, Some(-sun.direction), &out);
+            let lamps: Vec<Vec3> = scene.lights.iter().take(rt::TRACED_LAMPS).map(|l| l.position).collect();
+            rtx.sun_shadows(&self.device, &self.queue, encoder, &placed, &self.depth, &self.ssr.surface, vp, scene.sun.map(|s| -s.direction), &lamps, &out);
         }
         if scene.post.ao > 0.0 {
             let c = scene.camera;
@@ -2540,6 +2542,7 @@ impl Renderer {
             mf.camera = [mcam.eye.x, mcam.eye.y, mcam.eye.z, 1.0];
             mf.shadow[3] = 0.0; // the screen's occlusion and ray-traced shadows are the main view's
             mf.rays_more[3] = 0.0;
+            mf.counts[2] = 0.0;
             mf.cluster_more[3] = 0.0; // the nearest lamps light it
             mf.mirror = [1.0, h, 0.0, 0.0];
             self.queue.write_buffer(&self.mirror_frame, 0, bytemuck::bytes_of(&mf));

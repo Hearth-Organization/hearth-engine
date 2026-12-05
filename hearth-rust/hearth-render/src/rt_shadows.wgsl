@@ -3,7 +3,7 @@ enable wgpu_ray_query;
 // Ray-traced sun shadows: from each surface on screen, one ray toward the sun through the scene's real triangles.
 // Only built on graphics cards with ray tracing hardware.
 
-struct View { inv_view_proj: mat4x4<f32>, to_sun: vec4<f32> };
+struct View { inv_view_proj: mat4x4<f32>, to_sun: vec4<f32>, lamps: array<vec4<f32>, 3> };
 @group(0) @binding(0) var<uniform> view: View;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
 @group(0) @binding(2) var surface_tex: texture_2d<f32>;
@@ -20,27 +20,41 @@ fn vs_full(@builtin(vertex_index) i: u32) -> Out {
     return o;
 }
 
+// One ray from p along dir, `far` long: 1 if nothing is in the way.
+fn clear_way(p: vec3<f32>, dir: vec3<f32>, far: f32) -> f32 {
+    var rq: ray_query;
+    // 4: stop at the first thing hit (any hit means shadow).
+    rayQueryInitialize(&rq, scene, RayDesc(4u, 0xFFu, 0.001, far, p, dir));
+    rayQueryProceed(&rq);
+    let hit = rayQueryGetCommittedIntersection(&rq);
+    return select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);
+}
+
 @fragment
 fn fs_rt_shadow(i: Out) -> @location(0) vec4<f32> {
     let px = vec2<i32>(i.clip.xy);
     let d = textureLoad(depth_tex, px, 0);
-    if (d >= 1.0 || view.to_sun.w < 0.5) {
+    if (d >= 1.0) {
         return vec4<f32>(1.0);
     }
     let w = view.inv_view_proj * vec4<f32>(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0, d, 1.0);
     let p = w.xyz / w.w;
     let n = normalize(textureLoad(surface_tex, px, 0).xyz);
-    let to_sun = normalize(view.to_sun.xyz);
-    if (dot(n, to_sun) <= 0.0) {
-        return vec4<f32>(0.0);
+    let from = p + n * 0.02;
+    var out = vec4<f32>(1.0);
+    if (view.to_sun.w > 0.5) {
+        let to_sun = normalize(view.to_sun.xyz);
+        out.r = select(clear_way(from, to_sun, 100000.0), 0.0, dot(n, to_sun) <= 0.0);
     }
-    var rq: ray_query;
-    // 4: stop at the first thing hit (any hit means shadow).
-    rayQueryInitialize(&rq, scene, RayDesc(4u, 0xFFu, 0.001, 100000.0, p + n * 0.02, to_sun));
-    rayQueryProceed(&rq);
-    let hit = rayQueryGetCommittedIntersection(&rq);
-    if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
-        return vec4<f32>(0.0);
+    // the nearest lamps: a ray to each, stopping short of the lamp itself
+    for (var k = 0; k < 3; k++) {
+        let lamp = view.lamps[k];
+        if (lamp.w > 0.5) {
+            let span = lamp.xyz - from;
+            let dist = length(span);
+            let lit = select(clear_way(from, span / max(dist, 1.0e-4), max(dist - 0.05, 0.001)), 0.0, dot(n, span) <= 0.0);
+            if (k == 0) { out.g = lit; } else if (k == 1) { out.b = lit; } else { out.a = lit; }
+        }
     }
-    return vec4<f32>(1.0);
+    return out;
 }

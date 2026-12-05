@@ -1864,3 +1864,33 @@ fn a_displaced_surface_really_moves_up_close_on_a_finer_mesh() {
     assert_eq!(m.indices.len(), shapes::plane(4.0).indices.len() * 16);
     assert!(m.vertices.iter().all(|v| v.pos[2].abs() < 1e-6));
 }
+
+#[test]
+fn ray_traced_lamp_shadows_darken_what_a_wall_hides_from_a_lamp() {
+    let (w, h) = (256, 192);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    if !r.ray_tracing() {
+        println!("no ray tracing here: {}", r.ray_tracing_note);
+        return;
+    }
+    let floor = r.add_mesh(&shapes::plane(12.0)).unwrap();
+    let wall = r.add_mesh(&shapes::cube()).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -8.0, 6.0), target: Vec3::ZERO, ..Camera::default() }, ambient: [0.02; 3], ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.8, 0.8, 0.8, 1.0], roughness: 0.9, ..Material::default() } });
+    // a wall between the lamp (left) and the floor's right half
+    scene.objects.push(Object { mesh: wall, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.2, 6.0, 2.0), glam::Quat::IDENTITY, Vec3::new(0.0, 0.0, 1.0)), material: Material::default() });
+    // no shadow maps for it: only the rays can shadow it
+    scene.lights.push(PointLight { position: Vec3::new(-2.5, 0.0, 1.0), color: [1.0; 3], intensity: 40.0, range: 20.0, spot: None, shadows: false, size: 0.0, along: Vec3::ZERO, across: Vec3::ZERO });
+    let side = |img: &[u8]| -> u64 { (h / 2 - 10..h / 2 + 10).flat_map(|y| (w * 3 / 4..w * 3 / 4 + 20).map(move |x| (x, y))).map(|(x, y)| pixel(img, w, x, y)[0] as u64).sum() };
+    scene.ray_tracing = false;
+    let open = r.render(&scene).unwrap();
+    scene.ray_tracing = true;
+    let traced = r.render(&scene).unwrap();
+    save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/rt-lamp-shadow.png"), &traced, w, h).unwrap();
+    println!("::notice title=ray traced lamp shadow::behind the wall {} without rays, {} with", side(&open), side(&traced));
+    assert!(side(&traced) * 2 < side(&open), "the floor behind the wall is dark with rays: {} vs {}", side(&traced), side(&open));
+}
