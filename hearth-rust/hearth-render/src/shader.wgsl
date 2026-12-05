@@ -29,6 +29,7 @@ struct Frame {
     lights: array<Light, 16>,
     stains: array<vec4<f32>, 16>,  // where stains are: centre, reach
     stain_count: vec4<f32>,
+    weather: vec4<f32>,     // wetness, snow, dirt, puddles (0 to 1)
 };
 struct Object {
     model: mat4x4<f32>,
@@ -37,7 +38,7 @@ struct Object {
     params: vec4<f32>,   // metallic, roughness
     emissive: vec4<f32>,
     wear: vec4<f32>,     // texture scale in metres (0: the model's), bump strength, yellowing, damp
-    more: vec4<f32>,     // fade under stains, damp height (0: anywhere), damp edge softness
+    more: vec4<f32>,     // fade under stains, damp height (0: anywhere), damp edge softness, sheltered
 };
 
 // Picture coordinates: the model's, or laid on in the world's metres along the way the surface faces.
@@ -193,7 +194,7 @@ fn fs_prepass(i: VOut) -> Prepass {
     let suv = surface_uv(i.uv, i.world, normalize(i.normal));
     let mr = textureSample(metal_rough_tex, base_sampler, suv);
     let tex = textureSample(base_tex, base_sampler, suv);
-    let metallic = clamp(object.params.x * mr.b, 0.0, 1.0);
+    var metallic = clamp(object.params.x * mr.b, 0.0, 1.0);
     let rough = clamp(object.params.y * mr.g, 0.0, 1.0);
     let shine = mix(0.04, 1.0, metallic) * pow(1.0 - rough, 3.0);
     var o: Prepass;
@@ -423,6 +424,26 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         }
         albedo *= 1.0 - 0.4 * wet;
         rough = max(rough * (1.0 - 0.45 * wet), 0.04);
+    }
+    // The weather on everything out in it (Iron Horizon): rain darkens and shines it, puddles on flat ground, snow on
+    // what faces up (thicker the flatter), dirt in patches; a sheltered material keeps out of it.
+    if (object.more.w < 0.5 && dot(frame.weather, vec4<f32>(1.0)) > 0.0) {
+        let up = normalize(i.normal).z;
+        let patch = damp_noise(i.world * 0.35);
+        let wet = frame.weather.x;
+        albedo *= 1.0 - 0.38 * wet * (1.0 - metallic);
+        rough = mix(rough, max(rough * 0.35, 0.06), wet);
+        let pool = smoothstep(0.92, 0.99, up) * smoothstep(1.0 - frame.weather.w * wet, 1.02 - frame.weather.w * wet, damp_noise(i.world * 0.6));
+        albedo *= 1.0 - 0.3 * pool;
+        rough = mix(rough, 0.03, pool);
+        n = normalize(mix(n, normalize(i.normal), pool));
+        let dirt = frame.weather.z * smoothstep(0.45, 0.75, patch + (1.0 - up) * 0.1);
+        albedo = mix(albedo, vec3<f32>(0.22, 0.17, 0.11), dirt * 0.85);
+        rough = mix(rough, 0.9, dirt * (1.0 - wet));
+        let cover = frame.weather.y * smoothstep(0.25, 0.7, up + (patch - 0.5) * 0.35 - (1.0 - frame.weather.y) * 0.3);
+        albedo = mix(albedo, vec3<f32>(0.88, 0.91, 0.96), cover);
+        rough = mix(rough, 0.55, cover);
+        metallic = metallic * (1.0 - cover);
     }
     if (object.more.x > 0.5) {
         var faded = 0.0;

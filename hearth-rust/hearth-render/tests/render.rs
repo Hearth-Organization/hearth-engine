@@ -1382,3 +1382,42 @@ fn water_shows_the_bottom_fading_with_depth_reflects_and_foams_in_the_shallows()
     let bare = mid(&r.render(&beach).unwrap());
     assert!(foamy[1] + foamy[2] > bare[1] + bare[2] + 10, "foam in the shallows: {foamy:?} vs {bare:?}");
 }
+
+#[test]
+fn rain_darkens_snow_lies_on_what_faces_up_and_shelter_keeps_it_off() {
+    use hearth_render::Weather;
+    let (w, h) = (160, 120);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(20.0)).unwrap();
+    let cube = r.add_mesh(&shapes::cube()).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -7.0, 4.0), target: Vec3::new(0.0, 0.0, 0.5), up: Vec3::Z, ..Camera::default() }, ambient: [0.6; 3], shadows: false, ..Scene::default() };
+    scene.sun = Some(Sun { direction: Vec3::new(0.2, 0.6, -1.0).normalize(), color: [1.0; 3], intensity: 1.5 });
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    let soil = Material { color: [0.45, 0.32, 0.2, 1.0], roughness: 0.9, ..Material::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: soil });
+    // A tall block: its front faces the camera (a wall), its top faces up.
+    scene.objects.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(2.0, 2.0, 3.0), glam::Quat::IDENTITY, Vec3::new(-2.5, 1.0, 1.5)), material: soil });
+    // A sheltered block (under a roof).
+    scene.objects.push(Object { mesh: cube, transform: Mat4::from_translation(Vec3::new(2.5, 0.0, 0.5)), material: Material { sheltered: true, ..soil } });
+    let view = scene.clone();
+    let at = |img: &[u8], p: Vec3| { let (x, y) = on_screen(&view, w, h, p); pixel(img, w, x, y) };
+    let ground = Vec3::new(0.0, -1.5, 0.0);
+    let wall = Vec3::new(-2.5, 0.0, 1.5);
+    let roofed = Vec3::new(2.5, -0.5, 0.5);
+    let dry = r.render(&scene).unwrap();
+    scene.weather = Weather { wetness: 1.0, ..Weather::default() };
+    let wet = r.render(&scene).unwrap();
+    scene.weather = Weather { snow: 1.0, ..Weather::default() };
+    let snow = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("weather-snow.png"), &snow, w, h).unwrap();
+    assert!(bright(at(&wet, ground)) + 15 < bright(at(&dry, ground)), "rain darkens the ground: {:?} vs {:?}", at(&wet, ground), at(&dry, ground));
+    let (g, d) = (at(&snow, ground), at(&dry, ground));
+    assert!(g[2] as i32 > d[2] as i32 + 60, "snow lies white on the ground: {g:?} vs {d:?}");
+    let (sw, dw) = (at(&snow, wall), at(&dry, wall));
+    assert!((sw[2] as i32 - dw[2] as i32) < (g[2] as i32 - d[2] as i32) / 2, "much less on a wall: {sw:?} vs {dw:?}");
+    assert_eq!(at(&snow, roofed), at(&dry, roofed), "under a roof, no snow");
+}

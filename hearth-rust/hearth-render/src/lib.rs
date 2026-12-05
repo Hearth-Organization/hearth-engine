@@ -85,11 +85,13 @@ pub struct Material {
     /// Damp patches only this high up from the floor (metres; 0: anywhere), and how soft their edges are (0 to 1).
     pub damp_height: f32,
     pub damp_softness: f32,
+    /// Under cover (indoors, under a roof): the scene's weather doesn't reach it.
+    pub sheltered: bool,
 }
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12 }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false }
     }
 }
 
@@ -318,9 +320,25 @@ pub struct Scene {
     pub compute: Vec<ComputeRun>,
     /// Water surfaces: the bottom seen through them, reflections, caustics, foam.
     pub water: Vec<Water>,
+    /// The weather on every material out in it (rain making things wet and puddles, snow lying on what faces up,
+    /// dirt): Iron Horizon's weather drives it; a `sheltered` material keeps out of it.
+    pub weather: Weather,
     /// Where (0, 0, 0) is in the whole world (a huge world's floating origin): when it moves, GPU particles move
     /// back with everything else.
     pub origin: glam::DVec3,
+}
+
+/// Weather on every material out in it (each 0 to 1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Weather {
+    /// Rain: darker, shinier surfaces.
+    pub wetness: f32,
+    /// Puddles on flat ground (how much of it, once wet).
+    pub puddles: f32,
+    /// Snow lying on whatever faces up.
+    pub snow: f32,
+    /// Dirt and mud splashed on, in patches.
+    pub dirt: f32,
 }
 
 /// A decal: the unit box placed by `transform` paints the surfaces inside it (projected along the box's -Z).
@@ -396,7 +414,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), origin: glam::DVec3::ZERO }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO }
     }
 }
 
@@ -443,6 +461,8 @@ struct GpuFrame {
     /// Where the stains are (centre and reach), and how many.
     stains: [[f32; 4]; MAX_STAIN_SPOTS],
     stain_count: [f32; 4],
+    /// Wetness, snow, dirt, puddles.
+    weather: [f32; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -1579,6 +1599,7 @@ impl Renderer {
             lights,
             stains,
             stain_count: [stain_count as f32, 0.0, 0.0, 0.0],
+            weather: { let w = scene.weather; [w.wetness.clamp(0.0, 1.0), w.snow.clamp(0.0, 1.0), w.dirt.clamp(0.0, 1.0), w.puddles.clamp(0.0, 1.0)] },
         }
     }
 
@@ -1590,7 +1611,7 @@ impl Renderer {
             params: [m.metallic, m.roughness, if m.normal_map.is_some() { 1.0 } else { 0.0 }, if bones.is_some() { 1.0 } else { 0.0 }],
             emissive: [m.emissive[0], m.emissive[1], m.emissive[2], if m.occlusion_in_red && m.metal_rough_map.is_some() { 1.0 } else { 0.0 }],
             wear: [m.uv_scale.max(0.0), m.normal_strength, m.yellowing.clamp(0.0, 1.0), m.damp.clamp(0.0, 1.0)],
-            more: [if m.fade_under_stains { 1.0 } else { 0.0 }, m.damp_height.max(0.0), m.damp_softness.clamp(0.01, 1.0), 0.0],
+            more: [if m.fade_under_stains { 1.0 } else { 0.0 }, m.damp_height.max(0.0), m.damp_softness.clamp(0.01, 1.0), if m.sheltered { 1.0 } else { 0.0 }],
         };
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("object"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
         let get = |t: Option<TextureId>, missing: &'static str| -> Result<&wgpu::TextureView, String> {

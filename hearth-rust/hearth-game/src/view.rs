@@ -150,6 +150,9 @@ pub struct Environment {
     /// The wind (metres a second, along the ground mostly): it carries steam, smoke, mist and spray.
     #[serde(default)]
     pub wind: [f32; 3],
+    /// Rain, puddles, snow and dirt on every material out in it (each 0 to 1; a sheltered material keeps out).
+    #[serde(default)]
+    pub weather: hearth_render::Weather,
 }
 
 fn on() -> bool {
@@ -158,7 +161,7 @@ fn on() -> bool {
 
 impl Default for Environment {
     fn default() -> Environment {
-        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3] }
+        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3], weather: hearth_render::Weather::default() }
     }
 }
 
@@ -181,6 +184,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.ray_tracing = env.ray_tracing;
     scene.fog = env.fog;
     scene.wind = Vec3::from(env.wind);
+    scene.weather = env.weather;
     scene.origin = w.origin();
     scene.time = w.resource::<hearth_world::Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     // A cinematic's shot, else the camera picked, else the first camera; blended and shaken (cameras.rs).

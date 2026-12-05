@@ -36,13 +36,15 @@ pub struct MaterialFile {
     /// Damp rises this high from the floor (metres; 0: anywhere), its patches' edges this soft.
     pub damp_height: f32,
     pub damp_softness: f32,
+    /// Under cover (indoors, under a roof): the weather (rain, snow, dirt) doesn't reach it.
+    pub sheltered: bool,
     /// Made on the Material canvas: its blocks and wires (kept so the canvas opens it again).
     pub canvas: Option<serde_json::Value>,
 }
 
 impl Default for MaterialFile {
     fn default() -> MaterialFile {
-        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, canvas: None }
+        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, canvas: None }
     }
 }
 
@@ -172,6 +174,7 @@ impl MaterialCache {
             fade_under_stains: f.fade_under_stains,
             damp_height: f.damp_height,
             damp_softness: f.damp_softness,
+            sheltered: f.sheltered,
         }
     }
 
