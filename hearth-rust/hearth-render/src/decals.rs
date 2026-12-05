@@ -9,6 +9,8 @@ struct GpuView {
     view_proj: [[f32; 4]; 4],
     inv_view_proj: [[f32; 4]; 4],
     size: [f32; 4],
+    /// Towards the sun (for bumps).
+    sun: [f32; 4],
 }
 
 #[repr(C)]
@@ -18,7 +20,7 @@ struct GpuDecal {
     inv_model: [[f32; 4]; 4],
     color: [f32; 4],
     kind: [f32; 4],
-    /// The cosine of the widest angle it paints at, how much it shines.
+    /// The cosine of the widest angle it paints at, how much it shines, its bump.
     more: [f32; 4],
 }
 
@@ -88,11 +90,11 @@ impl DecalPass {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn draw(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, [target, surface]: [&wgpu::TextureView; 2], depth: &wgpu::Texture, decals: &[crate::Decal], view_proj: Mat4, size: [u32; 2], textures: &dyn Fn(Option<crate::TextureId>) -> Option<wgpu::TextureView>, sampler: &wgpu::Sampler) {
+    pub fn draw(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, [target, surface]: [&wgpu::TextureView; 2], depth: &wgpu::Texture, decals: &[crate::Decal], view_proj: Mat4, size: [u32; 2], sun: glam::Vec3, textures: &dyn Fn(Option<crate::TextureId>) -> Option<wgpu::TextureView>, sampler: &wgpu::Sampler) {
         if decals.is_empty() {
             return;
         }
-        queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&GpuView { view_proj: view_proj.to_cols_array_2d(), inv_view_proj: view_proj.inverse().to_cols_array_2d(), size: [size[0] as f32, size[1] as f32, 0.0, 0.0] }));
+        queue.write_buffer(&self.view, 0, bytemuck::bytes_of(&GpuView { view_proj: view_proj.to_cols_array_2d(), inv_view_proj: view_proj.inverse().to_cols_array_2d(), size: [size[0] as f32, size[1] as f32, 0.0, 0.0], sun: [sun.x, sun.y, sun.z, 0.0] }));
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
         let view_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("decal view"),
@@ -108,7 +110,7 @@ impl DecalPass {
                     inv_model: d.transform.inverse().to_cols_array_2d(),
                     color: d.color,
                     kind: [d.shape as u32 as f32, if d.paint { 1.0 } else { 0.0 }, d.seed, if d.texture.is_some() { 1.0 } else { 0.0 }],
-                    more: [if d.max_angle >= 180.0 { -2.0 } else { d.max_angle.max(0.0).to_radians().cos() }, d.shine.clamp(0.0, 1.0), 0.0, 0.0],
+                    more: [if d.max_angle >= 180.0 { -2.0 } else { d.max_angle.max(0.0).to_radians().cos() }, d.shine.clamp(0.0, 1.0), d.bump.clamp(-1.0, 1.0), 0.0],
                 };
                 let buf = wgpu::util::DeviceExt::create_buffer_init(device, &wgpu::util::BufferInitDescriptor { label: Some("decal"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
                 Some((

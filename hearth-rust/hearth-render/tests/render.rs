@@ -487,8 +487,8 @@ fn decals_tint_and_paint_the_floor() {
     let plain = r.render(&scene).unwrap();
     // A blood splat painted on the left, a mould stain tinted on the right.
     let place = |x: f32| Mat4::from_translation(Vec3::new(x, 0.0, 0.0)) * Mat4::from_scale(Vec3::new(1.6, 1.6, 0.5));
-    scene.decals.push(Decal { transform: place(-1.4), color: [0.25, 0.01, 0.01, 0.95], texture: None, shape: DecalShape::Splat, seed: 3.0, paint: true, shine: 0.0, max_angle: 180.0 });
-    scene.decals.push(Decal { transform: place(1.4), color: [0.25, 0.3, 0.15, 0.9], texture: None, shape: DecalShape::Stain, seed: 1.0, paint: false, shine: 0.0, max_angle: 180.0 });
+    scene.decals.push(Decal { transform: place(-1.4), color: [0.25, 0.01, 0.01, 0.95], texture: None, shape: DecalShape::Splat, seed: 3.0, paint: true, shine: 0.0, max_angle: 180.0, bump: 0.0 });
+    scene.decals.push(Decal { transform: place(1.4), color: [0.25, 0.3, 0.15, 0.9], texture: None, shape: DecalShape::Stain, seed: 1.0, paint: false, shine: 0.0, max_angle: 180.0, bump: 0.0 });
     let marked = r.render(&scene).unwrap();
     save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/decals.png"), &marked, w, h).unwrap();
     let (bx, by) = on_screen(&scene, w, h, Vec3::new(-1.4, 0.0, 0.0));
@@ -501,6 +501,16 @@ fn decals_tint_and_paint_the_floor() {
     assert!(darker > 60, "the stain darkens patches ({darker} of 900)");
     let (ox, oy) = on_screen(&scene, w, h, Vec3::new(0.0, 2.5, 0.0));
     assert_eq!(pixel(&marked, w, ox, oy), pixel(&plain, w, ox, oy), "outside the decals nothing changes");
+    // Bumps: the same splat raised lights its edges on the sun's side and shades the other, so it's no longer the
+    // same picture; flat, it's exactly as before.
+    let flat = r.render(&scene).unwrap();
+    assert_eq!(flat, marked, "bump 0 changes nothing");
+    scene.decals[0].bump = 1.0;
+    let raised = r.render(&scene).unwrap();
+    save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/decals-bump.png"), &raised, w, h).unwrap();
+    let changed = (0..60).flat_map(|dy| (0..60).map(move |dx| (dx, dy))).filter(|&(dx, dy)| bright(pixel(&raised, w, bx - 30 + dx, by - 30 + dy)).abs_diff(bright(pixel(&marked, w, bx - 30 + dx, by - 30 + dy))) > 6).count();
+    assert!(changed > 40, "the raised splat's edges catch and lose the light ({changed} of 3600 changed)");
+    assert_eq!(pixel(&raised, w, ox, oy), pixel(&plain, w, ox, oy), "still nothing outside");
 }
 
 #[test]
@@ -873,7 +883,7 @@ fn wet_decals_shine_and_floor_stains_stay_off_the_walls() {
     scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.05, 0.05, 0.06, 1.0], roughness: 0.95, ..Material::default() } });
     scene.objects.push(Object { mesh: block, transform: Mat4::from_translation(Vec3::new(0.0, 0.0, 0.75)) * Mat4::from_scale(Vec3::splat(1.5)), material: Material { color: [0.6, 0.05, 0.05, 1.0], emissive: [2.0, 0.1, 0.1], ..Material::default() } });
     // A puddle in front of the block whose box reaches up over the block's front face too.
-    let puddle = |shine: f32, max_angle: f32| Decal { transform: Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0)) * Mat4::from_scale(Vec3::new(2.4, 1.6, 2.0)), color: [0.3, 0.3, 0.3, 1.0], texture: None, shape: DecalShape::Blot, seed: 1.0, paint: false, shine, max_angle };
+    let puddle = |shine: f32, max_angle: f32| Decal { transform: Mat4::from_translation(Vec3::new(0.0, -1.0, 0.0)) * Mat4::from_scale(Vec3::new(2.4, 1.6, 2.0)), color: [0.3, 0.3, 0.3, 1.0], texture: None, shape: DecalShape::Blot, seed: 1.0, paint: false, shine, max_angle, bump: 0.0 };
     let dry = r.render(&scene).unwrap();
     scene.decals.push(puddle(0.0, 180.0));
     let everywhere = r.render(&scene).unwrap();
@@ -1044,7 +1054,7 @@ fn wear_yellows_dampens_and_fades_round_stains() {
         scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: m });
         if stain {
             // An invisible stain in the middle: only the fading shows.
-            scene.decals.push(Decal { transform: Mat4::from_scale(Vec3::splat(2.0)), color: [0.0, 0.0, 0.0, 0.0], texture: None, shape: DecalShape::Stain, seed: 1.0, paint: false, shine: 0.0, max_angle: 180.0 });
+            scene.decals.push(Decal { transform: Mat4::from_scale(Vec3::splat(2.0)), color: [0.0, 0.0, 0.0, 0.0], texture: None, shape: DecalShape::Stain, seed: 1.0, paint: false, shine: 0.0, max_angle: 180.0, bump: 0.0 });
         }
         r.render(&scene).unwrap()
     };

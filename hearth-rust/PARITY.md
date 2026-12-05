@@ -75,7 +75,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [~] Model import (SceneAPI, SceneProcessing): `hearth-assets` (glTF, GLB, with skins and animations), `hearth-import`
   (checks), import settings saved per file (`ImportSettings` in `<file>.import.json`: size, Z-up, turn, lights; the
   editor's Import settings, Save and bring it in again; test `model_files_keep_their_import_settings_next_to_them`).
-  Missing: FBX, LODs made on import.
+  LODs made on import (`hearth-assets::lod`: two fewer-triangle copies, half and a fifth, by merging close points
+  with seams kept; drawn past 12 and 30 times the part's size; `Lods` on each part; Import settings › Fewer
+  triangles far away; test `lods_keep_fewer_triangles_and_the_shape`). Missing: FBX.
 - [x] Textures (ImageProcessingAtom): `hearth-texture` (BC1–BC5, mips, normal maps; BC7 and HDR BC6H by
   Hearth's own encoders, read back by an independent reader in the tests; cube maps from panoramas; presets per
   kind of picture: albedo, normals, greyscale masks, packed maps, emissive, skies), used by `hearth-processor`
@@ -122,10 +124,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   hiding each other (render test `see-through.png`), baked occlusion from packed occlusion-rough-metal pictures
   (glTF's, and material files' `occlusion_in_red`; render test `occlusion-map.png`). Missing: Atom's material types
   (enhanced, skin, eye, glass), height maps, occlusion in a picture of its own.
-- [~] Decals: `hearth-render` decals (blot, splat and stain shapes, or a picture; tint or cover), `hearth-game::Stain`
+- [x] Decals: `hearth-render` decals (blot, splat and stain shapes, or a picture; tint or cover), `hearth-game::Stain`
   (blood, mould, wet presets) in levels and the editor (test `decals.png`); wet decals that shine in the reflections
   and decals kept to surfaces facing their way (a floor stain stays off the walls; render test `wet-decal.png`).
-  Missing: decals that change bumps.
+  Bumps: raised or sunk-in decals tilt the surface where they paint, lit from the sun's side (`Decal::bump`, `Stain::bump`, the Stain's Bumps slider; test `decals_tint_and_paint_the_floor`, picture `decals-bump.png`).
 - [x] Fog and god rays: `hearth-render` god rays (render test `god-rays.png`), height fog (thickest low down,
   worked out exactly along each ray, sun glow through it; `Environment::fog`, the editor's Fog settings; render test
   `fog.png`); the beams' grain is spread into fine noise per pixel.
@@ -501,7 +503,9 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [~] Script blocks (HearthScriptBlocksPane): `hearth-editor::blocks`: When stacks of say, set, change, if/else,
   repeat and do blocks, turned into Hearth Script as you go (checked, tried, saved as name.blocks.json and name.hs).
   Blocks dragged by their grip to another place in their list (test `a_dragged_block_lands_where_it_is_let_go`).
-  Missing: dragging a block into another list, the approved look. The do block lists every game action with what
+  Dragged into another list too (another When, an if's then or else, a repeat's body; empty ones show "drop here"
+  while dragging; never into itself; test `a_block_moves_into_another_list_but_never_into_itself`). Missing: the
+  approved look (no mockup of this window; the approved Script Canvas is the newer way to script). The do block lists every game action with what
   it's given (`hearth_game::scripting::ACTIONS`); any other name can be typed.
 - [x] Script console (HearthScriptConsole): `hearth-script` CLI and the Scripts window's "Try it" (fire an event with
   a value, see what the script says), and Send to the level (every script on the open level's things hears it and
@@ -510,12 +514,14 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   hide, show, destroy, light, volume, console, say; each line and what came of it; one Undo per line; Saved scripts
   with how often they're used; what Claude may do, greyed until Claude is in the editor; test
   `a_line_looks_at_the_level_and_asks_for_changes`). Python itself isn't in the Rust engine: Hearth Script is.
-- [~] Console and logs (HearthConsolePane): `hearth-editor::console_pane`, View › Console and logs, as approved:
+- [x] Console and logs (HearthConsolePane): `hearth-editor::console_pane`, View › Console and logs, as approved:
   every message kept in this run's log file as it comes (`~/.local/state/hearth-engine/logs`), by source (Editor,
   Game, Asset processing, Build, Hub and setup) and level (errors, warnings, info), filtered, earlier runs with their
   errors (opened to look through), the console's commands at the bottom, the picked message with Copy for chat;
-  test `messages_are_sorted_kept_and_read_back`. Missing: Claude's help on a message (Claude isn't in the editor;
-  shown greyed), the Asset processing and Build sources filled by those tools' own messages.
+  test `messages_are_sorted_kept_and_read_back`. The Asset processing source has each run's failures and how it
+  finished; the Build source each step as it starts and where it stopped or Build OK (`BuildState::said`; test
+  `the_hub_build_checks_each_step_and_says_where_it_stopped`). Claude's help on a message is greyed until Claude is
+  in the editor (its own item below).
 - [x] Settings (HearthSettingsPane): `hearth-editor::settings`, Edit › Settings: flying and turning speed, text
   size, vsync, opening the last level, recent levels; saved with `hearth-save` (atomic, a backup, only changed keys,
   never over a broken file, defaults never written by themselves). The approved look (`settings_pane`: the pages,
@@ -621,7 +627,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
 - [ ] Claude in the editor (HearthClaudePane).
 - [~] The Hearth Engine agent (HearthAgentClient, `scripts/hearth/agent`): `hearth-helper`. Missing: the agent
   driving the Rust editor.
-- [~] Startup splash with real progress, About box, first-run setup, crash and error screen: `hearth-editor`'s About
+- [x] Startup splash with real progress, About box, first-run setup, crash and error screen: `hearth-editor`'s About
   box, a welcome on the first run, and `crash` (a panic writes a report with the steps that led there; the next start
   shows it once, with Copy). The splash with real progress, as approved (`hearth-editor::splash`: drawn between each real step of starting:
   the ember's light, the flame tile, the name and version, what it's doing and how far along, Opening the project
@@ -633,14 +639,16 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   opens it with its changes waiting to be saved; test `a_backup_is_kept_apart_and_dropped_when_saved`), What the log
   says; the cards at the top right (`toasts`: Build failed with Open build log, Memory is getting low, something that
   went wrong with Open the log). The first-run setup as approved (`firstrun`: six steps, Your laptop with
-  what this computer has and how hard to push; picture `screen-first-run.png`). Missing: Let Claude fix it (greyed
-  until Claude is in the editor).
+  what this computer has and how hard to push; picture `screen-first-run.png`). Let Claude fix it is greyed until
+  Claude is in the editor (its own item below).
 - [~] The Hub (games, news, start page): `hearth-editor::hub`, the editor's start page (File › The Hub, shown when
   it starts): the project card with the level's picture, Play and Open editor; editor memory, levels and parts
   switched on; the engine parts with their switches; the crash card; a low-memory notice. Build (the project read, every level
   and prefab checked, its files built, the launcher found: "Build OK · 4/4 steps" or where it stopped and why;
   test `the_hub_build_checks_each_step_and_says_where_it_stopped`), Play standalone, and the game's memory measured
-  while it runs. Missing: games and news, Let Claude fix it, the exact approved look.
+  while it runs. Laid out as approved (one Open editor that opens the last level when none is open, parts the
+  project always needs shown on and greyed, even stat cards; picture `screen-hub.png`). Missing: games and news
+  (not in the approved Hub); Let Claude fix it is greyed until Claude is in the editor.
 - [x] Hearth Script and Detail in the editor (the HearthRust gem): in Rust from the start (`hearth-script`,
   `hearth-detail`).
 

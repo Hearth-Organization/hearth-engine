@@ -667,7 +667,7 @@ impl Editor {
 
 impl Editor {
     /// The model file a thing was made from (from the level's folder), if it was.
-    pub(crate) fn model_file(&self, e: Entity) -> Option<std::path::PathBuf> {
+    pub fn model_file(&self, e: Entity) -> Option<std::path::PathBuf> {
         let f = &self.game.world.get::<hearth_game::ModelRef>(e)?.file;
         let p = std::path::PathBuf::from(f);
         Some(if p.is_absolute() { p } else { self.folder.join(p) })
@@ -675,7 +675,7 @@ impl Editor {
 
     /// Saves a model's made clips and gives the thing (and what's placed from the model next) the clips baked
     /// again; the file's own clips are kept as they came.
-    pub(crate) fn set_made_clips(&mut self, e: Entity, model: &std::path::Path, nodes: &ModelNodes, old: &ClipFile, new: &ClipFile) -> Result<(), String> {
+    pub fn set_made_clips(&mut self, e: Entity, model: &std::path::Path, nodes: &ModelNodes, old: &ClipFile, new: &ClipFile) -> Result<(), String> {
         let (all, notes) = made_clips::with_made(&own_clips(nodes, old), new);
         made_clips::save(model, new)?;
         let clips = std::sync::Arc::new(all);

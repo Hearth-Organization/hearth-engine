@@ -317,6 +317,9 @@ pub struct Decal {
     /// Skips surfaces turned more than this many degrees away from facing back up its box (its +Z): a floor
     /// stain doesn't run up the walls. 180 paints everything in the box.
     pub max_angle: f32,
+    /// Changes the surface's bumps where it paints: raised (above 0: thick paint, mould) or sunk in (below 0:
+    /// scratches, gouges), lit by the sun from its side. 0 = flat, as before.
+    pub bump: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1647,7 +1650,8 @@ impl Renderer {
         };
         // Decals onto the solid things (they read the depth picture to find the surfaces).
         let vp = cam.view_proj(self.width as f32 / self.height.max(1) as f32);
-        self.decal_pass.draw(&self.device, &self.queue, encoder, [&color_view, &surface_view], &self.depth, &scene.decals, vp, [self.width, self.height], &textures, &self.sampler);
+        let sun_dir = scene.sun.as_ref().map(|s| -s.direction.normalize_or_zero()).unwrap_or(Vec3::new(0.3, -0.4, 0.85).normalize());
+        self.decal_pass.draw(&self.device, &self.queue, encoder, [&color_view, &surface_view], &self.depth, &scene.decals, vp, [self.width, self.height], sun_dir, &textures, &self.sampler);
         // Light bouncing off what's near (walls lit red light the floor red), then reflections in shiny surfaces.
         if scene.post.bounce > 0.0 {
             self.ssr.run_bounce(&self.device, &self.queue, encoder, &self.depth, &self.post.hdr, vp, cam.eye, scene.post.bounce, scene.post.bounce_reach);

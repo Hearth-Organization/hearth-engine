@@ -55,6 +55,8 @@ pub struct BuildState {
     pub done: usize,
     pub running: bool,
     pub stopped: Option<(usize, String)>,
+    /// What it said as it went, not yet in Console and logs (the editor takes them, under Build).
+    pub said: Vec<String>,
 }
 
 impl BuildState {
@@ -93,17 +95,23 @@ pub fn build_project(project: &Path, state: &std::sync::Mutex<BuildState>) {
         },
         &|| if crate::package_pane::launcher().is_file() { Ok(()) } else { Err("the game launcher isn't next to the editor".into()) },
     ];
+    let n = steps.len();
     for (k, step) in steps.iter().enumerate() {
+        set(&|s| s.said.push(format!("Step {} of {n}: {}", k + 1, BUILD_STEPS[k])));
         if let Err(why) = step() {
             set(&|s| {
                 s.running = false;
                 s.stopped = Some((k, why.clone()));
+                s.said.push(format!("error: build stopped at step {} of {n} ({}): {why}", k + 1, BUILD_STEPS[k].to_lowercase()));
             });
             return;
         }
         set(&|s| s.done = k + 1);
     }
-    set(&|s| s.running = false);
+    set(&|s| {
+        s.running = false;
+        s.said.push(format!("Build OK · {n}/{n} steps"));
+    });
 }
 
 /// Memory still free on this machine in MB (Linux), or None.
@@ -217,7 +225,13 @@ impl Editor {
                 };
                 ui.label(egui::RichText::new(line).color(colour::DIM));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if pill(ui, "Open editor", true).clicked() {
+                    // Open editor: with the last level when none is open (as approved: one button, not two).
+                    if pill(ui, "Open editor", true).on_hover_text(if self.path.is_none() && last.is_some() { "Opens the last level in the editor" } else { "Back to the level in the editor" }).clicked() {
+                        if let Some(l) = last.filter(|_| self.path.is_none()) {
+                            if let Err(e) = self.open(Path::new(l), renderer) {
+                                self.note(e);
+                            }
+                        }
                         self.show_hub = false;
                     }
                     if pill(ui, "Play standalone", false).on_hover_text("The saved level in the game launcher, as the finished game runs").clicked() {
@@ -233,13 +247,6 @@ impl Editor {
                     if ui.add_enabled(!busy, crate::look::pill_button("Build")).on_hover_text("Checks the project, its levels and prefabs, builds its files and finds the launcher").clicked() {
                         let (state, project) = (self.hub_build.clone(), project_of(&self.folder).unwrap_or_else(|| self.folder.clone()));
                         std::thread::spawn(move || build_project(&project, &state));
-                    }
-                    if let Some(l) = last.filter(|_| self.path.is_none()) {
-                        if pill(ui, "Open the last level", false).clicked() {
-                            if let Err(e) = self.open(Path::new(l), renderer) {
-                                self.note(e);
-                            }
-                        }
                     }
                 });
             });
@@ -278,6 +285,8 @@ impl Editor {
                 ui.allocate_ui_with_layout(egui::vec2(w, 90.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                     card(ui, |ui| {
                         ui.set_width((w - 30.0).max(1.0));
+                        ui.set_height(62.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         ui.label(egui::RichText::new(title).color(colour::DIM).small());
                         ui.label(egui::RichText::new(big).color(colour::TEXT).size(24.0).strong());
                         ui.label(egui::RichText::new(small).color(colour::DIM).small());
@@ -319,12 +328,14 @@ impl Editor {
         let w = ((ui.available_width() - (columns - 1) as f32 * 8.0) / columns as f32).max(200.0);
         egui::Grid::new(ui.scope_id().with(("parts", columns))).num_columns(columns).spacing([8.0, 8.0]).show(ui, |ui| {
             for (k, (name, about, gems, locked)) in PARTS.iter().enumerate() {
-                let mut is_on = gems.iter().all(|g| on.iter().any(|o| o == g));
+                // A part the project always needs shows as on (it is), greyed so it can't be turned off.
+                let mut is_on = *locked || gems.iter().all(|g| on.iter().any(|o| o == g));
                 egui::Frame::new().fill(crate::look::CARD).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
                     ui.set_width(w - 24.0);
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.set_width(w - 70.0);
+                            ui.spacing_mut().item_spacing.y = 1.0;
                             ui.label(egui::RichText::new(*name).color(colour::TEXT));
                             ui.label(egui::RichText::new(if *locked { format!("{about} · always on") } else { about.to_string() }).color(colour::DIM).small());
                         });
@@ -413,6 +424,9 @@ mod build_tests {
         // In tests the launcher isn't beside the test program: it stops at the last step, saying so.
         assert!(s.done >= 3, "{s:?}");
         assert!(!s.running);
+        // What it said as it went (Console and logs, under Build): each step, and how it ended.
+        assert!(s.said.first().is_some_and(|l| l.starts_with("Step 1 of 4")), "{:?}", s.said);
+        assert!(s.said.last().is_some_and(|l| l.starts_with("Build OK") || l.contains("stopped at step 4")), "{:?}", s.said);
         if s.stopped.is_none() {
             assert_eq!(s.line(), "Build OK · 4/4 steps");
         } else {

@@ -431,8 +431,12 @@ impl Editor {
         let n = pane.runs();
         if self.processor_logged != n {
             self.processor_logged = n;
-            for (f, why) in pane.failures() {
+            let failed = pane.failures();
+            for (f, why) in &failed {
                 self.log.push("Asset processing", &format!("{f} couldn't be built: {why}"));
+            }
+            if n > 0 {
+                self.log.push("Asset processing", &if failed.is_empty() { "Finished: every file is built".to_string() } else { format!("warning: finished with {} file{} not built", failed.len(), if failed.len() == 1 { "" } else { "s" }) });
             }
         }
         if let Some(f) = open_log {

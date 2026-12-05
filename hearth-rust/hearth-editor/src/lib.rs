@@ -875,6 +875,11 @@ impl Editor {
         self.anim_frame(renderer);
         self.cine_frame(renderer);
         // Lighting and look's before picture (the look it opened with), when it's wanted.
+        // The Build's own messages, in Console and logs under Build.
+        let said: Vec<String> = self.hub_build.lock().map(|mut b| std::mem::take(&mut b.said)).unwrap_or_default();
+        for line in said {
+            self.log.push("Build", &line);
+        }
         self.lighting_before(renderer);
         if self.playing.is_some() {
             self.game.tick(dt);
@@ -2741,6 +2746,7 @@ impl Editor {
                     ui.add(egui::DragValue::new(&mut s.turn).range(-360.0..=360.0).suffix("°").prefix("Turned "));
                     ui.checkbox(&mut s.z_up, "Already Z-up (made for Hearth or O3DE)");
                     ui.checkbox(&mut s.lights, "Bring in its lights");
+                    ui.checkbox(&mut s.lods, "Fewer triangles far away (LODs)");
                     if ui.button("Save and bring it in again").clicked() {
                         match s.save_for(&path) {
                             Ok(()) => reimport = Some(m.file.clone()),
@@ -2809,6 +2815,7 @@ impl Editor {
                 done |= ui.checkbox(&mut s.paint, "Covers (blood, paint) instead of tinting").changed();
                 done |= finished(&ui.add(egui::Slider::new(&mut s.shine, 0.0..=1.0).text("Shines (wet)")));
                 done |= finished(&ui.add(egui::Slider::new(&mut s.max_angle, 0.0..=180.0).text("Paints surfaces up to (°)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut s.bump, -1.0..=1.0).text("Bumps (sunk in · raised)")));
             });
         }
         let grey_name = w.get::<Name>(e).map(|n| n.0.clone()).unwrap_or_else(|| "grey box".into());

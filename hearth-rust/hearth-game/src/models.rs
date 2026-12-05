@@ -25,11 +25,13 @@ pub struct ImportSettings {
     pub turn: f32,
     /// Brings in the file's lights (lamps and suns).
     pub lights: bool,
+    /// Draws fewer-triangle copies far away (LODs, made on import).
+    pub lods: bool,
 }
 
 impl Default for ImportSettings {
     fn default() -> ImportSettings {
-        ImportSettings { scale: 1.0, z_up: false, turn: 0.0, lights: true }
+        ImportSettings { scale: 1.0, z_up: false, turn: 0.0, lights: true, lods: true }
     }
 }
 
@@ -144,6 +146,8 @@ pub struct FromModel;
 pub struct Uploaded {
     pub file: ModelFile,
     parts: Vec<Vec<Model>>,
+    /// Each part's LODs (fewer triangles, for far away) and how big the part is (metres across).
+    lods: Vec<Vec<(Vec<hearth_render::MeshId>, f32)>>,
     clips: std::sync::Arc<Vec<hearth_assets::AnimationAsset>>,
     /// How it's brought in (from the file's `.import.json`).
     pub settings: ImportSettings,
@@ -189,18 +193,61 @@ pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String
     }
     drop(texture);
     let mut parts = Vec::new();
+    let mut lods = Vec::new();
     for m in &file.meshes {
         let mut list = Vec::new();
+        let mut list_lods = Vec::new();
         for (k, (data, material)) in m.parts.iter().enumerate() {
             match renderer.add_mesh(data) {
-                Ok(id) => list.push(Model { mesh: id, material: material.and_then(|i| materials.get(i).copied()).unwrap_or_default() }),
+                Ok(id) => {
+                    list.push(Model { mesh: id, material: material.and_then(|i| materials.get(i).copied()).unwrap_or_default() });
+                    // Its LODs, made now (skinned meshes keep their bones' weights).
+                    let made: Vec<hearth_render::MeshId> = hearth_assets::lod::lods(data).iter().filter_map(|l| renderer.add_mesh(l).ok()).collect();
+                    list_lods.push((made, size_of_mesh(data)));
+                }
                 Err(e) => notes.push(format!("mesh \"{}\" part {k} wouldn't load: {e}", m.name)),
             }
         }
         parts.push(list);
+        lods.push(list_lods);
     }
     let clips = std::sync::Arc::new(file.animations.clone());
-    (Uploaded { file, parts, clips, settings: ImportSettings::default() }, notes)
+    (Uploaded { file, parts, lods, clips, settings: ImportSettings::default() }, notes)
+}
+
+/// How big a mesh is: the longest side of its box (metres, before its entity's size).
+fn size_of_mesh(data: &hearth_render::MeshData) -> f32 {
+    let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    for v in &data.vertices {
+        for a in 0..3 {
+            lo[a] = lo[a].min(v.pos[a]);
+            hi[a] = hi[a].max(v.pos[a]);
+        }
+    }
+    (0..3).map(|a| hi[a] - lo[a]).fold(0.0f32, f32::max).max(0.0)
+}
+
+/// A part's fewer-triangle copies for far away: the first past `SWITCH_AT[0]` times its size from the camera, the
+/// next past `SWITCH_AT[1]` (hearth-assets' LODs, made on import).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lods {
+    pub meshes: Vec<hearth_render::MeshId>,
+    /// Metres across (before the entity's size).
+    pub size: f32,
+}
+
+impl Lods {
+    /// The mesh to draw `distance` metres away at this entity size (the full one when near).
+    pub fn pick(&self, full: hearth_render::MeshId, distance: f32, scale: f32) -> hearth_render::MeshId {
+        let size = (self.size * scale).max(1e-3);
+        let mut mesh = full;
+        for (k, m) in self.meshes.iter().enumerate() {
+            if distance > hearth_assets::lod::SWITCH_AT.get(k).copied().unwrap_or(f32::MAX) * size {
+                mesh = *m;
+            }
+        }
+        mesh
+    }
 }
 
 /// Makes the model's entities under `under` (marked FromModel). glTF is Y-up; an "Upright" entity turns it Z-up.
@@ -234,6 +281,9 @@ pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result
                     extra
                 };
                 world.insert(holder, *part);
+                if let Some((meshes, size)) = node.mesh.and_then(|m| model.lods.get(m)).and_then(|l| l.get(k)).filter(|l| model.settings.lods && !l.0.is_empty()) {
+                    world.insert(holder, Lods { meshes: meshes.clone(), size: *size });
+                }
                 if let Some(s) = node.skin {
                     skinned.push((holder, s));
                 }

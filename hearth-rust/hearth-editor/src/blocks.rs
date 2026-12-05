@@ -178,6 +178,70 @@ enum Edit {
     Move(usize, usize),
 }
 
+/// Asks the window to move a block from one list to another once it's drawn (the lists are nested, so only the
+/// window can reach both).
+fn ask_move(ui: &egui::Ui, from: (String, usize), to: (String, usize)) {
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("hearth blocks move"), (from, to)));
+}
+
+/// A list of blocks by its id: "stack0" (a When's), "stack0-2-then", "stack0-2-else", "stack0-2-body" (inside the
+/// block at 2), nested as deep as they go.
+pub fn list_at<'a>(stacks: &'a mut [Stack], id: &str) -> Option<&'a mut Vec<Block>> {
+    let rest = id.strip_prefix("stack")?;
+    let mut parts = rest.split('-');
+    let k: usize = parts.next()?.parse().ok()?;
+    let mut list = &mut stacks.get_mut(k)?.blocks;
+    loop {
+        let Some(i) = parts.next() else { return Some(list) };
+        let i: usize = i.parse().ok()?;
+        let which = parts.next()?;
+        list = match (list.get_mut(i)?, which) {
+            (Block::If { then, .. }, "then") => then,
+            (Block::If { otherwise, .. }, "else") => otherwise,
+            (Block::Repeat { body, .. }, "body") => body,
+            _ => return None,
+        };
+    }
+}
+
+/// Moves a block from one list to another (into place `to.1`, before what was there). A block can't go inside
+/// itself; then nothing moves and it says why.
+pub fn move_between(stacks: &mut [Stack], from: (&str, usize), to: (&str, usize)) -> Result<(), String> {
+    let inside = format!("{}-{}-", from.0, from.1);
+    if to.0.starts_with(&inside) {
+        return Err("a block can't go inside itself".into());
+    }
+    // Taking it out shifts what comes after it in its list, which may lie on the way to the other list.
+    let mut to_id = to.0.to_string();
+    if let Some(after) = to.0.strip_prefix(&format!("{}-", from.0)) {
+        let (j, tail) = after.split_once('-').unwrap_or((after, ""));
+        if let Ok(j) = j.parse::<usize>() {
+            if j > from.1 {
+                to_id = format!("{}-{}-{tail}", from.0, j - 1);
+            }
+        }
+    }
+    let list = list_at(stacks, from.0).ok_or("that block isn't there any more")?;
+    if from.1 >= list.len() {
+        return Err("that block isn't there any more".into());
+    }
+    let b = list.remove(from.1);
+    match list_at(stacks, &to_id) {
+        Some(target) => {
+            let at = to.1.min(target.len());
+            target.insert(at, b);
+            Ok(())
+        }
+        None => {
+            // Put back where it was.
+            if let Some(l) = list_at(stacks, from.0) {
+                l.insert(from.1.min(l.len()), b);
+            }
+            Err("that place isn't there any more".into())
+        }
+    }
+}
+
 /// Moves a block from one place in a list to another (where the other one was).
 pub fn move_block(blocks: &mut Vec<Block>, from: usize, to: usize) {
     if from >= blocks.len() || from == to {
@@ -269,15 +333,37 @@ pub fn ui_blocks(ui: &mut egui::Ui, blocks: &mut Vec<Block>, adding: Option<&str
                 _ => {}
             }
         });
-        // A block from this list dragged over this one: a line shows where it goes, and letting go puts it there.
+        // A block dragged over this one: a line shows where it goes, and letting go puts it there (from this list,
+        // or from another: then it goes in above this one).
         if let Some(p) = frame.response.dnd_hover_payload::<(String, usize)>() {
+            let r = frame.response.rect;
             if p.0 == id && p.1 != k {
-                let r = frame.response.rect;
                 let y = if p.1 < k { r.bottom() } else { r.top() };
                 ui.painter().hline(r.x_range(), y, egui::Stroke::new(2.5, egui::Color32::from_rgb(0xF0, 0x8C, 0x3C)));
                 if ui.input(|i| i.pointer.any_released()) {
                     edit = Some(Edit::Move(p.1, k));
                 }
+            } else if p.0 != id {
+                ui.painter().hline(r.x_range(), r.top(), egui::Stroke::new(2.5, egui::Color32::from_rgb(0xF0, 0x8C, 0x3C)));
+                if ui.input(|i| i.pointer.any_released()) {
+                    ask_move(ui, (p.0.clone(), p.1), (id.to_string(), k));
+                }
+            }
+        }
+    }
+    // While a block from another list is dragged: a place at the end of this one (so empty lists take blocks too).
+    if egui::DragAndDrop::has_payload_of_type::<(String, usize)>(ui.ctx()) {
+        let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(260.0), 18.0), egui::Sense::hover());
+        let from = egui::DragAndDrop::payload::<(String, usize)>(ui.ctx());
+        let other = from.as_ref().is_some_and(|f| f.0 != id);
+        let over = other && resp.contains_pointer();
+        if other {
+            ui.painter().rect_stroke(r, 4.0, egui::Stroke::new(1.0, if over { egui::Color32::from_rgb(0xF0, 0x8C, 0x3C) } else { egui::Color32::from_white_alpha(40) }), egui::StrokeKind::Inside);
+            ui.painter().text(r.left_center() + egui::vec2(6.0, 0.0), egui::Align2::LEFT_CENTER, "drop here", egui::FontId::proportional(10.5), egui::Color32::from_white_alpha(110));
+        }
+        if over && ui.input(|i| i.pointer.any_released()) {
+            if let Some(f) = from {
+                ask_move(ui, (f.0.clone(), f.1), (id.to_string(), n));
             }
         }
     }
@@ -450,6 +536,12 @@ impl Pane {
                 if let Some(k) = drop_stack {
                     self.blocks.stacks.remove(k);
                 }
+                // A block dragged into another list (asked for while drawing).
+                if let Some(((fid, fk), (tid, tk))) = ui.ctx().data_mut(|d| d.remove_temp::<((String, usize), (String, usize))>(egui::Id::new("hearth blocks move"))) {
+                    if let Err(why) = move_between(&mut self.blocks.stacks, (&fid, fk), (&tid, tk)) {
+                        self.output.push(format!("Not moved: {why}"));
+                    }
+                }
                 // The script they make, checked; and trying it.
                 let code = self.blocks.script();
                 ui.collapsing("The Hearth Script these make", |ui| {
@@ -500,6 +592,29 @@ mod tests {
         move_block(&mut list, 9, 0);
         move_block(&mut list, 1, 1);
         assert_eq!(list.len(), 4, "nothing lost");
+    }
+
+    #[test]
+    fn a_block_moves_into_another_list_but_never_into_itself() {
+        let say = |w: &str| Block::Say { what: w.into() };
+        let mut stacks = vec![
+            Stack { when: "a".into(), with: String::new(), blocks: vec![say("x"), Block::If { test: "t".into(), then: vec![say("in")], otherwise: Vec::new() }] },
+            Stack { when: "b".into(), with: String::new(), blocks: vec![say("y")] },
+        ];
+        // x from the first When into the If's empty else (the If moves up one when x comes out).
+        move_between(&mut stacks, ("stack0", 0), ("stack0-1-else", 0)).unwrap();
+        let Block::If { otherwise, .. } = &stacks[0].blocks[0] else { panic!("{:?}", stacks[0].blocks) };
+        assert_eq!(otherwise, &vec![say("x")]);
+        // y from the second When into the If's then, first.
+        move_between(&mut stacks, ("stack1", 0), ("stack0-0-then", 0)).unwrap();
+        let Block::If { then, .. } = &stacks[0].blocks[0] else { panic!() };
+        assert_eq!(then, &vec![say("y"), say("in")]);
+        assert!(stacks[1].blocks.is_empty());
+        // The If into its own then: refused, nothing lost.
+        assert!(move_between(&mut stacks, ("stack0", 0), ("stack0-0-then", 1)).is_err());
+        assert_eq!(stacks[0].blocks.len(), 1);
+        assert!(list_at(&mut stacks, "stack0-0-body").is_none(), "an If has no body");
+        assert!(move_between(&mut stacks, ("stack0", 5), ("stack1", 0)).is_err());
     }
 
     #[test]

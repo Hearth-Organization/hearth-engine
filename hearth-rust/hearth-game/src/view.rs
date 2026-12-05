@@ -199,8 +199,18 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.lines = w.resource::<crate::debug::DebugDraw>().map(|d| d.lines()).unwrap_or_default();
     scene.objects.clear();
     scene.skinned.clear();
+    let eye = scene.camera.eye;
     for (e, m) in w.query::<Model>().filter(|(e, _)| !w.has::<Hidden>(*e)) {
-        let object = Object { mesh: m.mesh, transform: world_matrix(w, e), material: m.material };
+        let transform = world_matrix(w, e);
+        // Far away: its LOD (fewer triangles), when it has them.
+        let mesh = match w.get::<crate::models::Lods>(e) {
+            Some(l) => {
+                let (scale, _, at) = transform.to_scale_rotation_translation();
+                l.pick(m.mesh, at.distance(eye), scale.max_element())
+            }
+            None => m.mesh,
+        };
+        let object = Object { mesh, transform, material: m.material };
         match w.get::<crate::Skinned>(e) {
             Some(s) => {
                 // Each bone: from the mesh at rest to where the bone is now, seen from the mesh.

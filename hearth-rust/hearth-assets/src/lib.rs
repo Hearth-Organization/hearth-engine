@@ -3,6 +3,8 @@
 //!
 //! glTF is Y-up and Hearth is Z-up: [`ModelFile::UP_FIX`] turns one into the other (hearth-game does this).
 
+pub mod lod;
+
 use std::path::Path;
 
 use glam::{Quat, Vec3};

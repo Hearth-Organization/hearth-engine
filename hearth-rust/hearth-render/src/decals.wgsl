@@ -1,7 +1,7 @@
 // Decals: a box in the world paints what's inside it (seen from its -Z side, like a projector pointing down).
 
-struct View { view_proj: mat4x4<f32>, inv_view_proj: mat4x4<f32>, size: vec4<f32> };
-struct Decal { model: mat4x4<f32>, inv_model: mat4x4<f32>, color: vec4<f32>, kind: vec4<f32>, more: vec4<f32> };  // kind: shape, mode, seed, has picture; more: cos of the widest angle (-2: all), shine
+struct View { view_proj: mat4x4<f32>, inv_view_proj: mat4x4<f32>, size: vec4<f32>, sun: vec4<f32> };
+struct Decal { model: mat4x4<f32>, inv_model: mat4x4<f32>, color: vec4<f32>, kind: vec4<f32>, more: vec4<f32> };  // kind: shape, mode, seed, has picture; more: cos of the widest angle (-2: all), shine, bump
 
 struct Out {
     @location(0) color: vec4<f32>,
@@ -116,13 +116,37 @@ fn fs_decal(@builtin(position) frag: vec4<f32>) -> Out {
     if (a <= 0.002) {
         discard;
     }
+    // Bumps: the paint's edges and pattern tilt the surface (raised or sunk in), lit from the sun's side. The
+    // decal is drawn over the lit picture, so it brightens the side facing the sun and darkens the other.
+    var lit = 1.0;
+    if (abs(decal.more.z) > 0.001) {
+        let e = 1.0 / 128.0;
+        var hx = 0.0;
+        var hy = 0.0;
+        if (decal.kind.w > 0.5) {
+            hx = textureSample(pic, samp, duv + vec2<f32>(e, 0.0)).a - textureSample(pic, samp, duv - vec2<f32>(e, 0.0)).a;
+            hy = textureSample(pic, samp, duv + vec2<f32>(0.0, e)).a - textureSample(pic, samp, duv - vec2<f32>(0.0, e)).a;
+        } else {
+            hx = coverage(duv + vec2<f32>(e, 0.0)) - coverage(duv - vec2<f32>(e, 0.0));
+            hy = coverage(duv + vec2<f32>(0.0, e)) - coverage(duv - vec2<f32>(0.0, e));
+        }
+        // The box's sides in the world: duv.x runs along +X, duv.y along -Y.
+        let tx = normalize((decal.model * vec4<f32>(1.0, 0.0, 0.0, 0.0)).xyz);
+        let ty = normalize((decal.model * vec4<f32>(0.0, -1.0, 0.0, 0.0)).xyz);
+        let slope = decal.more.z * 6.0;
+        let bent = normalize(n - slope * (hx * tx + hy * ty));
+        let l = normalize(view.sun.xyz);
+        let before = max(dot(n, l), 0.2);
+        lit = clamp(max(dot(bent, l), 0.0) / before, 0.55, 1.6);
+        lit = mix(1.0, lit, clamp(a / max(decal.color.a, 0.001), 0.0, 1.0));
+    }
     var o: Out;
     o.surface = vec4<f32>(0.0, 0.0, 0.0, decal.more.y * clamp(a / max(decal.color.a, 0.001), 0.0, 1.0));
     // Tint (multiply what's there: keeps its light) or paint (cover it).
     if (decal.kind.y < 0.5) {
-        o.color = vec4<f32>(mix(vec3<f32>(1.0), rgb, a), 1.0);
+        o.color = vec4<f32>(mix(vec3<f32>(1.0), rgb, a) * lit, 1.0);
     } else {
-        o.color = vec4<f32>(rgb, a);
+        o.color = vec4<f32>(rgb * lit, a);
     }
     return o;
 }
