@@ -1466,3 +1466,54 @@ fn many_copies_draw_like_separate_things_and_only_the_near_ones_when_asked() {
     r.remove_instances(set);
     assert!(r.render(&scene).is_err(), "a set that's gone is said");
 }
+
+#[test]
+fn stones_stand_up_close_and_a_rock_grows_out_of_the_ground() {
+    use hearth_render::Ground;
+    let (w, h) = (160, 120);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    // Ballast: a height map of round stones (white high) on a striped colour picture.
+    let n = 64u32;
+    let heights: Vec<u8> = (0..n * n).flat_map(|k| { let (x, y) = ((k % n) as f32 % 16.0 - 8.0, (k / n) as f32 % 16.0 - 8.0); let v = ((1.0 - (x * x + y * y).sqrt() / 8.0).max(0.0) * 255.0) as u8; [v, v, v, 255] }).collect();
+    let stripes: Vec<u8> = (0..n * n).flat_map(|k| if (k % n / 4) % 2 == 0 { [220, 220, 220, 255] } else { [40, 40, 40, 255] }).collect();
+    let hm = r.add_data_texture(&heights, n, n, hearth_render::DataKind::Linear).unwrap();
+    let pic = r.add_texture(&stripes, n, n).unwrap();
+    let floor = r.add_mesh(&shapes::plane(4.0)).unwrap();
+    // Looking low across it, close.
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -2.5, 0.6), target: Vec3::new(0.0, 0.0, 0.0), up: Vec3::Z, ..Camera::default() }, ambient: [1.0; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    let flat = Material { color: [1.0; 4], roughness: 1.0, texture: Some(pic), ..Material::default() };
+    scene.objects = vec![Object { mesh: floor, transform: Mat4::IDENTITY, material: flat }];
+    let plain = r.render(&scene).unwrap();
+    scene.objects[0].material = Material { height_map: Some(hm), height_scale: 0.15, ..flat };
+    let deep = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("relief-ballast.png"), &deep, w, h).unwrap();
+    let diff: u64 = plain.iter().zip(&deep).map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>() / plain.len() as u64;
+    assert!(diff > 4, "the picture moves with the stones' depth: {diff}");
+    // Far away it fades to flat (no swimming in the distance).
+    scene.camera = Camera { eye: Vec3::new(0.0, -60.0, 15.0), target: Vec3::ZERO, up: Vec3::Z, ..Camera::default() };
+    scene.objects[0].material = flat;
+    let far_plain = r.render(&scene).unwrap();
+    scene.objects[0].material = Material { height_map: Some(hm), height_scale: 0.15, ..flat };
+    assert_eq!(r.render(&scene).unwrap(), far_plain, "60 m away: flat");
+    // A grey rock on green ground: its foot turns green, its top stays grey.
+    let green: Vec<u8> = [30u8, 160, 40, 255].repeat(16);
+    let ground_tex = r.add_texture(&green, 4, 4).unwrap();
+    let rock = r.add_mesh(&shapes::cube()).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -6.0, 1.5), target: Vec3::new(0.0, 0.0, 1.0), up: Vec3::Z, ..Camera::default() }, ambient: [1.0; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.ground = Some(Ground { color: ground_tex, height: None, min: [-50.0, -50.0], size: [100.0, 100.0], heights: [0.0, 10.0] });
+    let grey = Material { color: [0.5, 0.5, 0.5, 1.0], roughness: 1.0, ground_blend: 0.8, ..Material::default() };
+    scene.objects = vec![Object { mesh: rock, transform: Mat4::from_scale_rotation_translation(Vec3::new(2.0, 2.0, 3.0), glam::Quat::IDENTITY, Vec3::new(0.0, 0.0, 1.5)), material: grey }];
+    let img = r.render(&scene).unwrap();
+    save_png(&dir.join("rock-ground-blend.png"), &img, w, h).unwrap();
+    let view = scene.clone();
+    let at = |p: Vec3| { let (x, y) = on_screen(&view, w, h, p); pixel(&img, w, x, y) };
+    let (foot, top) = (at(Vec3::new(0.0, -1.0, 0.1)), at(Vec3::new(0.0, -1.0, 2.5)));
+    assert!(foot[1] as i32 > foot[0] as i32 + 40, "its foot takes the ground's green: {foot:?}");
+    assert!((top[1] as i32 - top[0] as i32).abs() < 12, "its top stays grey: {top:?}");
+}

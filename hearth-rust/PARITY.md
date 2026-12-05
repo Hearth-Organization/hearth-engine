@@ -198,6 +198,11 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   thing goes through the same copy-aware shaders. `rails::bend_along` lays a mesh (track, road, fence, wire) end to
   end along a curve (tests `many_copies_draw_like_separate_things_and_only_the_near_ones_when_asked`,
   `a_rail_piece_bends_along_a_curve_end_to_end`). Not yet: grass that waves, the editor's foliage brush.
+- [~] The ground up close (Iron Horizon, Dec 5): `Material::height_map` traces the view into a height map (parallax
+  occlusion: ballast and cobbles stand up and hide what's behind them, fading out by 20 m), and
+  `Material::ground_blend` with `Scene::ground` makes a rock's or trunk's foot take the terrain's colour (test
+  `stones_stand_up_close_and_a_rock_grows_out_of_the_ground`). Not yet: virtual texturing (streaming huge ground
+  pictures), real tessellated displacement (wgpu has no tessellation; a finer mesh near the camera is the way).
 - [x] Safe asset swaps (Iron Horizon, Dec 5): the asset processor says it's building (`hearth_save::building`,
   ignored when its process is gone) and puts each asset's files in together (`hearth_processor::commit`); the game
   asks `models::assets_building`, waits to bring changed models in until it's done, and reads a changed file whole

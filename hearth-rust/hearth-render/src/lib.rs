@@ -89,11 +89,18 @@ pub struct Material {
     pub damp_softness: f32,
     /// Under cover (indoors, under a roof): the scene's weather doesn't reach it.
     pub sheltered: bool,
+    /// Close-up depth (Iron Horizon's ballast, cobbles, rock): a height map (white high) the surface is traced into,
+    /// so stones stand up and hide what's behind them as you move; `height_scale` metres deep. Fades out by 20 m.
+    pub height_map: Option<TextureId>,
+    pub height_scale: f32,
+    /// Blends into the scene's ground (`Scene::ground`) over this many metres up from it: a rock or a tree trunk
+    /// that looks grown out of the terrain, not set on it (0: no blend).
+    pub ground_blend: f32,
 }
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0 }
     }
 }
 
@@ -322,6 +329,9 @@ pub struct Scene {
     pub compute: Vec<ComputeRun>,
     /// Water surfaces: the bottom seen through them, reflections, caustics, foam.
     pub water: Vec<Water>,
+    /// The ground (a terrain): its colour and heights over an area, for things that blend into it
+    /// (`Material::ground_blend`).
+    pub ground: Option<Ground>,
     /// Meshes drawn at every place in a set of copies (trees, grass, rocks by the million), only the ones in view.
     pub instanced: Vec<Instanced>,
     /// The weather on every material out in it (rain making things wet and puddles, snow lying on what faces up,
@@ -330,6 +340,20 @@ pub struct Scene {
     /// Where (0, 0, 0) is in the whole world (a huge world's floating origin): when it moves, GPU particles move
     /// back with everything else.
     pub origin: glam::DVec3,
+}
+
+/// The ground under everything (a terrain): its colour and its heights over an area of the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ground {
+    /// Its colour, seen from above, over the area.
+    pub color: TextureId,
+    /// Its heights over the area (red: 0 the lowest, 1 the highest), a data texture; none: flat at the lowest.
+    pub height: Option<TextureId>,
+    /// The area: its corner (lowest x and y) and size (metres).
+    pub min: [f32; 2],
+    pub size: [f32; 2],
+    /// The lowest and highest heights (metres).
+    pub heights: [f32; 2],
 }
 
 /// Weather on every material out in it (each 0 to 1).
@@ -418,7 +442,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO }
     }
 }
 
@@ -496,6 +520,11 @@ struct GpuObject {
     wear: [f32; 4],
     /// Fade under stains (1 or 0).
     more: [f32; 4],
+    /// Height map depth (metres), has one, ground blend (metres), has a ground.
+    relief: [f32; 4],
+    /// The ground's area (min x, min y, size x, size y) and its heights (lowest, highest).
+    ground: [f32; 4],
+    ground_z: [f32; 4],
 }
 
 struct GpuDetail {
@@ -592,6 +621,8 @@ pub struct Renderer {
     culled: HashMap<usize, instancing::Culled>,
     /// One copy at its own place (what every ordinary thing is drawn with).
     one_place: wgpu::Buffer,
+    /// This frame's ground (object bind groups read it).
+    ground_now: Option<Ground>,
     compute_layout: wgpu::BindGroupLayout,
     computes: HashMap<ComputeId, compute::GameCompute>,
     decal_pass: decals::DecalPass,
@@ -787,6 +818,10 @@ impl Renderer {
                     ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None },
                     count: None,
                 },
+                // A height map (close-up depth), and the scene's ground: its colour and heights.
+                texture_entry(7, wgpu::TextureSampleType::Float { filterable: true }),
+                texture_entry(8, wgpu::TextureSampleType::Float { filterable: true }),
+                texture_entry(9, wgpu::TextureSampleType::Float { filterable: true }),
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hearth pbr"), bind_group_layouts: &[Some(&frame_layout), Some(&object_layout)], immediate_size: 0 });
@@ -1071,6 +1106,7 @@ impl Renderer {
             instance_sets: HashMap::new(),
             culled: HashMap::new(),
             one_place,
+            ground_now: None,
             compute_layout,
             computes: HashMap::new(),
             decal_pass,
@@ -1647,6 +1683,9 @@ impl Renderer {
             emissive: [m.emissive[0], m.emissive[1], m.emissive[2], if m.occlusion_in_red && m.metal_rough_map.is_some() { 1.0 } else { 0.0 }],
             wear: [m.uv_scale.max(0.0), m.normal_strength, m.yellowing.clamp(0.0, 1.0), m.damp.clamp(0.0, 1.0)],
             more: [if m.fade_under_stains { 1.0 } else { 0.0 }, m.damp_height.max(0.0), m.damp_softness.clamp(0.01, 1.0), if m.sheltered { 1.0 } else { 0.0 }],
+            relief: [m.height_scale.max(0.0), if m.height_map.is_some() { 1.0 } else { 0.0 }, m.ground_blend.max(0.0), if self.ground_now.is_some() { 1.0 } else { 0.0 }],
+            ground: self.ground_now.map(|g| [g.min[0], g.min[1], g.size[0].max(0.001), g.size[1].max(0.001)]).unwrap_or([0.0, 0.0, 1.0, 1.0]),
+            ground_z: self.ground_now.map(|g| [g.heights[0], g.heights[1], 0.0, 0.0]).unwrap_or([0.0; 4]),
         };
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("object"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
         let get = |t: Option<TextureId>, missing: &'static str| -> Result<&wgpu::TextureView, String> {
@@ -1659,6 +1698,9 @@ impl Renderer {
         let normal = get(m.normal_map, "flat")?;
         let metal_rough = get(m.metal_rough_map, "white")?;
         let glow = get(m.emissive_map, "white")?;
+        let height = get(m.height_map, "white")?;
+        let ground_color = get(self.ground_now.map(|g| g.color), "white")?;
+        let ground_height = get(self.ground_now.and_then(|g| g.height), "white")?;
         let bone_buffer = bones.map(|b| {
             let mut data = vec![Mat4::IDENTITY; MAX_BONES];
             for (d, m) in data.iter_mut().zip(b.iter().take(MAX_BONES)) {
@@ -1679,6 +1721,9 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(metal_rough) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(glow) },
                 wgpu::BindGroupEntry { binding: 6, resource: bones_binding },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(height) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(ground_color) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(ground_height) },
             ],
         }))
     }
@@ -1865,6 +1910,7 @@ impl Renderer {
             self.run_computes(scene, encoder);
             self.gpu_mark(encoder, "game compute shaders");
         }
+        self.ground_now = scene.ground;
         self.cull_instanced(scene, encoder);
         let items = self.items(scene)?;
         self.last_triangles = items.iter().map(|i| i.count as u64 / 3).sum();

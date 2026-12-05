@@ -39,6 +39,9 @@ struct Object {
     emissive: vec4<f32>,
     wear: vec4<f32>,     // texture scale in metres (0: the model's), bump strength, yellowing, damp
     more: vec4<f32>,     // fade under stains, damp height (0: anywhere), damp edge softness, sheltered
+    relief: vec4<f32>,   // height map depth (m), has a height map, ground blend (m), has a ground
+    ground: vec4<f32>,   // the ground's area: min x, min y, size x, size y
+    ground_z: vec4<f32>, // the ground's lowest and highest heights
 };
 
 // Picture coordinates: the model's, or laid on in the world's metres along the way the surface faces.
@@ -142,6 +145,43 @@ fn spot_lit(layer: i32, world: vec3<f32>, n: vec3<f32>) -> f32 {
 @group(1) @binding(3) var normal_tex: texture_2d<f32>;
 @group(1) @binding(4) var metal_rough_tex: texture_2d<f32>;
 @group(1) @binding(5) var glow_tex: texture_2d<f32>;
+@group(1) @binding(7) var height_tex: texture_2d<f32>;
+@group(1) @binding(8) var ground_color_tex: texture_2d<f32>;
+@group(1) @binding(9) var ground_height_tex: texture_2d<f32>;
+
+// Close-up depth: the view traced down into the height map (white high) until it meets the surface, so stones stand
+// up and hide what's behind them as you move (parallax occlusion; Iron Horizon's ballast and cobbles).
+fn relief_uv(uv: vec2<f32>, v: vec3<f32>, n: vec3<f32>, dp1: vec3<f32>, dp2: vec3<f32>, duv1: vec2<f32>, duv2: vec2<f32>, depth: f32) -> vec2<f32> {
+    let dp2perp = cross(dp2, n);
+    let dp1perp = cross(n, dp1);
+    let t = dp2perp * duv1.x + dp1perp * duv2.x;
+    let b = -(dp2perp * duv1.y + dp1perp * duv2.y);
+    let scale = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-12));
+    // The view in the surface's own directions, and how far the picture moves for 1 m of depth.
+    let tt = t * scale;
+    let bb = b * scale;
+    let vt = vec3<f32>(dot(v, tt), dot(v, bb), max(dot(v, n), 0.08));
+    let uv_per_m = (length(duv1) + length(duv2)) / max(length(dp1) + length(dp2), 1e-6);
+    let steps = 24.0;
+    let shift = vec2<f32>(vt.x, -vt.y) / vt.z * depth * uv_per_m / steps;
+    var cur = uv;
+    var layer = 0.0;
+    var h = 1.0 - textureSampleLevel(height_tex, base_sampler, cur, 0.0).r;
+    var prev_h = h;
+    var prev = cur;
+    for (var k = 0; k < 24; k = k + 1) {
+        if (layer >= h) { break; }
+        prev = cur;
+        prev_h = h - layer;
+        cur = cur - shift;
+        layer = layer + 1.0 / steps;
+        h = 1.0 - textureSampleLevel(height_tex, base_sampler, cur, 0.0).r;
+    }
+    // between the last two steps, where it crossed
+    let after = h - layer;
+    let f = clamp(prev_h / max(prev_h - after, 1e-5), 0.0, 1.0);
+    return mix(prev, cur, f);
+}
 
 // Bumps from a normal map, without stored tangents: the surface's directions worked out from how the position and
 // the texture coordinates change across the screen.
@@ -401,16 +441,22 @@ fn height_fog(dir: vec3<f32>, dist: f32) -> vec4<f32> {
 
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
-    let suv = surface_uv(i.uv, i.world, normalize(i.normal));
-    let tex = textureSample(base_tex, base_sampler, suv);
-    let mr = textureSample(metal_rough_tex, base_sampler, suv);
-    let glow = textureSample(glow_tex, base_sampler, suv).rgb;
-    var nm = textureSample(normal_tex, base_sampler, suv).xyz * 2.0 - vec3<f32>(1.0);
-    nm = vec3<f32>(nm.xy * object.wear.y, nm.z);
+    let suv0 = surface_uv(i.uv, i.world, normalize(i.normal));
     let dp1 = dpdx(i.world);
     let dp2 = dpdy(i.world);
-    let duv1 = dpdx(suv);
-    let duv2 = dpdy(suv);
+    let duv1 = dpdx(suv0);
+    let duv2 = dpdy(suv0);
+    var suv = suv0;
+    let to_eye = distance(frame.camera.xyz, i.world);
+    if (object.relief.y > 0.5 && object.relief.x > 0.0 && to_eye < 20.0) {
+        let fade = 1.0 - smoothstep(12.0, 20.0, to_eye);
+        suv = relief_uv(suv0, normalize(frame.camera.xyz - i.world), normalize(i.normal), dp1, dp2, duv1, duv2, object.relief.x * fade);
+    }
+    let tex = textureSampleGrad(base_tex, base_sampler, suv, duv1, duv2);
+    let mr = textureSampleGrad(metal_rough_tex, base_sampler, suv, duv1, duv2);
+    let glow = textureSampleGrad(glow_tex, base_sampler, suv, duv1, duv2).rgb;
+    var nm = textureSampleGrad(normal_tex, base_sampler, suv, duv1, duv2).xyz * 2.0 - vec3<f32>(1.0);
+    nm = vec3<f32>(nm.xy * object.wear.y, nm.z);
     var n = normalize(i.normal);
     if (object.params.z > 0.5) {
         n = bumped(n, i.world, suv, dp1, dp2, duv1, duv2, nm);
@@ -449,6 +495,18 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         albedo = mix(albedo, vec3<f32>(0.88, 0.91, 0.96), cover);
         rough = mix(rough, 0.55, cover);
         metallic = metallic * (1.0 - cover);
+    }
+    // Grown out of the ground: a rock's or trunk's foot takes the terrain's colour, fading out going up.
+    if (object.relief.w > 0.5 && object.relief.z > 0.0) {
+        let guv = (i.world.xy - object.ground.xy) / object.ground.zw;
+        if (all(guv >= vec2<f32>(0.0)) && all(guv <= vec2<f32>(1.0))) {
+            let gh = mix(object.ground_z.x, object.ground_z.y, textureSampleLevel(ground_height_tex, base_sampler, guv, 0.0).r);
+            let above = i.world.z - gh;
+            let t = (1.0 - smoothstep(0.0, object.relief.z, above + (damp_noise(i.world * 2.0) - 0.5) * object.relief.z * 0.4)) * step(-0.5, above);
+            albedo = mix(albedo, textureSampleLevel(ground_color_tex, base_sampler, guv, 0.0).rgb, t);
+            rough = mix(rough, 0.9, t);
+            n = normalize(mix(n, vec3<f32>(0.0, 0.0, 1.0), t * 0.4));
+        }
     }
     if (object.more.x > 0.5) {
         var faded = 0.0;

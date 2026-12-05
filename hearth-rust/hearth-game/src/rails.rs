@@ -67,10 +67,12 @@ impl TrackShape {
         if self.closed {
             self.points[i.rem_euclid(n) as usize]
         } else if i < 0 {
-            // past the ends: carried straight on
-            self.points[0] * 2.0 - self.points[1.min(n as usize - 1)]
+            // Past the ends: carried on the way the curve bends there (three points), else straight on (two), so a
+            // curve keeps its radius right to its ends.
+            if n >= 3 { self.points[0] * 3.0 - self.points[1] * 3.0 + self.points[2] } else { self.points[0] * 2.0 - self.points[1.min(n as usize - 1)] }
         } else if i >= n {
-            self.points[n as usize - 1] * 2.0 - self.points[(n as usize).saturating_sub(2)]
+            let m = n as usize;
+            if m >= 3 { self.points[m - 1] * 3.0 - self.points[m - 2] * 3.0 + self.points[m - 3] } else { self.points[m - 1] * 2.0 - self.points[m.saturating_sub(2)] }
         } else {
             self.points[i as usize]
         }

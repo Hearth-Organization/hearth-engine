@@ -38,13 +38,17 @@ pub struct MaterialFile {
     pub damp_softness: f32,
     /// Under cover (indoors, under a roof): the weather (rain, snow, dirt) doesn't reach it.
     pub sheltered: bool,
+    /// Close-up depth: a height map picture (white high), how deep (metres); and how far up it blends into the ground.
+    pub height_map: Option<String>,
+    pub height_scale: f32,
+    pub ground_blend: f32,
     /// Made on the Material canvas: its blocks and wires (kept so the canvas opens it again).
     pub canvas: Option<serde_json::Value>,
 }
 
 impl Default for MaterialFile {
     fn default() -> MaterialFile {
-        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, canvas: None }
+        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, canvas: None }
     }
 }
 
@@ -175,6 +179,9 @@ impl MaterialCache {
             damp_height: f.damp_height,
             damp_softness: f.damp_softness,
             sheltered: f.sheltered,
+            height_map: pic(&f.height_map, 2),
+            height_scale: f.height_scale,
+            ground_blend: f.ground_blend,
         }
     }
 
