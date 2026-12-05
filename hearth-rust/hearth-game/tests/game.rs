@@ -1777,6 +1777,7 @@ fn a_hall_of_many_ceiling_lamps_draws_lit_with_no_black_spots() {
 #[test]
 fn each_kind_of_ground_wears_its_own_picture_streamed_sharp_up_close() {
     use hearth_game::terrain::{KindPicture, TerrainPages};
+    use hearth_game::Terrain;
     use hearth_render::vt::{PageSource, PAGE};
     // Flat ground (no hills, no rock) wearing a red and blue checked picture, one metre a repeat.
     let land = Terrain { size: 64.0, spacing: 1.0, height: 0.0, roughness: 0.0, rock_slope: 90.0, ..Terrain::default() };
