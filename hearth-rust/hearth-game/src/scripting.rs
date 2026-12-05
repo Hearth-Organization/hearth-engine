@@ -369,7 +369,22 @@ fn find(w: &World, name: &str) -> Option<Entity> {
 
 /// The `scripts` system (each frame): loads and reloads script files, fires start, tick, touches, presses, timers and
 /// script events, then does what the scripts asked.
+/// The debugger's stop points, by script file (the editor's Scripts window sets them; none: nothing recorded).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ScriptStops(pub HashMap<String, Vec<u32>>);
+
+/// A script reached a stop point: what it did from there, to step through. The game waits (scripts don't run)
+/// until it's taken away (the editor's Continue).
+#[derive(Clone, Debug)]
+pub struct ScriptPaused {
+    pub file: String,
+    pub trace: hearth_script::debug::Trace,
+}
+
 pub fn system(w: &mut World) {
+    if w.resource::<ScriptPaused>().is_some() {
+        return;
+    }
     let Some(mut s) = w.remove_resource::<Scripts>() else { return };
     let dt = w.resource::<Time>().map(|t| t.delta).unwrap_or(0.0);
     let now = w.resource::<Time>().map(|t| t.elapsed).unwrap_or(0.0);
@@ -439,6 +454,14 @@ pub fn system(w: &mut World) {
         }
         if let Err(err) = l.engine.load(&src) {
             s.notes.push(format!("{err} (the last version that worked keeps running)"));
+        }
+    }
+    // Stop points the editor set.
+    let stops = w.resource::<ScriptStops>().cloned().unwrap_or_default();
+    for l in s.loaded.values_mut() {
+        let want = stops.0.get(&l.file).cloned().unwrap_or_default();
+        if l.engine.stops() != want {
+            l.engine.set_stops(&want);
         }
     }
     let mut order: Vec<Entity> = s.loaded.keys().copied().collect();
@@ -579,6 +602,18 @@ pub fn system(w: &mut World) {
     if let Some(text) = last {
         let until = now + 2.5 + text.chars().count() as f64 * 0.05;
         w.insert_resource(Spoken { text, until });
+    }
+    // A stop point reached: the game waits for the editor.
+    let mut paused = None;
+    for &e in &order {
+        if let Some(l) = s.loaded.get_mut(&e) {
+            if let Some(trace) = l.engine.take_paused() {
+                paused.get_or_insert(ScriptPaused { file: l.file.clone(), trace });
+            }
+        }
+    }
+    if let Some(p) = paused {
+        w.insert_resource(p);
     }
     w.update_transforms();
     w.insert_resource(s);

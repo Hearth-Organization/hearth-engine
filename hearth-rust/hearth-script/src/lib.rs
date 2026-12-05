@@ -9,6 +9,7 @@
 
 pub mod ast;
 mod builtins;
+pub mod debug;
 pub mod error;
 pub mod interp;
 pub mod lexer;
@@ -39,6 +40,8 @@ pub struct Engine {
     seed: u64,
     /// Steps one load, event or call may take before it's stopped (a loop that never ends).
     pub step_limit: u64,
+    /// Stop points and what reached one (the debugger); None while there are no stop points (nothing recorded).
+    debug: Option<Rc<RefCell<debug::Debug>>>,
 }
 
 impl Engine {
@@ -55,6 +58,7 @@ impl Engine {
             output: Rc::new(RefCell::new(Vec::new())),
             seed,
             step_limit: 10_000_000,
+            debug: None,
         }
     }
 
@@ -88,15 +92,17 @@ impl Engine {
             Some(old) => old.borrow().vars.clone(),
             None => HashMap::new(),
         };
-        let mut it = Interp { steps: 0, step_limit: self.step_limit, depth: 0, kept: &kept, handlers: Vec::new() };
+        let mut it = Interp { steps: 0, step_limit: self.step_limit, depth: 0, kept: &kept, handlers: Vec::new(), debug: self.debug.clone() };
         if let Err(e) = it.run_top(&program, &globals) {
             let handlers = std::mem::take(&mut it.handlers);
             drop(it);
+            self.finish_recording();
             Self::free(&globals, handlers);
             return Err(e.in_script(&self.name));
         }
         let handlers = std::mem::take(&mut it.handlers);
         drop(it);
+        self.finish_recording();
         if let Some(old) = self.globals.replace(globals) {
             let old_handlers = std::mem::replace(&mut self.handlers, handlers);
             Self::free(&old, old_handlers);
@@ -124,12 +130,13 @@ impl Engine {
         let mut first = None;
         let handlers: Vec<Handler> = self.handlers.iter().filter(|h| h.0 == event).cloned().collect();
         for (_, def, scope) in handlers {
-            let mut it = Interp { steps: 0, step_limit: self.step_limit, depth: 0, kept: &empty, handlers: Vec::new() };
+            let mut it = Interp { steps: 0, step_limit: self.step_limit, depth: 0, kept: &empty, handlers: Vec::new(), debug: self.debug.clone() };
             let f = Value::Func(def.clone(), scope);
             if let Err(e) = it.call(&f, args, def.at, &format!("when {event}"), true) {
                 first.get_or_insert(e.in_script(&self.name));
             }
         }
+        self.finish_recording();
         first.map_or(Ok(()), Err)
     }
 
@@ -142,8 +149,35 @@ impl Engine {
     pub fn call(&mut self, name: &str, args: &[Value]) -> Result<Value, ScriptError> {
         let f = self.get(name).ok_or_else(|| ScriptError::at(Where::default(), format!("the script has no `{name}`")).in_script(&self.name))?;
         let empty = HashMap::new();
-        let mut it = Interp { steps: 0, step_limit: self.step_limit, depth: 0, kept: &empty, handlers: Vec::new() };
-        it.call(&f, args, Where::default(), &format!("`{name}`"), false).map_err(|e| e.in_script(&self.name))
+        let mut it = Interp { steps: 0, step_limit: self.step_limit, depth: 0, kept: &empty, handlers: Vec::new(), debug: self.debug.clone() };
+        let r = it.call(&f, args, Where::default(), &format!("`{name}`"), false).map_err(|e| e.in_script(&self.name));
+        self.finish_recording();
+        r
+    }
+
+    fn finish_recording(&self) {
+        if let Some(d) = &self.debug {
+            d.borrow_mut().finish();
+        }
+    }
+
+    /// The debugger's stop points (line numbers). None: no debugging, nothing recorded.
+    pub fn set_stops(&mut self, lines: &[u32]) {
+        if lines.is_empty() {
+            self.debug = None;
+            return;
+        }
+        let d = self.debug.get_or_insert_with(Default::default);
+        d.borrow_mut().stops = lines.iter().copied().collect();
+    }
+
+    pub fn stops(&self) -> Vec<u32> {
+        self.debug.as_ref().map(|d| d.borrow().stops.iter().copied().collect()).unwrap_or_default()
+    }
+
+    /// A run that reached a stop point, recorded to step through (taken: the next stop point can record again).
+    pub fn take_paused(&mut self) -> Option<debug::Trace> {
+        self.debug.as_ref().and_then(|d| d.borrow_mut().paused.take())
     }
 
     /// Every name the script made at its top level (its functions and values), in order.

@@ -24,6 +24,10 @@ pub struct Scripts {
     pub found: Option<Vec<(PathBuf, u32, String)>>,
     /// The line to show after opening a file from what was found.
     pub at_line: Option<u32>,
+    /// The debugger: stop points by script file (as the level's things name it, "door.hs"), and a run that reached
+    /// one, being stepped through (the game waits meanwhile).
+    pub stops: std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>,
+    pub paused: Option<hearth_game::scripting::ScriptPaused>,
 }
 
 /// Every line of the folder's scripts where `name` is used as a whole word (never inside a longer name; in strings
@@ -155,13 +159,22 @@ pub fn run(name: &str, src: &str, line: &str) -> Vec<String> {
 
 /// Colours for the code: keywords, text in quotes, numbers, comments; the line with the mistake underlined.
 pub fn colour(src: &str, mistake_line: Option<u32>, font: egui::FontId) -> egui::text::LayoutJob {
+    colour_at(src, mistake_line, None, font)
+}
+
+/// The same, with the line the debugger stopped on lit up.
+pub fn colour_at(src: &str, mistake_line: Option<u32>, current_line: Option<u32>, font: egui::FontId) -> egui::text::LayoutJob {
     use egui::{text::TextFormat, Color32};
     let plain = TextFormat { font_id: font.clone(), color: Color32::from_rgb(0xEC, 0xE6, 0xDE), ..Default::default() };
     let with = |c: Color32| TextFormat { color: c, ..plain.clone() };
     let mut job = egui::text::LayoutJob::default();
     for (ln, line) in src.split_inclusive('\n').enumerate() {
         let bad = mistake_line == Some(ln as u32 + 1);
-        let fmt = |f: TextFormat| if bad { TextFormat { underline: egui::Stroke::new(1.5, Color32::from_rgb(0xFF, 0x7A, 0x60)), ..f } } else { f };
+        let here = current_line == Some(ln as u32 + 1);
+        let fmt = |f: TextFormat| {
+            let f = if here { TextFormat { background: Color32::from_rgba_unmultiplied(0xF0, 0x8C, 0x3C, 0x50), ..f } } else { f };
+            if bad { TextFormat { underline: egui::Stroke::new(1.5, Color32::from_rgb(0xFF, 0x7A, 0x60)), ..f } } else { f }
+        };
         let chars: Vec<char> = line.chars().collect();
         let mut i = 0;
         while i < chars.len() {
@@ -206,7 +219,7 @@ pub fn colour(src: &str, mistake_line: Option<u32>, font: egui::FontId) -> egui:
 
 impl Scripts {
     pub fn new(folder: &Path) -> Scripts {
-        let mut s = Scripts { folder: folder.to_path_buf(), open: None, text: String::new(), saved_text: String::new(), mistake: None, console: String::new(), output: Vec::new(), new_name: "door.hs".into(), to_level: None, find: String::new(), found: None, at_line: None };
+        let mut s = Scripts { folder: folder.to_path_buf(), open: None, text: String::new(), saved_text: String::new(), mistake: None, console: String::new(), output: Vec::new(), new_name: "door.hs".into(), to_level: None, find: String::new(), found: None, at_line: None, stops: Default::default(), paused: None };
         if let Some(first) = list(folder).into_iter().next() {
             s.open_file(&first);
         }
@@ -215,6 +228,85 @@ impl Scripts {
 
     pub fn unsaved(&self) -> bool {
         self.text != self.saved_text
+    }
+
+    /// The open script's name as the level's things name it (relative to the folder).
+    pub fn open_name(&self) -> Option<String> {
+        let p = self.open.as_ref()?;
+        Some(p.strip_prefix(&self.folder).unwrap_or(p).to_string_lossy().replace('\\', "/"))
+    }
+
+    /// A stop point on (or off) a line of the open script.
+    pub fn toggle_stop(&mut self, line: u32) {
+        let Some(name) = self.open_name() else { return };
+        let set = self.stops.entry(name.clone()).or_default();
+        if !set.remove(&line) {
+            set.insert(line);
+        }
+        if set.is_empty() {
+            self.stops.remove(&name);
+        }
+    }
+
+    /// The stop points as the game reads them.
+    pub fn stops_for_game(&self) -> hearth_game::scripting::ScriptStops {
+        hearth_game::scripting::ScriptStops(self.stops.iter().map(|(f, l)| (f.clone(), l.iter().copied().collect())).collect())
+    }
+
+    /// The debugger's buttons and what's in reach, while a run is stopped. True when the game may go on.
+    fn debug_ui(&mut self, ui: &mut egui::Ui) -> bool {
+        let Some(p) = &mut self.paused else { return true };
+        let stops: std::collections::BTreeSet<u32> = self.stops.get(&p.file).cloned().unwrap_or_default();
+        let mut go_on = false;
+        egui::Frame::group(ui.style()).fill(egui::Color32::from_rgb(0x2A, 0x22, 0x1C)).show(ui, |ui| {
+            match p.trace.current() {
+                Some(step) => ui.strong(format!("Stopped in {} at line {} (the game waits)", p.file, step.line)),
+                None => ui.strong(format!("{} ran to the end", p.file)),
+            };
+            ui.horizontal(|ui| {
+                let more = !p.trace.finished();
+                if ui.add_enabled(more, egui::Button::new("Step")).on_hover_text("The next line, into what this line calls").clicked() {
+                    p.trace.step();
+                }
+                if ui.add_enabled(more, egui::Button::new("Step over")).on_hover_text("The next line here, past what this line calls").clicked() {
+                    p.trace.step_over();
+                }
+                if ui.add_enabled(more, egui::Button::new("Step out")).on_hover_text("Back to what called this").clicked() {
+                    p.trace.step_out();
+                }
+                if ui.add_enabled(p.trace.at > 0, egui::Button::new("Back")).on_hover_text("The line before").clicked() {
+                    p.trace.back();
+                }
+                if ui.button("Continue").on_hover_text("On to the next stop point, or let the game go on").clicked() {
+                    p.trace.continue_to(&stops);
+                    if p.trace.finished() {
+                        go_on = true;
+                    }
+                }
+            });
+            if p.trace.cut_short {
+                ui.weak(format!("Only the first {} lines it ran were kept.", hearth_script::debug::MAX_STEPS));
+            }
+            if let Some(step) = p.trace.current() {
+                if step.values.is_empty() {
+                    ui.weak("Nothing in reach here yet.");
+                }
+                egui::ScrollArea::vertical().id_salt("debug values").max_height(140.0).show(ui, |ui| {
+                    egui::Grid::new("debug values grid").striped(true).show(ui, |ui| {
+                        for (n, v) in &step.values {
+                            ui.label(egui::RichText::new(n).monospace());
+                            ui.label(egui::RichText::new(v).monospace());
+                            ui.end_row();
+                        }
+                    });
+                });
+            }
+        });
+        if go_on || self.paused.as_ref().is_some_and(|p| p.trace.finished() && p.trace.steps.is_empty()) {
+            self.paused = None;
+            return true;
+        }
+        false
     }
 
     pub fn open_file(&mut self, p: &Path) {
@@ -311,16 +403,45 @@ impl Scripts {
                         }
                     }
                 });
+                // The debugger: a run stopped in this script shows its line; the game waits until Continue.
+                if self.paused.is_some() {
+                    self.debug_ui(ui);
+                }
+                let name = self.open_name().unwrap_or_default();
+                let current = self.paused.as_ref().filter(|q| q.file == name).and_then(|q| q.trace.current()).map(|st| st.line);
                 let mistake = self.mistake.clone();
                 let font = egui::FontId::monospace(13.0);
                 let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
-                    let mut job = colour(text.as_str(), mistake.as_ref().map(|m| m.0), font.clone());
+                    let mut job = colour_at(text.as_str(), mistake.as_ref().map(|m| m.0), current, font.clone());
                     job.wrap.max_width = wrap;
                     ui.painter().layout_job(job)
                 };
+                let lines = self.text.lines().count().max(1) as u32;
+                let my_stops = self.stops.get(&name).cloned().unwrap_or_default();
+                let row = ui.fonts(|f| f.row_height(&font));
+                let mut toggle = None;
                 let edit = egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    ui.add(egui::TextEdit::multiline(&mut self.text).code_editor().desired_rows(16).desired_width(f32::INFINITY).layouter(&mut layouter))
+                    ui.horizontal_top(|ui| {
+                        // Stop points: click a line's number (a dot marks one; the game stops there while it plays).
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            ui.add_space(2.0);
+                            for l in 1..=lines {
+                                let on = my_stops.contains(&l);
+                                let txt = egui::RichText::new(format!("{} {l:>3}", if on { "●" } else { " " })).monospace().size(13.0).color(if on { egui::Color32::from_rgb(0xFF, 0x6A, 0x50) } else if current == Some(l) { egui::Color32::from_rgb(0xF0, 0x8C, 0x3C) } else { egui::Color32::from_gray(0x70) });
+                                let r = ui.add_sized([46.0, row], egui::Label::new(txt).sense(egui::Sense::click())).on_hover_text(if on { "Take the stop point away" } else { "Stop here while the game plays" });
+                                if r.clicked() {
+                                    toggle = Some(l);
+                                }
+                            }
+                        });
+                        ui.add(egui::TextEdit::multiline(&mut self.text).code_editor().desired_rows(16).desired_width(f32::INFINITY).layouter(&mut layouter))
+                    })
+                    .inner
                 });
+                if let Some(l) = toggle {
+                    self.toggle_stop(l);
+                }
                 if edit.inner.changed() {
                     self.mistake = check(&self.text);
                 }
@@ -394,6 +515,52 @@ mod tests {
         assert_eq!(lines, vec![("door.hs".to_string(), 1), ("gym.hs".to_string(), 2)], "not inside picked_up_twice or picked_up_count");
         assert!(uses(&dir, "  ").is_empty());
         assert!(uses(&dir, "nothing_here").is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod debugger_tests {
+    use hearth_game::scripting::{Script, ScriptPaused, ScriptStops, Scripts as GameScripts};
+
+    /// The Lua editor's debugger (LuaIDE): a stop point set in the Scripts window stops the playing game's script
+    /// there, and the window steps through what it did.
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn a_stop_point_in_the_scripts_window_stops_the_game_there() {
+        let dir = std::env::temp_dir().join(format!("hearth-debugger-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("door.hs"), "let opened = 0\nwhen tick(dt) {\n    opened += 1\n    say(opened)\n}\n").unwrap();
+        let mut sc = super::Scripts::new(&dir);
+        assert_eq!(sc.open_name().as_deref(), Some("door.hs"));
+        sc.toggle_stop(3);
+        sc.toggle_stop(4);
+        sc.toggle_stop(4);
+        assert_eq!(sc.stops_for_game(), ScriptStops([("door.hs".to_string(), vec![3])].into_iter().collect()));
+        let job = super::colour_at(&sc.text, None, Some(3), egui::FontId::monospace(12.0));
+        assert!(job.sections.iter().any(|s| s.format.background != egui::Color32::TRANSPARENT), "the stopped line is lit");
+        // The game: the door's script stops at line 3 and waits.
+        let mut w = hearth_world::World::new();
+        let door = w.spawn_named("Door", hearth_world::Transform::default());
+        w.insert(door, Script { file: "door.hs".into() });
+        let mut gs = GameScripts::default();
+        gs.folder = dir.clone();
+        w.insert_resource(gs);
+        w.insert_resource(sc.stops_for_game());
+        w.insert_resource(hearth_world::Time { delta: 0.016, elapsed: 0.0, frame: 1 });
+        hearth_game::scripting::system(&mut w);
+        let p = w.resource::<ScriptPaused>().cloned().expect("stopped at line 3");
+        assert_eq!(p.file, "door.hs");
+        assert_eq!(p.trace.current().map(|s| s.line), Some(3));
+        assert!(p.trace.current().unwrap().values.iter().any(|(n, v)| n == "opened" && v == "0"), "{:?}", p.trace.current());
+        // While it waits, scripts don't run.
+        hearth_game::scripting::system(&mut w);
+        assert_eq!(w.resource::<ScriptPaused>().map(|p| p.trace.steps.len()), Some(p.trace.steps.len()));
+        // Continue (no more stop points this run) lets it go on.
+        let mut t = w.remove_resource::<ScriptPaused>().unwrap().trace;
+        t.continue_to(&[3].into_iter().collect());
+        assert!(t.finished());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

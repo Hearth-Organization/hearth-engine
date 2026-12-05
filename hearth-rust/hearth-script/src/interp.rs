@@ -66,6 +66,29 @@ pub struct Interp<'a> {
     /// `keep let` values from before a reload, by name.
     pub kept: &'a HashMap<String, Value>,
     pub handlers: Vec<(String, Rc<FnDef>, Rc<RefCell<Scope>>)>,
+    /// Stop points and the recording (only while the editor has stop points in this script).
+    pub debug: Option<Rc<RefCell<crate::debug::Debug>>>,
+}
+
+/// The line a statement starts on (for stop points).
+fn stmt_line(s: &Stmt) -> Option<u32> {
+    let w = match s {
+        Stmt::Let { at, .. } | Stmt::Assign { at, .. } | Stmt::While { at, .. } | Stmt::For { at, .. } => Some(*at),
+        Stmt::Return(_, at) | Stmt::Break(at) | Stmt::Continue(at) => Some(*at),
+        Stmt::Expr(e) | Stmt::If { cond: e, .. } => expr_where(e),
+        Stmt::Fn(def) | Stmt::When { def, .. } => Some(def.at),
+    };
+    w.map(|w| w.line).filter(|l| *l > 0)
+}
+
+fn expr_where(e: &Expr) -> Option<Where> {
+    match e {
+        Expr::Name(_, at) | Expr::Unary { at, .. } | Expr::Binary { at, .. } | Expr::Call { at, .. } | Expr::Field { at, .. } | Expr::Index { at, .. } => Some(*at),
+        Expr::Lambda(def) => Some(def.at),
+        Expr::List(items) => items.first().and_then(expr_where),
+        Expr::Record(fields) => fields.first().and_then(|f| expr_where(&f.1)),
+        _ => None,
+    }
 }
 
 // Kept low so a script can never use up the game thread's stack (each level is several Rust calls).
@@ -127,6 +150,11 @@ impl Interp<'_> {
     }
 
     fn exec(&mut self, s: &Stmt, scope: &Rc<RefCell<Scope>>) -> R<Flow> {
+        if let Some(d) = &self.debug {
+            if let Some(line) = stmt_line(s) {
+                d.borrow_mut().at_line(line, self.depth, scope);
+            }
+        }
         match s {
             Stmt::Let { name, value, at, .. } => {
                 self.step(*at)?;

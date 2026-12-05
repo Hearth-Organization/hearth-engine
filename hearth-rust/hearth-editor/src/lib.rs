@@ -901,7 +901,9 @@ impl Editor {
             self.log.push("Build", &line);
         }
         self.lighting_before(renderer);
-        if self.playing.is_some() {
+        // A script stopped at a stop point: the game waits for the Scripts window's Continue.
+        let script_stopped = self.game.world.resource::<hearth_game::scripting::ScriptPaused>().is_some();
+        if self.playing.is_some() && !script_stopped {
             self.game.tick(dt);
             let n = std::mem::take(&mut self.game.notes);
             self.note_all(n);
@@ -1356,9 +1358,31 @@ impl Editor {
     }
 
     fn scripts_box(&mut self, ui: &mut egui::Ui) {
-        let Some(sc) = &mut self.scripts else { return };
+        let Some(sc) = &mut self.scripts else {
+            // No Scripts window: no stop points, and nothing waits.
+            self.game.world.remove_resource::<hearth_game::scripting::ScriptStops>();
+            self.game.world.remove_resource::<hearth_game::scripting::ScriptPaused>();
+            return;
+        };
+        // The debugger: the window's stop points go to the game; a run that stopped comes to the window.
+        let want = sc.stops_for_game();
+        if self.game.world.resource::<hearth_game::scripting::ScriptStops>() != Some(&want) {
+            self.game.world.insert_resource(want);
+        }
+        if let Some(p) = self.game.world.remove_resource::<hearth_game::scripting::ScriptPaused>() {
+            if sc.open_name().as_deref() != Some(p.file.as_str()) && !sc.unsaved() {
+                let path = sc.folder.join(&p.file);
+                sc.open_file(&path);
+            }
+            sc.paused = Some(p);
+        }
         let mut open = true;
         egui::Window::new("Scripts").open(&mut open).default_width(760.0).fade_in(false).show(ui.ctx(), |ui| sc.ui(ui));
+        if let Some(p) = sc.paused.take() {
+            if self.playing.is_some() {
+                self.game.world.insert_resource(p);
+            }
+        }
         if let Some(line) = sc.to_level.take() {
             let said = scripts::send_to_level(&mut self.game.world, &self.folder, &line);
             sc.output.extend(said);
