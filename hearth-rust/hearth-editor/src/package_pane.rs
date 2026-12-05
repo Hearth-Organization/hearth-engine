@@ -270,173 +270,175 @@ impl Editor {
         let folder = self.folder.clone();
         let project = crate::hub::project_of(&folder).unwrap_or_else(|| folder.clone());
         let project_name = hearth_project::project_name(&project);
-        egui::Window::new("Package the game").open(&mut open).title_bar(false).default_size([1100.0, 640.0]).fade_in(false).show(ui.ctx(), |ui| {
-            // The header: the flame, what it is, and Package.
-            let problem = pane.problem(&folder);
-            ui.horizontal(|ui| {
-                look::flame_tile(ui, 30.0);
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Package the game").color(look::TEXT).strong());
-                    ui.label(egui::RichText::new(format!("{project_name} · make a build people can play")).color(look::DIM).small());
+        if crate::tabs::shown(ui.ctx(), "Package the game") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Package the game").open(&mut open).title_bar(false).default_size([1100.0, 640.0]).fade_in(false), "Package the game").show(ui.ctx(), |ui| {
+                // The header: the flame, what it is, and Package.
+                let problem = pane.problem(&folder);
+                ui.horizontal(|ui| {
+                    look::flame_tile(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Package the game").color(look::TEXT).strong());
+                        ui.label(egui::RichText::new(format!("{project_name} · make a build people can play")).color(look::DIM).small());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Close").clicked() {
+                            close = true;
+                        }
+                        let go = ui.add_enabled(problem.is_none() && !pane.busy(), look::ember_button(if pane.busy() { "Packaging…" } else { "Package" }));
+                        let go = match &problem {
+                            Some(p) => go.on_disabled_hover_text(p.as_str()),
+                            None => go,
+                        };
+                        if go.clicked() {
+                            pane.last = None;
+                            pane.start(&folder, launcher());
+                        }
+                        if pane.busy() {
+                            ui.spinner();
+                            ui.ctx().request_repaint();
+                        }
+                    });
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Close").clicked() {
-                        close = true;
-                    }
-                    let go = ui.add_enabled(problem.is_none() && !pane.busy(), look::ember_button(if pane.busy() { "Packaging…" } else { "Package" }));
-                    let go = match &problem {
-                        Some(p) => go.on_disabled_hover_text(p.as_str()),
-                        None => go,
-                    };
-                    if go.clicked() {
-                        pane.last = None;
-                        pane.start(&folder, launcher());
-                    }
-                    if pane.busy() {
-                        ui.spinner();
-                        ui.ctx().request_repaint();
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            ui.horizontal_top(|ui| {
-                let side = 300.0;
-                ui.vertical(|ui| {
-                    ui.set_width((ui.available_width() - side - 12.0).max(420.0));
-                    // Where it's for.
-                    look::card().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(look::heading("Where it's for", 15.0));
-                        ui.add_space(6.0);
-                        ui.columns(3, |cols| {
-                            for (k, (t, name, about)) in [(Target::HearthOs, "Hearth OS", "Hearth Store app, updates included"), (Target::Steam, "Steam (Linux)", "Steam Deck and desktops"), (Target::Test, "Test build", "A folder to try on another device")].into_iter().enumerate() {
-                                let on = pane.target == t;
-                                let frame = egui::Frame::new().fill(if on { look::PICKED } else { look::CARD }).stroke(egui::Stroke::new(if on { 1.5 } else { 1.0 }, if on { look::EMBER } else { egui::Color32::from_rgb(0x2C, 0x28, 0x24) })).corner_radius(egui::CornerRadius::same(12)).inner_margin(egui::Margin::same(14));
-                                let r = frame.show(&mut cols[k], |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.label(egui::RichText::new(name).color(look::TEXT).strong());
-                                    ui.label(egui::RichText::new(about).color(look::DIM).small());
+                ui.add_space(8.0);
+                ui.horizontal_top(|ui| {
+                    let side = 300.0;
+                    ui.vertical(|ui| {
+                        ui.set_width((ui.available_width() - side - 12.0).max(420.0));
+                        // Where it's for.
+                        look::card().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(look::heading("Where it's for", 15.0));
+                            ui.add_space(6.0);
+                            ui.columns(3, |cols| {
+                                for (k, (t, name, about)) in [(Target::HearthOs, "Hearth OS", "Hearth Store app, updates included"), (Target::Steam, "Steam (Linux)", "Steam Deck and desktops"), (Target::Test, "Test build", "A folder to try on another device")].into_iter().enumerate() {
+                                    let on = pane.target == t;
+                                    let frame = egui::Frame::new().fill(if on { look::PICKED } else { look::CARD }).stroke(egui::Stroke::new(if on { 1.5 } else { 1.0 }, if on { look::EMBER } else { egui::Color32::from_rgb(0x2C, 0x28, 0x24) })).corner_radius(egui::CornerRadius::same(12)).inner_margin(egui::Margin::same(14));
+                                    let r = frame.show(&mut cols[k], |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(egui::RichText::new(name).color(look::TEXT).strong());
+                                        ui.label(egui::RichText::new(about).color(look::DIM).small());
+                                    });
+                                    if r.response.interact(egui::Sense::click()).clicked() {
+                                        pane.target = t;
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(10.0);
+                        // What goes in.
+                        look::card().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(look::heading("What goes in", 15.0));
+                            ui.add_space(4.0);
+                            let levels = level_files(&project);
+                            let row = |ui: &mut egui::Ui, label: &str, right: &mut dyn FnMut(&mut egui::Ui)| {
+                                ui.horizontal(|ui| {
+                                    ui.set_min_height(34.0);
+                                    ui.label(egui::RichText::new(label).color(look::TEXT));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| right(ui));
                                 });
-                                if r.response.interact(egui::Sense::click()).clicked() {
-                                    pane.target = t;
+                                ui.separator();
+                            };
+                            let names = levels.iter().map(|l| Path::new(l).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect::<Vec<_>>().join(", ");
+                            row(ui, "Levels", &mut |ui| {
+                                ui.label(egui::RichText::new(if names.is_empty() { "None yet".to_string() } else { names.clone() }).color(look::SOFT));
+                            });
+                            row(ui, "Starts in", &mut |ui| {
+                                egui::ComboBox::from_id_salt("package level").selected_text(if pane.level.is_empty() { "Pick a level".to_string() } else { pane.level.clone() }).width(220.0).show_ui(ui, |ui| {
+                                    for l in &levels {
+                                        ui.selectable_value(&mut pane.level, l.clone(), l);
+                                    }
+                                });
+                            });
+                            row(ui, "Name", &mut |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut pane.display).desired_width(220.0));
+                            });
+                            row(ui, "Version", &mut |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut pane.version).hint_text("Ask Dragongamer9").desired_width(160.0));
+                            });
+                            row(ui, "Picture", &mut |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut pane.icon).hint_text("a .png (optional)").desired_width(220.0));
+                            });
+                            row(ui, "Put it in", &mut |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut pane.out).desired_width(320.0));
+                            });
+                            row(ui, "Leave out editor-only files", &mut |ui| {
+                                toggle(ui, &mut pane.leave_out_editor);
+                            });
+                            row(ui, "Build on GitHub (32-core)", &mut |ui| {
+                                let mut off = false;
+                                ui.add_enabled_ui(false, |ui| toggle(ui, &mut off)).response.on_hover_text("Packaged here on this computer; GitHub's paid build machines are only used with the owner's go-ahead");
+                            });
+                        });
+                        ui.add_space(10.0);
+                        // Checks before packaging.
+                        look::card().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(look::heading("Checks before packaging", 15.0));
+                            ui.add_space(4.0);
+                            // Checked again every few seconds (reading every level isn't free).
+                            let kept = ui.ctx().memory_mut(|m| m.data.get_temp::<(std::time::Instant, Vec<(bool, String)>)>(egui::Id::unique("package checks")));
+                            let found = match kept.filter(|(t, _)| t.elapsed().as_secs() < 10) {
+                                Some((_, c)) => c,
+                                None => {
+                                    let c = checks(&project);
+                                    ui.ctx().memory_mut(|m| m.data.insert_temp(egui::Id::unique("package checks"), (std::time::Instant::now(), c.clone())));
+                                    c
                                 }
+                            };
+                            for (ok, what) in &found {
+                                ui.label(egui::RichText::new(format!("{}  {what}", if *ok { "Yes" } else { "Look" })).color(if *ok { look::TEXT } else { egui::Color32::from_rgb(0xF0, 0xC0, 0x6A) }));
+                            }
+                            if let Some(p) = &problem {
+                                ui.label(egui::RichText::new(p).color(look::DIM));
+                            }
+                            match &pane.last {
+                                Some(Ok(files)) => {
+                                    ui.colored_label(look::GOOD_TEXT, "Made:");
+                                    for f in files {
+                                        ui.monospace(f.display().to_string());
+                                    }
+                                    if pane.target == Target::HearthOs {
+                                        ui.weak("Upload the AppImage and SHA256SUMS.txt to a release; the Hearth Store checks one against the other.");
+                                    }
+                                }
+                                Some(Err(e)) => {
+                                    ui.colored_label(look::BAD, e);
+                                }
+                                None => {}
                             }
                         });
                     });
-                    ui.add_space(10.0);
-                    // What goes in.
+                    // The estimate, and the last package.
                     look::card().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(look::heading("What goes in", 15.0));
-                        ui.add_space(4.0);
-                        let levels = level_files(&project);
-                        let row = |ui: &mut egui::Ui, label: &str, right: &mut dyn FnMut(&mut egui::Ui)| {
+                        ui.set_width(side);
+                        ui.label(look::heading("Estimate", 14.0));
+                        let pair = |ui: &mut egui::Ui, a: &str, b: &str| {
                             ui.horizontal(|ui| {
-                                ui.set_min_height(34.0);
-                                ui.label(egui::RichText::new(label).color(look::TEXT));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| right(ui));
+                                ui.label(egui::RichText::new(a).color(look::DIM));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(b).color(look::TEXT)));
                             });
-                            ui.separator();
                         };
-                        let names = levels.iter().map(|l| Path::new(l).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect::<Vec<_>>().join(", ");
-                        row(ui, "Levels", &mut |ui| {
-                            ui.label(egui::RichText::new(if names.is_empty() { "None yet".to_string() } else { names.clone() }).color(look::SOFT));
+                        let mb = ui.ctx().memory_mut(|m| m.data.get_temp::<f64>(egui::Id::unique(("package mb", &project)))).unwrap_or_else(|| {
+                            let mb = project_mb(&project);
+                            ui.ctx().memory_mut(|m| m.data.insert_temp(egui::Id::unique(("package mb", &project)), mb));
+                            mb
                         });
-                        row(ui, "Starts in", &mut |ui| {
-                            egui::ComboBox::from_id_salt("package level").selected_text(if pane.level.is_empty() { "Pick a level".to_string() } else { pane.level.clone() }).width(220.0).show_ui(ui, |ui| {
-                                for l in &levels {
-                                    ui.selectable_value(&mut pane.level, l.clone(), l);
-                                }
-                            });
-                        });
-                        row(ui, "Name", &mut |ui| {
-                            ui.add(egui::TextEdit::singleline(&mut pane.display).desired_width(220.0));
-                        });
-                        row(ui, "Version", &mut |ui| {
-                            ui.add(egui::TextEdit::singleline(&mut pane.version).hint_text("Ask Dragongamer9").desired_width(160.0));
-                        });
-                        row(ui, "Picture", &mut |ui| {
-                            ui.add(egui::TextEdit::singleline(&mut pane.icon).hint_text("a .png (optional)").desired_width(220.0));
-                        });
-                        row(ui, "Put it in", &mut |ui| {
-                            ui.add(egui::TextEdit::singleline(&mut pane.out).desired_width(320.0));
-                        });
-                        row(ui, "Leave out editor-only files", &mut |ui| {
-                            toggle(ui, &mut pane.leave_out_editor);
-                        });
-                        row(ui, "Build on GitHub (32-core)", &mut |ui| {
-                            let mut off = false;
-                            ui.add_enabled_ui(false, |ui| toggle(ui, &mut off)).response.on_hover_text("Packaged here on this computer; GitHub's paid build machines are only used with the owner's go-ahead");
-                        });
+                        let size = if mb >= 1024.0 { format!("about {:.1} GB", mb / 1024.0) } else { format!("about {:.0} MB", mb.max(1.0)) };
+                        pair(ui, "Download size", &size);
+                        // As approved: what it would take on GitHub's 32-core machine (packaging runs here today, for
+                        // nothing; the paid machine needs the owner's go-ahead).
+                        let (minutes, dollars) = github_estimate(mb);
+                        pair(ui, "Time on GitHub", &format!("about {minutes} min"));
+                        pair(ui, "Cost", &cost_words(dollars));
+                        ui.label(egui::RichText::new(format!("If built on GitHub's 32-core machine (${GITHUB_32_CORE_PER_MINUTE} a minute). Made on this computer it costs nothing.")).small().color(look::DIM));
+                        ui.separator();
+                        ui.label(look::heading("Last package", 14.0));
+                        ui.label(egui::RichText::new(last_package(Path::new(&pane.out)).unwrap_or_else(|| "None yet".into())).color(look::DIM));
                     });
-                    ui.add_space(10.0);
-                    // Checks before packaging.
-                    look::card().show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(look::heading("Checks before packaging", 15.0));
-                        ui.add_space(4.0);
-                        // Checked again every few seconds (reading every level isn't free).
-                        let kept = ui.ctx().memory_mut(|m| m.data.get_temp::<(std::time::Instant, Vec<(bool, String)>)>(egui::Id::unique("package checks")));
-                        let found = match kept.filter(|(t, _)| t.elapsed().as_secs() < 10) {
-                            Some((_, c)) => c,
-                            None => {
-                                let c = checks(&project);
-                                ui.ctx().memory_mut(|m| m.data.insert_temp(egui::Id::unique("package checks"), (std::time::Instant::now(), c.clone())));
-                                c
-                            }
-                        };
-                        for (ok, what) in &found {
-                            ui.label(egui::RichText::new(format!("{}  {what}", if *ok { "Yes" } else { "Look" })).color(if *ok { look::TEXT } else { egui::Color32::from_rgb(0xF0, 0xC0, 0x6A) }));
-                        }
-                        if let Some(p) = &problem {
-                            ui.label(egui::RichText::new(p).color(look::DIM));
-                        }
-                        match &pane.last {
-                            Some(Ok(files)) => {
-                                ui.colored_label(look::GOOD_TEXT, "Made:");
-                                for f in files {
-                                    ui.monospace(f.display().to_string());
-                                }
-                                if pane.target == Target::HearthOs {
-                                    ui.weak("Upload the AppImage and SHA256SUMS.txt to a release; the Hearth Store checks one against the other.");
-                                }
-                            }
-                            Some(Err(e)) => {
-                                ui.colored_label(look::BAD, e);
-                            }
-                            None => {}
-                        }
-                    });
-                });
-                // The estimate, and the last package.
-                look::card().show(ui, |ui| {
-                    ui.set_width(side);
-                    ui.label(look::heading("Estimate", 14.0));
-                    let pair = |ui: &mut egui::Ui, a: &str, b: &str| {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(a).color(look::DIM));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(b).color(look::TEXT)));
-                        });
-                    };
-                    let mb = ui.ctx().memory_mut(|m| m.data.get_temp::<f64>(egui::Id::unique(("package mb", &project)))).unwrap_or_else(|| {
-                        let mb = project_mb(&project);
-                        ui.ctx().memory_mut(|m| m.data.insert_temp(egui::Id::unique(("package mb", &project)), mb));
-                        mb
-                    });
-                    let size = if mb >= 1024.0 { format!("about {:.1} GB", mb / 1024.0) } else { format!("about {:.0} MB", mb.max(1.0)) };
-                    pair(ui, "Download size", &size);
-                    // As approved: what it would take on GitHub's 32-core machine (packaging runs here today, for
-                    // nothing; the paid machine needs the owner's go-ahead).
-                    let (minutes, dollars) = github_estimate(mb);
-                    pair(ui, "Time on GitHub", &format!("about {minutes} min"));
-                    pair(ui, "Cost", &cost_words(dollars));
-                    ui.label(egui::RichText::new(format!("If built on GitHub's 32-core machine (${GITHUB_32_CORE_PER_MINUTE} a minute). Made on this computer it costs nothing.")).small().color(look::DIM));
-                    ui.separator();
-                    ui.label(look::heading("Last package", 14.0));
-                    ui.label(egui::RichText::new(last_package(Path::new(&pane.out)).unwrap_or_else(|| "None yet".into())).color(look::DIM));
                 });
             });
-        });
+        }
         // Its title bar is hidden (as approved): Close is its own button. Still packaging: it stays.
         if pane.busy() || (open && !close) {
             self.package = Some(pane);

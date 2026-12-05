@@ -264,210 +264,212 @@ impl Editor {
         let players = 1 + self.game.world.resource::<hearth_game::net::Host>().map(|h| h.players().len()).unwrap_or(0);
         let frames: Vec<Frame> = pane.frames.iter().cloned().collect();
         let picked = pane.picked.filter(|k| *k < frames.len()).unwrap_or(frames.len().saturating_sub(1));
-        egui::Window::new("Profiler").title_bar(false).default_size([1500.0, 860.0]).fade_in(false).show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
-                let _ = look::flame_tile(ui, 30.0);
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Profiler").color(look::TEXT).strong());
-                    let what = if self.playing.is_some() { "the game" } else { "the editor" };
-                    ui.label(egui::RichText::new(format!("{} {what} · {level} · {players} player{}", if recording { "Recording" } else { "Watching" }, if players == 1 { "" } else { "s" })).color(look::DIM).small());
+        if crate::tabs::shown(ui.ctx(), "Profiler") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Profiler").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Profiler").show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    let _ = look::flame_tile(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Profiler").color(look::TEXT).strong());
+                        let what = if self.playing.is_some() { "the game" } else { "the editor" };
+                        ui.label(egui::RichText::new(format!("{} {what} · {level} · {players} player{}", if recording { "Recording" } else { "Watching" }, if players == 1 { "" } else { "s" })).color(look::DIM).small());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(look::pill_button("Close")).clicked() {
+                            close = true;
+                        }
+                        let _ = ui.add_enabled(false, look::ember_button("Ask Claude to explain")).on_disabled_hover_text("Not yet: Claude can't read a capture yet; Save capture and send it from the Claude panel");
+                        if ui.add(look::pill_button("Save capture")).on_hover_text("Saves the frames (every one since Record, else these 60) next to the level").clicked() {
+                            save = true;
+                        }
+                        if ui.add(look::pill_button(if pane.paused { "Carry on" } else { "Pause" })).on_hover_text("Stops taking new frames, to look at these").clicked() {
+                            pane.paused = !pane.paused;
+                        }
+                        if ui.add(look::pill_button(if recording { "Stop recording" } else { "Record" })).on_hover_text("Keeps every frame from now on, for Save capture").clicked() {
+                            record = Some(!recording);
+                        }
+                        if recording {
+                            let _ = look::chip(ui, "Recording", look::BAD);
+                        }
+                    });
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(look::pill_button("Close")).clicked() {
-                        close = true;
-                    }
-                    let _ = ui.add_enabled(false, look::ember_button("Ask Claude to explain")).on_disabled_hover_text("Not yet: Claude can't read a capture yet; Save capture and send it from the Claude panel");
-                    if ui.add(look::pill_button("Save capture")).on_hover_text("Saves the frames (every one since Record, else these 60) next to the level").clicked() {
-                        save = true;
-                    }
-                    if ui.add(look::pill_button(if pane.paused { "Carry on" } else { "Pause" })).on_hover_text("Stops taking new frames, to look at these").clicked() {
-                        pane.paused = !pane.paused;
-                    }
-                    if ui.add(look::pill_button(if recording { "Stop recording" } else { "Record" })).on_hover_text("Keeps every frame from now on, for Save capture").clicked() {
-                        record = Some(!recording);
-                    }
-                    if recording {
-                        let _ = look::chip(ui, "Recording", look::BAD);
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            ui.horizontal_top(|ui| {
-                let wide = (ui.available_width() - 420.0).max(500.0);
-                look::card().show(ui, |ui| ui.vertical(|ui| {
-                    ui.set_width(wide);
-                    ui.set_min_height(760.0);
-                    // The tiles.
-                    let fps = if frames.is_empty() { 0.0 } else { 1000.0 / (frames.iter().map(|f| f.ms).sum::<f32>() / frames.len() as f32).max(0.01) };
-                    let worst = frames.iter().map(|f| f.ms).fold(0.0, f32::max);
-                    let mem = memory_now();
-                    let f = frames.get(picked).cloned().unwrap_or_default();
-                    let gpu: f32 = f.parts.iter().filter(|(n, _)| n.starts_with("graphics card:")).map(|(_, m)| m).sum();
-                    let gpu_text = if !renderer.gpu_timed() { "can't time".to_string() } else if f.ms > 0.0 { format!("{:.0}%", (gpu / f.ms * 100.0).min(100.0)) } else { "—".into() };
-                    let warn = egui::Color32::from_rgb(0xF0, 0xC0, 0x6A);
-                    ui.columns(5, |c| {
-                        let tile = |ui: &mut egui::Ui, label: &str, big: String, colour: egui::Color32| {
+                ui.add_space(8.0);
+                ui.horizontal_top(|ui| {
+                    let wide = (ui.available_width() - 420.0).max(500.0);
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(wide);
+                        ui.set_min_height(760.0);
+                        // The tiles.
+                        let fps = if frames.is_empty() { 0.0 } else { 1000.0 / (frames.iter().map(|f| f.ms).sum::<f32>() / frames.len() as f32).max(0.01) };
+                        let worst = frames.iter().map(|f| f.ms).fold(0.0, f32::max);
+                        let mem = memory_now();
+                        let f = frames.get(picked).cloned().unwrap_or_default();
+                        let gpu: f32 = f.parts.iter().filter(|(n, _)| n.starts_with("graphics card:")).map(|(_, m)| m).sum();
+                        let gpu_text = if !renderer.gpu_timed() { "can't time".to_string() } else if f.ms > 0.0 { format!("{:.0}%", (gpu / f.ms * 100.0).min(100.0)) } else { "—".into() };
+                        let warn = egui::Color32::from_rgb(0xF0, 0xC0, 0x6A);
+                        ui.columns(5, |c| {
+                            let tile = |ui: &mut egui::Ui, label: &str, big: String, colour: egui::Color32| {
+                                look::card().fill(look::CARD).show(ui, |ui| {
+                                    ui.set_width(ui.available_width().max(1.0));
+                                    ui.label(egui::RichText::new(label).color(look::DIM).small());
+                                    ui.label(egui::RichText::new(big).color(colour).monospace().size(19.0).strong());
+                                });
+                            };
+                            tile(&mut c[0], "Frame rate", format!("{fps:.0} fps"), look::TEXT);
+                            tile(&mut c[1], "Worst frame", format!("{worst:.0} ms"), if worst > TARGET_MS { look::BAD } else { look::TEXT });
+                            tile(&mut c[2], "RAM", mem.map(|(u, t)| format!("{:.1} / {:.1} GB", u / 1024.0, t / 1024.0)).unwrap_or_else(|| "can't tell".into()), if mem.is_some_and(|(u, t)| u / t > 0.6) { warn } else { look::TEXT });
+                            tile(&mut c[3], "GPU", gpu_text, look::TEXT);
+                            tile(&mut c[4], "Draw calls", crate::processor_pane::thousands(renderer.last_draws as usize), look::TEXT);
+                        });
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Frames").color(look::TEXT).strong());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(format!("last {} · frame {} picked", frames.len(), picked + 1)).color(look::DIM).small());
+                            });
+                        });
+                        // The frames as bars.
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.0), egui::Sense::click());
+                        let p = ui.painter_at(r);
+                        let top = worst.max(TARGET_MS * 1.6);
+                        let bar_w = r.width() / KEEP as f32;
+                        for (k, fr) in frames.iter().enumerate() {
+                            let h = (fr.ms / top).min(1.0) * r.height();
+                            let x = r.left() + k as f32 * bar_w;
+                            let colour = if k == picked { look::EMBER } else if fr.ms > TARGET_MS { egui::Color32::from_rgb(0x8A, 0x45, 0x2C) } else { egui::Color32::from_rgb(0x6A, 0x3A, 0x26) };
+                            p.rect_filled(egui::Rect::from_min_max(egui::pos2(x + 1.5, r.bottom() - h), egui::pos2(x + bar_w - 1.5, r.bottom())), egui::CornerRadius::same(2), colour);
+                        }
+                        let y = r.bottom() - TARGET_MS / top * r.height();
+                        p.add(egui::Shape::dashed_line(&[egui::pos2(r.left(), y), egui::pos2(r.right(), y)], egui::Stroke::new(1.0, look::GOOD.gamma_multiply(0.7)), 4.0, 3.0));
+                        p.text(egui::pos2(r.right() - 4.0, y - 4.0), egui::Align2::RIGHT_BOTTOM, "33 ms · 30 fps target", egui::FontId::monospace(10.5), look::GOOD_TEXT);
+                        if pane.memory && !frames.is_empty() {
+                            let most = mem.map(|m| m.1).unwrap_or_else(|| frames.iter().map(|f| f.memory).fold(1.0, f32::max));
+                            let pts: Vec<egui::Pos2> = frames.iter().enumerate().map(|(k, fr)| egui::pos2(r.left() + (k as f32 + 0.5) * bar_w, r.bottom() - (fr.memory / most).min(1.0) * r.height())).collect();
+                            p.add(egui::Shape::line(pts, egui::Stroke::new(1.5, warn)));
+                        }
+                        if resp.clicked() {
+                            if let Some(at) = resp.interact_pointer_pos() {
+                                let k = ((at.x - r.left()) / bar_w) as usize;
+                                if k < frames.len() {
+                                    pane.picked = Some(k);
+                                }
+                            }
+                        }
+                        if frames.is_empty() {
+                            p.text(r.center(), egui::Align2::CENTER_CENTER, "No frames yet: they come as the editor or the game runs.", egui::FontId::proportional(13.0), look::DIM);
+                        }
+                        ui.add_space(12.0);
+                        ui.label(egui::RichText::new(format!("Frame {}, where the time went", picked + 1)).color(look::TEXT).strong());
+                        ui.add_space(4.0);
+                        let blocks = breakdown(&f, &pane.show);
+                        let row_w = ui.available_width();
+                        let scale = if f.ms > 0.0 { row_w / f.ms } else { 0.0 };
+                        let depth = blocks.iter().map(|b| b.depth).max().unwrap_or(0);
+                        let (area, _) = ui.allocate_exact_size(egui::vec2(row_w, (depth + 1) as f32 * 36.0), egui::Sense::hover());
+                        let p = ui.painter_at(area);
+                        for b in &blocks {
+                            let x0 = area.left() + b.start * scale;
+                            let x1 = (x0 + b.ms * scale).min(area.right());
+                            if x1 - x0 < 2.0 {
+                                continue;
+                            }
+                            let y0 = area.top() + b.depth as f32 * 36.0;
+                            let rect = egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1 - 2.0, y0 + 24.0));
+                            let fill = match b.depth {
+                                0 => egui::Color32::from_rgb(0x45, 0x38, 0x2E),
+                                1 if b.name == "Wait" => egui::Color32::from_rgb(0x2C, 0x28, 0x24),
+                                1 => egui::Color32::from_rgb(0x5E, 0x3E, 0x2A),
+                                2 if b.ms > 5.0 => look::EMBER,
+                                2 => egui::Color32::from_rgb(0x8A, 0x55, 0x35),
+                                _ => egui::Color32::from_rgb(0xF0, 0x9A, 0x60),
+                            };
+                            p.rect_filled(rect, egui::CornerRadius::same(3), fill);
+                            let text_colour = if fill == look::EMBER || b.depth >= 3 { look::ON_EMBER } else { look::TEXT };
+                            let words = format!("{} {:.1}{}", b.name, b.ms, if b.depth == 0 { " ms" } else { "" });
+                            let g = p.layout_no_wrap(words, egui::FontId::monospace(11.5), text_colour);
+                            if g.size().x + 10.0 < rect.width() {
+                                p.galley(rect.left_center() + egui::vec2(6.0, -g.size().y / 2.0), g, text_colour);
+                            }
+                        }
+                        // Each thread's work in the frame: a lane each, main first.
+                        ui.add_space(12.0);
+                        ui.label(egui::RichText::new("Each thread").color(look::TEXT).strong());
+                        let lanes = thread_lanes(&f.threads);
+                        if lanes.is_empty() {
+                            ui.label(egui::RichText::new("No thread timings for this frame yet: they're taken while the Profiler is open.").color(look::DIM));
+                        } else {
+                            let end = f.threads.iter().map(|t| t.end_ms).fold(f.ms, f32::max).max(0.01);
+                            let name_w = 90.0;
+                            let (area, _) = ui.allocate_exact_size(egui::vec2(row_w, lanes.len() as f32 * 22.0), egui::Sense::hover());
+                            let p = ui.painter_at(area);
+                            let scale = (area.width() - name_w) / end;
+                            for (k, (thread, spans)) in lanes.iter().enumerate() {
+                                let y = area.top() + k as f32 * 22.0;
+                                p.text(egui::pos2(area.left(), y + 9.0), egui::Align2::LEFT_CENTER, thread, egui::FontId::monospace(11.0), look::DIM);
+                                for sp in spans {
+                                    let x0 = area.left() + name_w + sp.start_ms * scale;
+                                    let x1 = (area.left() + name_w + sp.end_ms * scale).max(x0 + 2.0);
+                                    let rect = egui::Rect::from_min_max(egui::pos2(x0, y + 2.0), egui::pos2(x1 - 1.0, y + 17.0));
+                                    let fill = if thread == "main" { egui::Color32::from_rgb(0x5E, 0x3E, 0x2A) } else { egui::Color32::from_rgb(0x3E, 0x52, 0x6A) };
+                                    p.rect_filled(rect, egui::CornerRadius::same(3), fill);
+                                    let g = p.layout_no_wrap(format!("{} {:.1}", sp.label, sp.end_ms - sp.start_ms), egui::FontId::monospace(10.5), look::TEXT);
+                                    if g.size().x + 8.0 < rect.width() {
+                                        p.galley(rect.left_center() + egui::vec2(4.0, -g.size().y / 2.0), g, look::TEXT);
+                                    }
+                                }
+                            }
+                        }
+                    }));
+                    // What to fix, and Show.
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(380.0);
+                        ui.set_min_height(760.0);
+                        ui.label(egui::RichText::new("What to fix").color(look::TEXT).strong());
+                        let list = advice(&frames);
+                        if list.is_empty() {
+                            ui.label(egui::RichText::new("Nothing to go on yet: a few frames first.").color(look::DIM));
+                        }
+                        for a in list {
                             look::card().fill(look::CARD).show(ui, |ui| {
                                 ui.set_width(ui.available_width().max(1.0));
-                                ui.label(egui::RichText::new(label).color(look::DIM).small());
-                                ui.label(egui::RichText::new(big).color(colour).monospace().size(19.0).strong());
-                            });
-                        };
-                        tile(&mut c[0], "Frame rate", format!("{fps:.0} fps"), look::TEXT);
-                        tile(&mut c[1], "Worst frame", format!("{worst:.0} ms"), if worst > TARGET_MS { look::BAD } else { look::TEXT });
-                        tile(&mut c[2], "RAM", mem.map(|(u, t)| format!("{:.1} / {:.1} GB", u / 1024.0, t / 1024.0)).unwrap_or_else(|| "can't tell".into()), if mem.is_some_and(|(u, t)| u / t > 0.6) { warn } else { look::TEXT });
-                        tile(&mut c[3], "GPU", gpu_text, look::TEXT);
-                        tile(&mut c[4], "Draw calls", crate::processor_pane::thousands(renderer.last_draws as usize), look::TEXT);
-                    });
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Frames").color(look::TEXT).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(format!("last {} · frame {} picked", frames.len(), picked + 1)).color(look::DIM).small());
-                        });
-                    });
-                    // The frames as bars.
-                    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 150.0), egui::Sense::click());
-                    let p = ui.painter_at(r);
-                    let top = worst.max(TARGET_MS * 1.6);
-                    let bar_w = r.width() / KEEP as f32;
-                    for (k, fr) in frames.iter().enumerate() {
-                        let h = (fr.ms / top).min(1.0) * r.height();
-                        let x = r.left() + k as f32 * bar_w;
-                        let colour = if k == picked { look::EMBER } else if fr.ms > TARGET_MS { egui::Color32::from_rgb(0x8A, 0x45, 0x2C) } else { egui::Color32::from_rgb(0x6A, 0x3A, 0x26) };
-                        p.rect_filled(egui::Rect::from_min_max(egui::pos2(x + 1.5, r.bottom() - h), egui::pos2(x + bar_w - 1.5, r.bottom())), egui::CornerRadius::same(2), colour);
-                    }
-                    let y = r.bottom() - TARGET_MS / top * r.height();
-                    p.add(egui::Shape::dashed_line(&[egui::pos2(r.left(), y), egui::pos2(r.right(), y)], egui::Stroke::new(1.0, look::GOOD.gamma_multiply(0.7)), 4.0, 3.0));
-                    p.text(egui::pos2(r.right() - 4.0, y - 4.0), egui::Align2::RIGHT_BOTTOM, "33 ms · 30 fps target", egui::FontId::monospace(10.5), look::GOOD_TEXT);
-                    if pane.memory && !frames.is_empty() {
-                        let most = mem.map(|m| m.1).unwrap_or_else(|| frames.iter().map(|f| f.memory).fold(1.0, f32::max));
-                        let pts: Vec<egui::Pos2> = frames.iter().enumerate().map(|(k, fr)| egui::pos2(r.left() + (k as f32 + 0.5) * bar_w, r.bottom() - (fr.memory / most).min(1.0) * r.height())).collect();
-                        p.add(egui::Shape::line(pts, egui::Stroke::new(1.5, warn)));
-                    }
-                    if resp.clicked() {
-                        if let Some(at) = resp.interact_pointer_pos() {
-                            let k = ((at.x - r.left()) / bar_w) as usize;
-                            if k < frames.len() {
-                                pane.picked = Some(k);
-                            }
-                        }
-                    }
-                    if frames.is_empty() {
-                        p.text(r.center(), egui::Align2::CENTER_CENTER, "No frames yet: they come as the editor or the game runs.", egui::FontId::proportional(13.0), look::DIM);
-                    }
-                    ui.add_space(12.0);
-                    ui.label(egui::RichText::new(format!("Frame {}, where the time went", picked + 1)).color(look::TEXT).strong());
-                    ui.add_space(4.0);
-                    let blocks = breakdown(&f, &pane.show);
-                    let row_w = ui.available_width();
-                    let scale = if f.ms > 0.0 { row_w / f.ms } else { 0.0 };
-                    let depth = blocks.iter().map(|b| b.depth).max().unwrap_or(0);
-                    let (area, _) = ui.allocate_exact_size(egui::vec2(row_w, (depth + 1) as f32 * 36.0), egui::Sense::hover());
-                    let p = ui.painter_at(area);
-                    for b in &blocks {
-                        let x0 = area.left() + b.start * scale;
-                        let x1 = (x0 + b.ms * scale).min(area.right());
-                        if x1 - x0 < 2.0 {
-                            continue;
-                        }
-                        let y0 = area.top() + b.depth as f32 * 36.0;
-                        let rect = egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1 - 2.0, y0 + 24.0));
-                        let fill = match b.depth {
-                            0 => egui::Color32::from_rgb(0x45, 0x38, 0x2E),
-                            1 if b.name == "Wait" => egui::Color32::from_rgb(0x2C, 0x28, 0x24),
-                            1 => egui::Color32::from_rgb(0x5E, 0x3E, 0x2A),
-                            2 if b.ms > 5.0 => look::EMBER,
-                            2 => egui::Color32::from_rgb(0x8A, 0x55, 0x35),
-                            _ => egui::Color32::from_rgb(0xF0, 0x9A, 0x60),
-                        };
-                        p.rect_filled(rect, egui::CornerRadius::same(3), fill);
-                        let text_colour = if fill == look::EMBER || b.depth >= 3 { look::ON_EMBER } else { look::TEXT };
-                        let words = format!("{} {:.1}{}", b.name, b.ms, if b.depth == 0 { " ms" } else { "" });
-                        let g = p.layout_no_wrap(words, egui::FontId::monospace(11.5), text_colour);
-                        if g.size().x + 10.0 < rect.width() {
-                            p.galley(rect.left_center() + egui::vec2(6.0, -g.size().y / 2.0), g, text_colour);
-                        }
-                    }
-                    // Each thread's work in the frame: a lane each, main first.
-                    ui.add_space(12.0);
-                    ui.label(egui::RichText::new("Each thread").color(look::TEXT).strong());
-                    let lanes = thread_lanes(&f.threads);
-                    if lanes.is_empty() {
-                        ui.label(egui::RichText::new("No thread timings for this frame yet: they're taken while the Profiler is open.").color(look::DIM));
-                    } else {
-                        let end = f.threads.iter().map(|t| t.end_ms).fold(f.ms, f32::max).max(0.01);
-                        let name_w = 90.0;
-                        let (area, _) = ui.allocate_exact_size(egui::vec2(row_w, lanes.len() as f32 * 22.0), egui::Sense::hover());
-                        let p = ui.painter_at(area);
-                        let scale = (area.width() - name_w) / end;
-                        for (k, (thread, spans)) in lanes.iter().enumerate() {
-                            let y = area.top() + k as f32 * 22.0;
-                            p.text(egui::pos2(area.left(), y + 9.0), egui::Align2::LEFT_CENTER, thread, egui::FontId::monospace(11.0), look::DIM);
-                            for sp in spans {
-                                let x0 = area.left() + name_w + sp.start_ms * scale;
-                                let x1 = (area.left() + name_w + sp.end_ms * scale).max(x0 + 2.0);
-                                let rect = egui::Rect::from_min_max(egui::pos2(x0, y + 2.0), egui::pos2(x1 - 1.0, y + 17.0));
-                                let fill = if thread == "main" { egui::Color32::from_rgb(0x5E, 0x3E, 0x2A) } else { egui::Color32::from_rgb(0x3E, 0x52, 0x6A) };
-                                p.rect_filled(rect, egui::CornerRadius::same(3), fill);
-                                let g = p.layout_no_wrap(format!("{} {:.1}", sp.label, sp.end_ms - sp.start_ms), egui::FontId::monospace(10.5), look::TEXT);
-                                if g.size().x + 8.0 < rect.width() {
-                                    p.galley(rect.left_center() + egui::vec2(4.0, -g.size().y / 2.0), g, look::TEXT);
-                                }
-                            }
-                        }
-                    }
-                }));
-                // What to fix, and Show.
-                look::card().show(ui, |ui| ui.vertical(|ui| {
-                    ui.set_width(380.0);
-                    ui.set_min_height(760.0);
-                    ui.label(egui::RichText::new("What to fix").color(look::TEXT).strong());
-                    let list = advice(&frames);
-                    if list.is_empty() {
-                        ui.label(egui::RichText::new("Nothing to go on yet: a few frames first.").color(look::DIM));
-                    }
-                    for a in list {
-                        look::card().fill(look::CARD).show(ui, |ui| {
-                            ui.set_width(ui.available_width().max(1.0));
-                            ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                                ui.painter().circle_filled(r.center(), 4.5, match a.how_bad {
-                                    2 => egui::Color32::from_rgb(0xF0, 0x7A, 0x6A),
-                                    1 => egui::Color32::from_rgb(0xF0, 0xC0, 0x6A),
-                                    _ => look::GOOD,
+                                ui.horizontal(|ui| {
+                                    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                                    ui.painter().circle_filled(r.center(), 4.5, match a.how_bad {
+                                        2 => egui::Color32::from_rgb(0xF0, 0x7A, 0x6A),
+                                        1 => egui::Color32::from_rgb(0xF0, 0xC0, 0x6A),
+                                        _ => look::GOOD,
+                                    });
+                                    ui.label(egui::RichText::new(&a.title).color(look::TEXT));
                                 });
-                                ui.label(egui::RichText::new(&a.title).color(look::TEXT));
+                                ui.label(egui::RichText::new(&a.text).color(look::DIM).small());
                             });
-                            ui.label(egui::RichText::new(&a.text).color(look::DIM).small());
-                        });
-                        ui.add_space(6.0);
-                    }
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Show").color(look::TEXT).strong());
-                    ui.horizontal_wrapped(|ui| {
-                        for (words, kind) in [("CPU", Some(Kind::Cpu)), ("GPU", Some(Kind::Gpu)), ("Memory", None), ("Network", Some(Kind::Network)), ("Asset loads", Some(Kind::AssetLoads))] {
-                            let on = match kind {
-                                Some(k) => pane.show.contains(&k),
-                                None => pane.memory,
-                            };
-                            let b = egui::Button::new(egui::RichText::new(words).color(if on { look::EMBER_TEXT } else { look::DIM })).fill(if on { look::PICKED } else { egui::Color32::TRANSPARENT }).stroke(egui::Stroke::new(1.0, if on { look::PICKED } else { look::LINE })).corner_radius(egui::CornerRadius::same(14));
-                            if ui.add(b).clicked() {
-                                match kind {
-                                    Some(k) if on => pane.show.retain(|x| *x != k),
-                                    Some(k) => pane.show.push(k),
-                                    None => pane.memory = !pane.memory,
+                            ui.add_space(6.0);
+                        }
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("Show").color(look::TEXT).strong());
+                        ui.horizontal_wrapped(|ui| {
+                            for (words, kind) in [("CPU", Some(Kind::Cpu)), ("GPU", Some(Kind::Gpu)), ("Memory", None), ("Network", Some(Kind::Network)), ("Asset loads", Some(Kind::AssetLoads))] {
+                                let on = match kind {
+                                    Some(k) => pane.show.contains(&k),
+                                    None => pane.memory,
+                                };
+                                let b = egui::Button::new(egui::RichText::new(words).color(if on { look::EMBER_TEXT } else { look::DIM })).fill(if on { look::PICKED } else { egui::Color32::TRANSPARENT }).stroke(egui::Stroke::new(1.0, if on { look::PICKED } else { look::LINE })).corner_radius(egui::CornerRadius::same(14));
+                                if ui.add(b).clicked() {
+                                    match kind {
+                                        Some(k) if on => pane.show.retain(|x| *x != k),
+                                        Some(k) => pane.show.push(k),
+                                        None => pane.memory = !pane.memory,
+                                    }
                                 }
                             }
+                        });
+                        if let Some(s) = &pane.said {
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new(s).color(look::DIM).small());
                         }
-                    });
-                    if let Some(s) = &pane.said {
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new(s).color(look::DIM).small());
-                    }
-                }));
+                    }));
+                });
             });
-        });
+        }
         if let Some(on) = record {
             if let Some(p) = self.game.world.resource_mut::<hearth_game::profile::Profile>() {
                 if on {

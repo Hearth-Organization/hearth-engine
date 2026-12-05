@@ -175,10 +175,12 @@ impl Editor {
             return;
         }
         let mut close = false;
-        egui::Window::new("Cinematics").title_bar(false).default_size([1580.0, 880.0]).fade_in(false).show(ui.ctx(), |ui| {
-            ui.set_min_size(egui::vec2(1100.0, 640.0));
-            close = self.cinematics_ui(ui);
-        });
+        if crate::tabs::shown(ui.ctx(), "Cinematics") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Cinematics").title_bar(false).default_size([1580.0, 880.0]).fade_in(false), "Cinematics").show(ui.ctx(), |ui| {
+                ui.set_min_size(egui::vec2(1100.0, 640.0));
+                close = self.cinematics_ui(ui);
+            });
+        }
         let movie = self.cine.as_mut().and_then(|p| std::mem::take(&mut p.movie).then_some(p.cinematic)).flatten();
         if let Some(ce) = movie {
             let _ = self.render_movie(ce, renderer);

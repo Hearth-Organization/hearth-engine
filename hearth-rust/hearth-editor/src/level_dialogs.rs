@@ -35,6 +35,8 @@ pub const STARTS: [(Start, &str, &str); 4] = [
 pub enum Then {
     New(String, Start),
     Open(PathBuf),
+    /// Open in a game tab of its own (the game open now waits in its tab; nothing to save first).
+    OpenInTab(PathBuf),
     Quit,
 }
 
@@ -161,6 +163,7 @@ impl Editor {
         let result = match then {
             Then::New(name, start) => self.new_level(&name, start, renderer),
             Then::Open(path) => self.open(&path, renderer),
+            Then::OpenInTab(path) => self.open_in_new_tab(&path, renderer),
             Then::Quit => {
                 self.wants_quit = true;
                 Ok(())
@@ -307,6 +310,9 @@ impl Editor {
                         if ui.add_enabled(picked.is_some(), look::ember_button("Open")).on_disabled_hover_text("Pick a level first").clicked() {
                             then = picked.clone().map(Then::Open);
                         }
+                        if ui.add_enabled(picked.is_some(), look::pill_button("Open in a new tab")).on_hover_text("Both games stay open in tabs; the hidden one waits, paused").on_disabled_hover_text("Pick a level first").clicked() {
+                            then = picked.clone().map(Then::OpenInTab);
+                        }
                         if ui.add(look::pill_button("Cancel")).clicked() {
                             close = true;
                         }
@@ -359,6 +365,7 @@ impl Editor {
         }
         if let Some(t) = then {
             match (&d, t) {
+                (_, Then::OpenInTab(p)) => self.go_on(Then::OpenInTab(p), renderer),
                 (LevelDialog::SaveFirst(_), t) => {
                     self.unsaved = false;
                     self.go_on(t, renderer);

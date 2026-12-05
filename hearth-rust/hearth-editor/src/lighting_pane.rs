@@ -215,181 +215,183 @@ impl Editor {
         }
         let view = self.view_texture.map(|(id, _)| id);
         let before_look = pane.look.clone();
-        egui::Window::new("Lighting and look").title_bar(false).default_size([1500.0, 860.0]).fade_in(false).show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
-                let _ = look::flame_tile(ui, 30.0);
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Lighting and look").color(look::TEXT).strong());
-                    ui.label(egui::RichText::new(format!("{level} · applies to the whole level")).color(look::DIM).small());
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(look::pill_button("Close")).on_hover_text(if pane.applied { "Closes it" } else { "Puts the look back as it was (Apply keeps it)" }).clicked() {
-                        close = true;
-                    }
-                    if ui.add(look::ember_button("Apply")).on_hover_text("Keeps this look for the level (Save keeps it in the file)").clicked() {
-                        apply = true;
-                    }
-                    if ui.add(look::pill_button("Save as preset")).clicked() {
-                        pane.naming = Some(String::new());
-                    }
-                    let b = if pane.compare { look::pill_button("Before / after").fill(look::PICKED) } else { look::pill_button("Before / after") };
-                    if ui.add(b).clicked() {
-                        pane.compare = !pane.compare;
-                        pane.want_before = pane.compare;
-                    }
-                });
-            });
-            if let Some(name) = &mut pane.naming {
+        if crate::tabs::shown(ui.ctx(), "Lighting and look") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Lighting and look").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Lighting and look").show(ui.ctx(), |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("The preset's name").color(look::SOFT));
-                    let r = ui.add(egui::TextEdit::singleline(name).hint_text("Basement, Night shift…").desired_width(240.0));
-                    let ok = ui.add_enabled(!name.trim().is_empty(), look::pill_button("Save")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty());
-                    if ok {
-                        save_as = Some(name.trim().to_string());
-                    }
-                    if ui.add(look::pill_button("Cancel")).clicked() {
-                        save_as = Some(String::new());
-                    }
+                    let _ = look::flame_tile(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Lighting and look").color(look::TEXT).strong());
+                        ui.label(egui::RichText::new(format!("{level} · applies to the whole level")).color(look::DIM).small());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(look::pill_button("Close")).on_hover_text(if pane.applied { "Closes it" } else { "Puts the look back as it was (Apply keeps it)" }).clicked() {
+                            close = true;
+                        }
+                        if ui.add(look::ember_button("Apply")).on_hover_text("Keeps this look for the level (Save keeps it in the file)").clicked() {
+                            apply = true;
+                        }
+                        if ui.add(look::pill_button("Save as preset")).clicked() {
+                            pane.naming = Some(String::new());
+                        }
+                        let b = if pane.compare { look::pill_button("Before / after").fill(look::PICKED) } else { look::pill_button("Before / after") };
+                        if ui.add(b).clicked() {
+                            pane.compare = !pane.compare;
+                            pane.want_before = pane.compare;
+                        }
+                    });
                 });
-            }
-            ui.add_space(8.0);
-            ui.horizontal_top(|ui| {
-                let wide = (ui.available_width() - 420.0).max(480.0);
-                look::card().show(ui, |ui| ui.vertical(|ui| {
-                    ui.set_width(wide);
+                if let Some(name) = &mut pane.naming {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Viewport").color(look::TEXT).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let _ = look::chip(ui, "Live", look::GOOD_TEXT);
-                        });
-                    });
-                    let h = wide * 0.54;
-                    let (r, resp) = ui.allocate_exact_size(egui::vec2(wide, h), egui::Sense::click_and_drag());
-                    let p = ui.painter_at(r);
-                    p.rect_filled(r, egui::CornerRadius::same(8), look::BACK);
-                    let full = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-                    match view {
-                        Some(id) => {
-                            p.image(id, r, full, egui::Color32::WHITE);
+                        ui.label(egui::RichText::new("The preset's name").color(look::SOFT));
+                        let r = ui.add(egui::TextEdit::singleline(name).hint_text("Basement, Night shift…").desired_width(240.0));
+                        let ok = ui.add_enabled(!name.trim().is_empty(), look::pill_button("Save")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !name.trim().is_empty());
+                        if ok {
+                            save_as = Some(name.trim().to_string());
                         }
-                        None => {
-                            p.text(r.center(), egui::Align2::CENTER_CENTER, "Starting the view…", egui::FontId::proportional(14.0), look::DIM);
-                        }
-                    }
-                    if pane.compare {
-                        let x = r.left() + r.width() * pane.split;
-                        if let Some(t) = &pane.before_tex {
-                            let left = egui::Rect::from_min_max(r.min, egui::pos2(x, r.bottom()));
-                            p.image(t.id(), left, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(pane.split, 1.0)), egui::Color32::WHITE);
-                        }
-                        p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], egui::Stroke::new(2.0, look::EMBER));
-                        let tag = |at: egui::Pos2, words: &str, fill: egui::Color32, text: egui::Color32| {
-                            let g = p.layout_no_wrap(words.to_string(), egui::FontId::proportional(12.0), text);
-                            let back = egui::Rect::from_center_size(at, g.size() + egui::vec2(18.0, 8.0));
-                            p.rect_filled(back, egui::CornerRadius::same(10), fill);
-                            p.galley(back.min + egui::vec2(9.0, 4.0), g, text);
-                        };
-                        tag(egui::pos2(x - 34.0, r.top() + 22.0), "Before", egui::Color32::from_rgba_unmultiplied(0x12, 0x10, 0x0E, 220), look::TEXT);
-                        tag(egui::pos2(x + 32.0, r.top() + 22.0), "After", look::EMBER, look::ON_EMBER);
-                        if resp.dragged() {
-                            if let Some(at) = resp.interact_pointer_pos() {
-                                pane.split = ((at.x - r.left()) / r.width()).clamp(0.02, 0.98);
-                            }
-                        }
-                    }
-                    ui.add_space(12.0);
-                    ui.label(egui::RichText::new("Looks").color(look::TEXT).strong());
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        let w = ((wide - 3.0 * 10.0) / 4.0).max(120.0);
-                        for l in &looks {
-                            let on = l.name == pane.look.name;
-                            let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 120.0), egui::Sense::click());
-                            let p = ui.painter();
-                            p.rect_filled(r, egui::CornerRadius::same(12), look::CARD);
-                            let (top, bottom) = l.swatch();
-                            let pic = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 70.0));
-                            let mut mesh = egui::Mesh::default();
-                            mesh.colored_vertex(pic.left_top(), top);
-                            mesh.colored_vertex(pic.right_top(), top);
-                            mesh.colored_vertex(pic.right_bottom(), bottom);
-                            mesh.colored_vertex(pic.left_bottom(), bottom);
-                            mesh.add_triangle(0, 1, 2);
-                            mesh.add_triangle(0, 2, 3);
-                            p.add(mesh);
-                            p.text(egui::pos2(r.left() + 12.0, r.top() + 86.0), egui::Align2::LEFT_CENTER, &l.name, egui::FontId::proportional(14.0), look::TEXT);
-                            p.text(egui::pos2(r.left() + 12.0, r.top() + 104.0), egui::Align2::LEFT_CENTER, &l.about, egui::FontId::proportional(11.5), look::DIM);
-                            p.rect_stroke(r, egui::CornerRadius::same(12), egui::Stroke::new(1.0, if on { look::EMBER } else { look::LINE }), egui::StrokeKind::Inside);
-                            if resp.on_hover_text("Start from this look").clicked() {
-                                chosen = Some(l.clone());
-                            }
+                        if ui.add(look::pill_button("Cancel")).clicked() {
+                            save_as = Some(String::new());
                         }
                     });
-                }));
-                look::card().show(ui, |ui| ui.vertical(|ui| {
-                    ui.set_width(380.0);
-                    ui.set_min_height(760.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Look settings").color(look::TEXT).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(preset).color(look::DIM));
-                        });
-                    });
-                    let row = |ui: &mut egui::Ui, name: &str, about: &str, control: &mut dyn FnMut(&mut egui::Ui)| {
-                        ui.separator();
+                }
+                ui.add_space(8.0);
+                ui.horizontal_top(|ui| {
+                    let wide = (ui.available_width() - 420.0).max(480.0);
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(wide);
                         ui.horizontal(|ui| {
-                            ui.set_min_height(40.0);
-                            ui.vertical(|ui| {
-                                ui.set_width(150.0);
-                                ui.label(egui::RichText::new(name).color(look::TEXT));
-                                if !about.is_empty() {
-                                    ui.label(egui::RichText::new(about).color(look::DIM).small());
-                                }
+                            ui.label(egui::RichText::new("Viewport").color(look::TEXT).strong());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let _ = look::chip(ui, "Live", look::GOOD_TEXT);
                             });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| control(ui));
                         });
-                    };
-                    let l = &mut pane.look;
-                    row(ui, "Exposure", "Overall brightness", &mut |ui| {
-                        ui.add(egui::Slider::new(&mut l.exposure, -4.0..=4.0).fixed_decimals(1));
-                    });
-                    let warm = if l.kelvin < 4500.0 { "Warm, yellow" } else if l.kelvin > 7500.0 { "Cold, blue" } else { "Neutral" };
-                    row(ui, "Colour temperature", warm, &mut |ui| {
-                        ui.add(egui::Slider::new(&mut l.kelvin, 2000.0..=11000.0).step_by(100.0).suffix("K").fixed_decimals(0));
-                    });
-                    row(ui, "Fog", "How far you can see (0: no fog)", &mut |ui| {
-                        ui.add(egui::Slider::new(&mut l.fog, 0.0..=200.0).suffix(" m").fixed_decimals(0));
-                    });
-                    row(ui, "Film grain", "", &mut |ui| {
-                        ui.add(egui::Slider::new(&mut l.grain, 0.0..=1.0).fixed_decimals(2));
-                    });
-                    row(ui, "Vignette", "", &mut |ui| {
-                        ui.add(egui::Slider::new(&mut l.vignette, 0.0..=1.0).fixed_decimals(2));
-                    });
-                    row(ui, "Bloom on lights", "", &mut |ui| {
-                        ui.add(egui::Slider::new(&mut l.bloom, 0.0..=1.5).fixed_decimals(2));
-                    });
-                    row(ui, "Ambient occlusion", "Dark corners", &mut |ui| {
-                        let _ = crate::package_pane::toggle(ui, &mut l.ao);
-                    });
-                    row(ui, "Shadows", "Sharp shadows from the sun and nearby lights", &mut |ui| {
-                        let _ = crate::package_pane::toggle(ui, &mut l.shadows);
-                    });
-                    ui.add_space(10.0);
-                    ui.label(egui::RichText::new("Lights in this level").color(look::TEXT).strong());
-                    ui.horizontal(|ui| {
-                        let _ = look::chip(ui, &format!("{working} working"), look::GOOD_TEXT);
-                        let _ = look::chip(ui, &format!("{flickering} flickering"), egui::Color32::from_rgb(0xF0, 0xC0, 0x6A));
-                        let _ = look::chip(ui, &format!("{dead} dead"), look::BAD);
-                    });
-                    ui.label(egui::RichText::new("Dead and flickering lights follow the Level Generator settings.").color(look::DIM));
-                    if let Some(s) = &pane.said {
-                        ui.add_space(8.0);
-                        ui.label(egui::RichText::new(s).color(look::DIM).small());
-                    }
-                }));
+                        let h = wide * 0.54;
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(wide, h), egui::Sense::click_and_drag());
+                        let p = ui.painter_at(r);
+                        p.rect_filled(r, egui::CornerRadius::same(8), look::BACK);
+                        let full = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                        match view {
+                            Some(id) => {
+                                p.image(id, r, full, egui::Color32::WHITE);
+                            }
+                            None => {
+                                p.text(r.center(), egui::Align2::CENTER_CENTER, "Starting the view…", egui::FontId::proportional(14.0), look::DIM);
+                            }
+                        }
+                        if pane.compare {
+                            let x = r.left() + r.width() * pane.split;
+                            if let Some(t) = &pane.before_tex {
+                                let left = egui::Rect::from_min_max(r.min, egui::pos2(x, r.bottom()));
+                                p.image(t.id(), left, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(pane.split, 1.0)), egui::Color32::WHITE);
+                            }
+                            p.line_segment([egui::pos2(x, r.top()), egui::pos2(x, r.bottom())], egui::Stroke::new(2.0, look::EMBER));
+                            let tag = |at: egui::Pos2, words: &str, fill: egui::Color32, text: egui::Color32| {
+                                let g = p.layout_no_wrap(words.to_string(), egui::FontId::proportional(12.0), text);
+                                let back = egui::Rect::from_center_size(at, g.size() + egui::vec2(18.0, 8.0));
+                                p.rect_filled(back, egui::CornerRadius::same(10), fill);
+                                p.galley(back.min + egui::vec2(9.0, 4.0), g, text);
+                            };
+                            tag(egui::pos2(x - 34.0, r.top() + 22.0), "Before", egui::Color32::from_rgba_unmultiplied(0x12, 0x10, 0x0E, 220), look::TEXT);
+                            tag(egui::pos2(x + 32.0, r.top() + 22.0), "After", look::EMBER, look::ON_EMBER);
+                            if resp.dragged() {
+                                if let Some(at) = resp.interact_pointer_pos() {
+                                    pane.split = ((at.x - r.left()) / r.width()).clamp(0.02, 0.98);
+                                }
+                            }
+                        }
+                        ui.add_space(12.0);
+                        ui.label(egui::RichText::new("Looks").color(look::TEXT).strong());
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            let w = ((wide - 3.0 * 10.0) / 4.0).max(120.0);
+                            for l in &looks {
+                                let on = l.name == pane.look.name;
+                                let (r, resp) = ui.allocate_exact_size(egui::vec2(w, 120.0), egui::Sense::click());
+                                let p = ui.painter();
+                                p.rect_filled(r, egui::CornerRadius::same(12), look::CARD);
+                                let (top, bottom) = l.swatch();
+                                let pic = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), 70.0));
+                                let mut mesh = egui::Mesh::default();
+                                mesh.colored_vertex(pic.left_top(), top);
+                                mesh.colored_vertex(pic.right_top(), top);
+                                mesh.colored_vertex(pic.right_bottom(), bottom);
+                                mesh.colored_vertex(pic.left_bottom(), bottom);
+                                mesh.add_triangle(0, 1, 2);
+                                mesh.add_triangle(0, 2, 3);
+                                p.add(mesh);
+                                p.text(egui::pos2(r.left() + 12.0, r.top() + 86.0), egui::Align2::LEFT_CENTER, &l.name, egui::FontId::proportional(14.0), look::TEXT);
+                                p.text(egui::pos2(r.left() + 12.0, r.top() + 104.0), egui::Align2::LEFT_CENTER, &l.about, egui::FontId::proportional(11.5), look::DIM);
+                                p.rect_stroke(r, egui::CornerRadius::same(12), egui::Stroke::new(1.0, if on { look::EMBER } else { look::LINE }), egui::StrokeKind::Inside);
+                                if resp.on_hover_text("Start from this look").clicked() {
+                                    chosen = Some(l.clone());
+                                }
+                            }
+                        });
+                    }));
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(380.0);
+                        ui.set_min_height(760.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Look settings").color(look::TEXT).strong());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(preset).color(look::DIM));
+                            });
+                        });
+                        let row = |ui: &mut egui::Ui, name: &str, about: &str, control: &mut dyn FnMut(&mut egui::Ui)| {
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.set_min_height(40.0);
+                                ui.vertical(|ui| {
+                                    ui.set_width(150.0);
+                                    ui.label(egui::RichText::new(name).color(look::TEXT));
+                                    if !about.is_empty() {
+                                        ui.label(egui::RichText::new(about).color(look::DIM).small());
+                                    }
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| control(ui));
+                            });
+                        };
+                        let l = &mut pane.look;
+                        row(ui, "Exposure", "Overall brightness", &mut |ui| {
+                            ui.add(egui::Slider::new(&mut l.exposure, -4.0..=4.0).fixed_decimals(1));
+                        });
+                        let warm = if l.kelvin < 4500.0 { "Warm, yellow" } else if l.kelvin > 7500.0 { "Cold, blue" } else { "Neutral" };
+                        row(ui, "Colour temperature", warm, &mut |ui| {
+                            ui.add(egui::Slider::new(&mut l.kelvin, 2000.0..=11000.0).step_by(100.0).suffix("K").fixed_decimals(0));
+                        });
+                        row(ui, "Fog", "How far you can see (0: no fog)", &mut |ui| {
+                            ui.add(egui::Slider::new(&mut l.fog, 0.0..=200.0).suffix(" m").fixed_decimals(0));
+                        });
+                        row(ui, "Film grain", "", &mut |ui| {
+                            ui.add(egui::Slider::new(&mut l.grain, 0.0..=1.0).fixed_decimals(2));
+                        });
+                        row(ui, "Vignette", "", &mut |ui| {
+                            ui.add(egui::Slider::new(&mut l.vignette, 0.0..=1.0).fixed_decimals(2));
+                        });
+                        row(ui, "Bloom on lights", "", &mut |ui| {
+                            ui.add(egui::Slider::new(&mut l.bloom, 0.0..=1.5).fixed_decimals(2));
+                        });
+                        row(ui, "Ambient occlusion", "Dark corners", &mut |ui| {
+                            let _ = crate::package_pane::toggle(ui, &mut l.ao);
+                        });
+                        row(ui, "Shadows", "Sharp shadows from the sun and nearby lights", &mut |ui| {
+                            let _ = crate::package_pane::toggle(ui, &mut l.shadows);
+                        });
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new("Lights in this level").color(look::TEXT).strong());
+                        ui.horizontal(|ui| {
+                            let _ = look::chip(ui, &format!("{working} working"), look::GOOD_TEXT);
+                            let _ = look::chip(ui, &format!("{flickering} flickering"), egui::Color32::from_rgb(0xF0, 0xC0, 0x6A));
+                            let _ = look::chip(ui, &format!("{dead} dead"), look::BAD);
+                        });
+                        ui.label(egui::RichText::new("Dead and flickering lights follow the Level Generator settings.").color(look::DIM));
+                        if let Some(s) = &pane.said {
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new(s).color(look::DIM).small());
+                        }
+                    }));
+                });
             });
-        });
+        }
         if let Some(l) = chosen {
             pane.look = l;
         }

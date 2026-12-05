@@ -55,6 +55,7 @@ pub mod voice_pane;
 pub mod bridge;
 pub mod claude_pane;
 pub mod python_pane;
+pub mod tabs;
 
 pub use palette::{Command, Palette};
 
@@ -144,8 +145,27 @@ impl Default for TerrainBrush {
 /// Something being sent on its own thread: None until it's done, then the code or why not.
 type Sending = std::sync::Arc<std::sync::Mutex<Option<Result<String, String>>>>;
 
+/// A game open in a tab of its own, waiting while another tab is picked (its world isn't stepped: paused).
+pub struct GameTab {
+    game: Game,
+    path: Option<PathBuf>,
+    folder: PathBuf,
+    selected: Option<Entity>,
+    camera: EditorCamera,
+    unsaved: bool,
+    undo: Vec<Value>,
+    redo: Vec<Value>,
+    stable: Value,
+    playing: Option<Value>,
+    last_saved: Value,
+}
+
 pub struct Editor {
     pub game: Game,
+    /// The other games open in tabs (game tabs: many games in one window), paused while hidden; and where the
+    /// picked one sits among them.
+    pub game_tabs: Vec<GameTab>,
+    pub game_tab_at: usize,
     pub registry: Registry,
     /// The level file (None until it's saved).
     pub path: Option<PathBuf>,
@@ -362,6 +382,8 @@ impl Editor {
         game.world.insert(cam, View::default());
         let mut e = Editor {
             game,
+            game_tabs: Vec::new(),
+            game_tab_at: 0,
             registry,
             path: None,
             folder: std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
@@ -781,6 +803,116 @@ impl Editor {
         std::process::Command::new(&launcher).arg(&file).args(["--fullscreen", "--playtest", "--title", &title]).spawn().map_err(|e| format!("couldn't start the game launcher: {e}"))
     }
 
+    /// The picked game's state, swapped with a tab's (the one going out keeps everything, paused).
+    fn swap_game(&mut self, t: &mut GameTab) {
+        std::mem::swap(&mut self.game, &mut t.game);
+        std::mem::swap(&mut self.path, &mut t.path);
+        std::mem::swap(&mut self.folder, &mut t.folder);
+        std::mem::swap(&mut self.selected, &mut t.selected);
+        std::mem::swap(&mut self.camera, &mut t.camera);
+        std::mem::swap(&mut self.unsaved, &mut t.unsaved);
+        std::mem::swap(&mut self.undo, &mut t.undo);
+        std::mem::swap(&mut self.redo, &mut t.redo);
+        std::mem::swap(&mut self.stable, &mut t.stable);
+        std::mem::swap(&mut self.playing, &mut t.playing);
+        std::mem::swap(&mut self.last_saved, &mut t.last_saved);
+    }
+
+    /// The game tabs' names in order, and which is picked.
+    pub fn game_tab_names(&self) -> (Vec<String>, usize) {
+        let name = |p: &Option<PathBuf>| p.as_ref().and_then(|p| p.file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into());
+        let mut names: Vec<String> = self.game_tabs.iter().map(|t| name(&t.path)).collect();
+        let at = self.game_tab_at.min(names.len());
+        names.insert(at, name(&self.path));
+        (names, at)
+    }
+
+    /// Opens a level in a game tab of its own (the game open now waits in its tab, paused).
+    pub fn open_in_new_tab(&mut self, path: &Path, renderer: &mut Renderer) -> Result<(), String> {
+        let mut fresh = GameTab { game: Game::new("Hearth Editor"), path: None, folder: self.folder.clone(), selected: None, camera: EditorCamera::default(), unsaved: false, undo: Vec::new(), redo: Vec::new(), stable: Value::Null, playing: None, last_saved: Value::Null };
+        self.swap_game(&mut fresh);
+        let at = (self.game_tab_at + 1).min(self.game_tabs.len() + 1);
+        self.game_tabs.insert(self.game_tab_at.min(self.game_tabs.len()), fresh);
+        self.game_tab_at = at;
+        if let Err(e) = self.open(path, renderer) {
+            // couldn't open: back to the game that was picked
+            let back = self.game_tab_at - 1;
+            let mut t = self.game_tabs.remove(back);
+            self.swap_game(&mut t);
+            self.game_tab_at = back;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    /// Picks game tab `k` (in `game_tab_names`' order).
+    pub fn pick_game_tab(&mut self, k: usize) {
+        let (names, at) = self.game_tab_names();
+        if k == at || k >= names.len() {
+            return;
+        }
+        // the stored list has every tab but the picked one: tab k is stored at k, or k - 1 past the picked one
+        let slot = if k < at { k } else { k - 1 };
+        let mut t = self.game_tabs.remove(slot);
+        self.swap_game(&mut t);
+        self.game_tabs.insert(at.min(self.game_tabs.len()), t);
+        self.game_tab_at = k;
+        self.note(format!("{} picked; the other games wait", names[k]));
+    }
+
+    /// Closes a game tab that isn't picked (one with unsaved changes stays, and says so).
+    pub fn close_game_tab(&mut self, k: usize) -> Result<(), String> {
+        let (names, at) = self.game_tab_names();
+        if k == at {
+            return Err("pick another tab first".into());
+        }
+        let slot = if k < at { k } else { k - 1 };
+        let t = self.game_tabs.get(slot).ok_or("there's no such tab")?;
+        if t.unsaved {
+            return Err(format!("{} has changes that aren't saved: pick it and save first", names[k]));
+        }
+        self.game_tabs.remove(slot);
+        if k < at {
+            self.game_tab_at -= 1;
+        }
+        Ok(())
+    }
+
+    /// The game tabs along the strip (only when more than one game is open).
+    fn game_tabs_ui(&mut self, ui: &mut egui::Ui) {
+        let (names, at) = self.game_tab_names();
+        if names.len() < 2 {
+            return;
+        }
+        let mut pick = None;
+        let mut close = None;
+        for (k, n) in names.iter().enumerate() {
+            let on = k == at;
+            let b = egui::Button::new(egui::RichText::new(format!("▶ {n}")).color(if on { look::TEXT } else { look::DIM })).fill(if on { look::RAISED } else { egui::Color32::TRANSPARENT }).corner_radius(egui::CornerRadius::same(8));
+            let r = ui.add(b).on_hover_text(if on { "The game you're working on" } else { "Paused while hidden: pick it to carry on" });
+            if r.clicked() {
+                pick = Some(k);
+            }
+            if !on {
+                r.context_menu(|ui| {
+                    if ui.button("Close this game").clicked() {
+                        close = Some(k);
+                        ui.close();
+                    }
+                });
+            }
+        }
+        ui.separator();
+        if let Some(k) = pick {
+            self.pick_game_tab(k);
+        }
+        if let Some(k) = close {
+            if let Err(e) = self.close_game_tab(k) {
+                self.note(e);
+            }
+        }
+    }
+
     pub fn open(&mut self, path: &Path, renderer: &mut Renderer) -> Result<(), String> {
         crash::doing(&format!("opening {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()));
         let level = match hearth_save::load(path) {
@@ -1178,6 +1310,17 @@ impl Editor {
             return;
         }
         egui::Panel::top("menu").show(ui, |ui| self.menu(ui, renderer));
+        // The tool tabs (HearthEditorShell): the level, then each open tool; the picked one fills the middle.
+        if !self.show_hub {
+            egui::Panel::top("tabs").frame(egui::Frame::new().fill(look::BACK).inner_margin(egui::Margin::symmetric(8, 4))).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    self.game_tabs_ui(ui);
+                    tabs::strip(ui);
+                });
+            });
+        }
+        let area = ui.available_rect_before_wrap();
+        tabs::with(ui.ctx(), |s| s.begin(area));
         if self.show_hub {
             egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| self.hub(ui, renderer));
             self.palette_box(ui, renderer);
@@ -1270,10 +1413,12 @@ impl Editor {
             let ran = self.game.world.resource::<hearth_game::scripting::ScriptTrace>().filter(|t| self.playing.is_some() && t.file == g.script_file() && now - t.at < 3.0).map(|t| t.block);
             let playing = self.playing.is_some();
             let mut asked = graph::Asked::default();
-            egui::Window::new("Script Canvas").title_bar(false).default_size([1580.0, 880.0]).fade_in(false).show(ui.ctx(), |ui| {
-                ui.set_min_size(egui::vec2(1100.0, 640.0));
-                asked = g.ui(ui, &folder, &level, ran, playing);
-            });
+            if crate::tabs::shown(ui.ctx(), "Script Canvas") {
+                crate::tabs::place(ui.ctx(), egui::Window::new("Script Canvas").title_bar(false).default_size([1580.0, 880.0]).fade_in(false), "Script Canvas").show(ui.ctx(), |ui| {
+                    ui.set_min_size(egui::vec2(1100.0, 640.0));
+                    asked = g.ui(ui, &folder, &level, ran, playing);
+                });
+            }
             // Saved: the script goes on its triggers (the things named in its When blocks).
             for (thing, file) in asked.attach {
                 match self.game.world.find(&thing) {
@@ -1345,7 +1490,9 @@ impl Editor {
     fn blocks_box(&mut self, ui: &mut egui::Ui) {
         let Some(b) = &mut self.blocks else { return };
         let mut open = true;
-        egui::Window::new("Script blocks").open(&mut open).default_width(820.0).fade_in(false).show(ui.ctx(), |ui| b.ui(ui));
+        if crate::tabs::shown(ui.ctx(), "Script blocks") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Script blocks").open(&mut open).default_width(820.0).fade_in(false), "Script blocks").show(ui.ctx(), |ui| b.ui(ui));
+        }
         if !open {
             if b.unsaved() {
                 if let Err(e) = b.save() {
@@ -1377,7 +1524,9 @@ impl Editor {
             sc.paused = Some(p);
         }
         let mut open = true;
-        egui::Window::new("Scripts").open(&mut open).default_width(760.0).fade_in(false).show(ui.ctx(), |ui| sc.ui(ui));
+        if crate::tabs::shown(ui.ctx(), "Scripts") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Scripts").open(&mut open).default_width(760.0).fade_in(false), "Scripts").show(ui.ctx(), |ui| sc.ui(ui));
+        }
         if let Some(p) = sc.paused.take() {
             if self.playing.is_some() {
                 self.game.world.insert_resource(p);
@@ -1401,24 +1550,26 @@ impl Editor {
     fn remote_box(&mut self, ui: &mut egui::Ui) {
         let Some((port, text, log)) = &mut self.remote else { return };
         let mut open = true;
-        egui::Window::new("Remote console").open(&mut open).default_width(520.0).fade_in(false).show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
-                ui.label("The game on this computer, port");
-                ui.add(egui::DragValue::new(port).range(1..=65535));
-            });
-            egui::ScrollArea::vertical().max_height(240.0).stick_to_bottom(true).show(ui, |ui| {
-                for l in log.iter() {
-                    ui.label(egui::RichText::new(l).monospace());
+        if crate::tabs::shown(ui.ctx(), "Remote console") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Remote console").open(&mut open).default_width(520.0).fade_in(false), "Remote console").show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("The game on this computer, port");
+                    ui.add(egui::DragValue::new(port).range(1..=65535));
+                });
+                egui::ScrollArea::vertical().max_height(240.0).stick_to_bottom(true).show(ui, |ui| {
+                    for l in log.iter() {
+                        ui.label(egui::RichText::new(l).monospace());
+                    }
+                });
+                let r = ui.add(egui::TextEdit::singleline(text).hint_text("A console line (help lists them)").desired_width(f32::INFINITY));
+                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !text.trim().is_empty() {
+                    log.push(format!("> {text}"));
+                    log.push(hearth_game::remote::send(*port, text).unwrap_or_else(|e| e));
+                    text.clear();
+                    r.request_focus();
                 }
             });
-            let r = ui.add(egui::TextEdit::singleline(text).hint_text("A console line (help lists them)").desired_width(f32::INFINITY));
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !text.trim().is_empty() {
-                log.push(format!("> {text}"));
-                log.push(hearth_game::remote::send(*port, text).unwrap_or_else(|e| e));
-                text.clear();
-                r.request_focus();
-            }
-        });
+        }
         if !open {
             self.remote = None;
         }

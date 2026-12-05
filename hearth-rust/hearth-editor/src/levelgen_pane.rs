@@ -120,179 +120,181 @@ impl Editor {
         let mut close = false;
         let (mut apply, mut walk) = (false, false);
         let level = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "The open level".into());
-        egui::Window::new("Level Generator").title_bar(false).default_size([1580.0, 880.0]).fade_in(false).show(ui.ctx(), |ui| {
-            ui.set_min_size(egui::vec2(1100.0, 640.0));
-            ui.horizontal(|ui| {
-                look::flame_tile(ui, 30.0);
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Level Generator").strong().color(look::TEXT));
-                    ui.label(egui::RichText::new(level.clone()).small().color(look::DIM));
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(look::pill_button("Close")).clicked() {
-                        close = true;
-                    }
-                    if ui.add(look::ember_button("Apply to level")).on_hover_text("Builds it into the level (again, if it's there): rooms, pillars, lights, stains").clicked() {
-                        apply = true;
-                    }
-                    if ui.add_enabled(self.playing.is_none(), look::pill_button("Walk it in Play")).on_hover_text("Builds it and plays from the spawn room").on_disabled_hover_text("Already playing").clicked() {
-                        walk = true;
-                    }
-                    if ui.add(look::pill_button("Run layout tests")).on_hover_text("Every cell reachable, a clear view at the spawn, lights, a clear base").clicked() {
-                        pane.tests = Some(layout_tests(&pane.gen));
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            let h = ui.available_height().min(ui.ctx().content_rect().height() - 130.0).max(420.0);
-            let right_w = 300.0;
-            let left_w = (ui.available_width() - right_w - 12.0).max(400.0);
-            let g = &mut pane.gen;
-            let plan = g.plan();
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(left_w);
-                    let map_h = h - 96.0;
-                    let (rect, _) = ui.allocate_exact_size(egui::vec2(left_w, map_h), egui::Sense::hover());
-                    let p = ui.painter_at(rect);
-                    p.rect_filled(rect, egui::CornerRadius::same(12), egui::Color32::from_rgb(0x12, 0x11, 0x0F));
-                    let ([lo_x, lo_y], [hi_x, hi_y]) = plan.cells;
-                    let c = g.cell_size;
-                    let (x0, y0, span_x, span_y) = (lo_x as f32 * c, lo_y as f32 * c, (hi_x - lo_x + 1) as f32 * c, (hi_y - lo_y + 1) as f32 * c);
-                    let area = rect.shrink2(egui::vec2(24.0, 44.0));
-                    let k = (area.width() / span_x).min(area.height() / span_y);
-                    let origin = egui::pos2(area.center().x - span_x * k / 2.0, area.center().y + span_y * k / 2.0);
-                    let to = |x: f32, y: f32| egui::pos2(origin.x + (x - x0) * k, origin.y - (y - y0) * k);
-                    p.rect_filled(egui::Rect::from_two_pos(to(x0, y0), to(x0 + span_x, y0 + span_y)), 2.0, egui::Color32::from_rgb(0x3A, 0x34, 0x22));
-                    for [x, y] in &plan.dark {
-                        p.rect_filled(egui::Rect::from_center_size(to(*x, *y), egui::vec2(c * k, c * k)), 0.0, egui::Color32::from_black_alpha(120));
-                    }
-                    // The forward base.
-                    let half = g.base_size * 0.5;
-                    let base = egui::Rect::from_two_pos(to(c * 0.5 - half, c * 0.5 - half), to(c * 0.5 + half, c * 0.5 + half));
-                    p.rect_stroke(base, 2.0, egui::Stroke::new(1.5, egui::Color32::from_rgb(0x7F, 0xE0, 0xA0)), egui::StrokeKind::Inside);
-                    for [x, y, w, d] in &plan.walls {
-                        p.rect_filled(egui::Rect::from_center_size(to(*x, *y), egui::vec2((w * k).max(1.5), (d * k).max(1.5))), 0.0, egui::Color32::from_rgb(0xC8, 0xB8, 0x7A));
-                    }
-                    for [x, y] in &plan.pillars {
-                        p.rect_filled(egui::Rect::from_center_size(to(*x, *y), egui::vec2((0.6 * k).max(2.0), (0.6 * k).max(2.0))), 0.0, egui::Color32::from_rgb(0xD8, 0xC8, 0x8A));
-                    }
-                    for [x, y] in &plan.stains {
-                        p.circle_filled(to(*x, *y), (0.8 * k).max(1.5), egui::Color32::from_rgba_unmultiplied(0x6A, 0x5A, 0x30, 140));
-                    }
-                    for ([x, y], state) in &plan.lights {
-                        let colour = match state {
-                            LightState::Working => egui::Color32::from_rgb(0xFF, 0xF1, 0xC8),
-                            LightState::Flickering => egui::Color32::from_rgb(0xF0, 0x8C, 0x3C),
-                            LightState::Dying => egui::Color32::from_rgb(0xE8, 0x5A, 0x4A),
-                            LightState::Dead => egui::Color32::from_rgb(0x55, 0x50, 0x48),
-                        };
-                        p.circle_filled(to(*x, *y), (0.35 * k).clamp(1.5, 4.0), colour);
-                    }
-                    // The key, top left; the size, bottom right.
-                    let mut x = rect.left() + 16.0;
-                    let y = rect.top() + 20.0;
-                    for (word, colour) in [("Working", egui::Color32::from_rgb(0xFF, 0xF1, 0xC8)), ("Flickering", egui::Color32::from_rgb(0xF0, 0x8C, 0x3C)), ("Dead", egui::Color32::from_rgb(0x55, 0x50, 0x48)), ("Dying", egui::Color32::from_rgb(0xE8, 0x5A, 0x4A))] {
-                        p.rect_filled(egui::Rect::from_center_size(egui::pos2(x + 4.0, y), egui::vec2(7.0, 7.0)), 1.5, colour);
-                        let g = p.layout_no_wrap(word.to_string(), egui::FontId::proportional(12.5), look::SOFT);
-                        let w = g.size().x;
-                        p.galley(egui::pos2(x + 14.0, y - g.size().y / 2.0), g, look::SOFT);
-                        x += w + 32.0;
-                    }
-                    p.rect_stroke(egui::Rect::from_center_size(egui::pos2(x + 4.0, y), egui::vec2(7.0, 7.0)), 1.5, egui::Stroke::new(1.5, egui::Color32::from_rgb(0x7F, 0xE0, 0xA0)), egui::StrokeKind::Inside);
-                    let gg = p.layout_no_wrap("Forward base".to_string(), egui::FontId::proportional(12.5), look::SOFT);
-                    let w = gg.size().x;
-                    p.galley(egui::pos2(x + 14.0, y - gg.size().y / 2.0), gg, look::SOFT);
-                    let chunks = (2 * g.reach.max(0) + 1).pow(2);
-                    p.text(egui::pos2(x + 14.0 + w + 20.0, y), egui::Align2::LEFT_CENTER, format!("{chunks} generated chunks around the spawn room"), egui::FontId::proportional(12.5), look::TEXT);
-                    p.text(rect.right_bottom() - egui::vec2(16.0, 14.0), egui::Align2::RIGHT_BOTTOM, format!("{chunks} chunks · {span_x:.0} × {span_y:.0} m"), egui::FontId::monospace(11.5), look::SOFT);
-                    ui.add_space(10.0);
-                    // What it makes.
-                    let (reach, total) = g.reachable();
-                    let walls_per = plan.walls.len() as f32 / chunks as f32;
-                    let lights_per = plan.lights.iter().filter(|l| l.1 != LightState::Dead).count() as f32 / chunks as f32;
-                    let w = (left_w - 30.0) / 4.0;
-                    ui.horizontal(|ui| {
-                        for (label, value, good) in [("Reachable cells", format!("{reach} / {total}"), reach == total), ("Walls per chunk", format!("{walls_per:.1}"), true), ("Lights per chunk", format!("{lights_per:.1}"), true), ("Clear view at spawn", format!("{:.0} m min", g.clear_view()), true)] {
-                            let (r, _) = ui.allocate_exact_size(egui::vec2(w, 68.0), egui::Sense::hover());
-                            ui.painter().rect_filled(r, egui::CornerRadius::same(10), look::CARD);
-                            ui.painter().text(r.left_top() + egui::vec2(14.0, 14.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(12.0), look::DIM);
-                            ui.painter().text(r.left_top() + egui::vec2(14.0, 34.0), egui::Align2::LEFT_TOP, value, egui::FontId::new(20.0, egui::FontFamily::Name("Geist Medium".into())), if good { look::TEXT } else { look::BAD });
+        if crate::tabs::shown(ui.ctx(), "Level Generator") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Level Generator").title_bar(false).default_size([1580.0, 880.0]).fade_in(false), "Level Generator").show(ui.ctx(), |ui| {
+                ui.set_min_size(egui::vec2(1100.0, 640.0));
+                ui.horizontal(|ui| {
+                    look::flame_tile(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Level Generator").strong().color(look::TEXT));
+                        ui.label(egui::RichText::new(level.clone()).small().color(look::DIM));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(look::pill_button("Close")).clicked() {
+                            close = true;
+                        }
+                        if ui.add(look::ember_button("Apply to level")).on_hover_text("Builds it into the level (again, if it's there): rooms, pillars, lights, stains").clicked() {
+                            apply = true;
+                        }
+                        if ui.add_enabled(self.playing.is_none(), look::pill_button("Walk it in Play")).on_hover_text("Builds it and plays from the spawn room").on_disabled_hover_text("Already playing").clicked() {
+                            walk = true;
+                        }
+                        if ui.add(look::pill_button("Run layout tests")).on_hover_text("Every cell reachable, a clear view at the spawn, lights, a clear base").clicked() {
+                            pane.tests = Some(layout_tests(&pane.gen));
                         }
                     });
-                    if let Some(tests) = &pane.tests {
-                        ui.add_space(6.0);
-                        let passed = tests.iter().filter(|t| t.1).count();
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(egui::RichText::new(format!("Layout tests: {passed} of {} passed.", tests.len())).color(if passed == tests.len() { look::GOOD_TEXT } else { look::BAD }));
-                            for (what, ok) in tests {
-                                ui.label(egui::RichText::new(format!("{} {what}", if *ok { "✓" } else { "✗" })).small().color(if *ok { look::SOFT } else { look::BAD }));
+                });
+                ui.add_space(8.0);
+                let h = ui.available_height().min(ui.ctx().content_rect().height() - 130.0).max(420.0);
+                let right_w = 300.0;
+                let left_w = (ui.available_width() - right_w - 12.0).max(400.0);
+                let g = &mut pane.gen;
+                let plan = g.plan();
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(left_w);
+                        let map_h = h - 96.0;
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(left_w, map_h), egui::Sense::hover());
+                        let p = ui.painter_at(rect);
+                        p.rect_filled(rect, egui::CornerRadius::same(12), egui::Color32::from_rgb(0x12, 0x11, 0x0F));
+                        let ([lo_x, lo_y], [hi_x, hi_y]) = plan.cells;
+                        let c = g.cell_size;
+                        let (x0, y0, span_x, span_y) = (lo_x as f32 * c, lo_y as f32 * c, (hi_x - lo_x + 1) as f32 * c, (hi_y - lo_y + 1) as f32 * c);
+                        let area = rect.shrink2(egui::vec2(24.0, 44.0));
+                        let k = (area.width() / span_x).min(area.height() / span_y);
+                        let origin = egui::pos2(area.center().x - span_x * k / 2.0, area.center().y + span_y * k / 2.0);
+                        let to = |x: f32, y: f32| egui::pos2(origin.x + (x - x0) * k, origin.y - (y - y0) * k);
+                        p.rect_filled(egui::Rect::from_two_pos(to(x0, y0), to(x0 + span_x, y0 + span_y)), 2.0, egui::Color32::from_rgb(0x3A, 0x34, 0x22));
+                        for [x, y] in &plan.dark {
+                            p.rect_filled(egui::Rect::from_center_size(to(*x, *y), egui::vec2(c * k, c * k)), 0.0, egui::Color32::from_black_alpha(120));
+                        }
+                        // The forward base.
+                        let half = g.base_size * 0.5;
+                        let base = egui::Rect::from_two_pos(to(c * 0.5 - half, c * 0.5 - half), to(c * 0.5 + half, c * 0.5 + half));
+                        p.rect_stroke(base, 2.0, egui::Stroke::new(1.5, egui::Color32::from_rgb(0x7F, 0xE0, 0xA0)), egui::StrokeKind::Inside);
+                        for [x, y, w, d] in &plan.walls {
+                            p.rect_filled(egui::Rect::from_center_size(to(*x, *y), egui::vec2((w * k).max(1.5), (d * k).max(1.5))), 0.0, egui::Color32::from_rgb(0xC8, 0xB8, 0x7A));
+                        }
+                        for [x, y] in &plan.pillars {
+                            p.rect_filled(egui::Rect::from_center_size(to(*x, *y), egui::vec2((0.6 * k).max(2.0), (0.6 * k).max(2.0))), 0.0, egui::Color32::from_rgb(0xD8, 0xC8, 0x8A));
+                        }
+                        for [x, y] in &plan.stains {
+                            p.circle_filled(to(*x, *y), (0.8 * k).max(1.5), egui::Color32::from_rgba_unmultiplied(0x6A, 0x5A, 0x30, 140));
+                        }
+                        for ([x, y], state) in &plan.lights {
+                            let colour = match state {
+                                LightState::Working => egui::Color32::from_rgb(0xFF, 0xF1, 0xC8),
+                                LightState::Flickering => egui::Color32::from_rgb(0xF0, 0x8C, 0x3C),
+                                LightState::Dying => egui::Color32::from_rgb(0xE8, 0x5A, 0x4A),
+                                LightState::Dead => egui::Color32::from_rgb(0x55, 0x50, 0x48),
+                            };
+                            p.circle_filled(to(*x, *y), (0.35 * k).clamp(1.5, 4.0), colour);
+                        }
+                        // The key, top left; the size, bottom right.
+                        let mut x = rect.left() + 16.0;
+                        let y = rect.top() + 20.0;
+                        for (word, colour) in [("Working", egui::Color32::from_rgb(0xFF, 0xF1, 0xC8)), ("Flickering", egui::Color32::from_rgb(0xF0, 0x8C, 0x3C)), ("Dead", egui::Color32::from_rgb(0x55, 0x50, 0x48)), ("Dying", egui::Color32::from_rgb(0xE8, 0x5A, 0x4A))] {
+                            p.rect_filled(egui::Rect::from_center_size(egui::pos2(x + 4.0, y), egui::vec2(7.0, 7.0)), 1.5, colour);
+                            let g = p.layout_no_wrap(word.to_string(), egui::FontId::proportional(12.5), look::SOFT);
+                            let w = g.size().x;
+                            p.galley(egui::pos2(x + 14.0, y - g.size().y / 2.0), g, look::SOFT);
+                            x += w + 32.0;
+                        }
+                        p.rect_stroke(egui::Rect::from_center_size(egui::pos2(x + 4.0, y), egui::vec2(7.0, 7.0)), 1.5, egui::Stroke::new(1.5, egui::Color32::from_rgb(0x7F, 0xE0, 0xA0)), egui::StrokeKind::Inside);
+                        let gg = p.layout_no_wrap("Forward base".to_string(), egui::FontId::proportional(12.5), look::SOFT);
+                        let w = gg.size().x;
+                        p.galley(egui::pos2(x + 14.0, y - gg.size().y / 2.0), gg, look::SOFT);
+                        let chunks = (2 * g.reach.max(0) + 1).pow(2);
+                        p.text(egui::pos2(x + 14.0 + w + 20.0, y), egui::Align2::LEFT_CENTER, format!("{chunks} generated chunks around the spawn room"), egui::FontId::proportional(12.5), look::TEXT);
+                        p.text(rect.right_bottom() - egui::vec2(16.0, 14.0), egui::Align2::RIGHT_BOTTOM, format!("{chunks} chunks · {span_x:.0} × {span_y:.0} m"), egui::FontId::monospace(11.5), look::SOFT);
+                        ui.add_space(10.0);
+                        // What it makes.
+                        let (reach, total) = g.reachable();
+                        let walls_per = plan.walls.len() as f32 / chunks as f32;
+                        let lights_per = plan.lights.iter().filter(|l| l.1 != LightState::Dead).count() as f32 / chunks as f32;
+                        let w = (left_w - 30.0) / 4.0;
+                        ui.horizontal(|ui| {
+                            for (label, value, good) in [("Reachable cells", format!("{reach} / {total}"), reach == total), ("Walls per chunk", format!("{walls_per:.1}"), true), ("Lights per chunk", format!("{lights_per:.1}"), true), ("Clear view at spawn", format!("{:.0} m min", g.clear_view()), true)] {
+                                let (r, _) = ui.allocate_exact_size(egui::vec2(w, 68.0), egui::Sense::hover());
+                                ui.painter().rect_filled(r, egui::CornerRadius::same(10), look::CARD);
+                                ui.painter().text(r.left_top() + egui::vec2(14.0, 14.0), egui::Align2::LEFT_TOP, label, egui::FontId::proportional(12.0), look::DIM);
+                                ui.painter().text(r.left_top() + egui::vec2(14.0, 34.0), egui::Align2::LEFT_TOP, value, egui::FontId::new(20.0, egui::FontFamily::Name("Geist Medium".into())), if good { look::TEXT } else { look::BAD });
                             }
                         });
-                    }
-                });
-                ui.vertical(|ui| {
-                    ui.set_width(right_w);
-                    let mut changed = false;
-                    look::card().show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(right_w - 26.0);
-                            ui.label(egui::RichText::new("Seed").strong().color(look::TEXT));
-                            ui.add_space(4.0);
-                            ui.horizontal(|ui| {
-                                let mut text = g.seed.to_string();
-                                if ui.add(egui::TextEdit::singleline(&mut text).font(egui::TextStyle::Monospace).desired_width(right_w - 80.0)).changed() {
-                                    if let Ok(n) = text.trim().parse::<u64>() {
-                                        g.seed = n;
-                                        changed = true;
-                                    }
-                                }
-                                let (r, resp) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), egui::Sense::click());
-                                ui.painter().rect_filled(r, egui::CornerRadius::same(8), if resp.hovered() { look::RAISED } else { look::CARD });
-                                look::icon(ui.painter(), r.center(), 14.0, look::Icon::Turn, look::TEXT);
-                                if resp.on_hover_text("Another seed").clicked() {
-                                    g.seed = g.seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407) >> 1;
-                                    changed = true;
+                        if let Some(tests) = &pane.tests {
+                            ui.add_space(6.0);
+                            let passed = tests.iter().filter(|t| t.1).count();
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(egui::RichText::new(format!("Layout tests: {passed} of {} passed.", tests.len())).color(if passed == tests.len() { look::GOOD_TEXT } else { look::BAD }));
+                                for (what, ok) in tests {
+                                    ui.label(egui::RichText::new(format!("{} {what}", if *ok { "✓" } else { "✗" })).small().color(if *ok { look::SOFT } else { look::BAD }));
                                 }
                             });
-                            changed |= switch(ui, "New seed every run", &mut g.new_seed_each_run, true, "");
-                        });
+                        }
                     });
-                    ui.add_space(8.0);
-                    look::card().show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(right_w - 26.0);
-                            ui.label(egui::RichText::new("Layout").strong().color(look::TEXT));
-                            changed |= slider(ui, "Openness", &mut g.open, 0.0..=1.0, |v| format!("{v:.2}"));
-                            changed |= slider(ui, "Open room chance", &mut g.room_chance, 0.0..=1.0, |v| format!("{v:.2}"));
-                            changed |= slider(ui, "Pillar chance", &mut g.pillar_chance, 0.0..=1.0, |v| format!("{v:.2}"));
-                            changed |= slider(ui, "Forward base size", &mut g.base_size, 4.0..=40.0, |v| format!("{v:.0} × {v:.0} m"));
+                    ui.vertical(|ui| {
+                        ui.set_width(right_w);
+                        let mut changed = false;
+                        look::card().show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(right_w - 26.0);
+                                ui.label(egui::RichText::new("Seed").strong().color(look::TEXT));
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    let mut text = g.seed.to_string();
+                                    if ui.add(egui::TextEdit::singleline(&mut text).font(egui::TextStyle::Monospace).desired_width(right_w - 80.0)).changed() {
+                                        if let Ok(n) = text.trim().parse::<u64>() {
+                                            g.seed = n;
+                                            changed = true;
+                                        }
+                                    }
+                                    let (r, resp) = ui.allocate_exact_size(egui::vec2(34.0, 30.0), egui::Sense::click());
+                                    ui.painter().rect_filled(r, egui::CornerRadius::same(8), if resp.hovered() { look::RAISED } else { look::CARD });
+                                    look::icon(ui.painter(), r.center(), 14.0, look::Icon::Turn, look::TEXT);
+                                    if resp.on_hover_text("Another seed").clicked() {
+                                        g.seed = g.seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407) >> 1;
+                                        changed = true;
+                                    }
+                                });
+                                changed |= switch(ui, "New seed every run", &mut g.new_seed_each_run, true, "");
+                            });
                         });
-                    });
-                    ui.add_space(8.0);
-                    look::card().show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(right_w - 26.0);
-                            ui.label(egui::RichText::new("Horror").strong().color(look::TEXT));
-                            let mut dark = g.darkness * 100.0;
-                            if slider(ui, "Darkness", &mut dark, 0.0..=100.0, |v| format!("{v:.0}%")) {
-                                g.darkness = dark / 100.0;
-                                changed = true;
-                            }
-                            changed |= slider(ui, "Dark zone size", &mut g.dark_zone, 0.5..=10.0, |v| format!("{v:.1} cells"));
-                            changed |= slider(ui, "Stains", &mut g.stains, 0.0..=1.0, |v| format!("{v:.2}"));
-                            changed |= switch(ui, "Flickering lights", &mut g.flicker, true, "");
-                            changed |= switch(ui, "Dying lights", &mut g.dying, true, "");
-                            let mut shifting = false;
-                            switch(ui, "Room shifting (soon)", &mut shifting, false, "Rooms that rearrange while nobody looks aren't in the Rust engine yet");
+                        ui.add_space(8.0);
+                        look::card().show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(right_w - 26.0);
+                                ui.label(egui::RichText::new("Layout").strong().color(look::TEXT));
+                                changed |= slider(ui, "Openness", &mut g.open, 0.0..=1.0, |v| format!("{v:.2}"));
+                                changed |= slider(ui, "Open room chance", &mut g.room_chance, 0.0..=1.0, |v| format!("{v:.2}"));
+                                changed |= slider(ui, "Pillar chance", &mut g.pillar_chance, 0.0..=1.0, |v| format!("{v:.2}"));
+                                changed |= slider(ui, "Forward base size", &mut g.base_size, 4.0..=40.0, |v| format!("{v:.0} × {v:.0} m"));
+                            });
                         });
+                        ui.add_space(8.0);
+                        look::card().show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(right_w - 26.0);
+                                ui.label(egui::RichText::new("Horror").strong().color(look::TEXT));
+                                let mut dark = g.darkness * 100.0;
+                                if slider(ui, "Darkness", &mut dark, 0.0..=100.0, |v| format!("{v:.0}%")) {
+                                    g.darkness = dark / 100.0;
+                                    changed = true;
+                                }
+                                changed |= slider(ui, "Dark zone size", &mut g.dark_zone, 0.5..=10.0, |v| format!("{v:.1} cells"));
+                                changed |= slider(ui, "Stains", &mut g.stains, 0.0..=1.0, |v| format!("{v:.2}"));
+                                changed |= switch(ui, "Flickering lights", &mut g.flicker, true, "");
+                                changed |= switch(ui, "Dying lights", &mut g.dying, true, "");
+                                let mut shifting = false;
+                                switch(ui, "Room shifting (soon)", &mut shifting, false, "Rooms that rearrange while nobody looks aren't in the Rust engine yet");
+                            });
+                        });
+                        if changed {
+                            pane.tests = None;
+                        }
                     });
-                    if changed {
-                        pane.tests = None;
-                    }
                 });
             });
-        });
+        }
         if apply || walk {
             let g = pane.gen.clone();
             let top = self.apply_generated(&g);

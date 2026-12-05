@@ -130,73 +130,75 @@ impl Editor {
         let mut changed = false;
         let mut finished = false;
         let fin = |r: &egui::Response| r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged());
-        egui::Window::new(format!("Particle editor: {name}")).open(&mut open).default_width(460.0).fade_in(false).show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
-                for (label, preset) in [("Sparks", ParticleEmitter::sparks()), ("Dust", ParticleEmitter::dust()), ("Smoke", ParticleEmitter::smoke()), ("Rain", ParticleEmitter::rain())] {
-                    if ui.button(label).on_hover_text("Start from this (its curves and settings)").clicked() {
-                        em = ParticleEmitter { on: em.on, picture: em.picture.clone(), ..preset };
-                        changed = true;
-                        finished = true;
+        if crate::tabs::shown(ui.ctx(), format!("Particle editor: {name}")) {
+            crate::tabs::place(ui.ctx(), egui::Window::new(format!("Particle editor: {name}")).open(&mut open).default_width(460.0).fade_in(false), format!("Particle editor: {name}")).show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    for (label, preset) in [("Sparks", ParticleEmitter::sparks()), ("Dust", ParticleEmitter::dust()), ("Smoke", ParticleEmitter::smoke()), ("Rain", ParticleEmitter::rain())] {
+                        if ui.button(label).on_hover_text("Start from this (its curves and settings)").clicked() {
+                            em = ParticleEmitter { on: em.on, picture: em.picture.clone(), ..preset };
+                            changed = true;
+                            finished = true;
+                        }
                     }
+                });
+                ui.separator();
+                ui.strong("Size over life");
+                ui.horizontal(|ui| {
+                    for r in [ui.add(egui::DragValue::new(&mut em.size[0]).range(0.001..=20.0).speed(0.005).prefix("born ").suffix(" m")), ui.add(egui::DragValue::new(&mut em.size[1]).range(0.001..=20.0).speed(0.005).prefix("gone ").suffix(" m"))] {
+                        changed |= r.changed();
+                        finished |= fin(&r);
+                    }
+                });
+                let s = curve(ui, "size", &mut em.size_over_life, egui::Color32::from_rgb(0xF0, 0x8C, 0x3C));
+                changed |= s.changed;
+                finished |= s.finished;
+                ui.add_space(6.0);
+                ui.strong("Colour over life");
+                ui.horizontal(|ui| {
+                    ui.label("born");
+                    let a = ui.color_edit_button_rgba_unmultiplied(&mut em.color_start);
+                    ui.label("gone");
+                    let b = ui.color_edit_button_rgba_unmultiplied(&mut em.color_end);
+                    for r in [a, b] {
+                        changed |= r.changed();
+                        finished |= r.changed();
+                    }
+                });
+                // The colour along a life, as a strip.
+                let (strip, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(420.0), 14.0), egui::Sense::hover());
+                for i in 0..48 {
+                    let t = (i as f32 + 0.5) / 48.0;
+                    let f = curve_at(&em.color_over_life, t);
+                    let c: Vec<f32> = (0..4).map(|k| em.color_start[k] + (em.color_end[k] - em.color_start[k]) * f).collect();
+                    let x0 = strip.left() + strip.width() * i as f32 / 48.0;
+                    ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(x0, strip.top()), egui::pos2(x0 + strip.width() / 48.0 + 0.5, strip.bottom())), 0.0, color32([c[0], c[1], c[2], c[3]]));
                 }
+                let c = curve(ui, "colour", &mut em.color_over_life, egui::Color32::from_rgb(0x8C, 0xC8, 0xF0));
+                changed |= c.changed;
+                finished |= c.finished;
+                ui.separator();
+                egui::Grid::new(ui.scope_id().with("particle settings")).num_columns(2).show(ui, |ui| {
+                    let mut row = |ui: &mut egui::Ui, label: &str, r: egui::Response| {
+                        ui.label(label);
+                        changed |= r.changed();
+                        finished |= fin(&r);
+                        ui.end_row();
+                    };
+                    let r = ui.add(egui::DragValue::new(&mut em.rate).range(0.0..=5000.0).speed(1.0).suffix(" a second"));
+                    row(ui, "How many", r);
+                    let r = ui.add(egui::DragValue::new(&mut em.lifetime[1]).range(0.02..=60.0).speed(0.02).suffix(" s"));
+                    row(ui, "Live up to", r);
+                    let r = ui.add(egui::DragValue::new(&mut em.speed[1]).range(0.0..=100.0).speed(0.05).suffix(" m/s"));
+                    row(ui, "Speed up to", r);
+                    let r = ui.add(egui::DragValue::new(&mut em.spread).range(0.0..=180.0).speed(0.5).suffix("°"));
+                    row(ui, "Spread", r);
+                    let r = ui.add(egui::DragValue::new(&mut em.gravity).range(-20.0..=40.0).speed(0.05));
+                    row(ui, "Falls", r);
+                    let r = ui.checkbox(&mut em.glow, "Glows (adds light)");
+                    row(ui, "", r);
+                });
             });
-            ui.separator();
-            ui.strong("Size over life");
-            ui.horizontal(|ui| {
-                for r in [ui.add(egui::DragValue::new(&mut em.size[0]).range(0.001..=20.0).speed(0.005).prefix("born ").suffix(" m")), ui.add(egui::DragValue::new(&mut em.size[1]).range(0.001..=20.0).speed(0.005).prefix("gone ").suffix(" m"))] {
-                    changed |= r.changed();
-                    finished |= fin(&r);
-                }
-            });
-            let s = curve(ui, "size", &mut em.size_over_life, egui::Color32::from_rgb(0xF0, 0x8C, 0x3C));
-            changed |= s.changed;
-            finished |= s.finished;
-            ui.add_space(6.0);
-            ui.strong("Colour over life");
-            ui.horizontal(|ui| {
-                ui.label("born");
-                let a = ui.color_edit_button_rgba_unmultiplied(&mut em.color_start);
-                ui.label("gone");
-                let b = ui.color_edit_button_rgba_unmultiplied(&mut em.color_end);
-                for r in [a, b] {
-                    changed |= r.changed();
-                    finished |= r.changed();
-                }
-            });
-            // The colour along a life, as a strip.
-            let (strip, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(420.0), 14.0), egui::Sense::hover());
-            for i in 0..48 {
-                let t = (i as f32 + 0.5) / 48.0;
-                let f = curve_at(&em.color_over_life, t);
-                let c: Vec<f32> = (0..4).map(|k| em.color_start[k] + (em.color_end[k] - em.color_start[k]) * f).collect();
-                let x0 = strip.left() + strip.width() * i as f32 / 48.0;
-                ui.painter().rect_filled(egui::Rect::from_min_max(egui::pos2(x0, strip.top()), egui::pos2(x0 + strip.width() / 48.0 + 0.5, strip.bottom())), 0.0, color32([c[0], c[1], c[2], c[3]]));
-            }
-            let c = curve(ui, "colour", &mut em.color_over_life, egui::Color32::from_rgb(0x8C, 0xC8, 0xF0));
-            changed |= c.changed;
-            finished |= c.finished;
-            ui.separator();
-            egui::Grid::new(ui.scope_id().with("particle settings")).num_columns(2).show(ui, |ui| {
-                let mut row = |ui: &mut egui::Ui, label: &str, r: egui::Response| {
-                    ui.label(label);
-                    changed |= r.changed();
-                    finished |= fin(&r);
-                    ui.end_row();
-                };
-                let r = ui.add(egui::DragValue::new(&mut em.rate).range(0.0..=5000.0).speed(1.0).suffix(" a second"));
-                row(ui, "How many", r);
-                let r = ui.add(egui::DragValue::new(&mut em.lifetime[1]).range(0.02..=60.0).speed(0.02).suffix(" s"));
-                row(ui, "Live up to", r);
-                let r = ui.add(egui::DragValue::new(&mut em.speed[1]).range(0.0..=100.0).speed(0.05).suffix(" m/s"));
-                row(ui, "Speed up to", r);
-                let r = ui.add(egui::DragValue::new(&mut em.spread).range(0.0..=180.0).speed(0.5).suffix("°"));
-                row(ui, "Spread", r);
-                let r = ui.add(egui::DragValue::new(&mut em.gravity).range(-20.0..=40.0).speed(0.05));
-                row(ui, "Falls", r);
-                let r = ui.checkbox(&mut em.glow, "Glows (adds light)");
-                row(ui, "", r);
-            });
-        });
+        }
         if changed {
             if let Some(live) = self.game.world.get_mut::<ParticleEmitter>(e) {
                 *live = em;

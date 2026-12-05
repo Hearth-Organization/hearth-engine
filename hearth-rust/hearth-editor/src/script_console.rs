@@ -297,132 +297,134 @@ impl Editor {
         let mut close = false;
         let mut run_now: Option<(String, Option<PathBuf>)> = None;
         let mut save_as: Option<String> = None;
-        egui::Window::new("Script console").title_bar(false).default_size([1500.0, 860.0]).fade_in(false).show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
-                ui.painter().rect_filled(r, egui::CornerRadius::same(9), look::EMBER);
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, ">_", egui::FontId::monospace(13.0), look::ON_EMBER);
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Script console").color(look::TEXT).strong());
-                    ui.label(egui::RichText::new("Hearth Script in the editor · what Claude uses to drive it").color(look::DIM).small());
+        if crate::tabs::shown(ui.ctx(), "Script console") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Script console").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Script console").show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    let (r, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, egui::CornerRadius::same(9), look::EMBER);
+                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, ">_", egui::FontId::monospace(13.0), look::ON_EMBER);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Script console").color(look::TEXT).strong());
+                        ui.label(egui::RichText::new("Hearth Script in the editor · what Claude uses to drive it").color(look::DIM).small());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(look::pill_button("Close")).clicked() {
+                            close = true;
+                        }
+                        let _ = ui.add_enabled(false, look::pill_button("Pause Claude")).on_disabled_hover_text("Claude works through the Claude panel; nothing of Claude's runs here to pause");
+                        let _ = look::chip(ui, "Claude: through the Claude panel", look::FAINT);
+                    });
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(look::pill_button("Close")).clicked() {
-                        close = true;
-                    }
-                    let _ = ui.add_enabled(false, look::pill_button("Pause Claude")).on_disabled_hover_text("Claude works through the Claude panel; nothing of Claude's runs here to pause");
-                    let _ = look::chip(ui, "Claude: through the Claude panel", look::FAINT);
-                });
-            });
-            ui.add_space(8.0);
-            ui.horizontal_top(|ui| {
-                let wide = (ui.available_width() - 300.0).max(480.0);
-                ui.vertical(|ui| {
-                    ui.set_width(wide);
-                    look::card().show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(ui.available_width().max(1.0));
-                            ui.set_min_height(690.0);
-                            if pane.entries.is_empty() {
-                                ui.label(egui::RichText::new("Try things(), count(\"lights\"), where(\"Sun\"), move_by(\"Sun\", 0, 0, 2) or light(\"Bulb\", 2). Enter runs a line; Undo puts its changes back.").color(look::DIM));
-                            }
-                            egui::ScrollArea::vertical().max_height(680.0).stick_to_bottom(true).show(ui, |ui| {
-                                for e in &pane.entries {
-                                    egui::Frame::new().fill(look::CARD).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                                        ui.set_width(ui.available_width().max(1.0));
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(&e.who).color(look::DIM).small());
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                ui.label(egui::RichText::new(&e.time).color(look::FAINT).small());
+                ui.add_space(8.0);
+                ui.horizontal_top(|ui| {
+                    let wide = (ui.available_width() - 300.0).max(480.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(wide);
+                        look::card().show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width().max(1.0));
+                                ui.set_min_height(690.0);
+                                if pane.entries.is_empty() {
+                                    ui.label(egui::RichText::new("Try things(), count(\"lights\"), where(\"Sun\"), move_by(\"Sun\", 0, 0, 2) or light(\"Bulb\", 2). Enter runs a line; Undo puts its changes back.").color(look::DIM));
+                                }
+                                egui::ScrollArea::vertical().max_height(680.0).stick_to_bottom(true).show(ui, |ui| {
+                                    for e in &pane.entries {
+                                        egui::Frame::new().fill(look::CARD).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                                            ui.set_width(ui.available_width().max(1.0));
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(&e.who).color(look::DIM).small());
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    ui.label(egui::RichText::new(&e.time).color(look::FAINT).small());
+                                                });
                                             });
+                                            ui.label(egui::RichText::new(&e.code).monospace().color(look::TEXT));
+                                            if !e.out.is_empty() {
+                                                ui.label(egui::RichText::new(&e.out).monospace().color(if e.failed { look::BAD } else { look::GOOD_TEXT }));
+                                            }
                                         });
-                                        ui.label(egui::RichText::new(&e.code).monospace().color(look::TEXT));
-                                        if !e.out.is_empty() {
-                                            ui.label(egui::RichText::new(&e.out).monospace().color(if e.failed { look::BAD } else { look::GOOD_TEXT }));
-                                        }
+                                        ui.add_space(6.0);
+                                    }
+                                });
+                            });
+                        });
+                        ui.add_space(8.0);
+                        egui::Frame::new().fill(look::PANEL).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(">>>").monospace().color(look::EMBER));
+                                let r = ui.add(egui::TextEdit::singleline(&mut pane.input).hint_text("Type Hearth Script, or describe what you want and press Ctrl Enter for Claude").font(egui::TextStyle::Monospace).frame(egui::Frame::NONE).desired_width(ui.available_width() - 70.0));
+                                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !pane.input.trim().is_empty() {
+                                    if ui.input(|i| i.modifiers.command) {
+                                        pane.said = Some("Claude isn't in the Rust editor yet: type Hearth Script and press Enter".into());
+                                    } else {
+                                        run_now = Some((std::mem::take(&mut pane.input), None));
+                                    }
+                                    r.request_focus();
+                                }
+                                if ui.add_enabled(!pane.input.trim().is_empty(), look::pill_button("Save")).on_hover_text("Keep it in Saved scripts").clicked() {
+                                    pane.naming = Some(String::new());
+                                }
+                            });
+                        });
+                        if let Some(name) = &mut pane.naming {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Its name").color(look::SOFT));
+                                ui.add(egui::TextEdit::singleline(name).hint_text("Turn the lights down").desired_width(260.0));
+                                if ui.add_enabled(!name.trim().is_empty(), look::pill_button("Save")).clicked() {
+                                    save_as = Some(name.clone());
+                                }
+                                if ui.add(look::pill_button("Cancel")).clicked() {
+                                    save_as = Some(String::new());
+                                }
+                            });
+                        }
+                        if let Some(s) = &pane.said {
+                            ui.label(egui::RichText::new(s).color(look::DIM).small());
+                        }
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(280.0);
+                        look::card().show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width().max(1.0));
+                                ui.label(egui::RichText::new("Saved scripts").color(look::TEXT).strong());
+                                if scripts.is_empty() {
+                                    ui.label(egui::RichText::new("None yet: Save keeps a line here.").color(look::DIM).small());
+                                }
+                                for (name, file, n) in &scripts {
+                                    let resp = egui::Frame::new().corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                                        ui.set_width(ui.available_width().max(1.0));
+                                        ui.label(egui::RichText::new(name).color(look::TEXT));
+                                        ui.label(egui::RichText::new(format!("Used {n} time{}", if *n == 1 { "" } else { "s" })).color(look::DIM).small());
                                     });
-                                    ui.add_space(6.0);
+                                    if resp.response.interact(egui::Sense::click()).on_hover_text("Run it").clicked() {
+                                        match std::fs::read_to_string(file) {
+                                            Ok(code) => run_now = Some((code, Some(file.clone()))),
+                                            Err(e) => pane.said = Some(format!("Couldn't read {}: {e}", file.display())),
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(10.0);
+                        look::card().show(ui, |ui| {
+                            ui.vertical(|ui| {
+                                ui.set_width(ui.available_width().max(1.0));
+                                ui.set_min_height(420.0);
+                                ui.label(egui::RichText::new("Claude may").color(look::TEXT).strong());
+                                for (what, how) in [("Read the level", "Always"), ("Change and save it", "Always"), ("Delete things", "Asks first"), ("Build the game", "Asks first")] {
+                                    ui.horizontal(|ui| {
+                                        ui.label(egui::RichText::new(what).color(look::FAINT));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            ui.label(egui::RichText::new(how).color(look::FAINT)).on_hover_text("Claude isn't in the Rust editor yet; these are what it will be allowed");
+                                        });
+                                    });
                                 }
                             });
                         });
                     });
-                    ui.add_space(8.0);
-                    egui::Frame::new().fill(look::PANEL).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(">>>").monospace().color(look::EMBER));
-                            let r = ui.add(egui::TextEdit::singleline(&mut pane.input).hint_text("Type Hearth Script, or describe what you want and press Ctrl Enter for Claude").font(egui::TextStyle::Monospace).frame(egui::Frame::NONE).desired_width(ui.available_width() - 70.0));
-                            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !pane.input.trim().is_empty() {
-                                if ui.input(|i| i.modifiers.command) {
-                                    pane.said = Some("Claude isn't in the Rust editor yet: type Hearth Script and press Enter".into());
-                                } else {
-                                    run_now = Some((std::mem::take(&mut pane.input), None));
-                                }
-                                r.request_focus();
-                            }
-                            if ui.add_enabled(!pane.input.trim().is_empty(), look::pill_button("Save")).on_hover_text("Keep it in Saved scripts").clicked() {
-                                pane.naming = Some(String::new());
-                            }
-                        });
-                    });
-                    if let Some(name) = &mut pane.naming {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("Its name").color(look::SOFT));
-                            ui.add(egui::TextEdit::singleline(name).hint_text("Turn the lights down").desired_width(260.0));
-                            if ui.add_enabled(!name.trim().is_empty(), look::pill_button("Save")).clicked() {
-                                save_as = Some(name.clone());
-                            }
-                            if ui.add(look::pill_button("Cancel")).clicked() {
-                                save_as = Some(String::new());
-                            }
-                        });
-                    }
-                    if let Some(s) = &pane.said {
-                        ui.label(egui::RichText::new(s).color(look::DIM).small());
-                    }
-                });
-                ui.vertical(|ui| {
-                    ui.set_width(280.0);
-                    look::card().show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(ui.available_width().max(1.0));
-                            ui.label(egui::RichText::new("Saved scripts").color(look::TEXT).strong());
-                            if scripts.is_empty() {
-                                ui.label(egui::RichText::new("None yet: Save keeps a line here.").color(look::DIM).small());
-                            }
-                            for (name, file, n) in &scripts {
-                                let resp = egui::Frame::new().corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                                    ui.set_width(ui.available_width().max(1.0));
-                                    ui.label(egui::RichText::new(name).color(look::TEXT));
-                                    ui.label(egui::RichText::new(format!("Used {n} time{}", if *n == 1 { "" } else { "s" })).color(look::DIM).small());
-                                });
-                                if resp.response.interact(egui::Sense::click()).on_hover_text("Run it").clicked() {
-                                    match std::fs::read_to_string(file) {
-                                        Ok(code) => run_now = Some((code, Some(file.clone()))),
-                                        Err(e) => pane.said = Some(format!("Couldn't read {}: {e}", file.display())),
-                                    }
-                                }
-                            }
-                        });
-                    });
-                    ui.add_space(10.0);
-                    look::card().show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(ui.available_width().max(1.0));
-                            ui.set_min_height(420.0);
-                            ui.label(egui::RichText::new("Claude may").color(look::TEXT).strong());
-                            for (what, how) in [("Read the level", "Always"), ("Change and save it", "Always"), ("Delete things", "Asks first"), ("Build the game", "Asks first")] {
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new(what).color(look::FAINT));
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.label(egui::RichText::new(how).color(look::FAINT)).on_hover_text("Claude isn't in the Rust editor yet; these are what it will be allowed");
-                                    });
-                                });
-                            }
-                        });
-                    });
                 });
             });
-        });
+        }
         if let Some((code, file)) = run_now {
             let e = self.run_console_line(&code);
             if let Some(f) = file {

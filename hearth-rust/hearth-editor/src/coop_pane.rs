@@ -167,137 +167,139 @@ impl Editor {
         let mut start = false;
         let mut window_change: Option<bool> = None;
         let mut changed = false;
-        egui::Window::new("Co-op test").title_bar(false).default_size([1500.0, 860.0]).fade_in(false).show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
-                let _ = look::flame_tile(ui, 30.0);
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Co-op test").color(look::TEXT).strong());
-                    ui.label(egui::RichText::new(format!("Play {title} with more than one player")).color(look::DIM).small());
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(look::pill_button("Close")).on_hover_text("Stops hosting (the test keeps playing until Stop)").clicked() {
-                        close = true;
-                    }
-                    if ui.add_enabled(hosting.is_some(), look::ember_button("Start for everyone")).on_disabled_hover_text("It isn't hosting: see the join log").on_hover_text("Sends the seed and the start to every player").clicked() {
-                        start = true;
-                    }
-                    if ui.add_enabled(hosting.is_some(), look::pill_button("Copy invite")).on_disabled_hover_text("It isn't hosting: see the join log").on_hover_text("What a friend types to join (on the same network or Tailscale)").clicked() {
-                        copy = true;
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            ui.horizontal_top(|ui| {
-                let wide = (ui.available_width() - 480.0).max(480.0);
-                look::card().show(ui, |ui| ui.vertical(|ui| {
-                    ui.set_width(wide);
-                    ui.set_min_height(760.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Players").color(look::TEXT).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(egui::RichText::new(format!("{} of {SEATS}", 1 + players.len())).color(look::DIM));
-                        });
+        if crate::tabs::shown(ui.ctx(), "Co-op test") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Co-op test").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Co-op test").show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    let _ = look::flame_tile(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Co-op test").color(look::TEXT).strong());
+                        ui.label(egui::RichText::new(format!("Play {title} with more than one player")).color(look::DIM).small());
                     });
-                    let seat = |ui: &mut egui::Ui, initial: &str, colour: egui::Color32, name: &str, about: &str, state: &str, state_colour: egui::Color32| {
-                        look::card().fill(look::CARD).show(ui, |ui| {
-                            ui.set_width(ui.available_width().max(1.0));
-                            ui.horizontal(|ui| {
-                                let (r, _) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), egui::Sense::hover());
-                                ui.painter().circle_filled(r.center(), 19.0, colour);
-                                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(14.0), look::ON_EMBER);
-                                ui.vertical(|ui| {
-                                    ui.label(egui::RichText::new(name).color(look::TEXT));
-                                    ui.label(egui::RichText::new(about).color(look::DIM).small());
-                                });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let _ = look::chip(ui, state, state_colour);
-                                });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(look::pill_button("Close")).on_hover_text("Stops hosting (the test keeps playing until Stop)").clicked() {
+                            close = true;
+                        }
+                        if ui.add_enabled(hosting.is_some(), look::ember_button("Start for everyone")).on_disabled_hover_text("It isn't hosting: see the join log").on_hover_text("Sends the seed and the start to every player").clicked() {
+                            start = true;
+                        }
+                        if ui.add_enabled(hosting.is_some(), look::pill_button("Copy invite")).on_disabled_hover_text("It isn't hosting: see the join log").on_hover_text("What a friend types to join (on the same network or Tailscale)").clicked() {
+                            copy = true;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                ui.horizontal_top(|ui| {
+                    let wide = (ui.available_width() - 480.0).max(480.0);
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(wide);
+                        ui.set_min_height(760.0);
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new("Players").color(look::TEXT).strong());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(format!("{} of {SEATS}", 1 + players.len())).color(look::DIM));
                             });
                         });
-                        ui.add_space(6.0);
-                    };
-                    let me = std::env::var("USER").ok().filter(|u| !u.is_empty()).map(|u| { let mut c = u.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or(u) }).unwrap_or_else(|| "You".into());
-                    let host_state = if hosting.is_some() { ("Ready", look::GOOD_TEXT) } else { ("Not hosting", look::BAD) };
-                    seat(ui, &me.chars().next().map(|c| c.to_string()).unwrap_or_default(), look::EMBER, &format!("{me} (you)"), "This computer · host · editor", host_state.0, host_state.1);
-                    let colours = [egui::Color32::from_rgb(0x8F, 0xB5, 0xE8), egui::Color32::from_rgb(0xA6, 0xDD, 0x97), egui::Color32::from_rgb(0xE8, 0xC8, 0x8F)];
-                    for (k, p) in players.iter().enumerate() {
-                        let about = if p.local { "This computer · second game window".to_string() } else { format!("{} · {}", p.address, p.ping_ms.map(|ms| format!("ping {ms:.0} ms")).unwrap_or_else(|| "ping …".into())) };
-                        let joining = match p.loading {
-                            Some(f) => format!("Joining {:.0}%", f * 100.0),
-                            None => "Joining".to_string(),
+                        let seat = |ui: &mut egui::Ui, initial: &str, colour: egui::Color32, name: &str, about: &str, state: &str, state_colour: egui::Color32| {
+                            look::card().fill(look::CARD).show(ui, |ui| {
+                                ui.set_width(ui.available_width().max(1.0));
+                                ui.horizontal(|ui| {
+                                    let (r, _) = ui.allocate_exact_size(egui::vec2(38.0, 38.0), egui::Sense::hover());
+                                    ui.painter().circle_filled(r.center(), 19.0, colour);
+                                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, initial, egui::FontId::proportional(14.0), look::ON_EMBER);
+                                    ui.vertical(|ui| {
+                                        ui.label(egui::RichText::new(name).color(look::TEXT));
+                                        ui.label(egui::RichText::new(about).color(look::DIM).small());
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let _ = look::chip(ui, state, state_colour);
+                                    });
+                                });
+                            });
+                            ui.add_space(6.0);
                         };
-                        let (state, c) = if p.ready { ("Ready", look::GOOD_TEXT) } else { (joining.as_str(), egui::Color32::from_rgb(0xF0, 0xC0, 0x6A)) };
-                        seat(ui, &p.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), colours[k % 3], &p.name, &about, state, c);
-                    }
-                    for _ in (1 + players.len())..SEATS {
-                        seat(ui, "E", look::RAISED, "Empty seat", "Invite a friend (Copy invite) or open a second window", "Open", look::DIM);
-                    }
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new("Join log").color(look::TEXT).strong());
-                    egui::Frame::new().fill(look::BACK).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                        ui.set_width(ui.available_width().max(1.0));
-                        if pane.log.is_empty() {
-                            ui.label(egui::RichText::new("Nothing yet.").color(look::DIM).monospace());
+                        let me = std::env::var("USER").ok().filter(|u| !u.is_empty()).map(|u| { let mut c = u.chars(); c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or(u) }).unwrap_or_else(|| "You".into());
+                        let host_state = if hosting.is_some() { ("Ready", look::GOOD_TEXT) } else { ("Not hosting", look::BAD) };
+                        seat(ui, &me.chars().next().map(|c| c.to_string()).unwrap_or_default(), look::EMBER, &format!("{me} (you)"), "This computer · host · editor", host_state.0, host_state.1);
+                        let colours = [egui::Color32::from_rgb(0x8F, 0xB5, 0xE8), egui::Color32::from_rgb(0xA6, 0xDD, 0x97), egui::Color32::from_rgb(0xE8, 0xC8, 0x8F)];
+                        for (k, p) in players.iter().enumerate() {
+                            let about = if p.local { "This computer · second game window".to_string() } else { format!("{} · {}", p.address, p.ping_ms.map(|ms| format!("ping {ms:.0} ms")).unwrap_or_else(|| "ping …".into())) };
+                            let joining = match p.loading {
+                                Some(f) => format!("Joining {:.0}%", f * 100.0),
+                                None => "Joining".to_string(),
+                            };
+                            let (state, c) = if p.ready { ("Ready", look::GOOD_TEXT) } else { (joining.as_str(), egui::Color32::from_rgb(0xF0, 0xC0, 0x6A)) };
+                            seat(ui, &p.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), colours[k % 3], &p.name, &about, state, c);
                         }
-                        egui::ScrollArea::vertical().max_height(260.0).stick_to_bottom(true).show(ui, |ui| {
-                            for (t, what, notice) in &pane.log {
-                                ui.label(egui::RichText::new(format!("{t} {what}")).monospace().size(11.5).color(if *notice { egui::Color32::from_rgb(0xF0, 0xC0, 0x6A) } else { look::SOFT }));
+                        for _ in (1 + players.len())..SEATS {
+                            seat(ui, "E", look::RAISED, "Empty seat", "Invite a friend (Copy invite) or open a second window", "Open", look::DIM);
+                        }
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Join log").color(look::TEXT).strong());
+                        egui::Frame::new().fill(look::BACK).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                            ui.set_width(ui.available_width().max(1.0));
+                            if pane.log.is_empty() {
+                                ui.label(egui::RichText::new("Nothing yet.").color(look::DIM).monospace());
                             }
-                        });
-                    });
-                }));
-                look::card().show(ui, |ui| ui.vertical(|ui| {
-                    ui.set_width(440.0);
-                    ui.set_min_height(760.0);
-                    ui.label(egui::RichText::new("Test settings").color(look::TEXT).strong());
-                    let row = |ui: &mut egui::Ui, name: &str, about: &str, control: &mut dyn FnMut(&mut egui::Ui) -> bool| -> bool {
-                        let mut c = false;
-                        ui.separator();
-                        ui.horizontal(|ui| {
-                            ui.set_min_height(40.0);
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(name).color(look::TEXT));
-                                if !about.is_empty() {
-                                    ui.label(egui::RichText::new(about).color(look::DIM).small());
+                            egui::ScrollArea::vertical().max_height(260.0).stick_to_bottom(true).show(ui, |ui| {
+                                for (t, what, notice) in &pane.log {
+                                    ui.label(egui::RichText::new(format!("{t} {what}")).monospace().size(11.5).color(if *notice { egui::Color32::from_rgb(0xF0, 0xC0, 0x6A) } else { look::SOFT }));
                                 }
                             });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| c = control(ui));
                         });
-                        c
-                    };
-                    row(ui, "Level", "", &mut |ui| {
-                        ui.label(egui::RichText::new(&level).monospace().color(look::TEXT));
-                        false
-                    });
-                    row(ui, "Seed", "Same rooms for everyone", &mut |ui| {
-                        let new = ui.add(egui::Button::new(egui::RichText::new("New").color(look::DIM).small()).frame(false)).on_hover_text("A new seed (sent with Start for everyone)").clicked();
-                        if new {
-                            pane.seed = fresh().0;
+                    }));
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(440.0);
+                        ui.set_min_height(760.0);
+                        ui.label(egui::RichText::new("Test settings").color(look::TEXT).strong());
+                        let row = |ui: &mut egui::Ui, name: &str, about: &str, control: &mut dyn FnMut(&mut egui::Ui) -> bool| -> bool {
+                            let mut c = false;
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.set_min_height(40.0);
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new(name).color(look::TEXT));
+                                    if !about.is_empty() {
+                                        ui.label(egui::RichText::new(about).color(look::DIM).small());
+                                    }
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| c = control(ui));
+                            });
+                            c
+                        };
+                        row(ui, "Level", "", &mut |ui| {
+                            ui.label(egui::RichText::new(&level).monospace().color(look::TEXT));
+                            false
+                        });
+                        row(ui, "Seed", "Same rooms for everyone", &mut |ui| {
+                            let new = ui.add(egui::Button::new(egui::RichText::new("New").color(look::DIM).small()).frame(false)).on_hover_text("A new seed (sent with Start for everyone)").clicked();
+                            if new {
+                                pane.seed = fresh().0;
+                            }
+                            ui.label(egui::RichText::new(grouped(pane.seed)).monospace().color(look::EMBER_TEXT));
+                            new
+                        });
+                        changed |= row(ui, "Start together in the spawn room", "", &mut |ui| crate::package_pane::toggle(ui, &mut pane.together).changed());
+                        changed |= row(ui, "Fake network lag", "Test how it feels online", &mut |ui| ui.add(egui::Slider::new(&mut pane.lag_ms, 0.0..=300.0).suffix(" ms").fixed_decimals(0)).changed());
+                        let mut loss = pane.loss * 100.0;
+                        if row(ui, "Packet loss", "Updates lost on the way", &mut |ui| ui.add(egui::Slider::new(&mut loss, 0.0..=20.0).suffix("%").fixed_decimals(0)).changed()) {
+                            pane.loss = loss / 100.0;
+                            changed = true;
                         }
-                        ui.label(egui::RichText::new(grouped(pane.seed)).monospace().color(look::EMBER_TEXT));
-                        new
-                    });
-                    changed |= row(ui, "Start together in the spawn room", "", &mut |ui| crate::package_pane::toggle(ui, &mut pane.together).changed());
-                    changed |= row(ui, "Fake network lag", "Test how it feels online", &mut |ui| ui.add(egui::Slider::new(&mut pane.lag_ms, 0.0..=300.0).suffix(" ms").fixed_decimals(0)).changed());
-                    let mut loss = pane.loss * 100.0;
-                    if row(ui, "Packet loss", "Updates lost on the way", &mut |ui| ui.add(egui::Slider::new(&mut loss, 0.0..=20.0).suffix("%").fixed_decimals(0)).changed()) {
-                        pane.loss = loss / 100.0;
-                        changed = true;
-                    }
-                    changed |= row(ui, "Monsters", "", &mut |ui| crate::package_pane::toggle(ui, &mut pane.monsters).changed());
-                    let more = self.game_mb.map(|m| format!("Uses about {:.1} GB more memory", m as f32 / 1024.0)).unwrap_or_else(|| "Uses about as much memory again as the game".into());
-                    let mut second = pane.second_window;
-                    if row(ui, "Second window on this computer", &more, &mut |ui| crate::package_pane::toggle(ui, &mut second).changed()) {
-                        window_change = Some(second);
-                    }
-                    ui.add_space(12.0);
-                    egui::Frame::new().fill(look::PICKED).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
-                        ui.set_width(ui.available_width().max(1.0));
-                        ui.label(egui::RichText::new("The join log and every player's messages are kept in Console and logs with this test, so Claude can read them.").color(look::EMBER_TEXT));
-                    });
-                }));
+                        changed |= row(ui, "Monsters", "", &mut |ui| crate::package_pane::toggle(ui, &mut pane.monsters).changed());
+                        let more = self.game_mb.map(|m| format!("Uses about {:.1} GB more memory", m as f32 / 1024.0)).unwrap_or_else(|| "Uses about as much memory again as the game".into());
+                        let mut second = pane.second_window;
+                        if row(ui, "Second window on this computer", &more, &mut |ui| crate::package_pane::toggle(ui, &mut second).changed()) {
+                            window_change = Some(second);
+                        }
+                        ui.add_space(12.0);
+                        egui::Frame::new().fill(look::PICKED).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                            ui.set_width(ui.available_width().max(1.0));
+                            ui.label(egui::RichText::new("The join log and every player's messages are kept in Console and logs with this test, so Claude can read them.").color(look::EMBER_TEXT));
+                        });
+                    }));
+                });
             });
-        });
+        }
         if changed {
             if let Some(h) = self.game.world.resource_mut::<hearth_game::net::Host>() {
                 h.fake_lag_ms = pane.lag_ms;

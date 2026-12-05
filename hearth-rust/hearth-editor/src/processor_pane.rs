@@ -423,14 +423,16 @@ impl Editor {
         pane.never_freeze = never_freeze;
         let mut close = false;
         let mut open_log = None;
-        egui::Window::new("Asset processing").title_bar(false).default_size([1500.0, 860.0]).fade_in(false).show(ui.ctx(), |ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if ui.add(crate::look::pill_button("Close")).clicked() {
-                    close = true;
-                }
-                ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| open_log = pane.ui(ui));
+        if crate::tabs::shown(ui.ctx(), "Asset processing") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Asset processing").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Asset processing").show(ui.ctx(), |ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                    if ui.add(crate::look::pill_button("Close")).clicked() {
+                        close = true;
+                    }
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| open_log = pane.ui(ui));
+                });
             });
-        });
+        }
         // Each finished run's failures go in the log (Console and logs, Asset processing).
         let n = pane.runs();
         if self.processor_logged != n {

@@ -397,9 +397,11 @@ impl Editor {
         let mut open = true;
         let folder = self.folder.clone();
         let mut copy = None;
-        egui::Window::new("Claude").open(&mut open).default_size([420.0, 640.0]).anchor(egui::Align2::RIGHT_TOP, [-12.0, 48.0]).fade_in(false).show(ui.ctx(), |ui| {
-            copy = pane.ui(ui, &folder);
-        });
+        if crate::tabs::shown(ui.ctx(), "Claude") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Claude").open(&mut open).default_size([420.0, 640.0]).anchor(egui::Align2::RIGHT_TOP, [-12.0, 48.0]).fade_in(false), "Claude").show(ui.ctx(), |ui| {
+                copy = pane.ui(ui, &folder);
+            });
+        }
         if let Some(m) = copy {
             ui.ctx().copy_text(m);
         }

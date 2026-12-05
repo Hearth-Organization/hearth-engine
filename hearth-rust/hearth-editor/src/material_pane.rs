@@ -283,10 +283,12 @@ impl Editor {
             return;
         }
         let mut close = false;
-        egui::Window::new("Material").title_bar(false).default_size([1580.0, 880.0]).fade_in(false).show(ui.ctx(), |ui| {
-            ui.set_min_size(egui::vec2(1100.0, 640.0));
-            close = self.material_ui(ui);
-        });
+        if crate::tabs::shown(ui.ctx(), "Material") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Material").title_bar(false).default_size([1580.0, 880.0]).fade_in(false), "Material").show(ui.ctx(), |ui| {
+                ui.set_min_size(egui::vec2(1100.0, 640.0));
+                close = self.material_ui(ui);
+            });
+        }
         if close {
             if let Some(m) = &mut self.materials {
                 if m.unsaved() {

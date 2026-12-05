@@ -72,116 +72,118 @@ impl Editor {
         let mut close = false;
         let folder = self.folder.clone();
         let project = crate::hub::project_of(&folder).unwrap_or_else(|| folder.clone());
-        egui::Window::new("Project settings").open(&mut open).title_bar(false).default_size([1100.0, 600.0]).fade_in(false).show(ui.ctx(), |ui| {
-            // The header (as approved): the flame and the project; what's not saved, and Save.
-            ui.horizontal(|ui| {
-                look::flame_tile(ui, 30.0);
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Project settings").color(look::TEXT).strong());
-                    ui.label(egui::RichText::new(pane.saved.name.clone()).color(look::DIM).small());
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.small_button("Close").clicked() {
-                        close = true;
-                    }
-                    let changes = changed_count(&pane.settings, &pane.saved);
-                    if ui.add_enabled(changes > 0 && !pane.broken, look::ember_button("Save")).clicked() {
-                        pane.save(&project);
-                    }
-                    if changes > 0 {
-                        look::chip(ui, &format!("{changes} changed · not saved"), egui::Color32::from_rgb(0xF0, 0xC0, 0x6A));
-                    }
-                    match &pane.said {
-                        Some(Ok(t)) => {
-                            look::chip(ui, t, look::GOOD_TEXT);
+        if crate::tabs::shown(ui.ctx(), "Project settings") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Project settings").open(&mut open).title_bar(false).default_size([1100.0, 600.0]).fade_in(false), "Project settings").show(ui.ctx(), |ui| {
+                // The header (as approved): the flame and the project; what's not saved, and Save.
+                ui.horizontal(|ui| {
+                    look::flame_tile(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Project settings").color(look::TEXT).strong());
+                        ui.label(egui::RichText::new(pane.saved.name.clone()).color(look::DIM).small());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Close").clicked() {
+                            close = true;
                         }
-                        Some(Err(e)) => {
-                            ui.colored_label(look::BAD, e);
+                        let changes = changed_count(&pane.settings, &pane.saved);
+                        if ui.add_enabled(changes > 0 && !pane.broken, look::ember_button("Save")).clicked() {
+                            pane.save(&project);
                         }
-                        None => {}
-                    }
+                        if changes > 0 {
+                            look::chip(ui, &format!("{changes} changed · not saved"), egui::Color32::from_rgb(0xF0, 0xC0, 0x6A));
+                        }
+                        match &pane.said {
+                            Some(Ok(t)) => {
+                                look::chip(ui, t, look::GOOD_TEXT);
+                            }
+                            Some(Err(e)) => {
+                                ui.colored_label(look::BAD, e);
+                            }
+                            None => {}
+                        }
+                    });
                 });
-            });
-            ui.add_space(8.0);
-            ui.horizontal_top(|ui| {
-                // The game.
-                look::card().show(ui, |ui| {
-                    ui.set_width(380.0);
-                    ui.set_min_height(480.0);
-                    ui.label(look::heading("The game", 15.0));
-                    ui.add_space(4.0);
-                    ui.add_enabled_ui(!pane.broken, |ui| {
-                        let row = |ui: &mut egui::Ui, label: &str, right: &mut dyn FnMut(&mut egui::Ui)| {
-                            ui.horizontal(|ui| {
-                                ui.set_min_height(34.0);
-                                ui.label(egui::RichText::new(label).color(look::TEXT));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| right(ui));
+                ui.add_space(8.0);
+                ui.horizontal_top(|ui| {
+                    // The game.
+                    look::card().show(ui, |ui| {
+                        ui.set_width(380.0);
+                        ui.set_min_height(480.0);
+                        ui.label(look::heading("The game", 15.0));
+                        ui.add_space(4.0);
+                        ui.add_enabled_ui(!pane.broken, |ui| {
+                            let row = |ui: &mut egui::Ui, label: &str, right: &mut dyn FnMut(&mut egui::Ui)| {
+                                ui.horizontal(|ui| {
+                                    ui.set_min_height(34.0);
+                                    ui.label(egui::RichText::new(label).color(look::TEXT));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| right(ui));
+                                });
+                                ui.separator();
+                            };
+                            let st = &mut pane.settings;
+                            row(ui, "Name", &mut |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(200.0));
                             });
-                            ui.separator();
-                        };
-                        let st = &mut pane.settings;
-                        row(ui, "Name", &mut |ui| {
-                            ui.add(egui::TextEdit::singleline(&mut st.name).desired_width(200.0));
-                        });
-                        row(ui, "Name people see", &mut |ui| {
-                            let hint = st.name.clone();
-                            ui.add(egui::TextEdit::singleline(&mut st.display_name).hint_text(hint).desired_width(200.0));
-                        });
-                        row(ui, "Engine", &mut |ui| {
-                            ui.label(egui::RichText::new(format!("Hearth Engine {}", env!("CARGO_PKG_VERSION"))).color(look::SOFT));
-                        });
-                        let levels = crate::package_pane::level_files(&folder);
-                        row(ui, "First level", &mut |ui| {
-                            egui::ComboBox::from_id_salt("project first level").selected_text(if st.first_level.is_empty() { "Pick a level".to_string() } else { st.first_level.clone() }).width(200.0).show_ui(ui, |ui| {
-                                for l in &levels {
-                                    ui.selectable_value(&mut st.first_level, l.clone(), l);
+                            row(ui, "Name people see", &mut |ui| {
+                                let hint = st.name.clone();
+                                ui.add(egui::TextEdit::singleline(&mut st.display_name).hint_text(hint).desired_width(200.0));
+                            });
+                            row(ui, "Engine", &mut |ui| {
+                                ui.label(egui::RichText::new(format!("Hearth Engine {}", env!("CARGO_PKG_VERSION"))).color(look::SOFT));
+                            });
+                            let levels = crate::package_pane::level_files(&folder);
+                            row(ui, "First level", &mut |ui| {
+                                egui::ComboBox::from_id_salt("project first level").selected_text(if st.first_level.is_empty() { "Pick a level".to_string() } else { st.first_level.clone() }).width(200.0).show_ui(ui, |ui| {
+                                    for l in &levels {
+                                        ui.selectable_value(&mut st.first_level, l.clone(), l);
+                                    }
+                                });
+                            });
+                            row(ui, "Players", &mut |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut st.players).hint_text("1 to 4, co-op").desired_width(200.0));
+                            });
+                            let pictures = picture_files(&folder);
+                            row(ui, "Icon", &mut |ui| {
+                                egui::ComboBox::from_id_salt("project picture").selected_text(if st.icon.is_empty() { "None".to_string() } else { st.icon.clone() }).width(160.0).show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut st.icon, String::new(), "None");
+                                    for p in &pictures {
+                                        ui.selectable_value(&mut st.icon, p.clone(), p);
+                                    }
+                                });
+                                if let Some(t) = (!st.icon.is_empty()).then(|| hearth_game::canvas::picture(ui.ctx(), &folder.join(&st.icon))).flatten() {
+                                    ui.add(egui::Image::new(egui::load::SizedTexture::new(t.id(), egui::vec2(26.0, 26.0))).corner_radius(egui::CornerRadius::same(6)));
                                 }
                             });
-                        });
-                        row(ui, "Players", &mut |ui| {
-                            ui.add(egui::TextEdit::singleline(&mut st.players).hint_text("1 to 4, co-op").desired_width(200.0));
-                        });
-                        let pictures = picture_files(&folder);
-                        row(ui, "Icon", &mut |ui| {
-                            egui::ComboBox::from_id_salt("project picture").selected_text(if st.icon.is_empty() { "None".to_string() } else { st.icon.clone() }).width(160.0).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut st.icon, String::new(), "None");
-                                for p in &pictures {
-                                    ui.selectable_value(&mut st.icon, p.clone(), p);
-                                }
+                            row(ui, "Code and game repo", &mut |ui| {
+                                ui.add(egui::TextEdit::singleline(&mut st.repo).hint_text("Hearth-Organization/…").font(egui::TextStyle::Monospace).desired_width(220.0));
                             });
-                            if let Some(t) = (!st.icon.is_empty()).then(|| hearth_game::canvas::picture(ui.ctx(), &folder.join(&st.icon))).flatten() {
-                                ui.add(egui::Image::new(egui::load::SizedTexture::new(t.id(), egui::vec2(26.0, 26.0))).corner_radius(egui::CornerRadius::same(6)));
+                            if !st.icon.is_empty() && !folder.join(&st.icon).is_file() {
+                                ui.weak("The picture isn't in the project any more.");
                             }
                         });
-                        row(ui, "Code and game repo", &mut |ui| {
-                            ui.add(egui::TextEdit::singleline(&mut st.repo).hint_text("Hearth-Organization/…").font(egui::TextStyle::Monospace).desired_width(220.0));
+                        if pane.broken {
+                            if let Some(Err(e)) = &pane.said {
+                                ui.colored_label(look::BAD, e);
+                            }
+                        }
+                    });
+                    // The engine parts.
+                    look::card().show(ui, |ui| {
+                        ui.set_min_height(480.0);
+                        ui.set_width(ui.available_width());
+                        let on = hearth_project::enabled(&project).unwrap_or_default();
+                        let total = crate::hub::PARTS.len();
+                        let count = crate::hub::PARTS.iter().filter(|(_, _, gems, _)| gems.iter().all(|g| on.iter().any(|o| o == g))).count();
+                        ui.horizontal(|ui| {
+                            ui.label(look::heading("Engine parts", 15.0));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(format!("{count} of {total} on · fewer parts, less memory")).color(look::DIM).small()));
                         });
-                        if !st.icon.is_empty() && !folder.join(&st.icon).is_file() {
-                            ui.weak("The picture isn't in the project any more.");
-                        }
+                        ui.add_space(4.0);
+                        self.parts_grid(ui, &project, 3);
                     });
-                    if pane.broken {
-                        if let Some(Err(e)) = &pane.said {
-                            ui.colored_label(look::BAD, e);
-                        }
-                    }
-                });
-                // The engine parts.
-                look::card().show(ui, |ui| {
-                    ui.set_min_height(480.0);
-                    ui.set_width(ui.available_width());
-                    let on = hearth_project::enabled(&project).unwrap_or_default();
-                    let total = crate::hub::PARTS.len();
-                    let count = crate::hub::PARTS.iter().filter(|(_, _, gems, _)| gems.iter().all(|g| on.iter().any(|o| o == g))).count();
-                    ui.horizontal(|ui| {
-                        ui.label(look::heading("Engine parts", 15.0));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(egui::RichText::new(format!("{count} of {total} on · fewer parts, less memory")).color(look::DIM).small()));
-                    });
-                    ui.add_space(4.0);
-                    self.parts_grid(ui, &project, 3);
                 });
             });
-        });
+        }
         if open && !close {
             self.project_settings = Some(pane);
         }

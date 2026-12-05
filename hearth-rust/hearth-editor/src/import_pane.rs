@@ -469,169 +469,171 @@ impl Editor {
                 }
             }
         }
-        egui::Window::new("Import").title_bar(false).default_size([1500.0, 860.0]).fade_in(false).show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
-                let _ = look::flame_tile(ui, 30.0);
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Import").color(look::TEXT).strong());
-                    let n = pane.files.len();
-                    ui.label(egui::RichText::new(if n == 0 { "Bring files into the project".to_string() } else { format!("{n} file{} to bring in", if n == 1 { "" } else { "s" }) }).color(look::DIM).small());
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(look::pill_button("Add more files")).clicked() {
-                        pick = true;
-                    }
-                });
-            });
-            ui.add_space(8.0);
-            ui.horizontal_top(|ui| {
-                let wide = (ui.available_width() - 480.0).max(480.0);
-                look::card().show(ui, |ui| ui.vertical(|ui| {
-                    ui.set_width(wide);
-                    ui.set_min_height(760.0);
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new("Files").color(look::TEXT).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let mut words = format!("{ready} ready");
-                            if check > 0 {
-                                words.push_str(&format!(" · {check} to check"));
-                            }
-                            if wont > 0 {
-                                words.push_str(&format!(" · {wont} won't import"));
-                            }
-                            ui.label(egui::RichText::new(words).color(look::DIM));
-                        });
+        if crate::tabs::shown(ui.ctx(), "Import") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Import").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Import").show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    let _ = look::flame_tile(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Import").color(look::TEXT).strong());
+                        let n = pane.files.len();
+                        ui.label(egui::RichText::new(if n == 0 { "Bring files into the project".to_string() } else { format!("{n} file{} to bring in", if n == 1 { "" } else { "s" }) }).color(look::DIM).small());
                     });
-                    // Where to drop.
-                    let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), egui::Sense::click());
-                    let p = ui.painter();
-                    let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-                    p.rect_filled(r, egui::CornerRadius::same(10), if hovering { look::PICKED } else { egui::Color32::TRANSPARENT });
-                    for side in [[r.left_top(), r.right_top()], [r.right_top(), r.right_bottom()], [r.right_bottom(), r.left_bottom()], [r.left_bottom(), r.left_top()]] {
-                        p.add(egui::Shape::dashed_line(&side, egui::Stroke::new(1.0, look::EMBER.gamma_multiply(0.6)), 4.0, 3.0));
-                    }
-                    p.text(r.center(), egui::Align2::CENTER_CENTER, "Drop files or folders here", egui::FontId::proportional(14.0), look::DIM);
-                    if resp.on_hover_text("Or click to pick them").clicked() {
-                        pick = true;
-                    }
-                    ui.add_space(8.0);
-                    if pane.files.is_empty() {
-                        ui.label(egui::RichText::new("Pictures (PNG, JPEG, DDS), models (glTF, GLB) and sounds (WAV, OGG, MP3, FLAC).").color(look::DIM));
-                    }
-                    egui::ScrollArea::vertical().max_height(620.0).show(ui, |ui| {
-                        for f in &pane.files {
-                            ui.horizontal(|ui| {
-                                ui.set_min_height(56.0);
-                                let (r, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
-                                match pane.thumbs.get(&f.from) {
-                                    Some(t) => {
-                                        ui.painter().image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-                                    }
-                                    None => {
-                                        let c = match f.kind {
-                                            Kind::Model => egui::Color32::from_rgb(0x3A, 0x40, 0x48),
-                                            Kind::Sound => egui::Color32::from_rgb(0x3A, 0x30, 0x28),
-                                            _ => egui::Color32::from_rgb(0x48, 0x48, 0x48),
-                                        };
-                                        ui.painter().rect_filled(r, egui::CornerRadius::same(6), c);
-                                    }
-                                }
-                                ui.vertical(|ui| {
-                                    ui.label(egui::RichText::new(&f.name).monospace().color(look::TEXT));
-                                    ui.label(egui::RichText::new(format!("{} · {}", f.kind.word(), f.about)).color(look::DIM).small());
-                                });
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let (words, c) = match &f.state {
-                                        State::Ready => ("Ready".to_string(), look::GOOD_TEXT),
-                                        State::CheckScale(_) => ("Check scale".to_string(), egui::Color32::from_rgb(0xF0, 0xC0, 0x6A)),
-                                        State::Convert if pane.options.convert => ("Converts to PNG".to_string(), egui::Color32::from_rgb(0xF0, 0xC0, 0x6A)),
-                                        State::Convert | State::WontImport(_) => ("Won't import".to_string(), look::BAD),
-                                    };
-                                    let chip = look::chip(ui, &words, c);
-                                    if let State::WontImport(why) = &f.state {
-                                        let _ = chip.on_hover_text(why);
-                                    }
-                                });
-                            });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(look::pill_button("Add more files")).clicked() {
+                            pick = true;
                         }
                     });
-                }));
-                look::card().show(ui, |ui| ui.vertical(|ui| {
-                    ui.set_width(440.0);
-                    ui.set_min_height(760.0);
-                    ui.label(egui::RichText::new("Where they go").color(look::TEXT).strong());
-                    ui.add(egui::TextEdit::singleline(&mut pane.options.dest).font(egui::TextStyle::Monospace).desired_width(ui.available_width()));
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Options").color(look::TEXT).strong());
-                    let row = |ui: &mut egui::Ui, name: &str, about: &str, control: &mut dyn FnMut(&mut egui::Ui)| {
-                        ui.separator();
+                });
+                ui.add_space(8.0);
+                ui.horizontal_top(|ui| {
+                    let wide = (ui.available_width() - 480.0).max(480.0);
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(wide);
+                        ui.set_min_height(760.0);
                         ui.horizontal(|ui| {
-                            ui.set_min_height(40.0);
-                            ui.vertical(|ui| {
-                                ui.label(egui::RichText::new(name).color(look::TEXT));
-                                if !about.is_empty() {
-                                    ui.label(egui::RichText::new(about).color(look::DIM).small());
+                            ui.label(egui::RichText::new("Files").color(look::TEXT).strong());
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let mut words = format!("{ready} ready");
+                                if check > 0 {
+                                    words.push_str(&format!(" · {check} to check"));
+                                }
+                                if wont > 0 {
+                                    words.push_str(&format!(" · {wont} won't import"));
+                                }
+                                ui.label(egui::RichText::new(words).color(look::DIM));
+                            });
+                        });
+                        // Where to drop.
+                        let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 46.0), egui::Sense::click());
+                        let p = ui.painter();
+                        let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
+                        p.rect_filled(r, egui::CornerRadius::same(10), if hovering { look::PICKED } else { egui::Color32::TRANSPARENT });
+                        for side in [[r.left_top(), r.right_top()], [r.right_top(), r.right_bottom()], [r.right_bottom(), r.left_bottom()], [r.left_bottom(), r.left_top()]] {
+                            p.add(egui::Shape::dashed_line(&side, egui::Stroke::new(1.0, look::EMBER.gamma_multiply(0.6)), 4.0, 3.0));
+                        }
+                        p.text(r.center(), egui::Align2::CENTER_CENTER, "Drop files or folders here", egui::FontId::proportional(14.0), look::DIM);
+                        if resp.on_hover_text("Or click to pick them").clicked() {
+                            pick = true;
+                        }
+                        ui.add_space(8.0);
+                        if pane.files.is_empty() {
+                            ui.label(egui::RichText::new("Pictures (PNG, JPEG, DDS), models (glTF, GLB) and sounds (WAV, OGG, MP3, FLAC).").color(look::DIM));
+                        }
+                        egui::ScrollArea::vertical().max_height(620.0).show(ui, |ui| {
+                            for f in &pane.files {
+                                ui.horizontal(|ui| {
+                                    ui.set_min_height(56.0);
+                                    let (r, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
+                                    match pane.thumbs.get(&f.from) {
+                                        Some(t) => {
+                                            ui.painter().image(t.id(), r, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                                        }
+                                        None => {
+                                            let c = match f.kind {
+                                                Kind::Model => egui::Color32::from_rgb(0x3A, 0x40, 0x48),
+                                                Kind::Sound => egui::Color32::from_rgb(0x3A, 0x30, 0x28),
+                                                _ => egui::Color32::from_rgb(0x48, 0x48, 0x48),
+                                            };
+                                            ui.painter().rect_filled(r, egui::CornerRadius::same(6), c);
+                                        }
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.label(egui::RichText::new(&f.name).monospace().color(look::TEXT));
+                                        ui.label(egui::RichText::new(format!("{} · {}", f.kind.word(), f.about)).color(look::DIM).small());
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        let (words, c) = match &f.state {
+                                            State::Ready => ("Ready".to_string(), look::GOOD_TEXT),
+                                            State::CheckScale(_) => ("Check scale".to_string(), egui::Color32::from_rgb(0xF0, 0xC0, 0x6A)),
+                                            State::Convert if pane.options.convert => ("Converts to PNG".to_string(), egui::Color32::from_rgb(0xF0, 0xC0, 0x6A)),
+                                            State::Convert | State::WontImport(_) => ("Won't import".to_string(), look::BAD),
+                                        };
+                                        let chip = look::chip(ui, &words, c);
+                                        if let State::WontImport(why) = &f.state {
+                                            let _ = chip.on_hover_text(why);
+                                        }
+                                    });
+                                });
+                            }
+                        });
+                    }));
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(440.0);
+                        ui.set_min_height(760.0);
+                        ui.label(egui::RichText::new("Where they go").color(look::TEXT).strong());
+                        ui.add(egui::TextEdit::singleline(&mut pane.options.dest).font(egui::TextStyle::Monospace).desired_width(ui.available_width()));
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("Options").color(look::TEXT).strong());
+                        let row = |ui: &mut egui::Ui, name: &str, about: &str, control: &mut dyn FnMut(&mut egui::Ui)| {
+                            ui.separator();
+                            ui.horizontal(|ui| {
+                                ui.set_min_height(40.0);
+                                ui.vertical(|ui| {
+                                    ui.label(egui::RichText::new(name).color(look::TEXT));
+                                    if !about.is_empty() {
+                                        ui.label(egui::RichText::new(about).color(look::DIM).small());
+                                    }
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| control(ui));
+                            });
+                        };
+                        match &scale_for {
+                            Some(f) => {
+                                let about = format!("{} {}", f.name, if matches!(f.state, State::CheckScale(s) if s > 1.0) { "looks 100× too small" } else { "looks 100× too big" });
+                                if let State::CheckScale(s) = f.state {
+                                    if (pane.options.scale - 0.01).abs() < 1e-6 && s > 1.0 {
+                                        pane.options.scale = s;
+                                    }
+                                }
+                                row(ui, "Scale", &about, &mut |ui| {
+                                    ui.add(egui::DragValue::new(&mut pane.options.scale).range(0.0001..=1000.0).speed(0.001).suffix(" ×"));
+                                });
+                            }
+                            None => row(ui, "Scale", "No model needs it", &mut |ui| {
+                                ui.add_enabled_ui(false, |ui| ui.label(egui::RichText::new("1 ×").monospace()));
+                            }),
+                        }
+                        row(ui, "Make materials from textures", "Finds base colour, normal and roughness", &mut |ui| {
+                            let _ = crate::package_pane::toggle(ui, &mut pane.options.materials);
+                        });
+                        row(ui, "Make prefabs for models", "", &mut |ui| {
+                            let _ = crate::package_pane::toggle(ui, &mut pane.options.prefabs);
+                        });
+                        row(ui, "Compress textures", "Smaller, a little softer", &mut |ui| {
+                            let _ = crate::package_pane::toggle(ui, &mut pane.options.compress);
+                        });
+                        row(ui, "Max texture size on laptop", "", &mut |ui| {
+                            egui::ComboBox::from_id_salt(ui.scope_id().with("max size")).selected_text(if pane.options.max_size == 0 { "Full".to_string() } else { pane.options.max_size.to_string() }).width(90.0).show_ui(ui, |ui| {
+                                for v in [512u32, 1024, 2048, 4096, 0] {
+                                    ui.selectable_value(&mut pane.options.max_size, v, if v == 0 { "Full".to_string() } else { v.to_string() });
                                 }
                             });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| control(ui));
                         });
-                    };
-                    match &scale_for {
-                        Some(f) => {
-                            let about = format!("{} {}", f.name, if matches!(f.state, State::CheckScale(s) if s > 1.0) { "looks 100× too small" } else { "looks 100× too big" });
-                            if let State::CheckScale(s) = f.state {
-                                if (pane.options.scale - 0.01).abs() < 1e-6 && s > 1.0 {
-                                    pane.options.scale = s;
-                                }
-                            }
-                            row(ui, "Scale", &about, &mut |ui| {
-                                ui.add(egui::DragValue::new(&mut pane.options.scale).range(0.0001..=1000.0).speed(0.001).suffix(" ×"));
+                        if !converts.is_empty() {
+                            let name = if converts.len() == 1 { format!("Convert {} to PNG", converts[0]) } else { format!("Convert {} files to PNG", converts.len()) };
+                            row(ui, &name, "Fixes a file the engine can't take", &mut |ui| {
+                                let _ = crate::package_pane::toggle(ui, &mut pane.options.convert);
                             });
                         }
-                        None => row(ui, "Scale", "No model needs it", &mut |ui| {
-                            ui.add_enabled_ui(false, |ui| ui.label(egui::RichText::new("1 ×").monospace()));
-                        }),
-                    }
-                    row(ui, "Make materials from textures", "Finds base colour, normal and roughness", &mut |ui| {
-                        let _ = crate::package_pane::toggle(ui, &mut pane.options.materials);
-                    });
-                    row(ui, "Make prefabs for models", "", &mut |ui| {
-                        let _ = crate::package_pane::toggle(ui, &mut pane.options.prefabs);
-                    });
-                    row(ui, "Compress textures", "Smaller, a little softer", &mut |ui| {
-                        let _ = crate::package_pane::toggle(ui, &mut pane.options.compress);
-                    });
-                    row(ui, "Max texture size on laptop", "", &mut |ui| {
-                        egui::ComboBox::from_id_salt(ui.scope_id().with("max size")).selected_text(if pane.options.max_size == 0 { "Full".to_string() } else { pane.options.max_size.to_string() }).width(90.0).show_ui(ui, |ui| {
-                            for v in [512u32, 1024, 2048, 4096, 0] {
-                                ui.selectable_value(&mut pane.options.max_size, v, if v == 0 { "Full".to_string() } else { v.to_string() });
-                            }
-                        });
-                    });
-                    if !converts.is_empty() {
-                        let name = if converts.len() == 1 { format!("Convert {} to PNG", converts[0]) } else { format!("Convert {} files to PNG", converts.len()) };
-                        row(ui, &name, "Fixes a file the engine can't take", &mut |ui| {
-                            let _ = crate::package_pane::toggle(ui, &mut pane.options.convert);
-                        });
-                    }
-                    for s in pane.said.iter().rev().take(4) {
-                        ui.label(egui::RichText::new(s).color(look::DIM).small());
-                    }
-                    ui.add_space((ui.available_height() - 60.0).clamp(12.0, 400.0));
-                    ui.horizontal(|ui| {
-                        if ui.add(look::pill_button("Cancel")).clicked() {
-                            close = true;
+                        for s in pane.said.iter().rev().take(4) {
+                            ui.label(egui::RichText::new(s).color(look::DIM).small());
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let words = format!("Import {importable} file{}", if importable == 1 { "" } else { "s" });
-                            if ui.add_enabled(importable > 0, look::ember_button(&words)).on_disabled_hover_text("Add files first (or nothing here can be brought in)").clicked() {
-                                go = true;
+                        ui.add_space((ui.available_height() - 60.0).clamp(12.0, 400.0));
+                        ui.horizontal(|ui| {
+                            if ui.add(look::pill_button("Cancel")).clicked() {
+                                close = true;
                             }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let words = format!("Import {importable} file{}", if importable == 1 { "" } else { "s" });
+                                if ui.add_enabled(importable > 0, look::ember_button(&words)).on_disabled_hover_text("Add files first (or nothing here can be brought in)").clicked() {
+                                    go = true;
+                                }
+                            });
                         });
-                    });
-                }));
+                    }));
+                });
             });
-        });
+        }
         if pick {
             match pick_files() {
                 Ok(paths) => pane.add(paths),

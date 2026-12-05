@@ -199,176 +199,178 @@ impl Editor {
         }
         let mut close = false;
         let mut add = false;
-        egui::Window::new("Audio").title_bar(false).default_size([1500.0, 860.0]).fade_in(false).show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
-                let _ = look::flame_tile(ui, 30.0);
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Audio").color(look::TEXT).strong());
-                    ui.label(egui::RichText::new(format!("Every sound in {level} and how loud it plays")).color(look::DIM).small());
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(look::pill_button("Close")).clicked() {
-                        close = true;
-                    }
-                    if ui.add(look::ember_button("Add sound")).on_hover_text("Bring sound files into the project and its sound bank").clicked() {
-                        add = true;
-                    }
-                    let _ = look::chip(ui, &sound_state, if listening { look::GOOD_TEXT } else { look::DIM });
-                });
-            });
-            ui.add_space(8.0);
-            // The mixer.
-            look::card().show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(ui.available_width().max(1.0));
-                    ui.label(look::heading("Mixer", 16.0));
-                    ui.horizontal(|ui| {
-                        let all: usize = busy.values().sum();
-                        let strip = |ui: &mut egui::Ui, name: &str, db: &mut f32, muted: Option<&mut bool>, busy: usize| {
-                            ui.vertical(|ui| {
-                                ui.set_width(110.0);
-                                let (r, _) = ui.allocate_exact_size(egui::vec2(46.0, 180.0), egui::Sense::hover());
-                                let p = ui.painter();
-                                p.rect_filled(r, egui::CornerRadius::same(12), egui::Color32::from_rgb(0x12, 0x10, 0x0E));
-                                let level = (busy as f32 / 4.0).min(1.0);
-                                if level > 0.0 {
-                                    let mut fill = r;
-                                    fill.set_top(r.bottom() - r.height() * level);
-                                    p.rect_filled(fill, egui::CornerRadius::same(12), look::EMBER);
-                                }
-                                let at = r.bottom() - r.height() * ((*db + 60.0) / 66.0).clamp(0.0, 1.0);
-                                p.rect_filled(egui::Rect::from_center_size(egui::pos2(r.center().x, at), egui::vec2(54.0, 8.0)), egui::CornerRadius::same(4), look::TEXT);
-                                ui.spacing_mut().slider_width = 110.0;
-                                let changed = ui.add(egui::Slider::new(db, -60.0..=6.0).fixed_decimals(0).suffix(" dB")).on_hover_text(format!("{busy} sound{} playing through it", if busy == 1 { "" } else { "s" })).changed();
-                                ui.label(egui::RichText::new(name).color(look::TEXT));
-                                if let Some(m) = muted {
-                                    ui.checkbox(m, "Muted");
-                                }
-                                changed
-                            })
-                            .inner
-                        };
-                        strip(ui, "Master", &mut mixer.master, None, all);
-                        for b in mixer.buses.iter_mut() {
-                            let n = busy.get(&b.name).copied().unwrap_or(0);
-                            let name = b.name.clone();
-                            strip(ui, &name, &mut b.volume, Some(&mut b.muted), n);
+        if crate::tabs::shown(ui.ctx(), "Audio") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Audio").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Audio").show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    let _ = look::flame_tile(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Audio").color(look::TEXT).strong());
+                        ui.label(egui::RichText::new(format!("Every sound in {level} and how loud it plays")).color(look::DIM).small());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(look::pill_button("Close")).clicked() {
+                            close = true;
                         }
+                        if ui.add(look::ember_button("Add sound")).on_hover_text("Bring sound files into the project and its sound bank").clicked() {
+                            add = true;
+                        }
+                        let _ = look::chip(ui, &sound_state, if listening { look::GOOD_TEXT } else { look::DIM });
                     });
                 });
-            });
-            ui.add_space(10.0);
-            ui.horizontal_top(|ui| {
-                let wide = (ui.available_width() - 370.0).max(480.0);
+                ui.add_space(8.0);
+                // The mixer.
                 look::card().show(ui, |ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(wide);
-                        ui.set_min_height(420.0);
-                        ui.label(look::heading("Sounds", 16.0));
-                        if list.is_empty() {
-                            ui.label(egui::RichText::new("No sounds yet: give a thing an Emitter, or make sound events with Audio controls (or Add sound).").color(look::DIM));
-                        }
-                        egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
-                            for (k, r) in list.iter().enumerate() {
-                                let st = state_of(r, &stats, playing_now[k]);
-                                let (words, colour) = match st {
-                                    State::Playing => ("Playing", look::GOOD_TEXT),
-                                    State::Waiting => ("Waiting", look::DIM),
-                                    State::Silent => ("Silent", egui::Color32::from_rgb(0xFF, 0xB3, 0x8F)),
-                                };
-                                let fill = if picked == Some(k) { look::PICKED } else if st == State::Silent { egui::Color32::from_rgba_unmultiplied(255, 122, 102, 20) } else { egui::Color32::TRANSPARENT };
-                                let resp = egui::Frame::new().fill(fill).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                                    ui.set_width(ui.available_width().max(1.0));
-                                    ui.horizontal(|ui| {
-                                        let (c, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
-                                        ui.painter().circle_filled(c.center(), 15.0, look::RAISED);
-                                        let t = c.center();
-                                        ui.painter().add(egui::Shape::convex_polygon(vec![t + egui::vec2(-3.0, -5.0), t + egui::vec2(5.0, 0.0), t + egui::vec2(-3.0, 5.0)], look::TEXT, egui::Stroke::NONE));
-                                        ui.vertical(|ui| {
-                                            ui.set_width((ui.available_width() - 290.0).max(120.0));
-                                            ui.label(egui::RichText::new(&r.name).color(look::TEXT));
-                                            ui.label(egui::RichText::new(&r.from).color(look::DIM).small());
-                                        });
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.add_sized([110.0, 18.0], egui::Label::new(egui::RichText::new(words).color(colour)));
-                                            ui.add_sized([60.0, 18.0], egui::Label::new(egui::RichText::new(percent(r.volume)).monospace().color(look::TEXT)));
-                                            ui.add_sized([90.0, 18.0], egui::Label::new(egui::RichText::new(&r.bus).color(look::SOFT)));
-                                        });
-                                    });
-                                });
-                                if resp.response.interact(egui::Sense::click()).clicked() {
-                                    pane.picked = Some(r.name.clone());
-                                }
+                        ui.set_width(ui.available_width().max(1.0));
+                        ui.label(look::heading("Mixer", 16.0));
+                        ui.horizontal(|ui| {
+                            let all: usize = busy.values().sum();
+                            let strip = |ui: &mut egui::Ui, name: &str, db: &mut f32, muted: Option<&mut bool>, busy: usize| {
+                                ui.vertical(|ui| {
+                                    ui.set_width(110.0);
+                                    let (r, _) = ui.allocate_exact_size(egui::vec2(46.0, 180.0), egui::Sense::hover());
+                                    let p = ui.painter();
+                                    p.rect_filled(r, egui::CornerRadius::same(12), egui::Color32::from_rgb(0x12, 0x10, 0x0E));
+                                    let level = (busy as f32 / 4.0).min(1.0);
+                                    if level > 0.0 {
+                                        let mut fill = r;
+                                        fill.set_top(r.bottom() - r.height() * level);
+                                        p.rect_filled(fill, egui::CornerRadius::same(12), look::EMBER);
+                                    }
+                                    let at = r.bottom() - r.height() * ((*db + 60.0) / 66.0).clamp(0.0, 1.0);
+                                    p.rect_filled(egui::Rect::from_center_size(egui::pos2(r.center().x, at), egui::vec2(54.0, 8.0)), egui::CornerRadius::same(4), look::TEXT);
+                                    ui.spacing_mut().slider_width = 110.0;
+                                    let changed = ui.add(egui::Slider::new(db, -60.0..=6.0).fixed_decimals(0).suffix(" dB")).on_hover_text(format!("{busy} sound{} playing through it", if busy == 1 { "" } else { "s" })).changed();
+                                    ui.label(egui::RichText::new(name).color(look::TEXT));
+                                    if let Some(m) = muted {
+                                        ui.checkbox(m, "Muted");
+                                    }
+                                    changed
+                                })
+                                .inner
+                            };
+                            strip(ui, "Master", &mut mixer.master, None, all);
+                            for b in mixer.buses.iter_mut() {
+                                let n = busy.get(&b.name).copied().unwrap_or(0);
+                                let name = b.name.clone();
+                                strip(ui, &name, &mut b.volume, Some(&mut b.muted), n);
                             }
                         });
                     });
                 });
-                look::card().show(ui, |ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(320.0);
-                        ui.set_min_height(420.0);
-                        let Some(k) = picked else {
-                            ui.label(egui::RichText::new("Pick a sound to see it here.").color(look::DIM));
-                            return;
-                        };
-                        let r = &list[k];
-                        ui.label(look::heading(&r.name, 16.0));
-                        let name = r.sounds.first().cloned().unwrap_or_default();
-                        let (rect, _) = ui.allocate_exact_size(egui::vec2(320.0, 70.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, egui::CornerRadius::same(10), look::RAISED);
-                        let mut length = None;
-                        match pane.shapes.get(&name) {
-                            Some(Ok((len, peaks))) => {
-                                length = Some(*len);
-                                let step = rect.width() / peaks.len().max(1) as f32;
-                                for (i, pk) in peaks.iter().enumerate() {
-                                    let x = rect.left() + (i as f32 + 0.5) * step;
-                                    let h = (pk * rect.height() * 0.9).max(1.0);
-                                    ui.painter().line_segment([egui::pos2(x, rect.center().y - h / 2.0), egui::pos2(x, rect.center().y + h / 2.0)], egui::Stroke::new(1.0, look::SOFT));
+                ui.add_space(10.0);
+                ui.horizontal_top(|ui| {
+                    let wide = (ui.available_width() - 370.0).max(480.0);
+                    look::card().show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(wide);
+                            ui.set_min_height(420.0);
+                            ui.label(look::heading("Sounds", 16.0));
+                            if list.is_empty() {
+                                ui.label(egui::RichText::new("No sounds yet: give a thing an Emitter, or make sound events with Audio controls (or Add sound).").color(look::DIM));
+                            }
+                            egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
+                                for (k, r) in list.iter().enumerate() {
+                                    let st = state_of(r, &stats, playing_now[k]);
+                                    let (words, colour) = match st {
+                                        State::Playing => ("Playing", look::GOOD_TEXT),
+                                        State::Waiting => ("Waiting", look::DIM),
+                                        State::Silent => ("Silent", egui::Color32::from_rgb(0xFF, 0xB3, 0x8F)),
+                                    };
+                                    let fill = if picked == Some(k) { look::PICKED } else if st == State::Silent { egui::Color32::from_rgba_unmultiplied(255, 122, 102, 20) } else { egui::Color32::TRANSPARENT };
+                                    let resp = egui::Frame::new().fill(fill).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                                        ui.set_width(ui.available_width().max(1.0));
+                                        ui.horizontal(|ui| {
+                                            let (c, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
+                                            ui.painter().circle_filled(c.center(), 15.0, look::RAISED);
+                                            let t = c.center();
+                                            ui.painter().add(egui::Shape::convex_polygon(vec![t + egui::vec2(-3.0, -5.0), t + egui::vec2(5.0, 0.0), t + egui::vec2(-3.0, 5.0)], look::TEXT, egui::Stroke::NONE));
+                                            ui.vertical(|ui| {
+                                                ui.set_width((ui.available_width() - 290.0).max(120.0));
+                                                ui.label(egui::RichText::new(&r.name).color(look::TEXT));
+                                                ui.label(egui::RichText::new(&r.from).color(look::DIM).small());
+                                            });
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                ui.add_sized([110.0, 18.0], egui::Label::new(egui::RichText::new(words).color(colour)));
+                                                ui.add_sized([60.0, 18.0], egui::Label::new(egui::RichText::new(percent(r.volume)).monospace().color(look::TEXT)));
+                                                ui.add_sized([90.0, 18.0], egui::Label::new(egui::RichText::new(&r.bus).color(look::SOFT)));
+                                            });
+                                        });
+                                    });
+                                    if resp.response.interact(egui::Sense::click()).clicked() {
+                                        pane.picked = Some(r.name.clone());
+                                    }
                                 }
+                            });
+                        });
+                    });
+                    look::card().show(ui, |ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(320.0);
+                            ui.set_min_height(420.0);
+                            let Some(k) = picked else {
+                                ui.label(egui::RichText::new("Pick a sound to see it here.").color(look::DIM));
+                                return;
+                            };
+                            let r = &list[k];
+                            ui.label(look::heading(&r.name, 16.0));
+                            let name = r.sounds.first().cloned().unwrap_or_default();
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(320.0, 70.0), egui::Sense::hover());
+                            ui.painter().rect_filled(rect, egui::CornerRadius::same(10), look::RAISED);
+                            let mut length = None;
+                            match pane.shapes.get(&name) {
+                                Some(Ok((len, peaks))) => {
+                                    length = Some(*len);
+                                    let step = rect.width() / peaks.len().max(1) as f32;
+                                    for (i, pk) in peaks.iter().enumerate() {
+                                        let x = rect.left() + (i as f32 + 0.5) * step;
+                                        let h = (pk * rect.height() * 0.9).max(1.0);
+                                        ui.painter().line_segment([egui::pos2(x, rect.center().y - h / 2.0), egui::pos2(x, rect.center().y + h / 2.0)], egui::Stroke::new(1.0, look::SOFT));
+                                    }
+                                }
+                                Some(Err(e)) => {
+                                    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No waveform", egui::FontId::proportional(12.0), look::DIM);
+                                    ui.label(egui::RichText::new(e).color(look::DIM).small());
+                                }
+                                None => {}
                             }
-                            Some(Err(e)) => {
-                                ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, "No waveform", egui::FontId::proportional(12.0), look::DIM);
-                                ui.label(egui::RichText::new(e).color(look::DIM).small());
-                            }
-                            None => {}
-                        }
-                        let pair = |ui: &mut egui::Ui, a: &str, b: String| {
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(a).color(look::SOFT));
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(egui::RichText::new(b).color(look::TEXT));
+                            let pair = |ui: &mut egui::Ui, a: &str, b: String| {
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(a).color(look::SOFT));
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.label(egui::RichText::new(b).color(look::TEXT));
+                                    });
                                 });
-                            });
-                        };
-                        pair(ui, "Length", length.map(|l| format!("{l:.2} s")).unwrap_or_else(|| "not known".into()));
-                        pair(ui, "Plays from", r.from.clone());
-                        pair(ui, "3D position", if r.range > 0.0 { format!("On, heard to {:.0} m", r.range) } else { "Off".into() });
-                        let (asked, heard) = r.sounds.iter().filter_map(|s| stats.get(s)).fold((0, 0), |(a, h), s| (a + s.asked, h + s.heard));
-                        if asked > 0 {
-                            let silent = heard == 0;
-                            egui::Frame::new().fill(if silent { egui::Color32::from_rgba_unmultiplied(255, 122, 102, 26) } else { look::RAISED }).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
-                                ui.set_width(ui.available_width().max(1.0));
-                                let mut words = format!("Asked to play {asked} time{}, heard {heard} time{}.", if asked == 1 { "" } else { "s" }, if heard == 1 { "" } else { "s" });
-                                if silent {
-                                    words.push(' ');
-                                    words.push_str(&why_silent(r, &mixer));
-                                }
-                                ui.label(egui::RichText::new(words).color(if silent { egui::Color32::from_rgb(0xFF, 0xD9, 0xCC) } else { look::SOFT }));
-                            });
-                        } else if !listening {
-                            ui.label(egui::RichText::new("Play the level to hear how it does.").color(look::DIM));
-                        }
-                        ui.add_space((ui.available_height() - 44.0).clamp(8.0, 300.0));
-                        let w = ui.available_width();
-                        let _ = ui.add_enabled(false, look::ember_button("Let Claude look into it").min_size(egui::vec2(w, 34.0))).on_disabled_hover_text("Not yet: Claude can't hear the mix; describe it in the Claude panel (View › Claude)");
+                            };
+                            pair(ui, "Length", length.map(|l| format!("{l:.2} s")).unwrap_or_else(|| "not known".into()));
+                            pair(ui, "Plays from", r.from.clone());
+                            pair(ui, "3D position", if r.range > 0.0 { format!("On, heard to {:.0} m", r.range) } else { "Off".into() });
+                            let (asked, heard) = r.sounds.iter().filter_map(|s| stats.get(s)).fold((0, 0), |(a, h), s| (a + s.asked, h + s.heard));
+                            if asked > 0 {
+                                let silent = heard == 0;
+                                egui::Frame::new().fill(if silent { egui::Color32::from_rgba_unmultiplied(255, 122, 102, 26) } else { look::RAISED }).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(12, 10)).show(ui, |ui| {
+                                    ui.set_width(ui.available_width().max(1.0));
+                                    let mut words = format!("Asked to play {asked} time{}, heard {heard} time{}.", if asked == 1 { "" } else { "s" }, if heard == 1 { "" } else { "s" });
+                                    if silent {
+                                        words.push(' ');
+                                        words.push_str(&why_silent(r, &mixer));
+                                    }
+                                    ui.label(egui::RichText::new(words).color(if silent { egui::Color32::from_rgb(0xFF, 0xD9, 0xCC) } else { look::SOFT }));
+                                });
+                            } else if !listening {
+                                ui.label(egui::RichText::new("Play the level to hear how it does.").color(look::DIM));
+                            }
+                            ui.add_space((ui.available_height() - 44.0).clamp(8.0, 300.0));
+                            let w = ui.available_width();
+                            let _ = ui.add_enabled(false, look::ember_button("Let Claude look into it").min_size(egui::vec2(w, 34.0))).on_disabled_hover_text("Not yet: Claude can't hear the mix; describe it in the Claude panel (View › Claude)");
+                        });
                     });
                 });
+                if let Some(s) = &pane.said {
+                    ui.label(egui::RichText::new(s).color(look::DIM).small());
+                }
             });
-            if let Some(s) = &pane.said {
-                ui.label(egui::RichText::new(s).color(look::DIM).small());
-            }
-        });
+        }
         if mixer != before {
             self.game.world.insert_resource(mixer);
             self.unsaved = true;

@@ -27,38 +27,40 @@ impl Editor {
         let Some(mut pane) = self.tests.take() else { return };
         let mut open = true;
         let mut run = pane.results.is_none();
-        egui::Window::new("Tests").open(&mut open).default_width(560.0).fade_in(false).show(ui.ctx(), |ui| {
-            ui.horizontal(|ui| {
-                if ui.button("Run all").clicked() {
-                    run = true;
-                }
-                if ui.button("Run what changed").on_hover_text("Only tests whose scripts, the scripts they test, or the files they name changed (and any that failed)").clicked() {
-                    let (results, ran) = hearth_game::testing::run_changed(&self.folder, &mut pane.impact);
-                    self.notes.push(format!("ran {ran} again; {} kept from before", results.len().saturating_sub(ran)));
-                    pane.results = Some(results);
-                }
-                ui.checkbox(&mut pane.only_failed, "Only what failed");
-            });
-            ui.weak("Test scripts are name.test.hs files: each fn test_something() { expect(…, \"what should be true\") }. Every level is checked too.");
-            if let Some(results) = &pane.results {
-                let failed = results.iter().filter(|t| !t.passed).count();
-                ui.label(format!("{} passed, {failed} failed", results.len() - failed));
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    egui::Grid::new("tests").striped(true).num_columns(3).show(ui, |ui| {
-                        for t in results.iter().filter(|t| !pane.only_failed || !t.passed) {
-                            if t.passed {
-                                ui.colored_label(egui::Color32::from_rgb(0x8C, 0xD8, 0x8C), "passed");
-                            } else {
-                                ui.colored_label(egui::Color32::from_rgb(0xF0, 0x7A, 0x6A), "failed");
-                            }
-                            ui.monospace(&t.name);
-                            ui.weak(if t.passed { format!("{:.1} ms", t.ms) } else { t.message.clone() });
-                            ui.end_row();
-                        }
-                    });
+        if crate::tabs::shown(ui.ctx(), "Tests") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Tests").open(&mut open).default_width(560.0).fade_in(false), "Tests").show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    if ui.button("Run all").clicked() {
+                        run = true;
+                    }
+                    if ui.button("Run what changed").on_hover_text("Only tests whose scripts, the scripts they test, or the files they name changed (and any that failed)").clicked() {
+                        let (results, ran) = hearth_game::testing::run_changed(&self.folder, &mut pane.impact);
+                        self.notes.push(format!("ran {ran} again; {} kept from before", results.len().saturating_sub(ran)));
+                        pane.results = Some(results);
+                    }
+                    ui.checkbox(&mut pane.only_failed, "Only what failed");
                 });
-            }
-        });
+                ui.weak("Test scripts are name.test.hs files: each fn test_something() { expect(…, \"what should be true\") }. Every level is checked too.");
+                if let Some(results) = &pane.results {
+                    let failed = results.iter().filter(|t| !t.passed).count();
+                    ui.label(format!("{} passed, {failed} failed", results.len() - failed));
+                    egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                        egui::Grid::new("tests").striped(true).num_columns(3).show(ui, |ui| {
+                            for t in results.iter().filter(|t| !pane.only_failed || !t.passed) {
+                                if t.passed {
+                                    ui.colored_label(egui::Color32::from_rgb(0x8C, 0xD8, 0x8C), "passed");
+                                } else {
+                                    ui.colored_label(egui::Color32::from_rgb(0xF0, 0x7A, 0x6A), "failed");
+                                }
+                                ui.monospace(&t.name);
+                                ui.weak(if t.passed { format!("{:.1} ms", t.ms) } else { t.message.clone() });
+                                ui.end_row();
+                            }
+                        });
+                    });
+                }
+            });
+        }
         if run {
             pane.results = Some(self.run_tests());
         }

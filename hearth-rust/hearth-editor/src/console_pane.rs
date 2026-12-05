@@ -278,208 +278,210 @@ impl Editor {
         // An earlier run looked through: taken out while the window is drawn, changed after.
         let viewing = pane.viewing.take();
         let mut new_view: Option<Option<(Run, Vec<Line>)>> = None;
-        egui::Window::new("Console and logs").title_bar(false).default_size([1500.0, 860.0]).fade_in(false).show(ui.ctx(), |ui| {
-            let lines: &[Line] = match &viewing {
-                Some((_, l)) => l,
-                None => &self.log.lines,
-            };
-            let picked_line = pane.picked.and_then(|k| shown(lines, pane.level, pane.source.as_deref(), &pane.search).get(k).map(|l| (*l).clone()));
-            // The header.
-            ui.horizontal(|ui| {
-                let _ = look::flame_tile(ui, 30.0);
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new("Console and logs").color(look::TEXT).strong());
-                    ui.label(egui::RichText::new(format!("Saved to {}", self.log.dir.display())).color(look::DIM).small());
+        if crate::tabs::shown(ui.ctx(), "Console and logs") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Console and logs").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Console and logs").show(ui.ctx(), |ui| {
+                let lines: &[Line] = match &viewing {
+                    Some((_, l)) => l,
+                    None => &self.log.lines,
+                };
+                let picked_line = pane.picked.and_then(|k| shown(lines, pane.level, pane.source.as_deref(), &pane.search).get(k).map(|l| (*l).clone()));
+                // The header.
+                ui.horizontal(|ui| {
+                    let _ = look::flame_tile(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Console and logs").color(look::TEXT).strong());
+                        ui.label(egui::RichText::new(format!("Saved to {}", self.log.dir.display())).color(look::DIM).small());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(look::pill_button("Close")).clicked() {
+                            open = false;
+                        }
+                        if ui.add(look::ember_button("Ask Claude about this error")).on_hover_text("Sends the newest error, with where it came from, to Claude").clicked() {
+                            ask_latest = true;
+                        }
+                        if ui.add(look::pill_button("Open logs folder")).clicked() {
+                            let _ = std::fs::create_dir_all(&self.log.dir);
+                            if let Err(e) = std::process::Command::new("xdg-open").arg(&self.log.dir).spawn() {
+                                ui.ctx().copy_text(self.log.dir.display().to_string());
+                                run_line = Some(format!("Couldn't open the logs folder ({e}); its path is copied, paste it in Files."));
+                            }
+                        }
+                        let _ = look::chip(ui, if bridge_up { "Claude's link is on" } else { "Claude's link is off" }, if bridge_up { look::GOOD_TEXT } else { look::FAINT });
+                    });
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(look::pill_button("Close")).clicked() {
-                        open = false;
-                    }
-                    if ui.add(look::ember_button("Ask Claude about this error")).on_hover_text("Sends the newest error, with where it came from, to Claude").clicked() {
-                        ask_latest = true;
-                    }
-                    if ui.add(look::pill_button("Open logs folder")).clicked() {
-                        let _ = std::fs::create_dir_all(&self.log.dir);
-                        if let Err(e) = std::process::Command::new("xdg-open").arg(&self.log.dir).spawn() {
-                            ui.ctx().copy_text(self.log.dir.display().to_string());
-                            run_line = Some(format!("Couldn't open the logs folder ({e}); its path is copied, paste it in Files."));
-                        }
-                    }
-                    let _ = look::chip(ui, if bridge_up { "Claude's link is on" } else { "Claude's link is off" }, if bridge_up { look::GOOD_TEXT } else { look::FAINT });
-                });
-            });
-            ui.add_space(8.0);
-            ui.horizontal_top(|ui| {
-                // Sources and earlier runs.
-                look::card().show(ui, |ui| ui.vertical(|ui| {
-                    ui.set_width(220.0);
-                    ui.set_min_height(720.0);
-                    ui.label(egui::RichText::new("Sources").color(look::TEXT).strong());
-                    let entry = |ui: &mut egui::Ui, name: &str, n: usize, on: bool| -> bool {
-                        let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
-                        if on {
-                            ui.painter().rect_filled(r, egui::CornerRadius::same(8), look::PICKED);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(r, egui::CornerRadius::same(8), look::CARD);
-                        }
-                        let c = if on { look::EMBER_TEXT } else { look::TEXT };
-                        ui.painter().text(r.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.5), c);
-                        ui.painter().text(r.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, n.to_string(), egui::FontId::proportional(13.0), if on { look::EMBER_TEXT } else { look::DIM });
-                        resp.clicked()
-                    };
-                    if entry(ui, "Everything", lines.len(), pane.source.is_none()) {
-                        pane.source = None;
-                        pane.picked = None;
-                    }
-                    for s in SOURCES {
-                        let n = lines.iter().filter(|l| l.source == s).count();
-                        if entry(ui, s, n, pane.source.as_deref() == Some(s)) {
-                            pane.source = Some(s.to_string());
-                            pane.picked = None;
-                        }
-                    }
-                    ui.separator();
-                    ui.label(egui::RichText::new("Earlier runs").color(look::TEXT).strong());
-                    let mut back = false;
-                    let mut look_at: Option<Run> = None;
-                    if viewing.is_some() && ui.add(look::pill_button("Back to this run")).clicked() {
-                        back = true;
-                    }
-                    let runs = pane.runs.clone().unwrap_or_default();
-                    if runs.is_empty() {
-                        ui.label(egui::RichText::new("None yet: each time the editor runs, its log is kept here.").color(look::DIM).small());
-                    }
-                    for run in runs.iter().take(8) {
-                        let on = viewing.as_ref().is_some_and(|(r, _)| r.file == run.file);
-                        let resp = egui::Frame::new().fill(if on { look::PICKED } else { egui::Color32::TRANSPARENT }).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                            ui.set_width(ui.available_width().max(1.0));
-                            ui.label(egui::RichText::new(format!("{} · {}", run.when, run.what)).color(look::TEXT));
-                            let (t, c) = match run.errors {
-                                0 => ("No errors".to_string(), look::DIM),
-                                1 => ("1 error".to_string(), look::EMBER),
-                                n => (format!("{n} errors"), look::EMBER),
-                            };
-                            ui.label(egui::RichText::new(t).color(c).small());
-                        });
-                        if resp.response.interact(egui::Sense::click()).on_hover_text("Look through this run's messages").clicked() {
-                            look_at = Some(run.clone());
-                        }
-                    }
-                    if back {
-                        new_view = Some(None);
-                        pane.picked = None;
-                    }
-                    if let Some(run) = look_at {
-                        let l = read_run(&run.file);
-                        new_view = Some(Some((run, l)));
-                        pane.picked = None;
-                    }
-                }));
-                // The messages.
-                let middle = (ui.available_width() - 390.0).max(420.0);
-                ui.vertical(|ui| {
-                    ui.set_width(middle);
-                    ui.horizontal(|ui| {
-                        let pill = |ui: &mut egui::Ui, text: String, on: bool, colour: egui::Color32| -> bool {
-                            let b = egui::Button::new(egui::RichText::new(text).color(if on { look::ON_EMBER } else { colour })).fill(if on { look::TEXT } else { egui::Color32::TRANSPARENT }).stroke(egui::Stroke::new(1.0, if on { look::TEXT } else { colour.gamma_multiply(0.5) })).corner_radius(egui::CornerRadius::same(14));
-                            ui.add(b).clicked()
+                ui.add_space(8.0);
+                ui.horizontal_top(|ui| {
+                    // Sources and earlier runs.
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
+                        ui.set_width(220.0);
+                        ui.set_min_height(720.0);
+                        ui.label(egui::RichText::new("Sources").color(look::TEXT).strong());
+                        let entry = |ui: &mut egui::Ui, name: &str, n: usize, on: bool| -> bool {
+                            let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+                            if on {
+                                ui.painter().rect_filled(r, egui::CornerRadius::same(8), look::PICKED);
+                            } else if resp.hovered() {
+                                ui.painter().rect_filled(r, egui::CornerRadius::same(8), look::CARD);
+                            }
+                            let c = if on { look::EMBER_TEXT } else { look::TEXT };
+                            ui.painter().text(r.left_center() + egui::vec2(10.0, 0.0), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.5), c);
+                            ui.painter().text(r.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, n.to_string(), egui::FontId::proportional(13.0), if on { look::EMBER_TEXT } else { look::DIM });
+                            resp.clicked()
                         };
-                        let errors = lines.iter().filter(|l| l.level == Level::Error).count();
-                        let warnings = lines.iter().filter(|l| l.level == Level::Warning).count();
-                        if pill(ui, "All".into(), pane.level.is_none(), look::TEXT) {
-                            pane.level = None;
+                        if entry(ui, "Everything", lines.len(), pane.source.is_none()) {
+                            pane.source = None;
                             pane.picked = None;
                         }
-                        if pill(ui, format!("Errors {errors}"), pane.level == Some(Level::Error), Level::Error.colour()) {
-                            pane.level = Some(Level::Error);
-                            pane.picked = None;
-                        }
-                        if pill(ui, format!("Warnings {warnings}"), pane.level == Some(Level::Warning), Level::Warning.colour()) {
-                            pane.level = Some(Level::Warning);
-                            pane.picked = None;
-                        }
-                        if pill(ui, "Info".into(), pane.level == Some(Level::Info), look::TEXT) {
-                            pane.level = Some(Level::Info);
-                            pane.picked = None;
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(egui::TextEdit::singleline(&mut pane.search).hint_text("Filter messages").desired_width(280.0)).changed() {
+                        for s in SOURCES {
+                            let n = lines.iter().filter(|l| l.source == s).count();
+                            if entry(ui, s, n, pane.source.as_deref() == Some(s)) {
+                                pane.source = Some(s.to_string());
                                 pane.picked = None;
                             }
+                        }
+                        ui.separator();
+                        ui.label(egui::RichText::new("Earlier runs").color(look::TEXT).strong());
+                        let mut back = false;
+                        let mut look_at: Option<Run> = None;
+                        if viewing.is_some() && ui.add(look::pill_button("Back to this run")).clicked() {
+                            back = true;
+                        }
+                        let runs = pane.runs.clone().unwrap_or_default();
+                        if runs.is_empty() {
+                            ui.label(egui::RichText::new("None yet: each time the editor runs, its log is kept here.").color(look::DIM).small());
+                        }
+                        for run in runs.iter().take(8) {
+                            let on = viewing.as_ref().is_some_and(|(r, _)| r.file == run.file);
+                            let resp = egui::Frame::new().fill(if on { look::PICKED } else { egui::Color32::TRANSPARENT }).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                                ui.set_width(ui.available_width().max(1.0));
+                                ui.label(egui::RichText::new(format!("{} · {}", run.when, run.what)).color(look::TEXT));
+                                let (t, c) = match run.errors {
+                                    0 => ("No errors".to_string(), look::DIM),
+                                    1 => ("1 error".to_string(), look::EMBER),
+                                    n => (format!("{n} errors"), look::EMBER),
+                                };
+                                ui.label(egui::RichText::new(t).color(c).small());
+                            });
+                            if resp.response.interact(egui::Sense::click()).on_hover_text("Look through this run's messages").clicked() {
+                                look_at = Some(run.clone());
+                            }
+                        }
+                        if back {
+                            new_view = Some(None);
+                            pane.picked = None;
+                        }
+                        if let Some(run) = look_at {
+                            let l = read_run(&run.file);
+                            new_view = Some(Some((run, l)));
+                            pane.picked = None;
+                        }
+                    }));
+                    // The messages.
+                    let middle = (ui.available_width() - 390.0).max(420.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(middle);
+                        ui.horizontal(|ui| {
+                            let pill = |ui: &mut egui::Ui, text: String, on: bool, colour: egui::Color32| -> bool {
+                                let b = egui::Button::new(egui::RichText::new(text).color(if on { look::ON_EMBER } else { colour })).fill(if on { look::TEXT } else { egui::Color32::TRANSPARENT }).stroke(egui::Stroke::new(1.0, if on { look::TEXT } else { colour.gamma_multiply(0.5) })).corner_radius(egui::CornerRadius::same(14));
+                                ui.add(b).clicked()
+                            };
+                            let errors = lines.iter().filter(|l| l.level == Level::Error).count();
+                            let warnings = lines.iter().filter(|l| l.level == Level::Warning).count();
+                            if pill(ui, "All".into(), pane.level.is_none(), look::TEXT) {
+                                pane.level = None;
+                                pane.picked = None;
+                            }
+                            if pill(ui, format!("Errors {errors}"), pane.level == Some(Level::Error), Level::Error.colour()) {
+                                pane.level = Some(Level::Error);
+                                pane.picked = None;
+                            }
+                            if pill(ui, format!("Warnings {warnings}"), pane.level == Some(Level::Warning), Level::Warning.colour()) {
+                                pane.level = Some(Level::Warning);
+                                pane.picked = None;
+                            }
+                            if pill(ui, "Info".into(), pane.level == Some(Level::Info), look::TEXT) {
+                                pane.level = Some(Level::Info);
+                                pane.picked = None;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(egui::TextEdit::singleline(&mut pane.search).hint_text("Filter messages").desired_width(280.0)).changed() {
+                                    pane.picked = None;
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        let list = shown(lines, pane.level, pane.source.as_deref(), &pane.search);
+                        look::card().show(ui, |ui| ui.vertical(|ui| {
+                            ui.set_width(ui.available_width().max(1.0));
+                            ui.set_min_height(640.0);
+                            if list.is_empty() {
+                                ui.label(egui::RichText::new(if lines.is_empty() { "No messages yet." } else { "No messages match: try All or clear the filter." }).color(look::DIM));
+                            }
+                            egui::ScrollArea::vertical().max_height(640.0).stick_to_bottom(true).show(ui, |ui| {
+                                for (k, l) in list.iter().enumerate() {
+                                    let on = pane.picked == Some(k);
+                                    let resp = egui::Frame::new().fill(if on { look::PICKED } else { egui::Color32::TRANSPARENT }).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
+                                        ui.set_width(ui.available_width().max(1.0));
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(&l.time).monospace().color(look::FAINT));
+                                            ui.add_sized([64.0, 16.0], egui::Label::new(egui::RichText::new(l.level.word()).monospace().color(l.level.colour())));
+                                            ui.add_sized([130.0, 16.0], egui::Label::new(egui::RichText::new(&l.source).monospace().color(look::DIM)).truncate());
+                                            ui.add(egui::Label::new(egui::RichText::new(&l.text).monospace().color(look::TEXT)).truncate());
+                                        });
+                                    });
+                                    if resp.response.interact(egui::Sense::click()).clicked() {
+                                        pane.picked = Some(k);
+                                    }
+                                }
+                            });
+                        }));
+                        ui.add_space(6.0);
+                        // The console's commands (the same console as the game's ` key).
+                        egui::Frame::new().fill(look::PANEL).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new(">").monospace().color(look::EMBER));
+                                let r = ui.add(egui::TextEdit::singleline(&mut pane.command).hint_text("Console command, for example r_fullscreen 1 (help lists them)").font(egui::TextStyle::Monospace).frame(egui::Frame::NONE).desired_width(ui.available_width()));
+                                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !pane.command.trim().is_empty() {
+                                    run_line = Some(std::mem::take(&mut pane.command));
+                                    r.request_focus();
+                                }
+                            });
                         });
                     });
-                    ui.add_space(6.0);
-                    let list = shown(lines, pane.level, pane.source.as_deref(), &pane.search);
+                    // The picked message.
                     look::card().show(ui, |ui| ui.vertical(|ui| {
-                        ui.set_width(ui.available_width().max(1.0));
-                        ui.set_min_height(640.0);
-                        if list.is_empty() {
-                            ui.label(egui::RichText::new(if lines.is_empty() { "No messages yet." } else { "No messages match: try All or clear the filter." }).color(look::DIM));
-                        }
-                        egui::ScrollArea::vertical().max_height(640.0).stick_to_bottom(true).show(ui, |ui| {
-                            for (k, l) in list.iter().enumerate() {
-                                let on = pane.picked == Some(k);
-                                let resp = egui::Frame::new().fill(if on { look::PICKED } else { egui::Color32::TRANSPARENT }).corner_radius(egui::CornerRadius::same(6)).inner_margin(egui::Margin::symmetric(6, 2)).show(ui, |ui| {
+                        ui.set_width(320.0);
+                        ui.set_min_height(720.0);
+                        match &picked_line {
+                            None => {
+                                ui.label(egui::RichText::new("Pick a message to see it here.").color(look::DIM));
+                            }
+                            Some(l) => {
+                                ui.label(egui::RichText::new(l.level.word()).color(l.level.colour()).strong());
+                                let title = l.text.split(['.', '\n', '(']).next().unwrap_or(&l.text).trim();
+                                ui.label(look::heading(title, 15.0));
+                                ui.label(egui::RichText::new(format!("{} · {}", l.source, l.time)).color(look::DIM));
+                                egui::Frame::new().fill(look::BACK).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                                     ui.set_width(ui.available_width().max(1.0));
-                                    ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new(&l.time).monospace().color(look::FAINT));
-                                        ui.add_sized([64.0, 16.0], egui::Label::new(egui::RichText::new(l.level.word()).monospace().color(l.level.colour())));
-                                        ui.add_sized([130.0, 16.0], egui::Label::new(egui::RichText::new(&l.source).monospace().color(look::DIM)).truncate());
-                                        ui.add(egui::Label::new(egui::RichText::new(&l.text).monospace().color(look::TEXT)).truncate());
-                                    });
+                                    ui.label(egui::RichText::new(&l.text).monospace().color(look::SOFT));
                                 });
-                                if resp.response.interact(egui::Sense::click()).clicked() {
-                                    pane.picked = Some(k);
+                                ui.add_space(8.0);
+                                ui.label(egui::RichText::new("What Claude found").color(look::FAINT).strong());
+                                ui.label(egui::RichText::new("Let Claude fix it sends this to Claude with where it came from (claude.ai opens; the message is on the clipboard too). Copy for chat only copies it.").color(look::FAINT));
+                                ui.add_space(12.0);
+                                let w = ui.available_width();
+                                if ui.add(look::ember_button("Let Claude fix it").min_size(egui::vec2(w, 34.0))).clicked() {
+                                    ask_claude = Some((format!("Fix this from the Hearth Engine editor's log: {title}"), for_chat(l)));
+                                }
+                                if ui.add(look::pill_button("Copy for chat").min_size(egui::vec2(w, 34.0))).clicked() {
+                                    ui.ctx().copy_text(for_chat(l));
                                 }
                             }
-                        });
+                        }
                     }));
-                    ui.add_space(6.0);
-                    // The console's commands (the same console as the game's ` key).
-                    egui::Frame::new().fill(look::PANEL).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(egui::CornerRadius::same(10)).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(">").monospace().color(look::EMBER));
-                            let r = ui.add(egui::TextEdit::singleline(&mut pane.command).hint_text("Console command, for example r_fullscreen 1 (help lists them)").font(egui::TextStyle::Monospace).frame(egui::Frame::NONE).desired_width(ui.available_width()));
-                            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !pane.command.trim().is_empty() {
-                                run_line = Some(std::mem::take(&mut pane.command));
-                                r.request_focus();
-                            }
-                        });
-                    });
                 });
-                // The picked message.
-                look::card().show(ui, |ui| ui.vertical(|ui| {
-                    ui.set_width(320.0);
-                    ui.set_min_height(720.0);
-                    match &picked_line {
-                        None => {
-                            ui.label(egui::RichText::new("Pick a message to see it here.").color(look::DIM));
-                        }
-                        Some(l) => {
-                            ui.label(egui::RichText::new(l.level.word()).color(l.level.colour()).strong());
-                            let title = l.text.split(['.', '\n', '(']).next().unwrap_or(&l.text).trim();
-                            ui.label(look::heading(title, 15.0));
-                            ui.label(egui::RichText::new(format!("{} · {}", l.source, l.time)).color(look::DIM));
-                            egui::Frame::new().fill(look::BACK).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                                ui.set_width(ui.available_width().max(1.0));
-                                ui.label(egui::RichText::new(&l.text).monospace().color(look::SOFT));
-                            });
-                            ui.add_space(8.0);
-                            ui.label(egui::RichText::new("What Claude found").color(look::FAINT).strong());
-                            ui.label(egui::RichText::new("Let Claude fix it sends this to Claude with where it came from (claude.ai opens; the message is on the clipboard too). Copy for chat only copies it.").color(look::FAINT));
-                            ui.add_space(12.0);
-                            let w = ui.available_width();
-                            if ui.add(look::ember_button("Let Claude fix it").min_size(egui::vec2(w, 34.0))).clicked() {
-                                ask_claude = Some((format!("Fix this from the Hearth Engine editor's log: {title}"), for_chat(l)));
-                            }
-                            if ui.add(look::pill_button("Copy for chat").min_size(egui::vec2(w, 34.0))).clicked() {
-                                ui.ctx().copy_text(for_chat(l));
-                            }
-                        }
-                    }
-                }));
             });
-        });
+        }
         pane.viewing = match new_view {
             Some(v) => v,
             None => viewing,

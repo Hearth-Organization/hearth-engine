@@ -50,27 +50,29 @@ impl Editor {
         let mut run = None;
         let mut rescan = false;
         let have_bridge = self.bridge.is_some();
-        egui::Window::new("Python scripts").open(&mut open).default_size([360.0, 300.0]).fade_in(false).show(ui.ctx(), |ui| {
-            if !have_bridge {
-                ui.colored_label(crate::look::BAD, "The editor's link isn't on (no project.json in this folder), so scripts can't reach it.");
-            }
-            if pane.scripts.is_empty() {
-                ui.label("No scripts yet. Put .py files in scripts/; they drive the editor with:");
-                ui.code("from hearth_editor import Editor\ned = Editor()\nprint(ed.level())");
-            }
-            for s in &pane.scripts {
-                ui.horizontal(|ui| {
-                    let busy = pane.running.iter().any(|(n, _)| Path::new(n) == s.as_path());
-                    if ui.add_enabled(have_bridge && !busy, egui::Button::new(if busy { "Running…" } else { "Run" })).clicked() {
-                        run = Some(s.clone());
-                    }
-                    ui.label(s.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-                });
-            }
-            if ui.button("Look again").clicked() {
-                rescan = true;
-            }
-        });
+        if crate::tabs::shown(ui.ctx(), "Python scripts") {
+            crate::tabs::place(ui.ctx(), egui::Window::new("Python scripts").open(&mut open).default_size([360.0, 300.0]).fade_in(false), "Python scripts").show(ui.ctx(), |ui| {
+                if !have_bridge {
+                    ui.colored_label(crate::look::BAD, "The editor's link isn't on (no project.json in this folder), so scripts can't reach it.");
+                }
+                if pane.scripts.is_empty() {
+                    ui.label("No scripts yet. Put .py files in scripts/; they drive the editor with:");
+                    ui.code("from hearth_editor import Editor\ned = Editor()\nprint(ed.level())");
+                }
+                for s in &pane.scripts {
+                    ui.horizontal(|ui| {
+                        let busy = pane.running.iter().any(|(n, _)| Path::new(n) == s.as_path());
+                        if ui.add_enabled(have_bridge && !busy, egui::Button::new(if busy { "Running…" } else { "Run" })).clicked() {
+                            run = Some(s.clone());
+                        }
+                        ui.label(s.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
+                    });
+                }
+                if ui.button("Look again").clicked() {
+                    rescan = true;
+                }
+            });
+        }
         if rescan {
             pane.scripts = scripts_in(&self.folder);
         }
