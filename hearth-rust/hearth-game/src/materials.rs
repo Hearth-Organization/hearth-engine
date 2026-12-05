@@ -56,11 +56,13 @@ pub struct MaterialFile {
     pub occlusion_map: Option<String>,
     /// Its colour from the level's virtual texture (a huge ground picture streamed in pages).
     pub virtual_texture: bool,
+    /// The height map really moves the surface up close (a finer mesh), not only looks deep.
+    pub displace: bool,
 }
 
 impl Default for MaterialFile {
     fn default() -> MaterialFile {
-        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: String::new(), canvas: None, kind: "standard".into(), clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false }
+        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: String::new(), canvas: None, kind: "standard".into(), clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false }
     }
 }
 
@@ -214,6 +216,7 @@ impl MaterialCache {
             scatter: f.scatter,
             occlusion_map: pic(&f.occlusion_map, 2),
             virtual_texture: f.virtual_texture,
+            displace: f.displace,
         }
     }
 

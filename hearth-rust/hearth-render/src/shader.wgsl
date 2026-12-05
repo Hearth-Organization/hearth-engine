@@ -342,9 +342,17 @@ fn vs_main(v: VIn) -> VOut {
         let gust = 0.65 + 0.35 * sin(frame.wind.w * 1.7 + foot.x * 0.37 + foot.y * 0.53) + 0.15 * sin(frame.wind.w * 4.3 + foot.x * 1.3);
         w = vec4<f32>(w.xy + frame.wind.xy * object.motion.x * up * up * gust, w.z, w.w);
     }
+    let wn = (place * (object.normal * b * vec4<f32>(v.normal, 0.0))).xyz;
+    // Displaced up close (its finer mesh): pushed in where the height map is low, by the material's depth.
+    if (object.scatter.w > 0.5 && object.relief.y > 0.5) {
+        let n = normalize(wn);
+        let duv = surface_uv(v.uv, w.xyz, n);
+        let hgt = textureSampleLevel(height_tex, base_sampler, duv, 0.0).r;
+        w = vec4<f32>(w.xyz + n * (hgt - 1.0) * object.relief.x, 1.0);
+    }
     o.world = w.xyz;
     o.clip = frame.view_proj * w;
-    o.normal = (place * (object.normal * b * vec4<f32>(v.normal, 0.0))).xyz;
+    o.normal = wn;
     o.uv = v.uv;
     o.now_clip = frame.plain_view_proj * w;
     let was = place * object.prev_model * b * vec4<f32>(v.pos, 1.0);
@@ -648,7 +656,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let duv2 = dpdy(suv0);
     var suv = suv0;
     let to_eye = distance(frame.camera.xyz, i.world);
-    if (object.relief.y > 0.5 && object.relief.x > 0.0 && to_eye < 20.0) {
+    if (object.relief.y > 0.5 && object.relief.x > 0.0 && to_eye < 20.0 && object.scatter.w < 0.5) {
         let fade = 1.0 - smoothstep(12.0, 20.0, to_eye);
         suv = relief_uv(suv0, normalize(frame.camera.xyz - i.world), normalize(i.normal), dp1, dp2, duv1, duv2, object.relief.x * fade);
     }

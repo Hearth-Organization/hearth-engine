@@ -123,6 +123,9 @@ pub struct Material {
     /// Its colour from the renderer's virtual texture (`Renderer::set_virtual_texture`: a huge ground picture
     /// streamed in pages), by where it is on the ground, instead of its own picture.
     pub virtual_texture: bool,
+    /// The height map really moves the surface (a finer copy of the mesh, pushed in by `height_scale` metres where
+    /// the map is low) within `FINE_DISTANCE` of the camera, instead of only looking deep (parallax).
+    pub displace: bool,
 }
 
 /// A material shader (`Renderer::add_material_shader`).
@@ -182,7 +185,7 @@ impl MaterialKind {
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false }
     }
 }
 
@@ -596,6 +599,10 @@ struct GpuFrame {
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
+/// Things with `Material::displace` closer than this (metres, to their box) are drawn with their finer mesh.
+pub const FINE_DISTANCE: f32 = 25.0;
+/// A finer mesh is made only for meshes up to this many triangles (it has 16 times as many).
+pub const FINE_MAX_TRIANGLES: usize = 8192;
 /// Bones a skinned mesh can have.
 pub const MAX_BONES: usize = 128;
 /// Spot lights that cast shadows at once (the first ones in the scene's list).
@@ -729,6 +736,8 @@ pub struct Renderer {
     shadow_frame_group: wgpu::BindGroup,
     shadow_map: wgpu::Texture,
     meshes: HashMap<MeshId, GpuMesh>,
+    /// Finer copies of meshes (each triangle in 16) for displaced materials up close, made when first needed.
+    fine: HashMap<MeshId, GpuMesh>,
     textures: HashMap<TextureId, wgpu::TextureView>,
     /// Textures replaced every frame (video), with their size.
     video_textures: HashMap<TextureId, (wgpu::Texture, u32, u32)>,
@@ -1006,7 +1015,8 @@ impl Renderer {
             entries: &[
                 uniform_entry(),
                 texture_entry(1, wgpu::TextureSampleType::Float { filterable: true }),
-                sampler_entry(2, wgpu::SamplerBindingType::Filtering),
+                // the sampler and the height map are read where the corners are too (displacement up close)
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
                 texture_entry(3, wgpu::TextureSampleType::Float { filterable: true }),
                 texture_entry(4, wgpu::TextureSampleType::Float { filterable: true }),
                 texture_entry(5, wgpu::TextureSampleType::Float { filterable: true }),
@@ -1017,7 +1027,7 @@ impl Renderer {
                     count: None,
                 },
                 // A height map (close-up depth), and the scene's ground: its colour and heights.
-                texture_entry(7, wgpu::TextureSampleType::Float { filterable: true }),
+                wgpu::BindGroupLayoutEntry { binding: 7, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 texture_entry(8, wgpu::TextureSampleType::Float { filterable: true }),
                 texture_entry(9, wgpu::TextureSampleType::Float { filterable: true }),
                 // an occlusion picture of its own
@@ -1308,6 +1318,7 @@ impl Renderer {
             shadow_frame_group,
             shadow_map,
             meshes: HashMap::new(),
+            fine: HashMap::new(),
             textures: HashMap::new(),
             video_textures: HashMap::new(),
             details: HashMap::new(),
@@ -1608,6 +1619,7 @@ impl Renderer {
             return Err(format!("the mesh had {} corners, not {}", m.vertices.size() / std::mem::size_of::<Vertex>() as u64, vertices.len()));
         }
         self.queue.write_buffer(&m.vertices, 0, bytemuck::cast_slice(vertices));
+        self.fine.remove(&id);
         if let Some(k) = self.kept.meshes.get_mut(&id.0) {
             k.vertices = vertices.to_vec();
         }
@@ -1624,6 +1636,7 @@ impl Renderer {
     }
 
     pub fn remove_mesh(&mut self, id: MeshId) {
+        self.fine.remove(&id);
         self.rt_meshes.remove(&id);
         self.meshes.remove(&id);
         self.kept.meshes.remove(&id.0);
@@ -1934,7 +1947,7 @@ impl Renderer {
             motion: [m.sway.max(0.0), 0.0, 0.0, 0.0],
             prev_model: prev.to_cols_array_2d(),
             kind: [m.kind as u32 as f32, m.clear_coat.clamp(0.0, 1.0), if m.occlusion_map.is_some() { 1.0 } else { 0.0 }, if m.virtual_texture { 1.0 } else { 0.0 }],
-            scatter: [m.scatter[0], m.scatter[1], m.scatter[2], 0.0],
+            scatter: [m.scatter[0], m.scatter[1], m.scatter[2], if m.displace && m.height_map.is_some() { 1.0 } else { 0.0 }],
             ground_z: self.ground_now.map(|g| [g.heights[0], if g.height.is_some() { g.heights[1] } else { g.heights[0] }, 0.0, 0.0]).unwrap_or([0.0; 4]),
         };
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("object"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
@@ -1988,6 +2001,12 @@ impl Renderer {
         let mut seen: HashMap<MeshId, u32> = HashMap::new();
         for o in &scene.objects {
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
+            // Displaced up close: its finer mesh, pushed by its height map; farther, the mesh as it is (and parallax).
+            let fine = if self.wants_fine(o, eye) { self.fine.get(&o.mesh) } else { None };
+            let mesh = fine.unwrap_or(mesh);
+            let mut material = o.material;
+            material.displace = fine.is_some();
+            let o = &Object { material, ..*o };
             // Where it was last frame: the same mesh's same turn in the list (the scene's order is the world's).
             let n = seen.entry(o.mesh).or_insert(0);
             let prev = self.prev_places.get(&(o.mesh, *n)).copied().unwrap_or(o.transform);
@@ -2200,6 +2219,45 @@ impl Renderer {
         })
     }
 
+    /// Whether a thing is drawn with its finer mesh this frame (displaced, close enough, small enough).
+    fn wants_fine(&self, o: &Object, eye: Vec3) -> bool {
+        if !(o.material.displace && o.material.height_map.is_some() && o.material.height_scale > 0.0) {
+            return false;
+        }
+        let Some(m) = self.meshes.get(&o.mesh) else { return false };
+        let centre = o.transform.transform_point3((m.bounds.0 + m.bounds.1) * 0.5);
+        let reach = o.transform.transform_vector3((m.bounds.1 - m.bounds.0) * 0.5).length();
+        (centre.distance(eye) - reach) < FINE_DISTANCE && (m.count as usize / 3) <= FINE_MAX_TRIANGLES
+    }
+
+    /// Makes the finer meshes this frame needs (once each).
+    fn make_fine_meshes(&mut self, scene: &Scene) {
+        let eye = scene.camera.eye;
+        let need: Vec<MeshId> = scene.objects.iter().filter(|o| self.wants_fine(o, eye) && !self.fine.contains_key(&o.mesh)).map(|o| o.mesh).collect();
+        for id in need {
+            let Some(src) = self.kept.meshes.get(&id.0) else { continue };
+            let fine = shapes::subdivide(src, 2);
+            let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("fine vertices"), contents: bytemuck::cast_slice(&fine.vertices), usage: wgpu::BufferUsages::VERTEX });
+            let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("fine indices"), contents: bytemuck::cast_slice(&fine.indices), usage: wgpu::BufferUsages::INDEX });
+            let mut skin_bytes = vec![0u8; fine.vertices.len() * 8];
+            for (k, (j, w)) in fine.joints.iter().zip(&fine.weights).enumerate() {
+                let total: f32 = w.iter().sum::<f32>().max(1e-6);
+                skin_bytes[k * 8..k * 8 + 4].copy_from_slice(j);
+                for c in 0..4 {
+                    skin_bytes[k * 8 + 4 + c] = ((w[c] / total).clamp(0.0, 1.0) * 255.0).round() as u8;
+                }
+            }
+            let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("fine skin"), contents: &skin_bytes, usage: wgpu::BufferUsages::VERTEX });
+            let bounds = self.meshes.get(&id).map(|m| m.bounds).unwrap_or((Vec3::ZERO, Vec3::ZERO));
+            self.fine.insert(id, GpuMesh { vertices, indices, skin, count: fine.indices.len() as u32, bounds });
+        }
+    }
+
+    /// How many finer meshes are on the card (made for displaced things up close).
+    pub fn fine_meshes(&self) -> usize {
+        self.fine.len()
+    }
+
     /// Streams a huge ground picture (vt.rs) onto every material with `virtual_texture` on, by where it is on the
     /// ground (`area`, world metres). Pages load on other threads and come in a few a frame.
     pub fn set_virtual_texture(&mut self, source: std::sync::Arc<dyn vt::PageSource>, area: vt::VtArea) {
@@ -2259,6 +2317,7 @@ impl Renderer {
     /// Draws the scene into the renderer's picture.
     fn draw(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
         self.update_virtual_texture(&scene.camera);
+        self.make_fine_meshes(scene);
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame_data(scene)));
         // The lamps past the first MAX_LIGHTS, listed in the clusters they reach.
         if scene.lights.len() > MAX_LIGHTS {

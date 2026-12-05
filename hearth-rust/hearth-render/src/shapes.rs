@@ -216,3 +216,45 @@ pub fn dev_grid(size: u32) -> Vec<u8> {
     }
     px
 }
+
+/// Each triangle split into four at its sides' middles (shared middles made once), `times` times: a finer mesh for
+/// displacement up close (wgpu has no tessellation). Skinned meshes keep their bones' weights from the nearer end.
+pub fn subdivide(mesh: &MeshData, times: u32) -> MeshData {
+    let mut m = mesh.clone();
+    for _ in 0..times {
+        let mut verts = m.vertices.clone();
+        let mut joints = m.joints.clone();
+        let mut weights = m.weights.clone();
+        let mut mids: std::collections::HashMap<(u32, u32), u32> = std::collections::HashMap::new();
+        let mut mid = |a: u32, b: u32, verts: &mut Vec<Vertex>, joints: &mut Vec<[u8; 4]>, weights: &mut Vec<[f32; 4]>| -> u32 {
+            let key = (a.min(b), a.max(b));
+            if let Some(&k) = mids.get(&key) {
+                return k;
+            }
+            let (va, vb) = (verts[a as usize], verts[b as usize]);
+            let avg3 = |x: [f32; 3], y: [f32; 3]| [(x[0] + y[0]) * 0.5, (x[1] + y[1]) * 0.5, (x[2] + y[2]) * 0.5];
+            let n = glam::Vec3::from(avg3(va.normal, vb.normal)).normalize_or(glam::Vec3::Z);
+            verts.push(Vertex { pos: avg3(va.pos, vb.pos), normal: n.to_array(), uv: [(va.uv[0] + vb.uv[0]) * 0.5, (va.uv[1] + vb.uv[1]) * 0.5] });
+            if !joints.is_empty() {
+                joints.push(joints[a as usize]);
+                weights.push(weights[a as usize]);
+            }
+            let k = verts.len() as u32 - 1;
+            mids.insert(key, k);
+            k
+        };
+        let mut indices = Vec::with_capacity(m.indices.len() * 4);
+        for t in m.indices.chunks(3) {
+            let (a, b, c) = (t[0], t[1], t[2]);
+            let ab = mid(a, b, &mut verts, &mut joints, &mut weights);
+            let bc = mid(b, c, &mut verts, &mut joints, &mut weights);
+            let ca = mid(c, a, &mut verts, &mut joints, &mut weights);
+            indices.extend_from_slice(&[a, ab, ca, ab, b, bc, ca, bc, c, ab, bc, ca]);
+        }
+        m.vertices = verts;
+        m.joints = joints;
+        m.weights = weights;
+        m.indices = indices;
+    }
+    m
+}

@@ -1822,3 +1822,38 @@ fn a_huge_ground_picture_streams_in_pages_sharp_near_the_camera() {
     let p = pixel(&plain, w, w / 2, h - 6);
     assert!(p[0].abs_diff(p[2]) < 12, "plain grey-white without it: {p:?}");
 }
+
+#[test]
+fn a_displaced_surface_really_moves_up_close_on_a_finer_mesh() {
+    let (w, h) = (160, 120);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    // A height map that's low everywhere: displaced, the whole floor sinks by its depth (half a metre).
+    let low = r.add_texture(&[0, 0, 0, 255], 1, 1).unwrap();
+    let floor = r.add_mesh(&shapes::plane(4.0)).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -3.0, 1.0), target: Vec3::ZERO, up: Vec3::Z, ..Camera::default() }, ambient: [0.6; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    let mat = Material { color: [0.8, 0.8, 0.8, 1.0], height_map: Some(low), height_scale: 0.5, ..Material::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: mat });
+    let lit = |img: &[u8]| (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| pixel(img, w, x, y)[0] > 40).count();
+    let flat = r.render(&scene).unwrap();
+    assert_eq!(r.fine_meshes(), 0, "no finer mesh without displace");
+    scene.objects[0].material.displace = true;
+    let sunk = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("displaced.png"), &sunk, w, h).unwrap();
+    assert_eq!(r.fine_meshes(), 1, "its finer mesh was made");
+    assert!(lit(&sunk) * 10 < lit(&flat) * 9, "sunk half a metre, farther off, it covers less of the picture: {} vs {}", lit(&sunk), lit(&flat));
+    // Far away it's drawn as it is (no finer mesh used; the same as without displace).
+    scene.camera = Camera { eye: Vec3::new(0.0, -60.0, 20.0), target: Vec3::ZERO, up: Vec3::Z, ..Camera::default() };
+    let far_on = r.render(&scene).unwrap();
+    scene.objects[0].material.displace = false;
+    let far_off = r.render(&scene).unwrap();
+    assert_eq!(lit(&far_on), lit(&far_off), "far off, displacement waits for the camera to come close");
+    // Subdividing: 16 triangles for each, and every corner still on the plane.
+    let m = shapes::subdivide(&shapes::plane(4.0), 2);
+    assert_eq!(m.indices.len(), shapes::plane(4.0).indices.len() * 16);
+    assert!(m.vertices.iter().all(|v| v.pos[2].abs() < 1e-6));
+}
