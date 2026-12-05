@@ -379,51 +379,6 @@ impl Editor {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_chat_reads_both_sides_in_order() {
-        let dir = std::env::temp_dir().join(format!("hearth-claude-chat-{}", std::process::id()));
-        let chat = dir.join("chat");
-        std::fs::create_dir_all(&chat).unwrap();
-        std::fs::write(chat.join("20261205-010000-000-owner.json"), r#"{"from":"owner","text":"Make the hallway darker"}"#).unwrap();
-        std::fs::write(chat.join("20261205-010100-000-claude.json"), r#"{"from":"claude","text":"Dimmed the four lamps to 40%","chips":["Edit scene","Screenshots"]}"#).unwrap();
-        std::fs::write(chat.join("broken.json"), "{not json").unwrap();
-        let m = read_chat(&dir);
-        assert_eq!(m.len(), 2, "the broken file is skipped");
-        assert!(m[0].from_owner && !m[1].from_owner);
-        assert_eq!(m[1].chips, ["Edit scene", "Screenshots"]);
-        assert_eq!(status(&dir).0, "not connected");
-        std::fs::write(dir.join("heartbeat.json"), "{}").unwrap();
-        assert_eq!(status(&dir).0, "● ready");
-        bridge::activity(&dir, "placed Door");
-        assert_eq!(status(&dir).0, "● connected");
-        assert!(lately(&dir)[0].ends_with("placed Door"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn addresses_and_dates_are_written_right() {
-        assert_eq!(percent("Fix it: a/b?"), "Fix%20it%3A%20a%2Fb%3F");
-        assert_eq!(civil(0), (1970, 1, 1));
-        assert_eq!(civil(20_792), (2026, 12, 5));
-    }
-
-    #[test]
-    fn levels_are_found_by_name() {
-        let dir = std::env::temp_dir().join(format!("hearth-claude-levels-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("Levels/Hallway")).unwrap();
-        std::fs::write(dir.join("project.json"), "{}").unwrap();
-        std::fs::write(dir.join("Levels/Hallway/Hallway.json"), "{}").unwrap();
-        assert_eq!(find_level(&dir, "Hallway"), Some(dir.join("Levels/Hallway/Hallway.json")));
-        assert_eq!(find_level(&dir, "project"), None, "the project file isn't a level");
-        assert_eq!(find_level(&dir, "Nowhere"), None);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
 impl Editor {
     /// "Let Claude fix it": the problem goes to Claude (ask_claude), the message on the clipboard, a note of it.
     pub fn let_claude_fix(&mut self, ctx: &egui::Context, title: &str, details: &str) {
@@ -471,5 +426,50 @@ impl Editor {
             let reply = self.bridge_op(&req, renderer);
             let _ = back.send(reply);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_chat_reads_both_sides_in_order() {
+        let dir = std::env::temp_dir().join(format!("hearth-claude-chat-{}", std::process::id()));
+        let chat = dir.join("chat");
+        std::fs::create_dir_all(&chat).unwrap();
+        std::fs::write(chat.join("20261205-010000-000-owner.json"), r#"{"from":"owner","text":"Make the hallway darker"}"#).unwrap();
+        std::fs::write(chat.join("20261205-010100-000-claude.json"), r#"{"from":"claude","text":"Dimmed the four lamps to 40%","chips":["Edit scene","Screenshots"]}"#).unwrap();
+        std::fs::write(chat.join("broken.json"), "{not json").unwrap();
+        let m = read_chat(&dir);
+        assert_eq!(m.len(), 2, "the broken file is skipped");
+        assert!(m[0].from_owner && !m[1].from_owner);
+        assert_eq!(m[1].chips, ["Edit scene", "Screenshots"]);
+        assert_eq!(status(&dir).0, "not connected");
+        std::fs::write(dir.join("heartbeat.json"), "{}").unwrap();
+        assert_eq!(status(&dir).0, "● ready");
+        bridge::activity(&dir, "placed Door");
+        assert_eq!(status(&dir).0, "● connected");
+        assert!(lately(&dir)[0].ends_with("placed Door"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn addresses_and_dates_are_written_right() {
+        assert_eq!(percent("Fix it: a/b?"), "Fix%20it%3A%20a%2Fb%3F");
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(20_792), (2026, 12, 5));
+    }
+
+    #[test]
+    fn levels_are_found_by_name() {
+        let dir = std::env::temp_dir().join(format!("hearth-claude-levels-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("Levels/Hallway")).unwrap();
+        std::fs::write(dir.join("project.json"), "{}").unwrap();
+        std::fs::write(dir.join("Levels/Hallway/Hallway.json"), "{}").unwrap();
+        assert_eq!(find_level(&dir, "Hallway"), Some(dir.join("Levels/Hallway/Hallway.json")));
+        assert_eq!(find_level(&dir, "project"), None, "the project file isn't a level");
+        assert_eq!(find_level(&dir, "Nowhere"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

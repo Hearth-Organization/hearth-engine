@@ -132,11 +132,9 @@ impl Editor {
                     ui.label(egui::RichText::new(&t.text).color(look::SOFT));
                     if t.claude || t.action.is_some() {
                         ui.horizontal(|ui| {
-                            if t.claude {
-                                if ui.add(look::ember_button("Let Claude fix it")).clicked() {
-                                    fix = Some((t.title.clone(), t.text.clone()));
-                                    gone = Some(k);
-                                }
+                            if t.claude && ui.add(look::ember_button("Let Claude fix it")).clicked() {
+                                fix = Some((t.title.clone(), t.text.clone()));
+                                gone = Some(k);
                             }
                             if let Some((words, a)) = t.action {
                                 if ui.add(look::pill_button(words)).clicked() {
