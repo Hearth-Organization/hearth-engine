@@ -429,7 +429,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     // what faces up (thicker the flatter), dirt in patches; a sheltered material keeps out of it.
     if (object.more.w < 0.5 && dot(frame.weather, vec4<f32>(1.0)) > 0.0) {
         let up = normalize(i.normal).z;
-        let patch = damp_noise(i.world * 0.35);
+        let blot = damp_noise(i.world * 0.35);
         let wet = frame.weather.x;
         albedo *= 1.0 - 0.38 * wet * (1.0 - metallic);
         rough = mix(rough, max(rough * 0.35, 0.06), wet);
@@ -437,10 +437,10 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         albedo *= 1.0 - 0.3 * pool;
         rough = mix(rough, 0.03, pool);
         n = normalize(mix(n, normalize(i.normal), pool));
-        let dirt = frame.weather.z * smoothstep(0.45, 0.75, patch + (1.0 - up) * 0.1);
+        let dirt = frame.weather.z * smoothstep(0.45, 0.75, blot + (1.0 - up) * 0.1);
         albedo = mix(albedo, vec3<f32>(0.22, 0.17, 0.11), dirt * 0.85);
         rough = mix(rough, 0.9, dirt * (1.0 - wet));
-        let cover = frame.weather.y * smoothstep(0.25, 0.7, up + (patch - 0.5) * 0.35 - (1.0 - frame.weather.y) * 0.3);
+        let cover = frame.weather.y * smoothstep(0.25, 0.7, up + (blot - 0.5) * 0.35 - (1.0 - frame.weather.y) * 0.3);
         albedo = mix(albedo, vec3<f32>(0.88, 0.91, 0.96), cover);
         rough = mix(rough, 0.55, cover);
         metallic = metallic * (1.0 - cover);
