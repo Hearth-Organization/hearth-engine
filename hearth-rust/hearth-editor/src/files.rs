@@ -31,7 +31,7 @@ impl Kind {
         } else {
             match ext.as_str() {
                 "json" | "level" => Kind::Level,
-                "glb" | "gltf" => Kind::Model,
+                "glb" | "gltf" | "fbx" | "obj" => Kind::Model,
                 "png" | "jpg" | "jpeg" | "ktx2" | "dds" => Kind::Picture,
                 "ogg" | "wav" | "mp3" | "flac" => Kind::Sound,
                 "hs" | "hscript" | "lua" | "detail" => Kind::Script,

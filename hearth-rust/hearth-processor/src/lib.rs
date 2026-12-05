@@ -37,7 +37,7 @@ impl Kind {
         let ext = lower.rsplit('.').next().unwrap_or("");
         Some(match ext {
             "png" | "jpg" | "jpeg" | "hdr" => Kind::Texture,
-            "glb" | "gltf" => Kind::Model,
+            "glb" | "gltf" | "fbx" | "obj" => Kind::Model,
             "json" | "level" | "hs" | "hscript" | "lua" | "detail" | "ogg" | "wav" | "mp3" | "flac" | "ttf" | "otf" | "dds" | "ktx2" | "bin" | "txt" => Kind::Copy,
             _ => return None,
         })

@@ -188,7 +188,7 @@ pub fn look_at(path: &Path, dest: &str, materials: bool) -> Incoming {
                 Err(e) => State::WontImport(e),
             };
         }
-        "glb" | "gltf" => {
+        "glb" | "gltf" | "fbx" | "obj" => {
             inc.kind = Kind::Model;
             match hearth_assets::load(path) {
                 Ok(m) => {
@@ -215,10 +215,10 @@ pub fn look_at(path: &Path, dest: &str, materials: bool) -> Incoming {
                 }
             }
         }
-        "fbx" | "obj" | "blend" | "dae" | "3ds" => {
+        "blend" | "dae" | "3ds" => {
             inc.kind = Kind::Model;
             inc.about = format!("{} isn't read here", ext.to_uppercase());
-            inc.state = State::WontImport("export it as .glb (glTF) from the program it came from".into());
+            inc.state = State::WontImport("export it as .glb (glTF) or .fbx from the program it came from".into());
         }
         "wav" => {
             inc.kind = Kind::Sound;
@@ -423,7 +423,7 @@ pub fn model_files(folder: &Path) -> Vec<String> {
                 if !name.starts_with('.') && !matches!(name.as_str(), "Cache" | "target") {
                     stack.push(p);
                 }
-            } else if matches!(p.extension().and_then(|x| x.to_str()).map(str::to_lowercase).as_deref(), Some("gltf" | "glb" | "obj")) {
+            } else if matches!(p.extension().and_then(|x| x.to_str()).map(str::to_lowercase).as_deref(), Some("gltf" | "glb" | "obj" | "fbx")) {
                 if let Ok(rel) = p.strip_prefix(folder) {
                     out.push(rel.to_string_lossy().into_owned());
                 }
@@ -709,7 +709,7 @@ mod tests {
         assert_eq!(pane.files.len(), 5);
         let by = |n: &str| pane.files.iter().find(|f| f.name == n).unwrap().clone();
         assert_eq!(by("carpet_damp_01.png").about, "32² · makes a carpet damp 01 material");
-        assert!(matches!(by("entity_smiler.fbx").state, State::WontImport(_)));
+        assert!(matches!(by("entity_smiler.fbx").state, State::WontImport(_)), "a broken FBX says it can't be read");
         assert_eq!(by("hum_loop.wav").about, "48 kHz · 1 s");
         assert_eq!(by("hatch_metal.glb").kind, Kind::Model);
         let o = Options { dest: "Assets/Level0/".into(), compress: false, ..Options::default() };

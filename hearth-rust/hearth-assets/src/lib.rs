@@ -1,8 +1,10 @@
 //! Models from files: glTF 2.0 (.gltf and .glb, what Blender, Tripo3D and most tools export), read into
-//! meshes, materials, textures, the node tree and lights, ready for hearth-game to put into a world.
+//! meshes, materials, textures, the node tree and lights, ready for hearth-game to put into a world. FBX and OBJ
+//! come in the same way through ufbx ([`fbx`]).
 //!
 //! glTF is Y-up and Hearth is Z-up: [`ModelFile::UP_FIX`] turns one into the other (hearth-game does this).
 
+pub mod fbx;
 pub mod lod;
 
 use std::path::Path;
@@ -158,6 +160,10 @@ pub fn load(path: &Path) -> Result<ModelFile, String> {
     // on disk, or in one of the game's .pak files (hearth-vfs: copied out with the files beside it, once)
     let real = hearth_vfs::local(path, None).map_err(|e| format!("can't read the model {}: {e}", path.display()))?;
     let path = real.as_path();
+    // FBX and OBJ through ufbx (fbx.rs); glTF and GLB below.
+    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("fbx") || e.eq_ignore_ascii_case("obj")) {
+        return fbx::load(path).map_err(|e| format!("can't read the model {}: {e}", path.display()));
+    }
     let bytes = std::fs::read(path).map_err(|e| format!("can't read the model {}: {e}", path.display()))?;
     let base = path.parent().unwrap_or(Path::new("."));
     import(&bytes, Some(base)).map_err(|e| format!("can't read the model {}: {e}", path.display()))

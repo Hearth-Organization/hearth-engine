@@ -77,7 +77,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   editor's Import settings, Save and bring it in again; test `model_files_keep_their_import_settings_next_to_them`).
   LODs made on import (`hearth-assets::lod`: two fewer-triangle copies, half and a fifth, by merging close points
   with seams kept; drawn past 12 and 30 times the part's size; `Lods` on each part; Import settings › Fewer
-  triangles far away; test `lods_keep_fewer_triangles_and_the_shape`). Missing: FBX.
+  triangles far away; test `lods_keep_fewer_triangles_and_the_shape`). FBX and OBJ through ufbx (`hearth-assets::fbx`: meshes
+  split by material, materials, textures inside the file or beside it, the node tree, in glTF's axes and metres; the
+  editor's Import and the asset processor take them; test `obj_and_fbx_models_come_in_as_meshes_split_by_material`).
+  Missing: FBX skins and animations (an FBX with a skeleton comes in posed as saved, and says so).
 - [x] Textures (ImageProcessingAtom): `hearth-texture` (BC1–BC5, mips, normal maps; BC7 and HDR BC6H by
   Hearth's own encoders, read back by an independent reader in the tests; cube maps from panoramas; presets per
   kind of picture: albedo, normals, greyscale masks, packed maps, emissive, skies), used by `hearth-processor`
