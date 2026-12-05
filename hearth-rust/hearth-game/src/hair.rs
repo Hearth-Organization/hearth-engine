@@ -29,11 +29,14 @@ pub struct Hair {
     /// Linear colour.
     pub color: [f32; 4],
     pub seed: u32,
+    /// The bone it grows on (a skinned character's head: the entity of that name among this one's children, moved
+    /// by its animation); empty: the entity itself.
+    pub bone: String,
 }
 
 impl Default for Hair {
     fn default() -> Hair {
-        Hair { strands: 200, segments: 8, length: 0.3, patch: [0.2, 0.2], width: 0.01, stiffness: 0.15, wind: Vec3::ZERO, damping: 0.05, color: [0.25, 0.16, 0.08, 1.0], seed: 1 }
+        Hair { strands: 200, segments: 8, length: 0.3, patch: [0.2, 0.2], width: 0.01, stiffness: 0.15, wind: Vec3::ZERO, damping: 0.05, color: [0.25, 0.16, 0.08, 1.0], seed: 1, bone: String::new() }
     }
 }
 
@@ -73,6 +76,20 @@ fn make(h: &Hair, world: Mat4) -> HairState {
     HairState { made_from: h.clone(), before: strands.clone(), strands, rest, mesh: None, dirty: true }
 }
 
+/// The entity named `name` among `e`'s children and theirs (a model's bones), nearest first.
+pub fn named_below(w: &World, e: Entity, name: &str) -> Option<Entity> {
+    let mut queue = std::collections::VecDeque::from([e]);
+    while let Some(x) = queue.pop_front() {
+        for &c in w.get::<hearth_world::Children>(x).map(|c| c.0.as_slice()).unwrap_or(&[]) {
+            if w.get::<hearth_world::Name>(c).is_some_and(|n| n.0 == name) {
+                return Some(c);
+            }
+            queue.push_back(c);
+        }
+    }
+    None
+}
+
 /// The system (Game::new adds it to `update`): moves every strand on.
 pub fn system(w: &mut World) {
     let dt = w.resource::<Time>().map(|t| t.delta).unwrap_or(0.0).min(1.0 / 20.0);
@@ -83,7 +100,9 @@ pub fn system(w: &mut World) {
     let solid = crate::cloth::solids(w);
     let gravity = Vec3::new(0.0, 0.0, -9.81);
     for (e, h) in list {
-        let world = crate::view::world_matrix(w, e);
+        // Grown on its bone when it has one (a skinned head turning takes the roots with it).
+        let anchor = if h.bone.is_empty() { e } else { named_below(w, e, &h.bone).unwrap_or(e) };
+        let world = crate::view::world_matrix(w, anchor);
         if w.get::<HairState>(e).is_none_or(|s| s.made_from != h) {
             let old = w.get::<HairState>(e).and_then(|s| s.mesh);
             let mut fresh = make(&h, world);

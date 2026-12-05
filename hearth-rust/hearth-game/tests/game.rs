@@ -1391,6 +1391,37 @@ fn hair_falls_springs_back_blows_and_keeps_its_length() {
 }
 
 #[test]
+fn hair_grows_on_a_skinned_heads_bone_and_follows_it() {
+    use hearth_game::hair::{Hair, HairState};
+    let mut g = Game::new("hair bone");
+    let body = g.world.spawn_named("Body", Transform::at(Vec3::ZERO));
+    let head_bone = g.world.spawn_named("head", Transform::at(Vec3::new(0.0, 0.0, 1.7)));
+    g.world.set_parent(head_bone, Some(body)).unwrap();
+    g.world.insert(body, Hair { strands: 10, stiffness: 1.0, bone: "head".into(), ..Hair::default() });
+    for _ in 0..10 {
+        g.tick(1.0 / 60.0);
+    }
+    let roots = |g: &Game| g.world.get::<HairState>(body).unwrap().strands.iter().map(|s| s[0]).sum::<Vec3>() / 10.0;
+    assert!(roots(&g).distance(Vec3::new(0.0, 0.0, 1.7)) < 0.2, "the roots are on the head bone, not the body's feet: {}", roots(&g));
+    // The animation moves the head (a nod and a step to the side): the roots go with it.
+    if let Some(t) = g.world.get_mut::<Transform>(head_bone) {
+        t.translation = Vec3::new(0.5, 0.0, 1.6);
+        t.rotation = glam::Quat::from_rotation_x(0.6);
+    }
+    for _ in 0..10 {
+        g.tick(1.0 / 60.0);
+    }
+    assert!(roots(&g).distance(Vec3::new(0.5, 0.0, 1.6)) < 0.2, "the roots followed the head: {}", roots(&g));
+    let tip = g.world.get::<HairState>(body).unwrap().strands.iter().map(|s| *s.last().unwrap() - s[0]).sum::<Vec3>() / 10.0;
+    assert!(tip.y < -0.05, "stiff hair tilts with the nod: {tip}");
+    // A bone that isn't there: it grows on the entity itself (never lost).
+    let other = g.world.spawn_named("Statue", Transform::at(Vec3::new(5.0, 0.0, 0.0)));
+    g.world.insert(other, Hair { strands: 4, bone: "no such bone".into(), ..Hair::default() });
+    g.tick(1.0 / 60.0);
+    assert!(g.world.get::<HairState>(other).unwrap().strands[0][0].distance(Vec3::new(5.0, 0.0, 0.0)) < 0.2);
+}
+
+#[test]
 fn one_copys_change_becomes_the_files_and_every_copy_gets_it() {
     use hearth_game::prefabs::{self, Prefab};
     let dir = std::env::temp_dir().join(format!("hearth-prefab-apply-{}", std::process::id()));

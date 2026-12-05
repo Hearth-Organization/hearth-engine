@@ -418,7 +418,7 @@ impl Scripts {
                 };
                 let lines = self.text.lines().count().max(1) as u32;
                 let my_stops = self.stops.get(&name).cloned().unwrap_or_default();
-                let row = ui.fonts(|f| f.row_height(&font));
+                let row = ui.painter().layout_no_wrap("0".into(), font.clone(), egui::Color32::WHITE).size().y;
                 let mut toggle = None;
                 let edit = egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     ui.horizontal_top(|ui| {
