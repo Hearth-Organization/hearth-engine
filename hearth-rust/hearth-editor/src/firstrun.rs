@@ -240,11 +240,11 @@ impl Editor {
                                     ui.label(egui::RichText::new(what).color(look::FAINT));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         let mut off = false;
-                                        let _ = ui.add_enabled_ui(false, |ui| crate::package_pane::toggle(ui, &mut off)).response.on_hover_text("Claude isn't in the Rust editor yet");
+                                        let _ = ui.add_enabled_ui(false, |ui| crate::package_pane::toggle(ui, &mut off)).response.on_hover_text("Not yet: Claude's link does all of these for now; choosing them comes later");
                                     });
                                 });
                             }
-                            ui.label(egui::RichText::new("Claude isn't in the Rust editor yet; these turn on when it is.").color(look::FAINT).small());
+                            ui.label(egui::RichText::new("Claude works through the Claude panel (View › Claude); choosing what it may do comes later.").color(look::FAINT).small());
                         }
                         _ => {
                             ui.label(look::heading("Ready", 26.0));

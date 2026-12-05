@@ -44,6 +44,8 @@ pub enum Show {
 
 pub struct ProcessorPane {
     pub folder: PathBuf,
+    /// "Let Claude fix it" pressed: what goes to Claude (the editor sends it after drawing).
+    pub claude_ask: Option<(String, String)>,
     pub watch: bool,
     /// Paused: files being built finish, nothing more starts until it's carried on.
     pub paused: Arc<std::sync::atomic::AtomicBool>,
@@ -356,7 +358,9 @@ impl ProcessorPane {
                         pair(ui, "Needed by", if by.is_empty() { "nothing in the project names it".into() } else { by.join(", ") });
                         ui.add_space((ui.available_height() - 130.0).clamp(12.0, 380.0));
                         let w = ui.available_width();
-                        let _ = ui.add_enabled(false, look::ember_button("Let Claude fix it").min_size(egui::vec2(w, 34.0))).on_disabled_hover_text("Claude isn't in the Rust editor yet");
+                        if ui.add(look::ember_button("Let Claude fix it").min_size(egui::vec2(w, 34.0))).clicked() {
+                            self.claude_ask = Some((format!("A Hearth Engine asset won't build: {f}"), format!("The {builder} builder stopped on {f}: {why}\nNeeded by: {}", if by.is_empty() { "nothing in the project names it".to_string() } else { by.join(", ") })));
+                        }
                         if ui.add(look::pill_button("Open its log").min_size(egui::vec2(w, 34.0))).clicked() {
                             open_log = Some(f.clone());
                         }
@@ -438,6 +442,9 @@ impl Editor {
             if n > 0 {
                 self.log.push("Asset processing", &if failed.is_empty() { "Finished: every file is built".to_string() } else { format!("warning: finished with {} file{} not built", failed.len(), if failed.len() == 1 { "" } else { "s" }) });
             }
+        }
+        if let Some((title, details)) = pane.claude_ask.take() {
+            self.let_claude_fix(ui.ctx(), &title, &details);
         }
         if let Some(f) = open_log {
             self.console_pane = Some(crate::console_pane::ConsolePane { source: Some("Asset processing".into()), search: f, ..Default::default() });

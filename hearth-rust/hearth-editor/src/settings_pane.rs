@@ -307,7 +307,15 @@ impl Editor {
                                 look::card().show(ui, |ui| ui.vertical(|ui| {
                                     ui.set_width(ui.available_width().max(1.0));
                                     ui.label(look::heading("Claude", 15.0));
-                                    ui.label(egui::RichText::new("Claude isn't in the Rust editor yet (the C++ editor's Claude panel and bridge). These turn on when it is.").color(look::DIM));
+                                    let (words, colour) = match &self.bridge {
+                                        Some(b) => (format!("Claude's link is running for this project (port {}): Claude can open levels, place and move things, Play and Stop, use the console and take pictures of the view.", b.port), look::GOOD_TEXT),
+                                        None if self.folder.join("project.json").is_file() => ("Claude's link isn't running (see the notes for why).".to_string(), look::BAD),
+                                        None => ("Claude's link starts when a project is open.".to_string(), look::DIM),
+                                    };
+                                    ui.label(egui::RichText::new(words).color(colour));
+                                    if ui.add(look::pill_button("Open the Claude panel")).clicked() {
+                                        self.claude = Some(crate::claude_pane::ClaudePane::default());
+                                    }
                                 }));
                             }
                             5 => {
@@ -401,7 +409,7 @@ impl Editor {
                                 ui.label(egui::RichText::new(what).color(look::FAINT));
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     let mut off = false;
-                                    let _ = ui.add_enabled_ui(false, |ui| crate::package_pane::toggle(ui, &mut off)).response.on_hover_text("Claude isn't in the Rust editor yet");
+                                    let _ = ui.add_enabled_ui(false, |ui| crate::package_pane::toggle(ui, &mut off)).response.on_hover_text("Not yet: Claude's link does all of these for now; choosing them comes later");
                                 });
                             });
                         }

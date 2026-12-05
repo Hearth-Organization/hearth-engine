@@ -310,8 +310,8 @@ impl Editor {
                     if ui.add(look::pill_button("Close")).clicked() {
                         close = true;
                     }
-                    let _ = ui.add_enabled(false, look::pill_button("Pause Claude")).on_disabled_hover_text("Claude isn't in the Rust editor yet");
-                    let _ = look::chip(ui, "Claude isn't in the editor yet", look::FAINT);
+                    let _ = ui.add_enabled(false, look::pill_button("Pause Claude")).on_disabled_hover_text("Claude works through the Claude panel; nothing of Claude's runs here to pause");
+                    let _ = look::chip(ui, "Claude: through the Claude panel", look::FAINT);
                 });
             });
             ui.add_space(8.0);

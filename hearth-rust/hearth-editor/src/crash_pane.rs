@@ -24,6 +24,7 @@ impl Editor {
         let saved = backup::latest(&self.backup_dir);
         let mut close = false;
         let mut reopen = false;
+        let mut fix = false;
         egui::Window::new("The editor closed unexpectedly").title_bar(false).resizable(false).anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 60.0)).fade_in(false).frame(egui::Frame::new().fill(look::PANEL).stroke(egui::Stroke::new(1.0, look::EMBER.gamma_multiply(0.45))).corner_radius(egui::CornerRadius::same(16)).inner_margin(egui::Margin::same(24))).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
             ui.horizontal(|ui| {
@@ -108,7 +109,11 @@ impl Editor {
             });
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let _ = ui.add_enabled(false, look::ember_button("Let Claude fix it and reopen")).on_disabled_hover_text("Claude isn't in the Rust editor yet");
+                if ui.add(look::ember_button("Let Claude fix it and reopen")).clicked() {
+                    fix = true;
+                    reopen = saved.is_some();
+                    close = true;
+                }
                 if ui.add(look::pill_button("Just reopen")).on_hover_text(if saved.is_some() { "Opens the backup (Save puts it over the level)" } else { "Carries on" }).clicked() {
                     reopen = saved.is_some();
                     close = true;
@@ -121,6 +126,9 @@ impl Editor {
                     self.note(format!("Couldn't open the backup: {e}"));
                 }
             }
+        }
+        if fix {
+            self.let_claude_fix(ui.ctx(), "The Hearth Engine editor (Rust) closed unexpectedly", &format!("Crash report: {}\n\n{text}", path.display()));
         }
         if close {
             crate::crash::mark_seen(&path);

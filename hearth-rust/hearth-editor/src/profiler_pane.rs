@@ -276,7 +276,7 @@ impl Editor {
                     if ui.add(look::pill_button("Close")).clicked() {
                         close = true;
                     }
-                    let _ = ui.add_enabled(false, look::ember_button("Ask Claude to explain")).on_disabled_hover_text("Claude isn't in the Rust editor yet");
+                    let _ = ui.add_enabled(false, look::ember_button("Ask Claude to explain")).on_disabled_hover_text("Not yet: Claude can't read a capture yet; Save capture and send it from the Claude panel");
                     if ui.add(look::pill_button("Save capture")).on_hover_text("Saves the frames (every one since Record, else these 60) next to the level").clicked() {
                         save = true;
                     }

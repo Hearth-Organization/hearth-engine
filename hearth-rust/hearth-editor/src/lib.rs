@@ -52,6 +52,8 @@ pub mod add_component;
 pub mod viewport;
 pub mod assets_pane;
 pub mod voice_pane;
+pub mod bridge;
+pub mod claude_pane;
 
 pub use palette::{Command, Palette};
 
@@ -324,6 +326,11 @@ pub struct Editor {
     pub anim_view: anim_pane::AnimView,
     /// Voice Studio, when open.
     pub voice: Option<voice_pane::VoicePane>,
+    /// Claude's link to the editor (bridge.rs) and which project it's for.
+    pub bridge: Option<bridge::Bridge>,
+    pub bridge_for: Option<PathBuf>,
+    /// The Claude panel, while it's open.
+    pub claude: Option<claude_pane::ClaudePane>,
 }
 
 const MAX_UNDO: usize = 200;
@@ -450,6 +457,9 @@ impl Editor {
             assets: None,
             anim_view: anim_pane::AnimView::default(),
             voice: None,
+            bridge: None,
+            bridge_for: None,
+            claude: None,
             coop_logged: 0,
             full_screen: None,
             paused_for_game: false,
@@ -669,6 +679,10 @@ impl Editor {
         // Under the selected empty or thing, if any? No: new things go at the top, where they're easy to find.
         let notes = resolve(&mut self.game.world, renderer, &self.folder.clone());
         self.note_all(notes);
+        // Claude's link (for a project: a folder with project.json): its heartbeat and what Claude asked for.
+        if self.folder.join("project.json").is_file() {
+            self.bridge_frame(renderer);
+        }
         self.game.world.update_transforms();
         self.selected = Some(e);
         self.changed();
@@ -1288,6 +1302,7 @@ impl Editor {
         self.viewport_options(ui);
         self.assets_box(ui, renderer);
         self.voice_box(ui);
+        self.claude_box(ui);
     }
 
     /// Settings › Pause asset processing while a game runs: paused while the level plays (in the view, full screen
@@ -1729,6 +1744,7 @@ impl Editor {
             Command::ViewportOptions => self.viewport_pane = true,
             Command::Assets => self.assets = Some(assets_pane::AssetsPane::new(&self.folder)),
             Command::VoiceStudio => self.voice = Some(voice_pane::VoicePane::new(&self.folder)),
+            Command::Claude => self.claude = Some(claude_pane::ClaudePane::default()),
             Command::ToolMove => self.tool = Tool::Move,
             Command::ToolTurn => self.tool = Tool::Turn,
             Command::ToolSize => self.tool = Tool::Size,
@@ -1988,6 +2004,7 @@ impl Editor {
             ui.separator();
             self.item(ui, Command::Assets, "Assets…", renderer);
             self.item(ui, Command::VoiceStudio, "Voice Studio…", renderer);
+            self.item(ui, Command::Claude, "Claude…", renderer);
             self.item(ui, Command::ViewportOptions, "Viewport options…", renderer);
             ui.menu_button("Split the view", |ui| {
                 for (c, n) in [(Command::SplitOne, "One view"), (Command::SplitTwo, "Split 2 (a top view beside it)"), (Command::SplitFour, "Split 4 (top, front and side)")] {

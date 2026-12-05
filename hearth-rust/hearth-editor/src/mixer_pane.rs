@@ -361,7 +361,7 @@ impl Editor {
                         }
                         ui.add_space((ui.available_height() - 44.0).clamp(8.0, 300.0));
                         let w = ui.available_width();
-                        let _ = ui.add_enabled(false, look::ember_button("Let Claude look into it").min_size(egui::vec2(w, 34.0))).on_disabled_hover_text("Claude isn't in the Rust editor yet");
+                        let _ = ui.add_enabled(false, look::ember_button("Let Claude look into it").min_size(egui::vec2(w, 34.0))).on_disabled_hover_text("Not yet: Claude can't hear the mix; describe it in the Claude panel (View › Claude)");
                     });
                 });
             });

@@ -638,7 +638,14 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   server · its graphics card, or what's wrong, click to ask again). The lines are `<project>/Voice/voice_lines.json`
   (the helper's file), written atomically with a backup, everything else in it kept, never over one that can't be
   read. Test `lines_are_kept_and_changed_ones_found`.
-- [ ] Claude in the editor (HearthClaudePane).
+- [x] Claude in the editor (HearthClaudePane): `hearth-editor::claude_pane` (View › Claude: the conversation from
+  `user/ClaudeBridge/chat/`, connected / ready / not connected, Lately, Claude can, Describe a change… which goes to
+  Claude through claude.ai with the report saved) and the editor's link for Claude (`hearth-editor::bridge`: 127.0.0.1,
+  a token in session.json only this user can read, the heartbeat; open levels, save, Play and Stop, open tools, find,
+  select, place and move things, the console, pictures of the view; each done goes in activity.jsonl). Let Claude fix
+  it works in the log, the crash screen, asset processing and the cards. Tests
+  `the_bridge_checks_its_token_and_hands_requests_to_the_frame`, `the_chat_reads_both_sides_in_order`,
+  `levels_are_found_by_name` (needs testing on a device).
 - [~] The Hearth Engine agent (HearthAgentClient, `scripts/hearth/agent`): `hearth-helper`. Missing: the agent
   driving the Rust editor.
 - [x] Startup splash with real progress, About box, first-run setup, crash and error screen: `hearth-editor`'s About

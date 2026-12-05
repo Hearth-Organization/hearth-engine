@@ -30,7 +30,7 @@ pub struct Toast {
     pub kind: Kind,
     pub made: Instant,
     pub action: Option<(&'static str, Action)>,
-    /// "Let Claude fix it" (greyed until Claude is in the editor).
+    /// "Let Claude fix it" (sends the card's problem to Claude).
     pub claude: bool,
 }
 
@@ -112,6 +112,7 @@ impl Editor {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         let mut gone: Option<usize> = None;
         let mut act: Option<Action> = None;
+        let mut fix: Option<(String, String)> = None;
         egui::Area::new(ui.scope_id().with("toasts")).anchor(egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 72.0)).order(egui::Order::Foreground).fade_in(false).show(ui.ctx(), |ui| {
             ui.set_width(420.0);
             for (k, t) in self.toasts.iter().enumerate().rev() {
@@ -132,7 +133,10 @@ impl Editor {
                     if t.claude || t.action.is_some() {
                         ui.horizontal(|ui| {
                             if t.claude {
-                                let _ = ui.add_enabled(false, look::ember_button("Let Claude fix it")).on_disabled_hover_text("Claude isn't in the Rust editor yet");
+                                if ui.add(look::ember_button("Let Claude fix it")).clicked() {
+                                    fix = Some((t.title.clone(), t.text.clone()));
+                                    gone = Some(k);
+                                }
                             }
                             if let Some((words, a)) = t.action {
                                 if ui.add(look::pill_button(words)).clicked() {
@@ -151,6 +155,9 @@ impl Editor {
         });
         if let Some(k) = gone {
             self.toasts.remove(k);
+        }
+        if let Some((title, text)) = fix {
+            self.let_claude_fix(ui.ctx(), &title, &text);
         }
         match act {
             Some(Action::OpenBuildLog) => (self.show_profiler, self.show_order, self.show_build_tab) = (false, false, true),

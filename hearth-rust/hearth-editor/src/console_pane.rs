@@ -272,6 +272,9 @@ impl Editor {
             pane.runs = Some(earlier_runs(&self.log.dir, self.log.file.as_deref(), offset));
         }
         let mut run_line: Option<String> = None;
+        let mut ask_claude: Option<(String, String)> = None;
+        let mut ask_latest = false;
+        let bridge_up = self.bridge.is_some();
         // An earlier run looked through: taken out while the window is drawn, changed after.
         let viewing = pane.viewing.take();
         let mut new_view: Option<Option<(Run, Vec<Line>)>> = None;
@@ -292,7 +295,9 @@ impl Editor {
                     if ui.add(look::pill_button("Close")).clicked() {
                         open = false;
                     }
-                    let _ = ui.add_enabled(false, look::ember_button("Ask Claude about this error")).on_disabled_hover_text("Claude isn't in the Rust editor yet: Copy for chat puts the error on the clipboard");
+                    if ui.add(look::ember_button("Ask Claude about this error")).on_hover_text("Sends the newest error, with where it came from, to Claude").clicked() {
+                        ask_latest = true;
+                    }
                     if ui.add(look::pill_button("Open logs folder")).clicked() {
                         let _ = std::fs::create_dir_all(&self.log.dir);
                         if let Err(e) = std::process::Command::new("xdg-open").arg(&self.log.dir).spawn() {
@@ -300,7 +305,7 @@ impl Editor {
                             run_line = Some(format!("Couldn't open the logs folder ({e}); its path is copied, paste it in Files."));
                         }
                     }
-                    let _ = look::chip(ui, "Claude isn't in the editor yet", look::FAINT);
+                    let _ = look::chip(ui, if bridge_up { "Claude's link is on" } else { "Claude's link is off" }, if bridge_up { look::GOOD_TEXT } else { look::FAINT });
                 });
             });
             ui.add_space(8.0);
@@ -461,10 +466,12 @@ impl Editor {
                             });
                             ui.add_space(8.0);
                             ui.label(egui::RichText::new("What Claude found").color(look::FAINT).strong());
-                            ui.label(egui::RichText::new("Claude isn't in the Rust editor yet. Copy for chat puts this message on the clipboard, with where it came from, to paste into a chat.").color(look::FAINT));
+                            ui.label(egui::RichText::new("Let Claude fix it sends this to Claude with where it came from (claude.ai opens; the message is on the clipboard too). Copy for chat only copies it.").color(look::FAINT));
                             ui.add_space(12.0);
                             let w = ui.available_width();
-                            let _ = ui.add_enabled(false, look::ember_button("Let Claude fix it").min_size(egui::vec2(w, 34.0))).on_disabled_hover_text("Claude isn't in the Rust editor yet");
+                            if ui.add(look::ember_button("Let Claude fix it").min_size(egui::vec2(w, 34.0))).clicked() {
+                                ask_claude = Some((format!("Fix this from the Hearth Engine editor's log: {title}"), for_chat(l)));
+                            }
                             if ui.add(look::pill_button("Copy for chat").min_size(egui::vec2(w, 34.0))).clicked() {
                                 ui.ctx().copy_text(for_chat(l));
                             }
@@ -477,6 +484,18 @@ impl Editor {
             Some(v) => v,
             None => viewing,
         };
+        if ask_latest {
+            match self.log.lines.iter().rev().find(|l| l.level == Level::Error) {
+                Some(l) => {
+                    let title = l.text.split(['.', '\n', '(']).next().unwrap_or(&l.text).trim().to_string();
+                    ask_claude = Some((format!("Fix this from the Hearth Engine editor's log: {title}"), for_chat(l)));
+                }
+                None => self.note("There's no error in the log to ask about"),
+            }
+        }
+        if let Some((title, details)) = ask_claude {
+            self.let_claude_fix(ui.ctx(), &title, &details);
+        }
         if let Some(line) = run_line {
             if line.starts_with("Couldn't open the logs folder") {
                 self.note(line);
