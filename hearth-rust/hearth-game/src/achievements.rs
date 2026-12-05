@@ -49,6 +49,8 @@ pub struct Achievements {
     pub presence: String,
     /// The list screen is open (the pause menu or the `achievements_screen` command opens it).
     pub screen_open: bool,
+    /// The first player's progress since the store last took it (id, now, goal), for Steam (store_link.rs).
+    changes: Vec<(String, u32, u32)>,
 }
 
 /// One line of the list screen.
@@ -142,6 +144,10 @@ impl Achievements {
         let p = self.progress.entry(player.into()).or_default().entry(id.into()).or_insert(0);
         *p = (*p + n).min(goal);
         let done = *p >= goal;
+        let now_at = *p;
+        if self.players.first().is_none_or(|f| f.name == player) {
+            self.changes.push((id.to_string(), now_at, goal));
+        }
         if done {
             self.unlocked.entry(player.into()).or_default().insert(id.into(), now());
             self.showing.push((player.into(), id.into(), 4.0));
@@ -164,6 +170,11 @@ impl Achievements {
         if let Err(e) = hearth_save::save_changes(&dir.join("achievements.json"), &v) {
             self.problems.insert(player.into(), e);
         }
+    }
+
+    /// The first player's progress since last asked (for the store the game runs from).
+    pub fn take_changes(&mut self) -> Vec<(String, u32, u32)> {
+        std::mem::take(&mut self.changes)
     }
 
     /// What the game is doing now, for Hearth OS to show.
@@ -192,6 +203,13 @@ pub fn setup(game: &mut crate::Game, folder: &Path) {
         });
     }
     game.add_ui("achievements", layer);
+    // Steam too, when the game runs from it (store_link.rs).
+    let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
+    game.world.insert_resource(crate::store_link::StoreLink::find(&dir));
+    game.update.add("store link", crate::store_link::system);
+    if let Some(c) = game.world.resource_mut::<crate::console::Console>() {
+        c.command("store", "where achievements go (Steam when the game runs from it)", crate::store_link::console_command);
+    }
 }
 
 fn list(w: &mut World, _: &[&str]) -> String {

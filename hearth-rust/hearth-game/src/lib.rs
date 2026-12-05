@@ -13,6 +13,7 @@ pub mod foliage;
 pub mod automation;
 pub mod serialize;
 pub mod achievements;
+pub mod store_link;
 pub mod cameras;
 pub mod crash;
 pub mod animation;
