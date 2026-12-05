@@ -1883,13 +1883,19 @@ fn ray_traced_lamp_shadows_darken_what_a_wall_hides_from_a_lamp() {
     scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.8, 0.8, 0.8, 1.0], roughness: 0.9, ..Material::default() } });
     // a wall between the lamp (left) and the floor's right half
     scene.objects.push(Object { mesh: wall, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.2, 6.0, 2.0), glam::Quat::IDENTITY, Vec3::new(0.0, 0.0, 1.0)), material: Material::default() });
-    // no shadow maps for it: only the rays can shadow it
-    scene.lights.push(PointLight { position: Vec3::new(-2.5, 0.0, 1.0), color: [1.0; 3], intensity: 40.0, range: 20.0, spot: None, shadows: false, size: 0.0, along: Vec3::ZERO, across: Vec3::ZERO });
+    // a lamp that casts shadows (only those are traced)
+    scene.lights.push(PointLight { position: Vec3::new(-2.5, 0.0, 1.0), color: [1.0; 3], intensity: 40.0, range: 20.0, spot: None, shadows: true, size: 0.0, along: Vec3::ZERO, across: Vec3::ZERO });
     let side = |img: &[u8]| -> u64 { (h / 2 - 10..h / 2 + 10).flat_map(|y| (w * 3 / 4..w * 3 / 4 + 20).map(move |x| (x, y))).map(|(x, y)| pixel(img, w, x, y)[0] as u64).sum() };
     scene.ray_tracing = false;
+    scene.shadows = false;
     let open = r.render(&scene).unwrap();
     scene.ray_tracing = true;
+    scene.shadows = true;
     let traced = r.render(&scene).unwrap();
+    // with its shadows off, the rays leave it alone
+    scene.lights[0].shadows = false;
+    let unshadowed = r.render(&scene).unwrap();
+    assert!(side(&unshadowed) * 10 >= side(&open) * 8, "a lamp with shadows off isn't shadowed by rays: {} vs {}", side(&unshadowed), side(&open));
     save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/rt-lamp-shadow.png"), &traced, w, h).unwrap();
     println!("::notice title=ray traced lamp shadow::behind the wall {} without rays, {} with", side(&open), side(&traced));
     assert!(side(&traced) * 2 < side(&open), "the floor behind the wall is dark with rays: {} vs {}", side(&traced), side(&open));
