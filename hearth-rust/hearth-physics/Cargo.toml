@@ -8,7 +8,8 @@ publish = false
 
 [dependencies]
 # Rapier (Apache-2.0): physics in pure Rust.
-rapier3d = "0.36"
+# enhanced-determinism: the same results on every machine (Iron Horizon multiplayer).
+rapier3d = { version = "0.36", features = ["enhanced-determinism"] }
 hearth-world = { path = "../hearth-world" }
 glam = { version = "0.34", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }

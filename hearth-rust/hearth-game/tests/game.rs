@@ -1544,3 +1544,60 @@ fn far_out_on_a_long_line_the_world_moves_back_under_the_camera() {
     g.tick(1.0 / 60.0);
     assert_eq!(g.world.origin(), origin);
 }
+
+#[test]
+fn a_train_on_its_rails_runs_the_same_on_every_machine_and_its_cars_keep_their_gaps() {
+    use hearth_game::rails::{RailVehicle, Track};
+    let run = || {
+        let mut g = Game::new("rails");
+        // A mile of track, curving and climbing a little.
+        let pts: Vec<[f64; 3]> = (0..=16).map(|k| { let x = k as f64 * 100.0; [x, (x / 400.0).sin() * 60.0, x * 0.01] }).collect();
+        let t = g.world.spawn_named("Main line", Transform::default());
+        g.world.insert(t, Track { points: pts, closed: false });
+        let loco = g.world.spawn_named("Loco", Transform::default());
+        g.world.insert(loco, RailVehicle { track: "Main line".into(), distance: 20.0, mass: 120_000.0, traction: 180_000.0, ..RailVehicle::default() });
+        let car = g.world.spawn_named("Car 1", Transform::default());
+        g.world.insert(car, RailVehicle { track: "Main line".into(), coupled_to: "Loco".into(), gap: 18.0, ..RailVehicle::default() });
+        for _ in 0..1200 {
+            g.tick(1.0 / 60.0);
+        }
+        let l = g.world.get::<RailVehicle>(loco).unwrap().clone();
+        let c = g.world.get::<RailVehicle>(car).unwrap().clone();
+        let lt = *g.world.get::<Transform>(loco).unwrap();
+        (l, c, lt)
+    };
+    let (a, ac, at) = run();
+    let (b, bc, bt) = run();
+    assert_eq!(a.distance.to_bits(), b.distance.to_bits(), "the same place to the last bit");
+    assert_eq!(a.speed.to_bits(), b.speed.to_bits());
+    assert_eq!(at, bt);
+    assert!(a.speed > 10.0 && a.distance > 150.0, "it pulled away: {} m/s, {} m", a.speed, a.distance);
+    assert!((a.distance - ac.distance - 18.0).abs() < 1e-9, "the car keeps its gap: {} behind", a.distance - ac.distance);
+    assert_eq!(ac.distance.to_bits(), bc.distance.to_bits());
+    // On the track, facing along it, upright.
+    assert!(at.translation.z > 0.0, "climbing: {}", at.translation);
+    assert!((at.rotation * Vec3::Z).z > 0.99, "upright");
+}
+
+#[test]
+fn a_train_stops_at_the_buffers_and_brakes_never_push_it_back() {
+    use hearth_game::rails::{RailVehicle, Track};
+    let mut g = Game::new("buffers");
+    let t = g.world.spawn_named("Siding", Transform::default());
+    g.world.insert(t, Track { points: vec![[0.0, 0.0, 0.0], [50.0, 0.0, 0.0], [100.0, 0.0, 0.0]], closed: false });
+    let loco = g.world.spawn_named("Switcher", Transform::default());
+    g.world.insert(loco, RailVehicle { track: "Siding".into(), distance: 60.0, speed: 15.0, ..RailVehicle::default() });
+    for _ in 0..600 {
+        g.tick(1.0 / 60.0);
+    }
+    let v = g.world.get::<RailVehicle>(loco).unwrap().clone();
+    assert!((v.distance - 100.0).abs() < 1e-9 && v.speed == 0.0, "stopped at the end: {} m, {} m/s", v.distance, v.speed);
+    let x = g.world.get::<Transform>(loco).unwrap().translation.x;
+    assert!((x - 100.0).abs() < 0.01, "{x}");
+    g.world.get_mut::<RailVehicle>(loco).unwrap().brake = 1.0e9;
+    g.world.get_mut::<RailVehicle>(loco).unwrap().distance = 50.0;
+    for _ in 0..60 {
+        g.tick(1.0 / 60.0);
+    }
+    assert_eq!(g.world.get::<RailVehicle>(loco).unwrap().speed, 0.0, "brakes hold it, never push it");
+}

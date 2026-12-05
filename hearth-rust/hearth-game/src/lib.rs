@@ -8,6 +8,7 @@
 //! - [`run`]: opens the window and plays (sound included).
 
 pub mod remote;
+pub mod rails;
 pub mod automation;
 pub mod serialize;
 pub mod achievements;
@@ -143,7 +144,10 @@ impl Game {
         update.add("streaming", streaming::system);
         update.add("hosting", net::host_system);
         update.add("joined", net::join_system);
-        Game { title: title.to_string(), world, update, fixed: Schedule::fixed_step(), physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("debug text".to_string(), Box::new(debug::text_layer) as ui::Layer), ("canvases".to_string(), Box::new(canvas::layer) as ui::Layer), ("world view".to_string(), Box::new(debug::world_layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("subtitles".to_string(), Box::new(cinematics::subtitles_layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("debug overlay".to_string(), Box::new(debug_overlay::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
+        // Fixed steps (60 a second, the same on every machine): trains on their rails.
+        let mut fixed = Schedule::fixed_step();
+        fixed.add("rails", rails::system);
+        Game { title: title.to_string(), world, update, fixed, physics: Physics::new(), behind: 0.0, notes: Vec::new(), ui: vec![("stats".to_string(), Box::new(profile::layer) as ui::Layer), ("debug text".to_string(), Box::new(debug::text_layer) as ui::Layer), ("canvases".to_string(), Box::new(canvas::layer) as ui::Layer), ("world view".to_string(), Box::new(debug::world_layer) as ui::Layer), ("on-screen controller".to_string(), Box::new(touch::layer) as ui::Layer), ("subtitles".to_string(), Box::new(cinematics::subtitles_layer) as ui::Layer), ("popups".to_string(), Box::new(popups::layer) as ui::Layer), ("debug overlay".to_string(), Box::new(debug_overlay::layer) as ui::Layer), ("console".to_string(), Box::new(console::layer) as ui::Layer)] }
     }
 
     /// The order everything runs in each frame (the system order viewer, TickBusOrderViewer), with how long each

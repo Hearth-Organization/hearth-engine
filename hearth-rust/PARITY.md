@@ -186,6 +186,12 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   darkens and shines surfaces, puddles on flat ground, snow lies on what faces up (less on slopes, none on walls),
   dirt in patches; `Material::sheltered` keeps it off (test
   `rain_darkens_snow_lies_on_what_faces_up_and_shelter_keeps_it_off`).
+- [x] Rails and the same physics on every machine (Iron Horizon, Dec 5): `rails::Track` (a measured Catmull-Rom curve,
+  loops too) and `rails::RailVehicle` held to it, moved each fixed step by traction, brakes, rolling resistance,
+  grade and air drag in double precision, in the same order everywhere; coupled cars keep their gaps; buffers at the
+  ends; Rapier built with enhanced determinism (tests
+  `a_train_on_its_rails_runs_the_same_on_every_machine_and_its_cars_keep_their_gaps`,
+  `a_train_stops_at_the_buffers_and_brakes_never_push_it_back`).
 - [x] Safe asset swaps (Iron Horizon, Dec 5): the asset processor says it's building (`hearth_save::building`,
   ignored when its process is gone) and puts each asset's files in together (`hearth_processor::commit`); the game
   asks `models::assets_building`, waits to bring changed models in until it's done, and reads a changed file whole
