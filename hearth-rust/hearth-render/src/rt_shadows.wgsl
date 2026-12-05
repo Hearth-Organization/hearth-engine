@@ -1,6 +1,6 @@
 enable wgpu_ray_query;
 
-// Ray-traced sun shadows: start each surface on screen, one ray toward the sun through the scene's real triangles.
+// Ray-traced sun shadows: from each surface on screen, one ray toward the sun through the scene's real triangles.
 // Only built on graphics cards with ray tracing hardware.
 
 struct View { inv_view_proj: mat4x4<f32>, to_sun: vec4<f32>, lamps: array<vec4<f32>, 3> };
@@ -20,7 +20,7 @@ fn vs_full(@builtin(vertex_index) i: u32) -> Out {
     return o;
 }
 
-// One ray start p along dir, `far` long: 1 if nothing is in the way.
+// One ray from p along dir, `far` long: 1 if nothing is in the way.
 fn clear_way(p: vec3<f32>, dir: vec3<f32>, far: f32) -> f32 {
     var rq: ray_query;
     // 4: stop at the first thing hit (any hit means shadow).
