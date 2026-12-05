@@ -1106,6 +1106,12 @@ impl Renderer {
         Ok(())
     }
 
+    /// Lets a texture go (one that's made again, like a terrain's ground picture after a brush stroke).
+    pub fn remove_texture(&mut self, id: TextureId) {
+        self.textures.remove(&id);
+        self.video_textures.remove(&id);
+    }
+
     pub fn remove_mesh(&mut self, id: MeshId) {
         self.rt_meshes.remove(&id);
         self.meshes.remove(&id);

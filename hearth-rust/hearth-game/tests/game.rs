@@ -1013,6 +1013,16 @@ fn terrain_comes_from_a_heightmap_and_can_be_painted_by_hand() {
     land.layers = hearth_game::terrain::TerrainLayer::presets();
     land.paint_layer(0.0, 0.0, 3.0, 2);
     assert_eq!((land.layer_at(0.0, 0.0), land.layer_at(2.0, 1.0), land.layer_at(20.0, 20.0)), (2, 2, 0));
+    // Blended edges: the path fades into the ground across a square instead of stopping on the grid's lines.
+    let path = |x: f32| land.blend_at(Some(&pic), x, 0.0)[3];
+    assert!(path(0.0) > 0.99 && path(20.0) < 0.01, "all path in the middle, none far off: {} {}", path(0.0), path(20.0));
+    assert!((0..60).map(|i| path(i as f32 * 0.1)).any(|w| w > 0.15 && w < 0.85), "somewhere at its edge it's part path, part ground");
+    for x in [0.0, 1.3, 2.7, 4.1, 20.0] {
+        let sum: f32 = land.blend_at(Some(&pic), x, 0.4).iter().sum();
+        assert!((sum - 1.0).abs() < 1e-4, "the kinds add up to the whole ground at {x}: {sum}");
+    }
+    let (colour, rough, side) = land.ground_picture(Some(&pic), 2);
+    assert_eq!((colour.len(), rough.len()), ((side * side * 4) as usize, (side * side * 4) as usize));
     let kinds = land.kind_chunks(Some(&pic), 64);
     assert_eq!(kinds[0].len(), 2 + land.layers.len());
     let path_triangles: usize = kinds.iter().map(|k| k[3].indices.len() / 3).sum();

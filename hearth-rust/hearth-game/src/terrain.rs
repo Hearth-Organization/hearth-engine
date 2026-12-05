@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
 use hearth_physics::{Body, Shape, ShapeKind};
-use hearth_render::{Material, MeshData, Renderer, Vertex};
+use hearth_render::{DataKind, Material, MeshData, Renderer, Vertex};
 use hearth_world::{Children, Entity, Transform, World};
 use serde::{Deserialize, Serialize};
 
@@ -348,6 +348,75 @@ impl Terrain {
         out
     }
 
+    /// How much of each kind of ground is at a place, blended across one square's width at the edges (so a path
+    /// fades into the grass instead of stopping on the grid's lines): [the ground's own, rock, each painted layer],
+    /// adding up to 1. Rock fades in over a few degrees around `rock_slope`; painted ground wins over rock.
+    pub fn blend_at(&self, picture: Option<&HeightPicture>, x: f32, y: f32) -> Vec<f32> {
+        let mut w = vec![0.0f32; 2 + self.layers.len()];
+        let n = self.cells();
+        let step = self.size / n as f32;
+        // Painted kinds: the four nearest squares' kinds, weighted by how close their middles are.
+        let fx = (x + self.size * 0.5) / step - 0.5;
+        let fy = (y + self.size * 0.5) / step - 0.5;
+        let (i0, j0) = (fx.floor(), fy.floor());
+        let (tx, ty) = (fx - i0, fy - j0);
+        let mut own = 0.0;
+        for (di, dj, k) in [(0.0, 0.0, (1.0 - tx) * (1.0 - ty)), (1.0, 0.0, tx * (1.0 - ty)), (0.0, 1.0, (1.0 - tx) * ty), (1.0, 1.0, tx * ty)] {
+            let cx = -self.size * 0.5 + (i0 + di + 0.5) * step;
+            let cy = -self.size * 0.5 + (j0 + dj + 0.5) * step;
+            let l = self.layer_at(cx, cy) as usize;
+            if l == 0 { own += k } else { w[1 + l] += k }
+        }
+        // The rest is the ground's own, or rock where it's steep.
+        if self.rock_slope < 90.0 {
+            let e = step * 0.5;
+            let g = |x: f32, y: f32| self.ground_at(picture, x, y);
+            let nz = Vec3::new(g(x - e, y) - g(x + e, y), g(x, y - e) - g(x, y + e), 2.0 * e).normalize().z;
+            let steep = self.rock_slope.clamp(0.0, 90.0).to_radians().cos();
+            let rock = ((steep - nz) / 0.06 + 0.5).clamp(0.0, 1.0);
+            w[1] = own * rock;
+            w[0] = own * (1.0 - rock);
+        } else {
+            w[0] = own;
+        }
+        w
+    }
+
+    /// The ground's picture, blended between its kinds (`per_square` pixels a grid square, at most 2048 a side):
+    /// its colour (sRGB, RGBA) and its roughness (green, for the rough-and-metal map), with the side's size.
+    pub fn ground_picture(&self, picture: Option<&HeightPicture>, per_square: usize) -> (Vec<u8>, Vec<u8>, u32) {
+        let side = (self.cells() * per_square.max(1)).clamp(1, 2048);
+        let mut colour = Vec::with_capacity(side * side * 4);
+        let mut rough = Vec::with_capacity(side * side * 4);
+        let kinds: Vec<([f32; 4], f32)> = [(self.color, 0.95), (self.slope_color, 0.95)].into_iter().chain(self.layers.iter().map(|l| (l.color, l.roughness))).collect();
+        let srgb = |c: f32| (if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }).clamp(0.0, 1.0);
+        for r in 0..side {
+            // Row 0 is the far (+y) edge, matching the chunks' uv (see `ground_uv`).
+            let y = self.size * 0.5 - (r as f32 + 0.5) / side as f32 * self.size;
+            for c in 0..side {
+                let x = -self.size * 0.5 + (c as f32 + 0.5) / side as f32 * self.size;
+                let w = self.blend_at(picture, x, y);
+                let (mut col, mut ro) = ([0.0f32; 3], 0.0f32);
+                for (k, &(kc, kr)) in kinds.iter().enumerate() {
+                    let f = w.get(k).copied().unwrap_or(0.0);
+                    for (a, b) in col.iter_mut().zip(kc) {
+                        *a += b * f;
+                    }
+                    ro += kr * f;
+                }
+                colour.extend(col.map(|v| (srgb(v) * 255.0).round() as u8));
+                colour.push(255);
+                rough.extend([0, (ro.clamp(0.0, 1.0) * 255.0).round() as u8, 0, 255]);
+            }
+        }
+        (colour, rough, side as u32)
+    }
+
+    /// Where a place on the terrain is in its ground picture (0..1 across, top-left first).
+    pub fn ground_uv(&self, x: f32, y: f32) -> [f32; 2] {
+        [x / self.size + 0.5, 0.5 - y / self.size]
+    }
+
     /// The chunks split into ground and rock (triangles steeper than `rock_slope`): (ground, rock) for each chunk,
     /// either of which can be empty. Painted ground counts as ground here (see `kind_chunks`).
     pub fn layered_chunks(&self, picture: Option<&HeightPicture>, chunk: usize) -> Vec<(MeshData, MeshData)> {
@@ -396,6 +465,10 @@ impl Terrain {
     }
 }
 
+/// A terrain's ground picture and roughness on the graphics card (let go when it's made again).
+#[derive(Clone, Copy, Debug)]
+pub struct GroundPictures(pub hearth_render::TextureId, pub hearth_render::TextureId);
+
 /// What a terrain was last built from (so it's rebuilt when its settings change).
 #[derive(Clone, Debug, PartialEq)]
 pub struct BuiltTerrain(pub Terrain);
@@ -432,16 +505,20 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
         }
         world.insert(e, BuiltTerrain(t.clone()));
         let at = world.get::<Transform>(e).copied().unwrap_or_default();
-        for (k, kinds) in t.kind_chunks(picture.as_deref(), 64).into_iter().enumerate() {
-            for (which, mesh) in kinds.into_iter().enumerate() {
-                if mesh.indices.is_empty() {
-                    continue;
+        // Drawn: one mesh a chunk, wearing the ground's blended picture (kinds fading into each other at their edges,
+        // rock fading in on steep ground). If the picture can't be made, each kind as its own mesh, as before.
+        let (colour, rough, side) = t.ground_picture(picture.as_deref(), 4);
+        if let Some(old) = world.get::<GroundPictures>(e).copied() {
+            renderer.remove_texture(old.0);
+            renderer.remove_texture(old.1);
+        }
+        let pictures = renderer.add_texture(&colour, side, side).and_then(|c| renderer.add_data_texture(&rough, side, side, DataKind::Linear).map(|r| (c, r)));
+        if let Ok((tex, rough_map)) = pictures {
+            world.insert(e, GroundPictures(tex, rough_map));
+            for (k, mut mesh) in t.chunks_with(picture.as_deref(), 64).into_iter().enumerate() {
+                for v in &mut mesh.vertices {
+                    v.uv = t.ground_uv(v.pos[0], v.pos[1]);
                 }
-                let (name, color, roughness) = match which {
-                    0 => ("Terrain chunk".to_string(), t.color, 0.95),
-                    1 => ("Terrain rock".to_string(), t.slope_color, 0.95),
-                    l => t.layers.get(l - 2).map(|x| (format!("Terrain {}", x.name), x.color, x.roughness)).unwrap_or(("Terrain chunk".into(), t.color, 0.95)),
-                };
                 let mesh_id = match renderer.add_mesh(&mesh) {
                     Ok(m) => m,
                     Err(err) => {
@@ -449,10 +526,34 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
                         continue;
                     }
                 };
-                let c = world.spawn_named(&format!("{name} {k}"), Transform::default());
+                let c = world.spawn_named(&format!("Terrain chunk {k}"), Transform::default());
                 world.insert(c, FromModel);
-                world.insert(c, Model { mesh: mesh_id, material: Material { color, roughness, ..Material::default() } });
+                world.insert(c, Model { mesh: mesh_id, material: Material { color: [1.0; 4], roughness: 1.0, texture: Some(tex), metal_rough_map: Some(rough_map), ..Material::default() } });
                 let _ = world.set_parent(c, Some(e));
+            }
+        } else {
+            for (k, kinds) in t.kind_chunks(picture.as_deref(), 64).into_iter().enumerate() {
+                for (which, mesh) in kinds.into_iter().enumerate() {
+                    if mesh.indices.is_empty() {
+                        continue;
+                    }
+                    let (name, color, roughness) = match which {
+                        0 => ("Terrain chunk".to_string(), t.color, 0.95),
+                        1 => ("Terrain rock".to_string(), t.slope_color, 0.95),
+                        l => t.layers.get(l - 2).map(|x| (format!("Terrain {}", x.name), x.color, x.roughness)).unwrap_or(("Terrain chunk".into(), t.color, 0.95)),
+                    };
+                    let mesh_id = match renderer.add_mesh(&mesh) {
+                        Ok(m) => m,
+                        Err(err) => {
+                            notes.push(format!("terrain chunk {k}: {err}"));
+                            continue;
+                        }
+                    };
+                    let c = world.spawn_named(&format!("{name} {k}"), Transform::default());
+                    world.insert(c, FromModel);
+                    world.insert(c, Model { mesh: mesh_id, material: Material { color, roughness, ..Material::default() } });
+                    let _ = world.set_parent(c, Some(e));
+                }
             }
         }
         // Solid ground: one grid of heights (physics bodies can't have parents, so it sits on its own, where the

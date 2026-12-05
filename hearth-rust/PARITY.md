@@ -164,8 +164,11 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   view: drag to raise, Ctrl or Dig down to lower, a ring on the ground, each stroke one Undo; `Terrain::hit`).
   Painted kinds of ground (`Terrain::layers`, `paint_layer`: mud, path, sand, gravel, each its own colour and
   roughness, winning over rock; the brush paints and rubs out; test in
-  `terrain_comes_from_a_heightmap_and_can_be_painted_by_hand`). Missing: blended edges between painted kinds and
-  pictures on them, distant detail for huge terrains; vegetation (Vegetation, LandscapeCanvas).
+  `terrain_comes_from_a_heightmap_and_can_be_painted_by_hand`). Blended edges: the ground drawn with one picture
+  per terrain (`Terrain::ground_picture`, `blend_at`): painted kinds fade into each other across a square, rock
+  fades in over a few degrees, roughness blended too; made again after each stroke, the old one let go (test in
+  the same). Missing: pictures on each kind (grass, gravel textures), distant detail for huge terrains; vegetation
+  (Vegetation, LandscapeCanvas).
 - [x] Video playback (VideoPlaybackFramework): `hearth-video` (H.264 films, raw or in .mp4, played at their own
   speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
   and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test
