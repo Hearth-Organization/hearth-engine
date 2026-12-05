@@ -93,7 +93,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   bundles read at run time (`hearth-vfs`: .pak files mounted as one folder, later ones win, loose files win), patches
   (`hearth-vfs::make_patch`, `hearth-pack patch`: only what changed or is new since the shipped paks, and what's gone
   taken away once the patch is mounted; test `patches_hold_only_what_changed_and_take_away_what_went`).
-- [ ] Python asset builders (PythonAssetBuilder), asset validation (AssetValidation), test and example builders.
+- [x] Python asset builders (PythonAssetBuilder), asset validation (AssetValidation): a project's `builders/<extension>.py` builds every file of that kind (`python3 builder.py <file> <folder>`, what it writes are the products, "note:" lines notes, "problem:" lines fail the file's checks; a changed builder builds them again; test `a_projects_own_python_builder_builds_its_files_and_checks_them`).
 
 ## Rendering (Atom)
 
@@ -325,7 +325,7 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   `light_died` and `sees_player` (from hunters) events, lines said shown as subtitles. Tests
   `canvas_blocks_read_plainly_and_only_run_for_the_player`, `keycards_doors_dying_lights_and_lines_work_in_scripts`,
   `the_script_canvas_builds_the_exit_door`, picture `screen-script-canvas.png`.
-- [ ] Python in the editor (EditorPythonBindings, QtForPython) and automation (ScriptAutomation).
+- [x] Python in the editor (EditorPythonBindings) and automation (ScriptAutomation): `hearth_editor.py` (written next to the editor's session) drives the open editor through its link (`Editor().level()`, `place`, `screenshot`, ...); View › Python scripts runs the project's `scripts/*.py` (test `the_bridge_checks_its_token_and_hands_requests_to_the_frame`). Not QtForPython (the editor isn't Qt).
 
 ## Game systems
 

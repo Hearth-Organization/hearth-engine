@@ -28,6 +28,8 @@ pub enum Kind {
     Texture,
     Model,
     Copy,
+    /// Built by the project's own Python builder (`builders/<extension>.py`).
+    Python,
 }
 
 impl Kind {
@@ -48,8 +50,96 @@ impl Kind {
             Kind::Texture => "texture",
             Kind::Model => "model",
             Kind::Copy => "copy",
+            Kind::Python => "python",
         }
     }
+
+    /// What builds this file in a project: its own Python builder when it has one for the file's extension
+    /// (`builders/<extension>.py`, the project's PythonAssetBuilder), else the engine's own.
+    pub fn of_in(source: &Path, rel: &str) -> Option<Kind> {
+        if !rel.starts_with("builders/") && python_builder(source, rel).is_some() {
+            return Some(Kind::Python);
+        }
+        Kind::of(rel)
+    }
+}
+
+/// The project's Python builder for a file, if it has one.
+pub fn python_builder(source: &Path, rel: &str) -> Option<PathBuf> {
+    let ext = rel.rsplit_once('.')?.1.to_lowercase();
+    if ext.is_empty() || ext.contains('/') {
+        return None;
+    }
+    let script = source.join("builders").join(format!("{ext}.py"));
+    script.is_file().then_some(script)
+}
+
+/// How long a Python builder may take on one file.
+pub const PYTHON_SECONDS: u64 = 120;
+
+/// Runs a project's Python builder on one file: `python3 builders/<ext>.py <file> <folder>` (in the project), and
+/// what it writes in the folder are the products (next to the file in the cache). Lines it prints starting "note:"
+/// are notes, "problem:" mean the file failed its checks (asset validation); a builder that fails says why.
+pub fn build_python(source: &Path, cache: &Path, rel: &str) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let script = python_builder(source, rel).ok_or("its Python builder is gone")?;
+    let out = cache.join(".python").join(format!("{:016x}", fingerprint(rel.as_bytes())));
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).map_err(|e| format!("can't make {}: {e}", out.display()))?;
+    let mut child = std::process::Command::new("python3")
+        .arg(&script)
+        .arg(source.join(rel))
+        .arg(&out)
+        .current_dir(source)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("can't run Python ({e}); is python3 installed?"))?;
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s,
+            Ok(None) if started.elapsed().as_secs() >= PYTHON_SECONDS => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{} took more than {PYTHON_SECONDS} seconds and was stopped", script.display()));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
+    let read = |r: Option<std::process::ChildStdout>| r.map(|mut o| { let mut s = String::new(); let _ = std::io::Read::read_to_string(&mut o, &mut s); s }).unwrap_or_default();
+    let said = read(child.stdout.take());
+    let mut err = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        let _ = std::io::Read::read_to_string(&mut e, &mut err);
+    }
+    if !status.success() {
+        let last: Vec<&str> = err.lines().rev().take(3).collect::<Vec<_>>().into_iter().rev().collect();
+        return Err(format!("its Python builder failed: {}", if last.is_empty() { status.to_string() } else { last.join(" / ") }));
+    }
+    let problems: Vec<&str> = said.lines().filter_map(|l| l.strip_prefix("problem:")).map(str::trim).collect();
+    if !problems.is_empty() {
+        return Err(format!("it didn't pass its checks: {}", problems.join("; ")));
+    }
+    let dir = rel.rsplit_once('/').map(|(d, _)| format!("{d}/")).unwrap_or_default();
+    let mut products: Vec<(String, Vec<u8>)> = said.lines().filter_map(|l| l.strip_prefix("note:")).map(|n| (format!("note:{}", n.trim()), Vec::new())).collect();
+    let mut stack = vec![out.clone()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d).map_err(|e| e.to_string())?.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(name) = p.strip_prefix(&out) {
+                let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
+                products.push((format!("{dir}{}", name.to_string_lossy().replace('\\', "/")), bytes));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&out);
+    if products.iter().all(|(n, _)| n.starts_with("note:")) {
+        return Err("its Python builder wrote nothing".into());
+    }
+    Ok(products)
 }
 
 /// One file's record: what it was when it was built, and what came of it.
@@ -173,7 +263,7 @@ impl Processor {
                 self.walk(&p, depth + 1, out);
             } else if let Ok(rel) = p.strip_prefix(&self.source) {
                 let rel = rel.to_string_lossy().replace('\\', "/");
-                if Kind::of(&rel).is_some() {
+                if Kind::of_in(&self.source, &rel).is_some() {
                     out.push(rel);
                 }
             }
@@ -186,13 +276,14 @@ impl Processor {
         let mut plan = Plan::default();
         let found = self.sources();
         for rel in &found {
-            let kind = Kind::of(rel).unwrap();
+            let Some(kind) = Kind::of_in(&self.source, rel) else { continue };
             let Ok(meta) = std::fs::metadata(self.source.join(rel)) else { continue };
             let (size, when) = (meta.len(), modified(&meta));
             match self.db.files.get_mut(rel) {
-                Some(r) if r.builders == BUILDERS && r.kind == kind && r.size == size && r.modified == when && r.products.iter().all(|p| self.cache.join(p).exists()) => plan.kept += 1,
+                // A Python-built file is checked by its bytes and its builder's (a changed builder builds again).
+                Some(r) if kind != Kind::Python && r.builders == BUILDERS && r.kind == kind && r.size == size && r.modified == when && r.products.iter().all(|p| self.cache.join(p).exists()) => plan.kept += 1,
                 Some(r) if r.builders == BUILDERS && r.kind == kind && r.size == size && r.products.iter().all(|p| self.cache.join(p).exists()) => {
-                    let same = std::fs::read(self.source.join(rel)).map(|b| fingerprint(&b) == r.hash).unwrap_or(false);
+                    let same = std::fs::read(self.source.join(rel)).map(|b| content_hash(&self.source, rel, kind, &b) == r.hash).unwrap_or(false);
                     if same {
                         r.modified = when;
                         plan.kept += 1;
@@ -389,11 +480,12 @@ pub fn build(source: &Path, cache: &Path, rel: &str, kind: Kind) -> Record {
         rec.size = meta.len();
         rec.modified = modified(&meta);
     }
-    rec.hash = fingerprint(&bytes);
+    rec.hash = content_hash(source, rel, kind, &bytes);
     let made = match kind {
         Kind::Texture => build_texture_with(&bytes, rel, &TextureSettings::for_file(&path)),
         Kind::Model => build_model(&path, &bytes, rel),
         Kind::Copy => Ok(vec![(rel.to_string(), bytes)]),
+        Kind::Python => build_python(source, cache, rel),
     };
     match made {
         Ok(products) => {
@@ -413,6 +505,14 @@ pub fn build(source: &Path, cache: &Path, rel: &str, kind: Kind) -> Record {
         Err(e) => rec.error = Some(e),
     }
     rec
+}
+
+/// What a file's build depends on: its bytes, and for a Python-built one its builder's too.
+pub fn content_hash(source: &Path, rel: &str, kind: Kind, bytes: &[u8]) -> u64 {
+    match (kind, python_builder(source, rel).and_then(|s| std::fs::read(s).ok())) {
+        (Kind::Python, Some(script)) => fingerprint(&[bytes, &script[..]].concat()),
+        _ => fingerprint(bytes),
+    }
 }
 
 /// Puts an asset's files in the cache together (a model and its check, a texture's parts): all written beside the

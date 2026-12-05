@@ -13,6 +13,32 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
 
+/// The Python client (`hearth_editor.py`), written next to the session for scripts.
+pub const PYTHON_CLIENT: &str = include_str!("../python/hearth_editor.py");
+
+/// Runs a Python script against the editor (Tools › Run a Python script): the client on its path, the project in
+/// HEARTH_PROJECT. Gives what it printed (and said on errors), or why it couldn't run.
+pub fn run_python(project: &Path, script: &Path) -> Result<String, String> {
+    let folder = folder_for(project);
+    let out = std::process::Command::new("python3")
+        .arg(script)
+        .current_dir(project)
+        .env("HEARTH_PROJECT", project)
+        .env("PYTHONPATH", &folder)
+        .output()
+        .map_err(|e| format!("can't run Python ({e}); is python3 installed?"))?;
+    let mut said = String::from_utf8_lossy(&out.stdout).into_owned();
+    let err = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        let last: Vec<&str> = err.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
+        return Err(format!("{} stopped: {}", script.display(), last.join(" / ")));
+    }
+    if !err.trim().is_empty() {
+        said.push_str(&err);
+    }
+    Ok(said)
+}
+
 /// A request waiting for the editor's frame, and where its answer goes.
 pub type Request = (Value, Sender<Value>);
 
@@ -76,6 +102,8 @@ impl Bridge {
         let token = token();
         let session = json!({"port": port, "token": token, "pid": std::process::id(), "started": now(), "kind": "rust"});
         write_private(&folder.join("session.json"), &session.to_string()).map_err(|e| format!("can't write the session: {e}"))?;
+        // Python scripts drive the editor through this (hearth_editor.Editor).
+        let _ = std::fs::write(folder.join("hearth_editor.py"), PYTHON_CLIENT);
         let (tx, requests) = channel::<Request>();
         std::thread::Builder::new()
             .name("hearth bridge".into())
@@ -204,6 +232,24 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         let (bad, pong, level) = client.join().unwrap();
+        // A Python script drives it too (the editor's automation).
+        assert!(dir.join("user/ClaudeBridge/hearth_editor.py").is_file());
+        if std::process::Command::new("python3").arg("--version").output().is_ok() {
+            let script = dir.join("drive.py");
+            std::fs::write(&script, "from hearth_editor import Editor, EditorError\ned = Editor()\nprint(ed.ping())\nprint(ed.level())\ntry:\n    ed.nope()\nexcept EditorError as e:\n    print('refused:', e)\n").unwrap();
+            let project = dir.clone();
+            let py = std::thread::spawn(move || run_python(&project, &script));
+            let started = Instant::now();
+            while !py.is_finished() && started.elapsed() < Duration::from_secs(20) {
+                for (req, back) in b.take() {
+                    let reply = if req["op"] == "level" { json!({"ok": true, "output": "Level0"}) } else { json!({"ok": false, "error": "no such op"}) };
+                    back.send(reply).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let said = py.join().unwrap().unwrap();
+            assert!(said.contains("pong") && said.contains("Level0") && said.contains("refused: no such op"), "{said}");
+        }
         assert_eq!(bad["ok"], false);
         assert_eq!(pong["output"], "pong");
         assert_eq!((level["ok"].clone(), level["id"].clone()), (json!(true), json!(3)));

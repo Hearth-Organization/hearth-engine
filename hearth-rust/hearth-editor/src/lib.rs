@@ -54,6 +54,7 @@ pub mod assets_pane;
 pub mod voice_pane;
 pub mod bridge;
 pub mod claude_pane;
+pub mod python_pane;
 
 pub use palette::{Command, Palette};
 
@@ -333,6 +334,8 @@ pub struct Editor {
     pub bridge_for: Option<PathBuf>,
     /// The Claude panel, while it's open.
     pub claude: Option<claude_pane::ClaudePane>,
+    /// Tools › Python scripts, while open (or while one runs).
+    pub python: Option<python_pane::PythonPane>,
 }
 
 const MAX_UNDO: usize = 200;
@@ -462,6 +465,7 @@ impl Editor {
             bridge: None,
             bridge_for: None,
             claude: None,
+            python: None,
             coop_logged: 0,
             full_screen: None,
             paused_for_game: false,
@@ -1305,6 +1309,7 @@ impl Editor {
         self.assets_box(ui, renderer);
         self.voice_box(ui);
         self.claude_box(ui);
+        self.python_box(ui);
     }
 
     /// Settings › Pause asset processing while a game runs: paused while the level plays (in the view, full screen
@@ -1747,6 +1752,7 @@ impl Editor {
             Command::Assets => self.assets = Some(assets_pane::AssetsPane::new(&self.folder)),
             Command::VoiceStudio => self.voice = Some(voice_pane::VoicePane::new(&self.folder)),
             Command::Claude => self.claude = Some(claude_pane::ClaudePane::default()),
+            Command::PythonScripts => self.python = Some(python_pane::PythonPane { scripts: python_pane::scripts_in(&self.folder), running: Vec::new() }),
             Command::ToolMove => self.tool = Tool::Move,
             Command::ToolTurn => self.tool = Tool::Turn,
             Command::ToolSize => self.tool = Tool::Size,
@@ -2007,6 +2013,7 @@ impl Editor {
             self.item(ui, Command::Assets, "Assets…", renderer);
             self.item(ui, Command::VoiceStudio, "Voice Studio…", renderer);
             self.item(ui, Command::Claude, "Claude…", renderer);
+            self.item(ui, Command::PythonScripts, "Python scripts…", renderer);
             self.item(ui, Command::ViewportOptions, "Viewport options…", renderer);
             ui.menu_button("Split the view", |ui| {
                 for (c, n) in [(Command::SplitOne, "One view"), (Command::SplitTwo, "Split 2 (a top view beside it)"), (Command::SplitFour, "Split 4 (top, front and side)")] {

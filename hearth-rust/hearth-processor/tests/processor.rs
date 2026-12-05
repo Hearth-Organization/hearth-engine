@@ -227,3 +227,41 @@ fn the_game_can_ask_whether_assets_are_still_building_and_never_sees_half_an_ass
     assert!(!cache.join("thing.glb.hearth-new").exists(), "nothing half-done left lying around");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_projects_own_python_builder_builds_its_files_and_checks_them() {
+    // The project's PythonAssetBuilder: builders/<extension>.py, run on each file of that kind.
+    if std::process::Command::new("python3").arg("--version").output().is_err() {
+        return;
+    }
+    let dir = project("python-builder");
+    std::fs::create_dir_all(dir.join("builders")).unwrap();
+    std::fs::write(dir.join("builders/csv.py"), r#"
+import sys, os, json
+src, out = sys.argv[1], sys.argv[2]
+rows = [l.strip().split(",") for l in open(src) if l.strip()]
+for r in rows:
+    if len(r) != len(rows[0]):
+        print("problem: row " + ",".join(r) + " has the wrong number of columns")
+        sys.exit(0)
+name = os.path.splitext(os.path.basename(src))[0]
+json.dump({"rows": rows}, open(os.path.join(out, name + ".table.json"), "w"))
+print("note: " + str(len(rows)) + " rows")
+"#).unwrap();
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    std::fs::write(dir.join("data/stations.csv"), "name,mile\nSpringfield,0\nShelbyville,12\n").unwrap();
+    std::fs::write(dir.join("data/broken.csv"), "name,mile\nOops\n").unwrap();
+    let mut p = Processor::for_project(&dir);
+    let plan = p.scan();
+    assert!(plan.build.iter().any(|(f, k)| f == "data/stations.csv" && *k == hearth_processor::Kind::Python), "{:?}", plan.build);
+    let s = p.run(&plan, 1, &|_| {});
+    let made = std::fs::read_to_string(dir.join("Cache/linux/data/stations.table.json")).expect("the builder's product is in the cache, next to the file");
+    assert!(made.contains("Shelbyville"));
+    assert!(s.failed.iter().any(|(f, why)| f == "data/broken.csv" && why.contains("wrong number of columns")), "its checks fail it: {:?}", s.failed);
+    // Unchanged: kept. The builder changed: built again.
+    assert!(p.scan().build.iter().all(|(f, _)| f != "data/stations.csv"), "nothing changed: kept");
+    let b = std::fs::read_to_string(dir.join("builders/csv.py")).unwrap();
+    std::fs::write(dir.join("builders/csv.py"), b + "\n# changed\n").unwrap();
+    assert!(p.scan().build.iter().any(|(f, _)| f == "data/stations.csv"), "its builder changed: built again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
