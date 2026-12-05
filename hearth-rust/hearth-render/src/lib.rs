@@ -99,11 +99,40 @@ pub struct Material {
     /// Sways in the scene's wind (grass, crops, branches): how far a point 1 m up bends for 1 m/s of wind (0.02 is
     /// grass in a breeze); the higher up, the more, measured from the object's own place (make the mesh's origin its foot).
     pub sway: f32,
+    /// The material's own shader (`Renderer::add_material_shader`): a game's WGSL that changes the surface.
+    pub shader: Option<MaterialShaderId>,
+}
+
+/// A material shader (`Renderer::add_material_shader`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MaterialShaderId(u32);
+
+/// The vertex layouts every surface pipeline uses (the same as the built-in ones): vertices, bones, copies.
+fn vertex_layouts() -> [Option<wgpu::VertexBufferLayout<'static>>; 3] {
+    const VERTEX: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2];
+    const SKIN: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![3 => Uint8x4, 4 => Unorm8x4];
+    const PLACE: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![5 => Float32x4, 6 => Float32x4, 7 => Float32x4, 8 => Float32x4];
+    [
+        Some(wgpu::VertexBufferLayout { array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress, step_mode: wgpu::VertexStepMode::Vertex, attributes: &VERTEX }),
+        Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &SKIN }),
+        Some(wgpu::VertexBufferLayout { array_stride: 64, step_mode: wgpu::VertexStepMode::Instance, attributes: &PLACE }),
+    ]
+}
+
+/// The built-in surface shader with a material's own `hearth_surface` in place of the plain one.
+pub fn material_shader_source(code: &str) -> Result<String, String> {
+    let base = include_str!("shader.wgsl");
+    let (a, b) = (base.find("// HEARTH_SURFACE_BEGIN"), base.find("// HEARTH_SURFACE_END"));
+    let (Some(a), Some(b)) = (a, b) else { return Err("the built-in shader has lost its place for material shaders".into()) };
+    if !code.contains("fn hearth_surface") {
+        return Err("a material shader needs `fn hearth_surface(s: Surface) -> Surface`".into());
+    }
+    Ok(format!("{}{}\n{}", &base[..a], code, &base[b..]))
 }
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0 }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None }
     }
 }
 
@@ -553,6 +582,8 @@ struct Item {
     places: wgpu::Buffer,
     copies: u32,
     culled: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    /// Drawn with a material shader instead of the built-in one.
+    shader: Option<MaterialShaderId>,
     /// Not see-through (drawn in the depth pass too).
     opaque: bool,
     /// How far its middle is from the camera (see-through things are drawn farthest first).
@@ -630,6 +661,10 @@ pub struct Renderer {
     one_place: wgpu::Buffer,
     /// This frame's ground (object bind groups read it).
     ground_now: Option<Ground>,
+    /// The pipeline layout surfaces are drawn with, for material shaders made later.
+    pbr_layout: wgpu::PipelineLayout,
+    /// Material shaders: (solid, see-through) pipelines, and their code (kept for a lost device).
+    material_shaders: HashMap<MaterialShaderId, (wgpu::RenderPipeline, wgpu::RenderPipeline)>,
     compute_layout: wgpu::BindGroupLayout,
     computes: HashMap<ComputeId, compute::GameCompute>,
     decal_pass: decals::DecalPass,
@@ -1114,6 +1149,8 @@ impl Renderer {
             culled: HashMap::new(),
             one_place,
             ground_now: None,
+            pbr_layout: layout.clone(),
+            material_shaders: HashMap::new(),
             compute_layout,
             computes: HashMap::new(),
             decal_pass,
@@ -1206,6 +1243,12 @@ impl Renderer {
         for (id, (wgsl, w, h)) in &kept.computes {
             fresh.forced_id = Some(*id);
             if let Err(e) = fresh.add_compute(wgsl, *w, *h) {
+                problems.push(e);
+            }
+        }
+        for (id, code) in &kept.material_shaders {
+            fresh.forced_id = Some(*id);
+            if let Err(e) = fresh.add_material_shader(code) {
                 problems.push(e);
             }
         }
@@ -1745,12 +1788,12 @@ impl Renderer {
         let far = |t: &Mat4, (lo, hi): (Vec3, Vec3)| t.transform_point3((lo + hi) * 0.5).distance(eye);
         for o in &scene.objects {
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
         }
         for s in &scene.skinned {
             let o = &s.object;
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, Some(&s.bones))?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, Some(&s.bones))?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
         }
         // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
         let pixels_per_unit = self.height as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
@@ -1767,7 +1810,7 @@ impl Renderer {
                 continue;
             }
             let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
-            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None });
+            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
         }
         // Many copies of a mesh: the ones in view, culled and counted on the card (cull_instanced).
         for (k, inst) in scene.instanced.iter().enumerate() {
@@ -1777,7 +1820,7 @@ impl Renderer {
             if set.count == 0 {
                 continue;
             }
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&Mat4::IDENTITY, &inst.material, None)?, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())) });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&Mat4::IDENTITY, &inst.material, None)?, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())), shader: inst.material.shader });
         }
         Ok(items)
     }
@@ -1823,6 +1866,39 @@ impl Renderer {
             pass.set_bind_group(0, g, &[]);
             pass.dispatch_workgroups(n.div_ceil(64), 1, 1);
         }
+    }
+
+    /// A material shader from the game's WGSL: it defines `fn hearth_surface(s: Surface) -> Surface`, which gets the
+    /// surface as the material made it (albedo, alpha, rough, metallic, emissive, normal, world, uv, time) and gives
+    /// it back changed, before it's lit (lava that glows by its cracks, scrolling signs, rust spreading). It's put in
+    /// the built-in shader, so it's lit, shadowed and fogged like everything else. Err says what's wrong with it.
+    pub fn add_material_shader(&mut self, code: &str) -> Result<MaterialShaderId, String> {
+        let source = material_shader_source(code)?;
+        let scope = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let module = self.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("material shader"), source: wgpu::ShaderSource::Wgsl(source.into()) });
+        let buffers = vertex_layouts();
+        let make = |label: &str, writes_depth: bool| {
+            self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&self.pbr_layout),
+                vertex: wgpu::VertexState { module: &module, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &buffers },
+                fragment: Some(wgpu::FragmentState { module: &module, entry_point: Some("fs_main"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })] }),
+                primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(writes_depth), depth_compare: Some(wgpu::CompareFunction::LessEqual), stencil: Default::default(), bias: Default::default() }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let solid = make("material shader", true);
+        let see = make("material shader see-through", false);
+        if let Some(err) = pollster::block_on(scope.pop()) {
+            return Err(format!("the material shader has a mistake: {err}"));
+        }
+        let id = MaterialShaderId(self.next_id());
+        self.material_shaders.insert(id, (solid, see));
+        self.kept.material_shaders.insert(id.0, code.to_string());
+        Ok(id)
     }
 
     /// Puts a set of copies' places on the graphics card (trees, grass, rocks: a million is fine): drawn wherever
@@ -2029,9 +2105,18 @@ impl Renderer {
             (Some(w), true) => w,
             _ => &self.pipeline,
         };
-        for (pipeline, list) in [(solid, items.iter().filter(|i| i.opaque).collect::<Vec<_>>()), (&self.see_through_pipeline, see_through)] {
+        for (k, (pipeline, list)) in [(solid, items.iter().filter(|i| i.opaque).collect::<Vec<_>>()), (&self.see_through_pipeline, see_through)].into_iter().enumerate() {
             pass.set_pipeline(pipeline);
-            Renderer::draw_items(&mut pass, list, false);
+            Renderer::draw_items(&mut pass, list.iter().copied().filter(|i| i.shader.is_none()), false);
+            // Material shaders: each one's things with its own pipeline (the wireframe view keeps the built-in one).
+            for (id, (solid_p, see_p)) in &self.material_shaders {
+                let mine: Vec<&Item> = list.iter().copied().filter(|i| i.shader == Some(*id)).collect();
+                if mine.is_empty() {
+                    continue;
+                }
+                pass.set_pipeline(if scene.wireframe { pipeline } else if k == 0 { solid_p } else { see_p });
+                Renderer::draw_items(&mut pass, mine, false);
+            }
         }
         drop(pass);
         self.gpu_mark(encoder, "ray traced shadows, sky and solid things");
@@ -2318,6 +2403,7 @@ struct Kept {
     videos: std::collections::BTreeMap<u32, (u32, u32)>,
     computes: std::collections::BTreeMap<u32, (String, u32, u32)>,
     instances: std::collections::BTreeMap<u32, Vec<Mat4>>,
+    material_shaders: std::collections::BTreeMap<u32, String>,
 }
 
 struct WindowTarget {

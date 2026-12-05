@@ -197,6 +197,25 @@ fn bumped(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, dp1: vec3<f32>, dp2: vec3<f
     return normalize(t * scale * tn.x + b * scale * tn.y + n * tn.z);
 }
 
+// What a material's own shader gets and gives back (`hearth_surface`).
+struct Surface {
+    albedo: vec3<f32>,
+    alpha: f32,
+    rough: f32,
+    metallic: f32,
+    emissive: vec3<f32>,
+    normal: vec3<f32>,
+    world: vec3<f32>,
+    uv: vec2<f32>,
+    time: f32,
+};
+
+// HEARTH_SURFACE_BEGIN (a material shader's own hearth_surface goes here)
+fn hearth_surface(s: Surface) -> Surface {
+    return s;
+}
+// HEARTH_SURFACE_END
+
 // i0..i3: where this copy is (instancing; one copy at the object's own place for everything else).
 struct VIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) joints: vec4<u32>, @location(4) weights: vec4<f32>, @location(5) i0: vec4<f32>, @location(6) i1: vec4<f32>, @location(7) i2: vec4<f32>, @location(8) i3: vec4<f32> };
 fn copy_place(v: VIn) -> mat4x4<f32> {
@@ -526,7 +545,14 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         let grey = vec3<f32>(dot(albedo, vec3<f32>(0.3, 0.59, 0.11)));
         albedo = mix(albedo, min(mix(albedo, grey, 0.55) * 1.2, vec3<f32>(1.0)), faded * 0.7);
     }
-    var c = object.emissive.rgb * glow;
+    // The material's own shader (a game's WGSL, `Renderer::add_material_shader`): it changes the surface here.
+    var surf = Surface(albedo, object.color.a * tex.a, rough, metallic, object.emissive.rgb * glow, n, i.world, suv, frame.wind.w);
+    surf = hearth_surface(surf);
+    albedo = clamp(surf.albedo, vec3<f32>(0.0), vec3<f32>(1.0));
+    rough = clamp(surf.rough, 0.04, 1.0);
+    metallic = clamp(surf.metallic, 0.0, 1.0);
+    n = normalize(surf.normal);
+    var c = surf.emissive;
     // How open this point is to light from all round (ambient occlusion).
     var open = 1.0;
     if (frame.shadow.w > 0.5) {
@@ -595,7 +621,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let haze = air(i.world, i.clip.xy);
     c = c * haze.a + haze.rgb;
     // High range, before exposure: the finishing pass tone maps it.
-    return vec4<f32>(c, object.color.a * tex.a);
+    return vec4<f32>(c, clamp(surf.alpha, 0.0, 1.0));
 }
 
 // The physical sky (the same maths as atmosphere.rs).

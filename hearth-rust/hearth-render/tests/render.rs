@@ -1576,3 +1576,36 @@ fn grass_sways_with_the_wind_and_under_water_everything_fades_into_it() {
     assert!(at(&wet, near) > 120, "the near block shows under water: {}", at(&wet, near));
     assert!(at(&wet, far) + 60 < at(&dry, far), "the far one fades into the water: {} vs {} dry", at(&wet, far), at(&dry, far));
 }
+
+#[test]
+fn a_material_shader_changes_the_surface_and_a_broken_one_is_said() {
+    let (w, h) = (96, 72);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    assert!(r.add_material_shader("fn main() {}").is_err(), "no hearth_surface: said");
+    let bad = r.add_material_shader("fn hearth_surface(s: Surface) -> Surface { return nope; }");
+    assert!(bad.as_ref().err().is_some_and(|e| e.contains("mistake")), "{bad:?}");
+    // Lava: glowing orange in stripes along x.
+    let lava = r.add_material_shader("fn hearth_surface(s: Surface) -> Surface {\n    var o = s;\n    let k = step(0.5, fract(s.world.x * 0.5));\n    o.emissive = vec3<f32>(4.0, 1.2, 0.1) * k;\n    o.albedo = vec3<f32>(0.05, 0.05, 0.05);\n    return o;\n}").unwrap();
+    let floor = r.add_mesh(&shapes::plane(8.0)).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, -0.01, 6.0), target: Vec3::ZERO, ..Camera::default() }, ambient: [0.2; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.objects = vec![Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.5, 0.5, 0.5, 1.0], ..Material::default() } }];
+    let plain = r.render(&scene).unwrap();
+    scene.objects[0].material.shader = Some(lava);
+    let hot = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("material-shader-lava.png"), &hot, w, h).unwrap();
+    let row = h / 2;
+    let reds: Vec<u8> = (0..w).map(|x| pixel(&hot, w, x, row)[0]).collect();
+    let (lo, hi) = (*reds.iter().min().unwrap(), *reds.iter().max().unwrap());
+    assert!(hi > 200 && lo < 60, "stripes of glowing lava across the floor: {lo}..{hi}");
+    assert!((0..w).all(|x| { let p = pixel(&plain, w, x, row); p[0].abs_diff(p[2]) < 10 }), "without it, plain grey");
+    // A lost device brings it back.
+    r.simulate_device_loss();
+    let again = r.render(&scene).unwrap();
+    assert_eq!(again.len(), hot.len());
+    assert!((0..w).map(|x| pixel(&again, w, x, row)[0]).max().unwrap() > 200, "the material shader came back");
+}

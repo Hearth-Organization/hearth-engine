@@ -87,8 +87,10 @@ Count (Dec 4): 37 done, 59 started, 6 not started, of 102.
   kind of picture: albedo, normals, greyscale masks, packed maps, emissive, skies), used by `hearth-processor`
   (DX10 DDS for BC7, sRGB and cube maps; Radiance .hdr skies); tests in `hearth-texture/tests` and
   `masks_go_to_bc4_packed_maps_to_bc7_and_skies_to_bc6h_cube_maps`.
-- [ ] Shaders and their compiler (ShaderCompiler, AZSL): hearth-render's shaders are fixed WGSL; missing material
-  shaders made from material files.
+- [x] Shaders (ShaderCompiler, AZSL): material shaders from the game's WGSL (`Renderer::add_material_shader`, a
+  material file's `shader`): `fn hearth_surface(s: Surface) -> Surface` changes the surface before it's lit, put into
+  the built-in shader so it's lit, shadowed and fogged like everything else; mistakes are said, not crashes (test
+  `a_material_shader_changes_the_surface_and_a_broken_one_is_said`). Compute shaders: `Renderer::add_compute`.
 - [x] Asset bundles and packaging (AssetBundler, BundleLauncher, DeltaCataloger): `hearth-pack` (`hearth-pack pak`),
   bundles read at run time (`hearth-vfs`: .pak files mounted as one folder, later ones win, loose files win), patches
   (`hearth-vfs::make_patch`, `hearth-pack patch`: only what changed or is new since the shipped paks, and what's gone

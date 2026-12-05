@@ -44,13 +44,15 @@ pub struct MaterialFile {
     pub ground_blend: f32,
     /// Sways in the wind (grass 0.02).
     pub sway: f32,
+    /// Its own shader: a WGSL file with `fn hearth_surface(s: Surface) -> Surface` (empty: the built-in one).
+    pub shader: String,
     /// Made on the Material canvas: its blocks and wires (kept so the canvas opens it again).
     pub canvas: Option<serde_json::Value>,
 }
 
 impl Default for MaterialFile {
     fn default() -> MaterialFile {
-        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, canvas: None }
+        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: String::new(), canvas: None }
     }
 }
 
@@ -125,6 +127,8 @@ pub fn write_library(folder: &Path) -> Result<Vec<PathBuf>, String> {
 pub struct MaterialCache {
     files: HashMap<PathBuf, (Option<SystemTime>, Result<Material, String>)>,
     pictures: HashMap<(PathBuf, u8), Option<TextureId>>,
+    /// Material shaders (WGSL files) already made, by file.
+    shaders: HashMap<PathBuf, Option<hearth_render::MaterialShaderId>>,
     /// A material being edited, used in the level instead of its file until it's saved (the material editor's
     /// "Live in the level"): the file, and what it is now.
     pub live: Option<(PathBuf, MaterialFile)>,
@@ -162,6 +166,17 @@ fn picture(renderer: &mut Renderer, cache: &mut HashMap<(PathBuf, u8), Option<Te
 impl MaterialCache {
     /// The material a material file makes, its pictures (named from `dir`) loaded once.
     pub fn build(&mut self, renderer: &mut Renderer, dir: &Path, f: &MaterialFile, notes: &mut Vec<String>) -> Material {
+        let shader = if f.shader.trim().is_empty() {
+            None
+        } else {
+            let path = dir.join(f.shader.trim());
+            if !self.shaders.contains_key(&path) {
+                let made = std::fs::read_to_string(&path).map_err(|e| format!("can't read the shader {}: {e}", path.display())).and_then(|code| renderer.add_material_shader(&code));
+                let id = made.map_err(|e| notes.push(format!("{}: {e} (the built-in shader is used)", f.shader))).ok();
+                self.shaders.insert(path.clone(), id);
+            }
+            self.shaders.get(&path).copied().flatten()
+        };
         let mut pic = |p: &Option<String>, kind: u8| p.as_ref().filter(|s| !s.is_empty()).and_then(|s| picture(renderer, &mut self.pictures, dir.join(s), kind, notes));
         Material {
             color: f.color,
@@ -185,6 +200,7 @@ impl MaterialCache {
             height_scale: f.height_scale,
             ground_blend: f.ground_blend,
             sway: f.sway,
+            shader,
         }
     }
 
