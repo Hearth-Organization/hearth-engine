@@ -235,7 +235,7 @@ impl Editor {
                 ui.add_space(8.0);
                 ui.horizontal_top(|ui| {
                     // The top view.
-                    let wide = (ui.available_width() - 410.0).max(400.0);
+                    let wide = look::beside(ui.available_width(), 370.0, ui.spacing().item_spacing.x).max(400.0);
                     look::card().show(ui, |ui| ui.vertical(|ui| {
                         ui.set_width(wide);
                         ui.horizontal(|ui| {

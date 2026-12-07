@@ -19,6 +19,12 @@ pub struct ProjectPane {
 
 impl ProjectPane {
     pub fn new(project: &Path) -> ProjectPane {
+        // No project.json yet: nothing to lose, so Save makes one (named after the folder).
+        if !project.join("project.json").exists() {
+            let name = project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let s = ProjectSettings { name, ..ProjectSettings::default() };
+            return ProjectPane { settings: s, saved: ProjectSettings::default(), said: Some(Ok("No project.json yet: Save makes one".into())), broken: false };
+        }
         match settings(project) {
             Ok(s) => ProjectPane { settings: s.clone(), saved: s, said: None, broken: false },
             Err(e) => ProjectPane { settings: ProjectSettings::default(), saved: ProjectSettings::default(), said: Some(Err(format!("{e}. Fix it (or put its .bak back) and open this again: nothing will be saved over it"))), broken: true },
@@ -92,21 +98,19 @@ impl Editor {
                         if changes > 0 {
                             look::chip(ui, &format!("{changes} changed · not saved"), egui::Color32::from_rgb(0xF0, 0xC0, 0x6A));
                         }
-                        match &pane.said {
-                            Some(Ok(t)) => {
-                                look::chip(ui, t, look::GOOD_TEXT);
-                            }
-                            Some(Err(e)) => {
-                                ui.colored_label(look::BAD, e);
-                            }
-                            None => {}
+                        if let Some(Ok(t)) = &pane.said {
+                            look::chip(ui, t, look::GOOD_TEXT);
                         }
                     });
                 });
+                // What went wrong, under the header and wrapped (it never pushes the window off the screen).
+                if let Some(Err(e)) = &pane.said {
+                    ui.add(egui::Label::new(egui::RichText::new(e).color(look::BAD)).wrap());
+                }
                 ui.add_space(8.0);
                 ui.horizontal_top(|ui| {
                     // The game.
-                    look::card().show(ui, |ui| {
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
                         ui.set_width(380.0);
                         ui.set_min_height(480.0);
                         ui.label(look::heading("The game", 15.0));
@@ -161,14 +165,9 @@ impl Editor {
                                 ui.weak("The picture isn't in the project any more.");
                             }
                         });
-                        if pane.broken {
-                            if let Some(Err(e)) = &pane.said {
-                                ui.colored_label(look::BAD, e);
-                            }
-                        }
-                    });
+                    }));
                     // The engine parts.
-                    look::card().show(ui, |ui| {
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
                         ui.set_min_height(480.0);
                         ui.set_width(ui.available_width());
                         let on = hearth_project::enabled(&project).unwrap_or_default();
@@ -180,7 +179,7 @@ impl Editor {
                         });
                         ui.add_space(4.0);
                         self.parts_grid(ui, &project, 3);
-                    });
+                    }));
                 });
             });
         }
@@ -225,6 +224,14 @@ mod tests {
         pane.settings.name = "X".into();
         pane.save(&dir);
         assert_eq!(std::fs::read_to_string(dir.join("project.json")).unwrap(), "{ nope");
+        // No project.json yet (Dec 7: the window was a wall of red): it's named after its folder, and Save makes one.
+        std::fs::remove_file(dir.join("project.json")).unwrap();
+        let mut pane = ProjectPane::new(&dir);
+        assert!(!pane.broken, "a missing file isn't a broken one");
+        assert_eq!(pane.settings.name, dir.file_name().unwrap().to_string_lossy());
+        pane.save(&dir);
+        assert!(matches!(pane.said, Some(Ok(_))), "{:?}", pane.said);
+        assert_eq!(hearth_project::settings(&dir).unwrap().name, pane.settings.name);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

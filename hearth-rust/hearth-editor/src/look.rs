@@ -133,6 +133,15 @@ pub fn pill_button(text: &str) -> egui::Button<'static> {
 }
 
 /// A card: a rounded box on a panel.
+/// What a card adds round what's in it (its margin and edge, both sides).
+pub const CARD_EDGE: f32 = 30.0;
+
+/// The width for what's in a card that sits beside a card `right` wide (what's in it), so the two together fill
+/// `avail` exactly and nothing runs off the window's right edge (Dec 7: several windows were cut off).
+pub fn beside(avail: f32, right: f32, spacing: f32) -> f32 {
+    avail - right - 2.0 * CARD_EDGE - spacing
+}
+
 pub fn card() -> egui::Frame {
     egui::Frame::new().fill(PANEL).stroke(Stroke::new(1.0, Color32::from_rgb(0x26, 0x22, 0x1F))).corner_radius(CornerRadius::same(14)).inner_margin(egui::Margin::same(14))
 }
@@ -363,6 +372,14 @@ pub fn setting_slider(ui: &mut egui::Ui, name: &str, v: &mut f32, range: std::op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_cards_side_by_side_fill_the_window_exactly() {
+        let (avail, right, gap) = (1200.0, 380.0, 8.0);
+        let left = beside(avail, right, gap);
+        assert_eq!(left + CARD_EDGE + gap + right + CARD_EDGE, avail, "nothing runs off the right edge");
+        assert_eq!(CARD_EDGE, 2.0 * (14.0 + 1.0), "a card's margin and edge, both sides");
+    }
 
     #[test]
     fn hearths_look_loads_its_fonts_and_colours() {

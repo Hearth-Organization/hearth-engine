@@ -216,7 +216,9 @@ pub fn set_settings(project: &Path, s: &ProjectSettings) -> Result<bool, String>
     if s.name.trim().is_empty() {
         return Err("the project needs a name. Nothing was changed".into());
     }
-    let mut pj = read(&project.join("project.json"))?;
+    // A project with no project.json yet gets one (a broken one is never saved over: read says why).
+    let file = project.join("project.json");
+    let mut pj = if file.exists() { read(&file)? } else { json!({}) };
     let obj = pj.as_object_mut().ok_or("project.json isn't a record. Nothing was changed")?;
     let mut changed = false;
     for (k, v) in [("project_name", &s.name), ("display_name", &s.display_name), ("icon_path", &s.icon), ("first_level", &s.first_level), ("players", &s.players), ("repo", &s.repo)] {

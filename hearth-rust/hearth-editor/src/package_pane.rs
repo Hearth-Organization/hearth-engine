@@ -303,7 +303,7 @@ impl Editor {
                 ui.horizontal_top(|ui| {
                     let side = 300.0;
                     ui.vertical(|ui| {
-                        ui.set_width((ui.available_width() - side - 12.0).max(420.0));
+                        ui.set_width(look::beside(ui.available_width(), side, ui.spacing().item_spacing.x).max(420.0));
                         // Where it's for.
                         look::card().show(ui, |ui| {
                             ui.set_width(ui.available_width());

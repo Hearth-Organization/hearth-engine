@@ -316,7 +316,7 @@ impl Editor {
                 });
                 ui.add_space(8.0);
                 ui.horizontal_top(|ui| {
-                    let wide = (ui.available_width() - 420.0).max(500.0);
+                    let wide = look::beside(ui.available_width(), 380.0, ui.spacing().item_spacing.x).max(500.0);
                     look::card().show(ui, |ui| ui.vertical(|ui| {
                         ui.set_width(wide);
                         ui.set_min_height(760.0);
