@@ -46,6 +46,7 @@ impl Editor {
         let playing = self.is_playing();
         if crate::tabs::shown(ui.ctx(), "Live parts") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Live parts").title_bar(false).default_size([820.0, 600.0]).fade_in(false), "Live parts").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 let Some(lp) = self.game.world.resource_mut::<LiveParts>() else { return };
                 ui.horizontal(|ui| {
                     let _ = look::flame_tile(ui, 30.0);

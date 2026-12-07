@@ -80,6 +80,7 @@ impl Editor {
         let project = crate::hub::project_of(&folder).unwrap_or_else(|| folder.clone());
         if crate::tabs::shown(ui.ctx(), "Project settings") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Project settings").open(&mut open).title_bar(false).default_size([1100.0, 600.0]).fade_in(false), "Project settings").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 // The header (as approved): the flame and the project; what's not saved, and Save.
                 ui.horizontal(|ui| {
                     look::flame_tile(ui, 30.0);

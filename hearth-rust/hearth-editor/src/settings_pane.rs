@@ -91,6 +91,7 @@ impl Editor {
         let kind = crate::material_pane::this_computer();
         if crate::tabs::shown(ui.ctx(), "Settings") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Settings").title_bar(false).default_size([1580.0, 880.0]).fade_in(false), "Settings").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.set_min_size(egui::vec2(1100.0, 640.0));
                 let h = ui.available_height().min(ui.ctx().content_rect().height() - 130.0).max(420.0);
                 ui.horizontal(|ui| {

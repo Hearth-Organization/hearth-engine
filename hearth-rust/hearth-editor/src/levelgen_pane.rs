@@ -122,6 +122,7 @@ impl Editor {
         let level = self.path.as_ref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "The open level".into());
         if crate::tabs::shown(ui.ctx(), "Level Generator") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Level Generator").title_bar(false).default_size([1580.0, 880.0]).fade_in(false), "Level Generator").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.set_min_size(egui::vec2(1100.0, 640.0));
                 ui.horizontal(|ui| {
                     look::flame_tile(ui, 30.0);

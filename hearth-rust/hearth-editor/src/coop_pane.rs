@@ -169,6 +169,7 @@ impl Editor {
         let mut changed = false;
         if crate::tabs::shown(ui.ctx(), "Co-op test") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Co-op test").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Co-op test").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.horizontal(|ui| {
                     let _ = look::flame_tile(ui, 30.0);
                     ui.vertical(|ui| {

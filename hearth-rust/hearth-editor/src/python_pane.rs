@@ -52,6 +52,7 @@ impl Editor {
         let have_bridge = self.bridge.is_some();
         if crate::tabs::shown(ui.ctx(), "Python scripts") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Python scripts").open(&mut open).default_size([360.0, 300.0]).fade_in(false), "Python scripts").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 if !have_bridge {
                     ui.colored_label(crate::look::BAD, "The editor's link isn't on (no project.json in this folder), so scripts can't reach it.");
                 }

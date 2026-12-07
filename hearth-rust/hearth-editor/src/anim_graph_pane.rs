@@ -73,6 +73,7 @@ impl Editor {
         let mut open = true;
         if crate::tabs::shown(ui.ctx(), format!("Animation graph: {name}")) {
             crate::tabs::place(ui.ctx(), egui::Window::new(format!("Animation graph: {name}")).open(&mut open).default_size([860.0, 480.0]).fade_in(false), format!("Animation graph: {name}")).show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.horizontal_top(|ui| {
                     // The boxes and arrows.
                     let (rect, back) = ui.allocate_exact_size(egui::vec2(560.0, 420.0), egui::Sense::click());

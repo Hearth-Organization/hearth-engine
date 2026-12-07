@@ -132,6 +132,7 @@ impl Editor {
         let fin = |r: &egui::Response| r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged());
         if crate::tabs::shown(ui.ctx(), format!("Particle editor: {name}")) {
             crate::tabs::place(ui.ctx(), egui::Window::new(format!("Particle editor: {name}")).title_bar(false).default_width(520.0).fade_in(false), format!("Particle editor: {name}")).show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 // Laid out as the approved screens: the flame and what it's about, then its settings in cards.
                 ui.horizontal(|ui| {
                     let _ = crate::look::flame_tile(ui, 30.0);

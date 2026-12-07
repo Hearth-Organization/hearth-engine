@@ -1487,6 +1487,7 @@ impl Editor {
             let mut asked = graph::Asked::default();
             if crate::tabs::shown(ui.ctx(), "Script Canvas") {
                 crate::tabs::place(ui.ctx(), egui::Window::new("Script Canvas").title_bar(false).default_size([1580.0, 880.0]).fade_in(false), "Script Canvas").show(ui.ctx(), |ui| {
+                    crate::tabs::fill(ui);
                     ui.set_min_size(egui::vec2(1100.0, 640.0));
                     asked = g.ui(ui, &folder, &level, ran, playing);
                 });
@@ -1569,6 +1570,7 @@ impl Editor {
         if crate::tabs::shown(ui.ctx(), "Script blocks") {
             // Laid out as the approved screens: the flame and what it's about, Close on the right, then the blocks.
             crate::tabs::place(ui.ctx(), egui::Window::new("Script blocks").title_bar(false).default_width(860.0).fade_in(false), "Script blocks").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.horizontal(|ui| {
                     let _ = look::flame_tile(ui, 30.0);
                     ui.vertical(|ui| {
@@ -1645,6 +1647,7 @@ impl Editor {
         let mut open = true;
         if crate::tabs::shown(ui.ctx(), "Remote console") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Remote console").open(&mut open).default_width(520.0).fade_in(false), "Remote console").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.horizontal(|ui| {
                     ui.label("The game on this computer, port");
                     ui.add(egui::DragValue::new(port).range(1..=65535));

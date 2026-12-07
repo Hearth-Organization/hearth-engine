@@ -241,6 +241,7 @@ impl Editor {
         let api = self.graphics_api.clone();
         if crate::tabs::shown(ui.ctx(), "Material canvas") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Material canvas").title_bar(false).default_size([1580.0, 880.0]).fade_in(false), "Material canvas").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.set_min_size(egui::vec2(1100.0, 640.0));
                 ui.horizontal(|ui| {
                     look::flame_tile(ui, 30.0);

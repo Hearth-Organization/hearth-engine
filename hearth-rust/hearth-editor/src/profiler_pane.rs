@@ -286,6 +286,7 @@ impl Editor {
         let picked = pane.picked.filter(|k| *k < frames.len()).unwrap_or(frames.len().saturating_sub(1));
         if crate::tabs::shown(ui.ctx(), "Profiler") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Profiler").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Profiler").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.horizontal(|ui| {
                     let _ = look::flame_tile(ui, 30.0);
                     ui.vertical(|ui| {

@@ -139,6 +139,7 @@ impl Editor {
         let mut open = true;
         if crate::tabs::shown(ui.ctx(), "Audio controls") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Audio controls").open(&mut open).default_size([760.0, 520.0]).fade_in(false), "Audio controls").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 // The banks.
                 ui.horizontal(|ui| {
                     let list = banks(&project);

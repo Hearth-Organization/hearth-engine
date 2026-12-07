@@ -42,6 +42,7 @@ impl Editor {
         let body = player_body(&self.game.world);
         if crate::tabs::shown(ui.ctx(), "Physics") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Physics").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Physics").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.horizontal(|ui| {
                     let _ = look::flame_tile(ui, 30.0);
                     ui.vertical(|ui| {

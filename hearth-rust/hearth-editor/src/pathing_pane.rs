@@ -205,6 +205,7 @@ impl Editor {
         let mut rebuild = false;
         if crate::tabs::shown(ui.ctx(), "Monster pathing") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Monster pathing").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Monster pathing").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 // The header.
                 ui.horizontal(|ui| {
                     let _ = look::flame_tile(ui, 30.0);

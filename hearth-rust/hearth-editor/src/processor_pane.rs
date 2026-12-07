@@ -425,6 +425,7 @@ impl Editor {
         let mut open_log = None;
         if crate::tabs::shown(ui.ctx(), "Asset processing") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Asset processing").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Asset processing").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                     if ui.add(crate::look::pill_button("Close")).clicked() {
                         close = true;

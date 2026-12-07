@@ -33,6 +33,7 @@ impl Editor {
         // Laid out as the approved screens: the flame and what it's about, its buttons on the right, then cards.
         if crate::tabs::shown(ui.ctx(), "Tests") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Tests").title_bar(false).default_size([720.0, 560.0]).fade_in(false), "Tests").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.horizontal(|ui| {
                     let _ = look::flame_tile(ui, 30.0);
                     ui.vertical(|ui| {

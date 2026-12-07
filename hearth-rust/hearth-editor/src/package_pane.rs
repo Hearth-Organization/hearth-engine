@@ -272,6 +272,7 @@ impl Editor {
         let project_name = hearth_project::project_name(&project);
         if crate::tabs::shown(ui.ctx(), "Package the game") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Package the game").open(&mut open).title_bar(false).default_size([1100.0, 640.0]).fade_in(false), "Package the game").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 // The header: the flame, what it is, and Package.
                 let problem = pane.problem(&folder);
                 ui.horizontal(|ui| {

@@ -177,6 +177,7 @@ impl Editor {
         let mut close = false;
         if crate::tabs::shown(ui.ctx(), "Cinematics") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Cinematics").title_bar(false).default_size([1580.0, 880.0]).fade_in(false), "Cinematics").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.set_min_size(egui::vec2(1100.0, 640.0));
                 close = self.cinematics_ui(ui);
             });

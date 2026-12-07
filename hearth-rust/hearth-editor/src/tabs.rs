@@ -89,6 +89,15 @@ pub fn shown(ctx: &egui::Context, title: impl AsRef<str>) -> bool {
     with(ctx, |s| s.ask(title.as_ref()))
 }
 
+/// What's in a tool's window fills it: docked, the whole middle (never a short strip with the level showing under
+/// it); floating, the size it was given or dragged to.
+pub fn fill(ui: &mut egui::Ui) {
+    let size = ui.available_size_before_wrap();
+    if size.x.is_finite() && size.y.is_finite() {
+        ui.set_min_size(size);
+    }
+}
+
 /// A tool's window, placed: docked, it fills the editor's middle; pulled out, it floats where it's put.
 pub fn place<'a>(ctx: &egui::Context, w: egui::Window<'a>, title: impl AsRef<str>) -> egui::Window<'a> {
     let (torn, area) = with(ctx, |s| (s.torn.contains(title.as_ref()), s.area));

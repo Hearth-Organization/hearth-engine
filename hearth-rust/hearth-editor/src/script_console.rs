@@ -301,6 +301,7 @@ impl Editor {
         let mut save_as: Option<String> = None;
         if crate::tabs::shown(ui.ctx(), "Script console") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Script console").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Script console").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(egui::vec2(30.0, 30.0), egui::Sense::hover());
                     ui.painter().rect_filled(r, egui::CornerRadius::same(9), look::EMBER);

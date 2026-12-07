@@ -471,6 +471,7 @@ impl Editor {
         }
         if crate::tabs::shown(ui.ctx(), "Import") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Import").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Import").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.horizontal(|ui| {
                     let _ = look::flame_tile(ui, 30.0);
                     ui.vertical(|ui| {

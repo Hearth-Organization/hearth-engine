@@ -280,6 +280,7 @@ impl Editor {
         let mut new_view: Option<Option<(Run, Vec<Line>)>> = None;
         if crate::tabs::shown(ui.ctx(), "Console and logs") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Console and logs").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Console and logs").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 let lines: &[Line] = match &viewing {
                     Some((_, l)) => l,
                     None => &self.log.lines,

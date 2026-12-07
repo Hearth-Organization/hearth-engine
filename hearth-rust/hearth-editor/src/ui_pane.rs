@@ -130,6 +130,7 @@ impl Editor {
         let project_name = project.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if crate::tabs::shown(ui.ctx(), "Game UI") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Game UI").title_bar(false).default_size([1580.0, 880.0]).fade_in(false), "Game UI").show(ui.ctx(), |ui| {
+                crate::tabs::fill(ui);
                 ui.set_min_size(egui::vec2(1100.0, 640.0));
                 // The top: the flame, Game UI editor and the file (a menu of canvases); screen sizes, Preview, Save.
                 ui.horizontal(|ui| {
