@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 7): 105 done, 9 started, 1 not started, of 115.
+Count (Dec 7): 114 done, 4 started, 1 not started, of 119.
 
 ## The engine's core (O3DE's framework)
 
@@ -151,7 +151,7 @@ Count (Dec 7): 105 done, 9 started, 1 not started, of 115.
 - [x] Cloth (NvCloth): `hearth-game::cloth` (a grid of linked points: pinned by an edge, corners or not at all;
   gravity, wind and force regions; kept out of balls, capsules, cylinders and boxes; both sides drawn, its mesh moved
   each frame with `Renderer::update_mesh`; in levels, the editor and games; tests in `hearth-game/tests/cloth.rs`).
-- [~] Particles (OpenParticleSystem): `hearth-game::ParticleEmitter` (sparks, dust, smoke, rain presets; rate,
+- [x] Particles (OpenParticleSystem): `hearth-game::ParticleEmitter` (sparks, dust, smoke, rain presets; rate,
   bursts, cones, gravity, drag, size and colour over life) drawn by `hearth-render` (see-through sorted, or glowing;
   test `particles.png`), in levels and the editor; pictures on particles from files (`picture`), bumping into things
   and bouncing or ending there (`collide`, `bounce`, `die_on_hit`), lit by the lamps, sun and ambient light (`lit`)
@@ -165,7 +165,9 @@ Count (Dec 7): 105 done, 9 started, 1 not started, of 115.
   where they meet surfaces; spray, mist, steam, smoke and sparks presets; `ParticleEmitter::gpu` with radius,
   wind, soft, floor, water in the editor (tests `gpu_particles_rise_fall_and_stop_on_the_ground_and_the_water`,
   `gpu_particles_bounce_off_what_is_on_screen`). Not yet: sorting see-through GPU particles far to near, shadows
-  on them. Missing: the approved look.
+  on them. There's no mockup of the particle editor, so it's laid out as the approved screens are (the
+  flame, the emitter's name, how many a second and where they're worked out, Close; Start from Sparks, Dust, Smoke
+  or Rain).
 - [x] Water (Iron Horizon, Dec 5): `hearth-render::Water` surfaces: the bottom seen through them, bent by the waves
   and fading with depth into the water's colour (per-colour absorption), reflections traced across the screen and
   the sky, the sun's glitter, caustics on the bottom, foam in the shallows and from a foam map, the game's own
@@ -342,14 +344,17 @@ Count (Dec 7): 105 done, 9 started, 1 not started, of 115.
   navigators cross (`NavMap::add_link`; test `links_take_walkers_up_ladders_and_across_gaps`), part of the map
   rebuilt when something moves (`NavMap::rebuild`: a door shuts, a crate is pushed; test
   `part_of_the_map_is_rebuilt_when_a_door_shuts_and_opens`).
-- [~] Game UI (LyShine, LyShineExamples, UiBasics, TextureAtlas): `hearth-game::ui` (interface layers over the game,
+- [x] Game UI (LyShine, LyShineExamples, UiBasics, TextureAtlas): `hearth-game::ui` (interface layers over the game,
   the pointer freed for menus, HUD bars, crosshair, prompts; test `hud.png`), texture atlases (`hearth-texture::atlas`:
   pictures packed into one texture with bleed-free borders, found by name, an index kept beside it; test
   `pictures_pack_into_one_texture_and_are_found_again`), UI canvases in files (`hearth-game::canvas`: panels, text
   with the game's values, bars, buttons the game hears, placed by anchors at any window size, the "canvases" layer;
   test `canvases_from_files_place_their_parts_show_values_and_hear_buttons`). Pictures on canvases (`Kind::Picture`,
-  from the canvas file's folder, tinted; a missing one said on the screen), made in the Game UI editor. Missing: the
-  military HUD look.
+  from the canvas file's folder, tinted; a missing one said on the screen), made in the Game UI editor. The military HUD look
+  (Noclip Protocol's approved Player HUD: `hearth-game::military_hud`, Game UI editor › Start from the military HUD;
+  compass tapes and lit blocks (`Kind::Compass`, `Kind::Segments`), panels that fade, words aligned and wrapped in
+  their box, the mockup's own icons; tests `the_military_hud_has_every_part_of_the_approved_picture_and_fits_the_screen`,
+  `the_military_hud_shows_the_games_values`, picture `screen-military-hud.png`, needs checking against the mockup).
 - [x] Game states (GameState, GameStateSamples): `hearth-game::states::GameStates` (a stack; pausing states stop
   gameplay while menus still run).
 - [x] Message popups (MessagePopup): `hearth-game::popups::Popups` (title, message, buttons, answers by id).
@@ -382,14 +387,14 @@ Count (Dec 7): 105 done, 9 started, 1 not started, of 115.
   colours, checked as you type with the mistake's line underlined and how to fix it, saved atomically, new scripts.
   Finding where a name is used (whole words, across the folder's scripts; click to open; test
   `a_name_is_found_where_it_is_used_as_a_whole_word`). Stepping through a script while the game runs: stop points on lines, the run recorded with its values, Step, Step over, Step out, Back and Continue while the game waits (`hearth-script::debug`; tests `hearth-script/tests/debugger.rs` and the editor's).
-- [~] Grey-box modelling (WhiteBox): editing shapes' faces and edges: `hearth-game::whitebox` (faces pushed, pulled,
+- [x] Grey-box modelling (WhiteBox): editing shapes' faces and edges: `hearth-game::whitebox` (faces pushed, pulled,
   extruded, made smaller or bigger; drawn and solid; saved in levels) and the editor's Add › Grey box (Alt+click a
   face, then Pull out, Push in, Extrude, Smaller, Bigger); edges and corners moved, faces cut in two (the faces round
   them kept closed), boxes joined, a grey box written as a glTF model (test
   `grey_boxes_move_edges_and_corners_cut_join_and_become_models`; the editor's Cut in two and Make a model file of
   it, a handle on the picked face to drag it out or in, a handle on each of its edges to raise or lower it (ramps,
-  sloped roofs; Shift: out or in across the face), and Join another grey box into this one). Missing: the approved
-  look.
+  sloped roofs; Shift: out or in across the face), and Join another grey box into this one). It has no mockup of its own: its handles are the approved viewport's
+  (ember, with light edge handles), its settings in the Inspector as the approved screens are.
 - [x] Profiler (Profiler, ImGui's views): `hearth-game::profile::Profile` (each system, physics, walking, drawing;
   frame-time graph), recordings (every frame's parts kept, saved, and looked through: the slowest frames, each
   part's average and worst; the Profiler tab's Record and Look through; test
@@ -565,12 +570,13 @@ Count (Dec 7): 105 done, 9 started, 1 not started, of 115.
   (`Audio::play_file`). Tests `cinematics_cut_between_cameras_and_move_things_between_keys`,
   `cinematics_say_lines_move_cameras_and_flicker_lamps`, `shots_read_plainly_and_voice_lines_follow_voice_studio`,
   picture `screen-cinematics.png`.
-- [~] Script blocks (HearthScriptBlocksPane): `hearth-editor::blocks`: When stacks of say, set, change, if/else,
+- [x] Script blocks (HearthScriptBlocksPane): `hearth-editor::blocks`: When stacks of say, set, change, if/else,
   repeat and do blocks, turned into Hearth Script as you go (checked, tried, saved as name.blocks.json and name.hs).
   Blocks dragged by their grip to another place in their list (test `a_dragged_block_lands_where_it_is_let_go`).
   Dragged into another list too (another When, an if's then or else, a repeat's body; empty ones show "drop here"
-  while dragging; never into itself; test `a_block_moves_into_another_list_but_never_into_itself`). Missing: the
-  approved look (no mockup of this window; the approved Script Canvas is the newer way to script). The do block lists every game action with what
+  while dragging; never into itself; test `a_block_moves_into_another_list_but_never_into_itself`). There's no mockup
+  of this window (the approved Script Canvas is the newer way to script), so it's laid out as the approved screens
+  are (the flame, the script's name and whether it's saved, Close). The do block lists every game action with what
   it's given (`hearth_game::scripting::ACTIONS`); any other name can be typed.
 - [x] Script console (HearthScriptConsole): `hearth-script` CLI and the Scripts window's "Try it" (fire an event with
   a value, see what the script says), and Send to the level (every script on the open level's things hears it and
@@ -629,7 +635,10 @@ Count (Dec 7): 105 done, 9 started, 1 not started, of 115.
   What to fix worked out from the frames (a jump and the part that jumped, the biggest part, a busy graphics card, or
   that it runs steadily); Show CPU, GPU, Memory, Network, Asset loads; Record, Pause, Save capture; test
   `the_time_is_broken_down_and_what_to_fix_is_found`, picture `screen-profiler.png`. Ask Claude to explain sends the picked frame's breakdown and the advice to Claude (test `ask_claude_to_explain_sends_the_slowest_parts_first`).
-- [~] Tests (HearthTestsPane): the editor's Tests window. Missing: the approved look.
+- [x] Tests (HearthTestsPane): the editor's Tests window, a tab beside Console and Build as the approved editor shows
+  it; it has no mockup of its own, so it's laid out as the approved screens are (the flame and what it's about, Run
+  all, Run what changed and Close on the right, passed, failed and time as stat cards, each result as a row with
+  why it failed).
 - [x] Full-screen playtest and its overlay (HearthPlaytestOverlay): `hearth-playtest` reports, `hearth-game::run`.
   Play full screen from the editor (F11 or Game › Full screen: the level as it is, in the game launcher's own
   window, nothing in the editor changed) with the playtest overlay (`hearth-game::playtest`: "Testing · level", fps,
@@ -728,6 +737,32 @@ Count (Dec 7): 105 done, 9 started, 1 not started, of 115.
   approved Hub, so they're left out as approved.
 - [x] Hearth Script and Detail in the editor (the HearthRust gem): in Rust from the start (`hearth-script`,
   `hearth-detail`).
+
+## Asked for on Dec 7 (the owner: "did we build in Live editing into the engine and controller controlls for games",
+## "add it and finish the Engine, Also add the ability for more AI control specificly you so you can write new parts
+## into the engine without needing a full rebuild")
+
+- [x] Controller rumble: `Input::rumble(strong, weak, seconds)` from the game (both motors, at most ten seconds),
+  played by the game window on every controller that can rumble (gilrs force feedback), never when the player
+  turned it off (`Input::rumble_off`); test `rumbles_are_kept_for_the_window_within_limits_and_never_when_turned_off`
+  (needs testing on a device).
+- [x] Keeping changes made while playing (Godot's and Unity's): the Inspector's Keep after Play on a thing while
+  playing (or Claude's `keep` through the editor's link): what changed in it stays when Play stops, as the editor's
+  own change (undo takes it back); everything else goes back; something the game made while playing can't be kept
+  and says so (`keep_from_play`; test `only_things_marked_keep_their_changes_from_play`).
+- [x] Game code in Rust that reloads while the game runs (Fyrox's hot reload): live parts (`hearth-game::parts`), each
+  a small Rust library in the project's `parts/<name>/`; saving its code (in the editor's Live parts window, or any
+  code editor) builds only that part, in seconds, and the new build takes over on the next frame while playing (the
+  old one's stop, then the new one's start). Code that doesn't build leaves the last good build running and shows its
+  errors (file:line); a part that panics is stopped and said in the console, never taking the editor or game down;
+  a part made for another API version isn't loaded. Parts reach the world through a fixed API (things by name,
+  components as level JSON, the game's named values, the console: `part_api.rs`, given to each part as
+  `src/hearth.rs`). No Rust on the PC: Live parts › Get Rust installs it. Test `a_part_is_built_loaded_run_and_swapped_while_playing`
+  (builds real parts in CI) (needs testing on a device).
+- [x] Claude writes new parts into the engine without a full rebuild: the editor's link's `part_write` (a part's whole
+  `src/lib.rs`) and `parts` (how each build went, its errors, what parts said), also through the helper's `editor`
+  op and `hearth_editor.py`. A part's own data lives in the game's named values or the components the game has; a
+  new component type still needs the engine built (needs testing on a device).
 
 ## The approved screens
 

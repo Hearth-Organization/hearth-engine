@@ -18,7 +18,7 @@ pub const PROGRAMS: [&str; 2] = ["hearth-editor", "hearth-engine-rust-editor"];
 
 /// What the helper may ask the Rust editor to do (its bridge's ops), and which of Hearth Settings › Claude's
 /// switches each one needs.
-pub const OPS: [(&str, &str); 13] = [
+pub const OPS: [(&str, &str); 16] = [
     ("level", "readLogs"),
     ("selection", "readLogs"),
     ("find", "readLogs"),
@@ -30,6 +30,11 @@ pub const OPS: [(&str, &str); 13] = [
     ("place", "editLevels"),
     ("move", "editLevels"),
     ("open_tool", "editLevels"),
+    ("keep", "editLevels"),
+    // Live parts: Rust game code Claude writes (all of a part's src/lib.rs in "code"), built on its own and swapped in
+    // while playing; `parts` says how each build went and what the parts said.
+    ("parts", "readLogs"),
+    ("part_write", "editLevels"),
     ("play", "buildAndPlay"),
     ("stop", "buildAndPlay"),
 ];

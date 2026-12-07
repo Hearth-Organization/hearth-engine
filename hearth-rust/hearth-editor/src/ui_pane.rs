@@ -66,6 +66,7 @@ fn kind_mark(k: &Kind) -> &'static str {
     match k {
         Kind::Text { .. } => "T",
         Kind::Meter { .. } => "·",
+        Kind::Compass { .. } => "◇",
         Kind::Group => "▾",
         _ => "▭",
     }
@@ -188,6 +189,21 @@ impl Editor {
                         }
                         if ui.add_enabled(self.playing.is_none(), look::pill_button("Preview in game")).on_hover_text("Plays the level with this on the screen and the values tried here").on_disabled_hover_text("Already playing").clicked() {
                             preview = true;
+                        }
+                        // The approved military HUD (Noclip Protocol's Player HUD), as a canvas to change
+                        if ui.add(look::pill_button("Start from the military HUD")).on_hover_text("Visor, compass, orders and radio, the squad, the wrist unit, the weapon and quick slots, each bound to a game value").clicked() {
+                            let file = "ui/military-hud.uicanvas.json".to_string();
+                            let folder = self.ui_path(&file).parent().map(std::path::Path::to_path_buf).unwrap_or_else(|| self.folder.clone());
+                            match hearth_game::military_hud::install(&folder) {
+                                Ok(c) => {
+                                    pane.canvas = c;
+                                    pane.file = file;
+                                    pane.samples = hearth_game::military_hud::SAMPLES.into();
+                                    pane.picked = None;
+                                    pane.saved = false;
+                                }
+                                Err(e) => self.notes.push(format!("couldn't start from the military HUD: {e}")),
+                            }
                         }
                         for (k, (name, _, _)) in SCREENS.iter().enumerate().rev() {
                             let on = pane.screen == k;
@@ -320,6 +336,8 @@ impl Editor {
                                     ("Button", Kind::Button { text: "Button".into(), event: "pressed".into() }, [160.0, 40.0]),
                                     ("List", Kind::List { count: "squad".into(), text: "{squad.{i}.name} · {squad.{i}.health}".into(), size: 13.0 }, [96.0, 120.0]),
                                     ("Meter", Kind::Meter { value: "player.sanity".into(), max: 100.0 }, [56.0, 56.0]),
+                                    ("Compass", Kind::Compass { heading: "player.heading".into(), size: 11.0 }, [425.0, 56.0]),
+                                    ("Blocks", Kind::Segments { value: "player.health".into(), max: 100.0, count: 10, gap: 3.0 }, [240.0, 9.0]),
                                 ] {
                                     let b = egui::Button::new(egui::RichText::new(label).size(12.5).color(look::SOFT)).fill(egui::Color32::TRANSPARENT).stroke(egui::Stroke::new(1.0, look::LINE)).corner_radius(egui::CornerRadius::same(13));
                                     if ui.add(b).on_hover_text(if into.is_empty() { "On the screen".to_string() } else { format!("In {into}") }).clicked() {
@@ -536,6 +554,28 @@ impl Editor {
                                 Kind::Picture { file } => {
                                     field(ui, "Picture", "Beside the canvas file", &mut |ui| {
                                         changed |= ui.add(egui::TextEdit::singleline(file).desired_width(160.0).hint_text("ui/crosshair.png")).changed();
+                                    });
+                                }
+                                Kind::Compass { heading, size } => {
+                                    field(ui, "Bound to", "The heading (degrees)", &mut |ui| {
+                                        changed |= ui.add(egui::TextEdit::singleline(heading).font(egui::TextStyle::Monospace).desired_width(130.0)).changed();
+                                    });
+                                    field(ui, "Text size", "", &mut |ui| {
+                                        changed |= ui.add(egui::DragValue::new(size).range(6.0..=60.0)).changed();
+                                    });
+                                }
+                                Kind::Segments { value, max, count, gap } => {
+                                    field(ui, "Bound to", "Game value that lights them", &mut |ui| {
+                                        changed |= ui.add(egui::TextEdit::singleline(value).font(egui::TextStyle::Monospace).desired_width(130.0)).changed();
+                                    });
+                                    field(ui, "Full at", "", &mut |ui| {
+                                        changed |= ui.add(egui::DragValue::new(max).range(0.001..=100000.0)).changed();
+                                    });
+                                    field(ui, "Blocks", "", &mut |ui| {
+                                        changed |= ui.add(egui::DragValue::new(count).range(1..=200)).changed();
+                                    });
+                                    field(ui, "Gap", "Points between them", &mut |ui| {
+                                        changed |= ui.add(egui::DragValue::new(gap).range(0.0..=40.0)).changed();
                                     });
                                 }
                                 Kind::Panel | Kind::Group => {}

@@ -131,10 +131,25 @@ impl Editor {
         let mut finished = false;
         let fin = |r: &egui::Response| r.drag_stopped() || r.lost_focus() || (r.changed() && !r.dragged());
         if crate::tabs::shown(ui.ctx(), format!("Particle editor: {name}")) {
-            crate::tabs::place(ui.ctx(), egui::Window::new(format!("Particle editor: {name}")).open(&mut open).default_width(460.0).fade_in(false), format!("Particle editor: {name}")).show(ui.ctx(), |ui| {
+            crate::tabs::place(ui.ctx(), egui::Window::new(format!("Particle editor: {name}")).title_bar(false).default_width(520.0).fade_in(false), format!("Particle editor: {name}")).show(ui.ctx(), |ui| {
+                // Laid out as the approved screens: the flame and what it's about, then its settings in cards.
                 ui.horizontal(|ui| {
+                    let _ = crate::look::flame_tile(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Particle editor").strong().color(crate::look::TEXT));
+                        ui.label(egui::RichText::new(format!("{name} · {} a second · {}", em.rate, if em.gpu { "on the graphics card" } else { "on the processor" })).small().color(crate::look::DIM));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(crate::look::pill_button("Close")).clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Start from").color(crate::look::SOFT));
                     for (label, preset) in [("Sparks", ParticleEmitter::sparks()), ("Dust", ParticleEmitter::dust()), ("Smoke", ParticleEmitter::smoke()), ("Rain", ParticleEmitter::rain())] {
-                        if ui.button(label).on_hover_text("Start from this (its curves and settings)").clicked() {
+                        if ui.add(crate::look::pill_button(label)).on_hover_text("Start from this (its curves and settings)").clicked() {
                             em = ParticleEmitter { on: em.on, picture: em.picture.clone(), ..preset };
                             changed = true;
                             finished = true;

@@ -30,6 +30,11 @@ pub enum Kind {
     /// Rows, as many as the value `count`: each row's words are `text` with `{i}` its number from 0
     /// ("{squad.{i}.name} · {squad.{i}.state}").
     List { count: String, text: String, size: f32 },
+    /// A compass tape: the value `heading` (degrees, 0 north, clockwise) in the middle, 120° across, ticks every
+    /// 5°, N NE E ... every 45°, and the heading's number under it (the military HUD's).
+    Compass { heading: String, size: f32 },
+    /// `count` blocks side by side, as many lit as the value `value` is of `max` (health in ten, a magazine's rounds).
+    Segments { value: String, max: f32, count: u32, gap: f32 },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -56,11 +61,18 @@ pub struct Element {
     pub gamepad: bool,
     /// Words on a dark pill (an interact prompt).
     pub backed: bool,
+    /// Where words sit across their box: 0 left, 0.5 middle, 1 right.
+    pub align: f32,
+    /// Words in the monospace face.
+    pub mono: bool,
+    /// A panel fading from its colour to this one (left to right with `fade_across`, else top to bottom).
+    pub fade_to: Option<[f32; 4]>,
+    pub fade_across: bool,
 }
 
 impl Default for Element {
     fn default() -> Element {
-        Element { name: String::new(), kind: Kind::Panel, anchor: [0.0, 0.0], offset: [0.0, 0.0], size: [100.0, 30.0], pivot: [0.0, 0.0], color: [1.0, 1.0, 1.0, 1.0], visible: true, parent: String::new(), pulse_below: 0.0, gamepad: true, backed: false }
+        Element { name: String::new(), kind: Kind::Panel, anchor: [0.0, 0.0], offset: [0.0, 0.0], size: [100.0, 30.0], pivot: [0.0, 0.0], color: [1.0, 1.0, 1.0, 1.0], visible: true, parent: String::new(), pulse_below: 0.0, gamepad: true, backed: false, align: 0.0, mono: false, fade_to: None, fade_across: false }
     }
 }
 
@@ -152,7 +164,7 @@ impl Canvas {
 /// How full a bar or meter is (0 to 1), or None for other parts.
 pub fn fullness(el: &Element, values: &CanvasValues) -> Option<f32> {
     match &el.kind {
-        Kind::Bar { value, max } | Kind::Meter { value, max } => Some((values.0.get(value).copied().unwrap_or(0.0) / max.max(1e-6)).clamp(0.0, 1.0)),
+        Kind::Bar { value, max } | Kind::Meter { value, max } | Kind::Segments { value, max, .. } => Some((values.0.get(value).copied().unwrap_or(0.0) / max.max(1e-6)).clamp(0.0, 1.0)),
         _ => None,
     }
 }
@@ -266,9 +278,23 @@ pub fn draw_with(ui: &mut egui::Ui, canvas: &Canvas, values: &CanvasValues, text
         }
         let p = ui.painter();
         match &el.kind {
-            Kind::Panel => {
-                p.rect_filled(r, 6.0, colour(c));
-            }
+            Kind::Panel => match el.fade_to {
+                Some(to) => {
+                    let (a, b) = (colour(c), colour(to));
+                    let mut m = egui::Mesh::default();
+                    let (tl, tr, br, bl) = if el.fade_across { (a, b, b, a) } else { (a, a, b, b) };
+                    m.colored_vertex(r.left_top(), tl);
+                    m.colored_vertex(r.right_top(), tr);
+                    m.colored_vertex(r.right_bottom(), br);
+                    m.colored_vertex(r.left_bottom(), bl);
+                    m.add_triangle(0, 1, 2);
+                    m.add_triangle(0, 2, 3);
+                    p.add(egui::Shape::mesh(m));
+                }
+                None => {
+                    p.rect_filled(r, 6.0, colour(c));
+                }
+            },
             Kind::Group => {}
             Kind::Text { text, size } => {
                 let words = fill_all(text, values, texts);
@@ -278,7 +304,13 @@ pub fn draw_with(ui: &mut egui::Ui, canvas: &Canvas, values: &CanvasValues, text
                     p.rect_filled(back, egui::CornerRadius::same((back.height() / 2.0).min(255.0) as u8), egui::Color32::from_black_alpha(200));
                     p.galley(back.center() - g.size() / 2.0, g, colour(c));
                 } else {
-                    p.text(r.left_center(), egui::Align2::LEFT_CENTER, words, egui::FontId::proportional(size.max(4.0)), colour(c));
+                    let font = if el.mono { egui::FontId::monospace(size.max(4.0)) } else { egui::FontId::proportional(size.max(4.0)) };
+                    // words wider than their box go onto more lines inside it
+                    let g = p.layout(words, font, colour(c), r.width().max(1.0));
+                    let a = el.align.clamp(0.0, 1.0);
+                    let x = r.left() + (r.width() - g.size().x) * a;
+                    let y = if g.size().y > r.height() { r.top() } else { r.center().y - g.size().y / 2.0 };
+                    p.galley(egui::pos2(x, y), g, colour(c));
                 }
             }
             Kind::Bar { .. } => {
@@ -309,6 +341,43 @@ pub fn draw_with(ui: &mut egui::Ui, canvas: &Canvas, values: &CanvasValues, text
                     let row = egui::Rect::from_min_size(r.min + egui::vec2(0.0, i as f32 * (row_h + 4.0)), egui::vec2(r.width(), row_h));
                     p.rect_filled(row, egui::CornerRadius::same((row_h / 2.0).min(255.0) as u8), egui::Color32::from_black_alpha(190));
                     p.galley(row.left_center() + egui::vec2(12.0, -g.size().y / 2.0), g, colour(c));
+                }
+            }
+            Kind::Compass { heading, size } => {
+                let h = values.0.get(heading).copied().unwrap_or(0.0).rem_euclid(360.0);
+                let per = r.width() / 120.0;
+                let ink = |a: f32| colour([c[0], c[1], c[2], c[3] * a]);
+                let tape = egui::Rect::from_min_size(r.min, egui::vec2(r.width(), (r.height() - size * 1.8).max(size * 2.0)));
+                let painter = p.with_clip_rect(tape);
+                let first = ((h - 60.0) / 5.0).ceil() as i32;
+                let last = ((h + 60.0) / 5.0).floor() as i32;
+                for k in first..=last {
+                    let deg = k as f32 * 5.0;
+                    let x = tape.center().x + (deg - h) * per;
+                    let d = (deg.rem_euclid(360.0) + 0.5) as i32 % 360;
+                    let (len, a) = if d % 45 == 0 { (size * 1.0, 0.85) } else if d % 15 == 0 { (size * 0.6, 0.45) } else { (size * 0.35, 0.45) };
+                    painter.line_segment([egui::pos2(x, tape.top()), egui::pos2(x, tape.top() + len)], egui::Stroke::new(1.0, ink(a)));
+                    if d % 45 == 0 {
+                        let name = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][(d / 45) as usize % 8];
+                        let strong = d == 0;
+                        painter.text(egui::pos2(x, tape.top() + size * 1.2), egui::Align2::CENTER_TOP, name, egui::FontId::monospace(*size), ink(if strong { 1.0 } else { 0.75 }));
+                    }
+                }
+                // the heading's line, and its number under the tape
+                p.line_segment([egui::pos2(tape.center().x, tape.top()), egui::pos2(tape.center().x, tape.bottom())], egui::Stroke::new(1.0, egui::Color32::from_rgb(0xF0, 0xCF, 0x5A)));
+                let num = egui::Rect::from_center_size(egui::pos2(tape.center().x, tape.bottom() + size * 0.9), egui::vec2(size * 5.0, size * 1.5));
+                p.rect_filled(num, 0.0, egui::Color32::from_black_alpha(140));
+                p.text(num.center(), egui::Align2::CENTER_CENTER, format!("{:.0}°", h.round().rem_euclid(360.0)), egui::FontId::monospace(*size), ink(1.0));
+            }
+            Kind::Segments { count, gap, .. } => {
+                let k = fullness(el, values).unwrap_or(0.0);
+                let n = (*count).clamp(1, 200);
+                let lit = (k * n as f32).round() as u32;
+                let w = ((r.width() - gap * (n - 1) as f32) / n as f32).max(1.0);
+                for i in 0..n {
+                    let seg = egui::Rect::from_min_size(egui::pos2(r.left() + i as f32 * (w + gap), r.top()), egui::vec2(w, r.height()));
+                    let on = i < lit;
+                    p.rect_filled(seg, 0.0, colour(if on { c } else { [c[0], c[1], c[2], c[3] * 0.15] }));
                 }
             }
             Kind::Button { text, event } => {

@@ -316,6 +316,35 @@ impl Editor {
                     None => no(format!("the editor has no tool called {name}")),
                 }
             }
+            // While playing: what's changed in this thing stays when Play stops
+            "keep" => match (self.playing.is_some(), named(self, &name).first().copied()) {
+                (false, _) => no("keep is for things changed while playing (press Play first)"),
+                (true, None) => no(format!("there's nothing called {name}")),
+                (true, Some(e)) => {
+                    self.keep_after_play.insert(e.index as u64);
+                    ok(json!(true))
+                }
+            },
+            // Live parts: Claude writes a part's Rust code (it builds on its own and takes over while playing), then
+            // asks `parts` how its build went and what it said.
+            "parts" => {
+                let folder = self.folder.clone();
+                hearth_game::parts::ensure(&mut self.game.world, &folder);
+                match self.game.world.resource_mut::<hearth_game::parts::LiveParts>() {
+                    Some(lp) => ok(lp.report()),
+                    None => no("live parts aren't ready"),
+                }
+            }
+            "part_write" => {
+                let folder = self.folder.clone();
+                hearth_game::parts::ensure(&mut self.game.world, &folder);
+                let code = req["code"].as_str().unwrap_or("");
+                match self.game.world.resource_mut::<hearth_game::parts::LiveParts>() {
+                    _ if code.trim().is_empty() => no("part_write needs the part's code (all of src/lib.rs) in \"code\""),
+                    Some(lp) => lp.write(&name, code).map(|_| ok(json!({"name": name, "status": "building", "file": lp.code_file(&name)}))).unwrap_or_else(no),
+                    None => no("live parts aren't ready"),
+                }
+            }
             "selection" => ok(json!(self.selected.map(|e| vec![info(self, e)]).unwrap_or_default())),
             "find" => ok(json!(named(self, &name).into_iter().map(|e| info(self, e)).collect::<Vec<_>>())),
             "select" => {
@@ -368,7 +397,7 @@ impl Editor {
         };
         if reply["ok"] == true {
             let what = match op {
-                "place" | "move" | "select" | "find" | "open_level" | "open_tool" => format!("{op} {name}"),
+                "place" | "move" | "select" | "find" | "open_level" | "open_tool" | "keep" | "part_write" => format!("{op} {name}"),
                 o => o.replace('_', " "),
             };
             if let Some(b) = &self.bridge {

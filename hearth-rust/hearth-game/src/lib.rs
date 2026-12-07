@@ -19,6 +19,7 @@ pub mod crash;
 pub mod animation;
 pub mod anim_graph;
 pub mod canvas;
+pub mod military_hud;
 pub mod cinematics;
 pub mod cloth;
 pub mod hair;
@@ -35,6 +36,7 @@ pub mod made_clips;
 pub mod materials;
 pub mod net;
 pub mod particles;
+pub mod parts;
 pub mod popups;
 pub mod prefabs;
 pub mod ragdoll;
@@ -270,6 +272,11 @@ impl Game {
         let pushes = self.world.resource_mut::<scripting::Pushes>().map(|p| std::mem::take(&mut p.0)).unwrap_or_default();
         for (e, v) in pushes {
             self.physics.push(e, v);
+        }
+        // Live parts (Rust code built while the editor runs): their tick, after the frame's systems.
+        if !paused {
+            let said = parts::run(&mut self.world, dt, true);
+            self.note(said);
         }
         self.world.update_transforms();
         // What the network did (joins, leaves, refusals) is told as notes; the list starts fresh each frame.

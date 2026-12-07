@@ -1,0 +1,2 @@
+# Hearth Engine Rust keeps its pictures in git itself (the engine's Git LFS server is O3DE's, which these never go to).
+*.png !filter !diff !merge binary

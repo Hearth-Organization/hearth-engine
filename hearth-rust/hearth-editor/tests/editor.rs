@@ -1118,6 +1118,27 @@ fn cinematics_say_lines_move_cameras_and_flicker_lamps() {
     ed.stop(&mut r);
 }
 
+/// The approved military HUD (Noclip Protocol's Player HUD) on the Game UI editor's canvas, with the approved
+/// picture's values: a picture to set beside the mockup.
+#[test]
+fn the_military_hud_is_drawn_as_approved() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let dir = std::env::temp_dir().join(format!("hearth-hud-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ed.folder = dir.clone();
+    ed.run(Command::GameUi, &mut r);
+    let pane = ed.ui_editor.as_mut().expect("the Game UI editor opens");
+    pane.canvas = hearth_game::military_hud::install(&dir.join("ui")).unwrap();
+    pane.samples = hearth_game::military_hud::SAMPLES.into();
+    pane.screen = 0;
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-military-hud.png"), &img, 1600, 1000).unwrap();
+    assert!(dir.join("ui/military-hud/visor.png").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The approved Game UI editor: layers with groups, a meter bound to a game value that pulses when low, a list, a
 /// key prompt that hides on a controller, the canvas on the Steam Deck's screen.
 #[test]

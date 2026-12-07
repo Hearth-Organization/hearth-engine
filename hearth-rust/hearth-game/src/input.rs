@@ -126,9 +126,35 @@ pub struct Input {
     pub time: f32,
     /// A controller was used last (not the keyboard or mouse): interfaces show controller prompts.
     pub gamepad: bool,
+    /// Rumbles asked for this frame (the window plays them on every controller that can rumble).
+    rumbles: Vec<Rumble>,
+    /// The player turned rumble off (the game's settings).
+    pub rumble_off: bool,
+}
+
+/// A controller rumble: how hard the big (strong, low) and small (weak, high) motors shake, 0 to 1, and for how long.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rumble {
+    pub strong: f32,
+    pub weak: f32,
+    pub seconds: f32,
 }
 
 impl Input {
+    /// Shakes the controllers: the big motor `strong`, the small one `weak` (0 to 1), for `seconds` (a hit: 0.6, 0.3,
+    /// 0.2; an explosion: 1, 1, 0.6). Nothing when the player turned rumble off.
+    pub fn rumble(&mut self, strong: f32, weak: f32, seconds: f32) {
+        if self.rumble_off || seconds <= 0.0 || (strong <= 0.0 && weak <= 0.0) {
+            return;
+        }
+        self.rumbles.push(Rumble { strong: strong.clamp(0.0, 1.0), weak: weak.clamp(0.0, 1.0), seconds: seconds.min(10.0) });
+    }
+
+    /// The rumbles asked for since the last call (the window takes them each frame).
+    pub fn take_rumbles(&mut self) -> Vec<Rumble> {
+        std::mem::take(&mut self.rumbles)
+    }
+
     /// No bindings at all.
     pub fn new() -> Input {
         Input { deadzone: 0.15, ..Input::default() }
@@ -413,5 +439,24 @@ impl Input {
         }
         let keys = keys.clamp(-1.0, 1.0);
         (if stick.abs() > keys.abs() { stick } else { keys }, mouse)
+    }
+}
+
+#[cfg(test)]
+mod rumble_tests {
+    use super::*;
+
+    #[test]
+    fn rumbles_are_kept_for_the_window_within_limits_and_never_when_turned_off() {
+        let mut i = Input::new();
+        i.rumble(2.0, 0.3, 0.2);
+        i.rumble(0.0, 0.0, 1.0);
+        i.rumble(1.0, 1.0, 60.0);
+        let got = i.take_rumbles();
+        assert_eq!(got, vec![Rumble { strong: 1.0, weak: 0.3, seconds: 0.2 }, Rumble { strong: 1.0, weak: 1.0, seconds: 10.0 }], "too hard is full, nothing is nothing, too long is ten seconds");
+        assert!(i.take_rumbles().is_empty(), "each one once");
+        i.rumble_off = true;
+        i.rumble(1.0, 1.0, 0.5);
+        assert!(i.take_rumbles().is_empty(), "off is off");
     }
 }

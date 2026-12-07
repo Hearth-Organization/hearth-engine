@@ -171,6 +171,8 @@ struct App {
     renderer: Option<Renderer>,
     audio: Option<Audio<CpalBackend>>,
     pads: Option<gilrs::Gilrs>,
+    /// Rumbles playing (kept until they end: dropping one stops it).
+    rumbling: Vec<(gilrs::ff::Effect, Instant)>,
     scene: Scene,
     last: Instant,
     failed: Option<String>,
@@ -212,6 +214,7 @@ pub fn run(game: Game, settings: Settings, setup: impl FnOnce(&mut Game, &mut Re
         renderer: None,
         audio: None,
         pads,
+        rumbling: Vec::new(),
         scene: Scene::default(),
         last: Instant::now(),
         failed: None,
@@ -300,6 +303,40 @@ impl App {
         }
     }
 
+    /// Plays the rumbles the game asked for on every controller that can rumble.
+    fn play_rumbles(&mut self) {
+        let now = Instant::now();
+        self.rumbling.retain(|(_, end)| *end > now);
+        let Some(pads) = &mut self.pads else { return };
+        let Some(input) = self.game.world.resource_mut::<crate::Input>() else { return };
+        let asked = input.take_rumbles();
+        if asked.is_empty() {
+            return;
+        }
+        let ids: Vec<gilrs::GamepadId> = pads.gamepads().filter(|(_, g)| g.is_ff_supported()).map(|(id, _)| id).collect();
+        if ids.is_empty() {
+            return;
+        }
+        for r in asked {
+            let ms = (r.seconds * 1000.0).round().max(1.0) as u32;
+            let effect = |kind| gilrs::ff::BaseEffect { kind, scheduling: gilrs::ff::Replay { play_for: gilrs::ff::Ticks::from_ms(ms), ..Default::default() }, envelope: Default::default() };
+            let made = gilrs::ff::EffectBuilder::new()
+                .add_effect(effect(gilrs::ff::BaseEffectType::Strong { magnitude: (r.strong * u16::MAX as f32) as u16 }))
+                .add_effect(effect(gilrs::ff::BaseEffectType::Weak { magnitude: (r.weak * u16::MAX as f32) as u16 }))
+                .repeat(gilrs::ff::Repeat::For(gilrs::ff::Ticks::from_ms(ms)))
+                .gamepads(&ids)
+                .finish(pads);
+            match made {
+                Ok(e) => {
+                    if e.play().is_ok() {
+                        self.rumbling.push((e, now + std::time::Duration::from_millis(ms as u64 + 50)));
+                    }
+                }
+                Err(e) => eprintln!("a rumble couldn't play: {e}"),
+            }
+        }
+    }
+
     fn frame(&mut self) {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32();
@@ -310,6 +347,7 @@ impl App {
         // A paused playtest (F8): time stands still, the overlay and the free camera's view still draw.
         let paused = self.game.world.resource::<crate::playtest::Playtest>().is_some_and(|p| p.paused);
         self.game.tick(if paused { 0.0 } else { dt });
+        self.play_rumbles();
         // A script asked for another level (go_to): this one goes, that one comes in.
         if let Some(next) = self.game.world.remove_resource::<crate::scripting::NextLevel>() {
             let root = self.game.world.resource::<crate::cinematics::ProjectFolder>().map(|f| f.0.clone()).unwrap_or_default();

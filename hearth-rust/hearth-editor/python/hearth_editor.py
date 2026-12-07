@@ -5,9 +5,11 @@
     print(ed.level())                   # the open level, as JSON text
     ed.place(model="trees/oak.glb", x=10, y=4)
     ed.screenshot(file="shot.png")
+    ed.part_write(name="door", code=open("door.rs").read())   # a live part: built and swapped in while playing
+    print(ed.parts())                   # how each part's build went, and what parts said
 
 Each call is one of the editor's ops (level, open_level, save_level, play, stop, open_tool, selection, find, select,
-place, move, console, screenshot), with its fields as keyword arguments. A refused call raises EditorError with the
+place, move, keep, console, screenshot, parts, part_write), with its fields as keyword arguments. A refused call raises EditorError with the
 editor's reason. The editor writes this file next to its session (user/ClaudeBridge) whenever a project is open, and
 "Run a Python script" in the editor puts that folder on the path.
 """

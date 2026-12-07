@@ -11,6 +11,7 @@ pub mod anim_pane;
 pub mod processor_pane;
 pub mod coop_pane;
 pub mod tests_pane;
+pub mod parts_pane;
 pub mod ui_pane;
 pub mod import_pane;
 pub mod levelgen_pane;
@@ -245,6 +246,8 @@ pub struct Editor {
     pub coop: Option<coop_pane::CoopPane>,
     /// The Tests window, when open.
     pub tests: Option<tests_pane::TestsPane>,
+    /// The Live parts window, when open.
+    pub live_parts: Option<parts_pane::PartsPane>,
     /// The Game UI editor, when open.
     pub ui_editor: Option<ui_pane::UiPane>,
     /// The Import window, when open.
@@ -356,6 +359,8 @@ pub struct Editor {
     pub claude: Option<claude_pane::ClaudePane>,
     /// This frame the Claude panel is drawn in the right-hand panel (not as its own window).
     pub claude_docked: bool,
+    /// Things whose changes made while playing stay when Play stops (their numbers in the level as it was).
+    pub keep_after_play: std::collections::BTreeSet<u64>,
     /// Tools › Python scripts, while open (or while one runs).
     pub python: Option<python_pane::PythonPane>,
 }
@@ -432,6 +437,7 @@ impl Editor {
             processor: None,
             coop: None,
             tests: None,
+            live_parts: None,
             recent_commands: Vec::new(),
             ui_editor: None,
             import: None,
@@ -490,6 +496,7 @@ impl Editor {
             bridge_for: None,
             claude: None,
             claude_docked: false,
+            keep_after_play: Default::default(),
             python: None,
             coop_logged: 0,
             full_screen: None,
@@ -992,10 +999,28 @@ impl Editor {
         self.sound = None;
         if let Some(before) = self.playing.take() {
             crash::doing("stopping Play");
-            if let Err(e) = self.restore(&before, renderer) {
+            // Live parts' stop runs in the world they played in, before it's put back.
+            let said = hearth_game::parts::run(&mut self.game.world, 0.0, false);
+            self.note_all(said);
+            // What was marked "Keep after Play" goes into the level as it was, as the editor's own change (undo takes
+            // it back); everything else is put back.
+            let keep = std::mem::take(&mut self.keep_after_play);
+            let (level, kept) = keep_from_play(&before, &keep, |id| {
+                let e = self.game.world.entities().into_iter().find(|e| e.index as u64 == id)?;
+                Some(self.registry.save_one(&self.game.world, e))
+            });
+            if kept > 0 {
+                self.stable = before.clone();
+            }
+            if let Err(e) = self.restore(&level, renderer) {
                 self.note(format!("couldn't put the level back: {e}"));
             }
-            self.note("stopped");
+            if kept > 0 {
+                self.changed();
+                self.note(format!("stopped; kept what changed in {kept} thing{} (undo takes it back)", if kept == 1 { "" } else { "s" }));
+            } else {
+                self.note("stopped");
+            }
             crash::doing("editing");
         }
     }
@@ -1038,6 +1063,9 @@ impl Editor {
         self.lighting_before(renderer);
         // A script stopped at a stop point: the game waits for the Scripts window's Continue.
         let script_stopped = self.game.world.resource::<hearth_game::scripting::ScriptPaused>().is_some();
+        // The project's live parts (Rust code built while the editor runs): ready whether or not their window is open.
+        let folder = self.folder.clone();
+        hearth_game::parts::ensure(&mut self.game.world, &folder);
         if self.playing.is_some() && !script_stopped {
             self.game.tick(dt);
             let n = std::mem::take(&mut self.game.notes);
@@ -1053,6 +1081,9 @@ impl Editor {
             // Cloth hangs in the editor too.
             hearth_game::cloth::system(&mut self.game.world);
             hearth_game::hair::system(&mut self.game.world);
+            // Builds finish and are swapped in while not playing too.
+            let said = hearth_game::parts::run(&mut self.game.world, dt, false);
+            self.note_all(said);
         }
         let mut notes = hearth_game::cloth::upload(&mut self.game.world, renderer);
         notes.extend(hearth_game::hair::upload(&mut self.game.world, renderer));
@@ -1206,10 +1237,11 @@ impl Editor {
                 let per_metre = (tip - a).length();
                 let dir = (tip - a) / per_metre;
                 let end = a + dir * 60.0;
-                painter.line_segment([a, end], egui::Stroke::new(3.0, egui::Color32::from_rgb(255, 200, 90)));
+                painter.line_segment([a, end], egui::Stroke::new(3.0, look::EMBER_TEXT));
                 let id = ui.scope_id().with(("grey box face handle", e.index, f));
                 let r = ui.interact(egui::Rect::from_center_size(end, egui::vec2(22.0, 22.0)), id, egui::Sense::drag());
-                painter.circle_filled(end, if r.hovered() || r.dragged() { 10.0 } else { 8.0 }, egui::Color32::from_rgb(255, 150, 40));
+                // the approved viewport's ember handle
+                painter.circle_filled(end, if r.hovered() || r.dragged() { 10.0 } else { 8.0 }, look::EMBER);
                 let r = r.on_hover_text("Drag to pull the face out or push it in");
                 let by = if r.dragged() { r.drag_delta().dot(dir) / per_metre } else { 0.0 };
                 Some((by, r.drag_stopped()))
@@ -1246,7 +1278,7 @@ impl Editor {
             let id = ui.scope_id().with(("grey box edge handle", e.index, f, k));
             let r = ui.interact(egui::Rect::from_center_size(at, egui::vec2(18.0, 18.0)), id, egui::Sense::drag());
             let size = if r.hovered() || r.dragged() { 7.0 } else { 5.0 };
-            painter.rect_filled(egui::Rect::from_center_size(at, egui::vec2(size * 2.0, size * 2.0)), 2.0, egui::Color32::from_rgb(140, 200, 240));
+            painter.rect_filled(egui::Rect::from_center_size(at, egui::vec2(size * 2.0, size * 2.0)), 2.0, look::TEXT);
             let r = r.on_hover_text("Drag to raise or lower this edge (Shift: out or in across the face)");
             if r.dragged() {
                 let by = r.drag_delta().dot(along / per_metre) / per_metre;
@@ -1421,6 +1453,7 @@ impl Editor {
         self.processor_box(ui);
         self.coop_box(ui);
         self.tests_box(ui);
+        self.parts_box(ui);
         self.ui_box(ui);
         self.import_box(ui, renderer);
         self.levelgen_box(ui);
@@ -1520,7 +1553,24 @@ impl Editor {
         let Some(b) = &mut self.blocks else { return };
         let mut open = true;
         if crate::tabs::shown(ui.ctx(), "Script blocks") {
-            crate::tabs::place(ui.ctx(), egui::Window::new("Script blocks").open(&mut open).default_width(820.0).fade_in(false), "Script blocks").show(ui.ctx(), |ui| b.ui(ui));
+            // Laid out as the approved screens: the flame and what it's about, Close on the right, then the blocks.
+            crate::tabs::place(ui.ctx(), egui::Window::new("Script blocks").title_bar(false).default_width(860.0).fade_in(false), "Script blocks").show(ui.ctx(), |ui| {
+                ui.horizontal(|ui| {
+                    let _ = look::flame_tile(ui, 30.0);
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Script blocks").strong().color(look::TEXT));
+                        let what = b.open.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().trim_end_matches(".blocks.json").to_string()).unwrap_or_else(|| "pick or make a block script".into());
+                        ui.label(egui::RichText::new(format!("{what} · {}", if b.unsaved() { "not saved yet" } else { "saved" })).small().color(look::DIM));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(look::pill_button("Close")).on_hover_text("Saves it first").clicked() {
+                            open = false;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                look::card().show(ui, |ui| b.ui(ui));
+            });
         }
         if !open {
             if b.unsaved() {
@@ -2018,6 +2068,7 @@ impl Editor {
             Command::AssetProcessor => self.processor = Some(processor_pane::ProcessorPane::with_jobs(&self.folder, self.build_jobs())),
             Command::CoopTest => self.coop = Some(coop_pane::CoopPane::default()),
             Command::RunTests => self.tests = Some(tests_pane::TestsPane::default()),
+            Command::LiveParts => self.live_parts = Some(parts_pane::PartsPane::default()),
             Command::GameUi => self.ui_editor = Some(ui_pane::UiPane::default()),
             Command::Import => self.import = Some(import_pane::ImportPane::default()),
             Command::LevelGenerator => self.levelgen = Some(levelgen_pane::LevelGenPane::default()),
@@ -2302,6 +2353,7 @@ impl Editor {
             self.item(ui, Command::Build, "Build", renderer);
             self.item(ui, Command::AssetProcessor, "Asset Processor…", renderer);
             self.item(ui, Command::RunTests, "Tests…", renderer);
+            self.item(ui, Command::LiveParts, "Live parts…", renderer);
             self.item(ui, Command::Package, "Package the game…", renderer);
             ui.separator();
             self.item(ui, Command::PlayFullScreen, "Play full screen", renderer);
@@ -2934,6 +2986,33 @@ impl Editor {
             self.environment(ui);
             return;
         };
+        // While playing: changes to it can stay when Play stops (only things that were in the level before Play).
+        if let Some(before) = &self.playing {
+            let id = e.index as u64;
+            let was_there = before["entities"].as_array().is_some_and(|l| l.iter().any(|x| x["id"].as_u64() == Some(id)));
+            let mut keep = self.keep_after_play.contains(&id);
+            look::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Keep after Play").color(look::TEXT));
+                        ui.label(egui::RichText::new(if was_there { "What you change here now stays when you stop" } else { "Made by the game while playing: it goes when you stop" }).small().color(look::DIM));
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(was_there, |ui| {
+                            if package_pane::toggle(ui, &mut keep).changed() {
+                                if keep {
+                                    self.keep_after_play.insert(id);
+                                } else {
+                                    self.keep_after_play.remove(&id);
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+            ui.add_space(6.0);
+        }
         let mut done = false;
         let from_model = self.game.world.has::<FromModel>(e);
         let w = &mut self.game.world;
@@ -4225,4 +4304,49 @@ impl Driver {
 /// Things the tests check.
 pub fn names(world: &World) -> HashMap<String, Entity> {
     world.query::<Name>().map(|(e, n)| (n.0.clone(), e)).collect()
+}
+
+/// The level to go back to when Play stops: the level as it was, with the components of the things marked to keep
+/// (their numbers in it) as they are now (`now` gives a thing's components, None when it's gone). Gives how many
+/// were kept. A thing made while playing isn't in the level, so it can't be kept.
+pub fn keep_from_play(before: &Value, keep: &std::collections::BTreeSet<u64>, now: impl Fn(u64) -> Option<serde_json::Map<String, Value>>) -> (Value, usize) {
+    let mut level = before.clone();
+    let mut kept = 0;
+    if let Some(list) = level["entities"].as_array_mut() {
+        for item in list.iter_mut() {
+            let Some(id) = item["id"].as_u64() else { continue };
+            if !keep.contains(&id) {
+                continue;
+            }
+            if let Some(comps) = now(id) {
+                item["components"] = Value::Object(comps);
+                kept += 1;
+            }
+        }
+    }
+    (level, kept)
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_things_marked_keep_their_changes_from_play() {
+        let before = json!({"format": 3, "entities": [
+            {"id": 1, "components": {"Name": "Door", "Transform": {"x": 0}}},
+            {"id": 2, "components": {"Name": "Lamp", "Transform": {"x": 5}}}
+        ]});
+        let keep: std::collections::BTreeSet<u64> = [1, 9].into_iter().collect();
+        let now = |id: u64| match id {
+            1 => Some(json!({"Name": "Door", "Transform": {"x": 3}}).as_object().unwrap().clone()),
+            2 => Some(json!({"Name": "Lamp", "Transform": {"x": 99}}).as_object().unwrap().clone()),
+            _ => None,
+        };
+        let (level, kept) = keep_from_play(&before, &keep, now);
+        assert_eq!(kept, 1, "the door, marked; 9 wasn't in the level");
+        assert_eq!(level["entities"][0]["components"]["Transform"]["x"], 3, "the door keeps where it was moved in Play");
+        assert_eq!(level["entities"][1]["components"]["Transform"]["x"], 5, "the lamp, not marked, goes back");
+    }
 }
