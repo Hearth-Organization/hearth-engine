@@ -8,7 +8,7 @@ pub use hearth_game::crash::{default_dir, mark_seen, set_about, unseen, write_re
 
 /// Writes a report when the editor panics or crashes.
 pub fn install(dir: &Path) {
-    hearth_game::crash::set_program(format!("Hearth Engine editor {}", env!("CARGO_PKG_VERSION")));
+    hearth_game::crash::set_program(format!("Hearth Engine editor {}", hearth_game::VERSION));
     hearth_game::crash::install(dir);
 }
 
@@ -63,7 +63,7 @@ pub fn send(report: &Path, note: &str) -> Result<String, String> {
     let text: String = text.chars().take(400_000).collect();
     let tmp = std::env::temp_dir().join(format!("hearth-engine-send-{}.txt", std::process::id()));
     std::fs::write(&tmp, &text).map_err(|e| e.to_string())?;
-    let (ver, kind, note_h) = (format!("X-Hearth-Version: Hearth Engine {}", env!("CARGO_PKG_VERSION")), "X-Hearth-Kind: engine-crash".to_string(), format!("X-Hearth-Note: {}", header_note(note)));
+    let (ver, kind, note_h) = (format!("X-Hearth-Version: Hearth Engine {}", hearth_game::VERSION), "X-Hearth-Kind: engine-crash".to_string(), format!("X-Hearth-Note: {}", header_note(note)));
     let mut args = vec!["-sS".to_string(), "-m".into(), "60".into(), "-X".into(), "POST".into(), "-H".into(), "Content-Type: text/plain; charset=utf-8".into(), "-H".into(), ver, "-H".into(), kind];
     if !note.trim().is_empty() {
         args.extend(["-H".to_string(), note_h]);

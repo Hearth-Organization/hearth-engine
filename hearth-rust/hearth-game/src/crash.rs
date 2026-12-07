@@ -62,7 +62,7 @@ pub fn set_program(text: impl Into<String>) {
 fn program() -> String {
     let p = text_of(&PROGRAM);
     if p.is_empty() {
-        format!("A Hearth Engine game ({})", env!("CARGO_PKG_VERSION"))
+        format!("A Hearth Engine game ({})", crate::VERSION)
     } else {
         p
     }

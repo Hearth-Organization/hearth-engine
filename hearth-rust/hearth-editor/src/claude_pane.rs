@@ -96,7 +96,7 @@ pub fn ask_claude(title: &str, details: &str, project: &Path) -> Result<(PathBuf
     std::fs::create_dir_all(&requests).map_err(|e| format!("can't make {}: {e}", requests.display()))?;
     let stamp = chrono_stamp();
     let path = requests.join(format!("{stamp}.md"));
-    let report = format!("# {title}\n\n- Time: {stamp}\n- Hearth Engine (Rust): {}\n- Project: {}\n\n```\n{details}\n```\n", env!("CARGO_PKG_VERSION"), project.display());
+    let report = format!("# {title}\n\n- Time: {stamp}\n- Hearth Engine (Rust): {}\n- Project: {}\n\n```\n{details}\n```\n", hearth_game::VERSION, project.display());
     std::fs::write(&path, report).map_err(|e| format!("can't write {}: {e}", path.display()))?;
     let message = format!("{title}. The report is in {}. Please read it, do it, and leave a note in {} when it's done.", path.display(), home.join("claude-results").display());
     let url = format!("https://claude.ai/new?q={}", percent(&message));

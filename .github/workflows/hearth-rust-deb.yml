@@ -8,7 +8,7 @@ name: Hearth Engine Rust .deb
 on:
   push:
     branches: [hearth/main]
-    paths: [hearth-rust/packaging/VERSION]
+    paths: [hearth-rust/packaging/VERSION, .github/workflows/hearth-rust-deb.yml]
   workflow_dispatch:
     inputs:
       version:
@@ -34,14 +34,20 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libasound2-dev libudev-dev pkg-config >/dev/null
       - name: Rust
         run: rustup toolchain install stable --profile minimal && rustc --version
+      - name: The version (the owner's)
+        env:
+          GIVEN: ${{ inputs.version }}
+        run: |
+          VERSION="$GIVEN"
+          [ -n "$VERSION" ] || VERSION="$(tr -d ' \n' < packaging/VERSION)"
+          case "$VERSION" in *[!0-9A-Za-z.+~-]*|"") echo "::error::$VERSION isn't a version number"; exit 1;; esac
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          # The programs show it (About, Settings, the Hub, crash reports): hearth_game::VERSION.
+          echo "HEARTH_VERSION=$VERSION" >> "$GITHUB_ENV"
       - name: Build the programs
         run: cargo build --release --bins 2>&1 | tail -5
       - name: Pack the .deb
-        env:
-          VERSION: ${{ inputs.version }}
         run: |
-          [ -n "$VERSION" ] || VERSION="$(tr -d ' \n' < packaging/VERSION)"
-          case "$VERSION" in *[!0-9A-Za-z.+~-]*|"") echo "::error::$VERSION isn't a version number"; exit 1;; esac
           packaging/make-deb.sh "$VERSION" "hearth-engine-rust_${VERSION}_amd64.deb"
           dpkg-deb --info "hearth-engine-rust_${VERSION}_amd64.deb" | sed 's/^/::notice::/' | head -20
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

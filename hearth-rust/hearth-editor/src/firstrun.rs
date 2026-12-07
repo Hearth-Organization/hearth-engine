@@ -66,7 +66,7 @@ impl Editor {
                     ui.set_min_height(570.0);
                     ui.horizontal(|ui| {
                         let _ = look::flame_tile(ui, 30.0);
-                        ui.label(look::heading(format!("Hearth Engine {}", env!("CARGO_PKG_VERSION")), 15.0));
+                        ui.label(look::heading(format!("Hearth Engine {}", hearth_game::VERSION), 15.0));
                     });
                     ui.add_space(6.0);
                     ui.label(egui::RichText::new(format!("Setting up, step {} of {}", step + 1, STEPS.len())).color(look::DIM));

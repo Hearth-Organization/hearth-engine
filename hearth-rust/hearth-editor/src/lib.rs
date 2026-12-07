@@ -1714,7 +1714,7 @@ impl Editor {
                 ui.label(look::heading("Hearth Engine", 26.0));
                 ui.add_space(6.0);
                 let build = option_env!("GITHUB_RUN_NUMBER").map(|n| format!(" · build {n}")).unwrap_or_default();
-                ui.label(egui::RichText::new(format!("Version {}{build} · {}", env!("CARGO_PKG_VERSION"), about_os())).color(look::SOFT));
+                ui.label(egui::RichText::new(format!("Version {}{build} · {}", hearth_game::VERSION, about_os())).color(look::SOFT));
                 ui.add_space(8.0);
                 ui.label(egui::RichText::new("Made by Dragongamer9 for Hearth OS. All in Rust (Apache 2.0 or MIT), the same engine as the O3DE-based Hearth Engine, with Hearth's own look, tools and laptop tuning.").color(look::DIM));
                 ui.label(egui::RichText::new(format!("{} · {}", renderer.adapter_name, renderer.ray_tracing_note)).color(look::FAINT).small());

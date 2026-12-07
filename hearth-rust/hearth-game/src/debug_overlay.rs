@@ -112,7 +112,7 @@ pub fn lights_on_screen(w: &World, aspect: f32) -> usize {
 /// console's last lines.
 pub fn report(w: &World) -> String {
     let d = w.resource::<DebugOverlay>().cloned().unwrap_or_default();
-    let mut out = format!("Bug report · Hearth Engine {}\n\n", env!("CARGO_PKG_VERSION"));
+    let mut out = format!("Bug report · Hearth Engine {}\n\n", crate::VERSION);
     out += &format!("Level: {}\n", if d.title.is_empty() { "(not named)" } else { d.title.as_str() });
     for r in d.rows.iter().chain(d.stats.iter()) {
         out += &format!("{}: {}\n", r.name, r.value);

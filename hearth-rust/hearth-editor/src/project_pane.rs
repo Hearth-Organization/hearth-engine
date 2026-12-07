@@ -134,7 +134,7 @@ impl Editor {
                                 ui.add(egui::TextEdit::singleline(&mut st.display_name).hint_text(hint).desired_width(200.0));
                             });
                             row(ui, "Engine", &mut |ui| {
-                                ui.label(egui::RichText::new(format!("Hearth Engine {}", env!("CARGO_PKG_VERSION"))).color(look::SOFT));
+                                ui.label(egui::RichText::new(format!("Hearth Engine {}", hearth_game::VERSION)).color(look::SOFT));
                             });
                             let levels = crate::package_pane::level_files(&folder);
                             row(ui, "First level", &mut |ui| {

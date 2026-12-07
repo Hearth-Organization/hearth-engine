@@ -159,7 +159,7 @@ impl Editor {
                 crate::look::flame_tile(ui, 40.0);
                 ui.vertical(|ui| {
                     ui.label(crate::look::heading("Hearth Engine", 22.0));
-                    ui.label(egui::RichText::new(format!("{} · all in Rust (Apache 2.0 or MIT)", env!("CARGO_PKG_VERSION"))).color(colour::DIM).small());
+                    ui.label(egui::RichText::new(format!("{} · all in Rust (Apache 2.0 or MIT)", hearth_game::VERSION)).color(colour::DIM).small());
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let new = pill(ui, "New project", true).clicked();

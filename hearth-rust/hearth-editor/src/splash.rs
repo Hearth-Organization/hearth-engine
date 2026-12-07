@@ -56,7 +56,7 @@ pub fn show(ui: &mut egui::Ui, s: &Startup) {
         // The flame tile, the name and the version.
         look::flame_at(p, egui::Rect::from_center_size(c - egui::vec2(0.0, 190.0), egui::vec2(112.0, 112.0)));
         p.text(c - egui::vec2(0.0, 78.0), egui::Align2::CENTER_CENTER, "Hearth Engine", egui::FontId::new(46.0, egui::FontFamily::Name("Geist Medium".into())), look::TEXT);
-        p.text(c - egui::vec2(0.0, 34.0), egui::Align2::CENTER_CENTER, env!("CARGO_PKG_VERSION"), egui::FontId::proportional(14.0), look::DIM);
+        p.text(c - egui::vec2(0.0, 34.0), egui::Align2::CENTER_CENTER, hearth_game::VERSION, egui::FontId::proportional(14.0), look::DIM);
         // How far along, and what it's doing.
         let bar = egui::Rect::from_center_size(c + egui::vec2(0.0, 27.0), egui::vec2(420.0, 5.0));
         p.rect_filled(bar, 3.0, egui::Color32::from_rgb(0x2A, 0x25, 0x21));

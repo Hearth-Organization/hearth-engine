@@ -98,7 +98,7 @@ impl Editor {
                     let _ = look::flame_tile(ui, 30.0);
                     ui.vertical(|ui| {
                         ui.label(egui::RichText::new("Settings").color(look::TEXT).strong());
-                        ui.label(egui::RichText::new(format!("Hearth Engine {} · saved as you change them", env!("CARGO_PKG_VERSION"))).color(look::DIM).small());
+                        ui.label(egui::RichText::new(format!("Hearth Engine {} · saved as you change them", hearth_game::VERSION)).color(look::DIM).small());
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.add(look::pill_button("Close")).clicked() {
@@ -367,7 +367,7 @@ impl Editor {
                                     look::card().show(ui, |ui| ui.vertical(|ui| {
                                         ui.set_width(ui.available_width().max(1.0));
                                         ui.label(look::heading("About Hearth Engine", 15.0));
-                                        ui.label(egui::RichText::new(format!("Hearth Engine {}, all in Rust (Apache 2.0 or MIT). Geist and Geist Mono (SIL Open Font License).", env!("CARGO_PKG_VERSION"))).color(look::SOFT));
+                                        ui.label(egui::RichText::new(format!("Hearth Engine {}, all in Rust (Apache 2.0 or MIT). Geist and Geist Mono (SIL Open Font License).", hearth_game::VERSION)).color(look::SOFT));
                                         if ui.add(look::pill_button("More about it")).clicked() {
                                             self.show_about = true;
                                         }
@@ -395,7 +395,7 @@ impl Editor {
                                     });
                                 });
                             };
-                            pair(ui, "Version", env!("CARGO_PKG_VERSION"), false);
+                            pair(ui, "Version", hearth_game::VERSION, false);
                             let at = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.display().to_string())).unwrap_or_default();
                             pair(ui, "Installed in", &at, true);
                             pair(ui, "Built", &option_env!("GITHUB_RUN_NUMBER").map(|n| format!("GitHub · build {n}")).unwrap_or_else(|| "on this computer".into()), false);
@@ -440,7 +440,7 @@ impl Editor {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new("Updates").color(look::DIM));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match &found {
-                Some(Ok(v)) if v.trim_start_matches('v') == env!("CARGO_PKG_VERSION") => {
+                Some(Ok(v)) if v.trim_start_matches('v') == hearth_game::VERSION => {
                     ui.label(egui::RichText::new("Up to date").color(look::GOOD_TEXT));
                 }
                 Some(Ok(v)) => {

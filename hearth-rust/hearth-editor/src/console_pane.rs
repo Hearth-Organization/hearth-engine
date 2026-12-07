@@ -243,7 +243,7 @@ pub fn read_run(file: &Path) -> Vec<Line> {
 
 /// The words copied for a chat: the message and where it came from.
 pub fn for_chat(l: &Line) -> String {
-    format!("Hearth Engine {} ({}, {} at {}):\n{}", env!("CARGO_PKG_VERSION"), l.source, l.level.word().to_lowercase(), l.time, l.text)
+    format!("Hearth Engine {} ({}, {} at {}):\n{}", hearth_game::VERSION, l.source, l.level.word().to_lowercase(), l.time, l.text)
 }
 
 /// The window's own state.

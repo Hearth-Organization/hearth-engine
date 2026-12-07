@@ -37,6 +37,13 @@ pub mod materials;
 pub mod net;
 pub mod particles;
 pub mod parts;
+
+/// Hearth Engine's version as people see it: the owner's number the .deb was built with (HEARTH_VERSION), else the
+/// crate's.
+pub const VERSION: &str = match option_env!("HEARTH_VERSION") {
+    Some(v) => v,
+    None => env!("CARGO_PKG_VERSION"),
+};
 pub mod popups;
 pub mod prefabs;
 pub mod ragdoll;

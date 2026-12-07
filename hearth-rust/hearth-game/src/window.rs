@@ -187,7 +187,7 @@ struct App {
 /// meshes and textures into the renderer and sounds into the audio, and to fill the world.
 pub fn run(game: Game, settings: Settings, setup: impl FnOnce(&mut Game, &mut Renderer, Option<&mut Audio<CpalBackend>>) + 'static) -> Result<(), String> {
     // If it stops unexpectedly, a report says why (in the game's own folder, `crash::game_dir`).
-    crate::crash::set_program(format!("{} (Hearth Engine {})", game.title, env!("CARGO_PKG_VERSION")));
+    crate::crash::set_program(format!("{} (Hearth Engine {})", game.title, crate::VERSION));
     crate::crash::install(&crate::crash::game_dir(&game.title));
     // A shipped game's files in .pak files next to it (O3DE's Archive): mounted before anything loads.
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
