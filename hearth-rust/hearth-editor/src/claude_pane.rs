@@ -391,8 +391,12 @@ impl Editor {
         }
     }
 
-    /// The Claude panel, as a window on the right (View › Claude).
+    /// The Claude panel as its own window (View › Claude). While the editor's right-hand panel is drawn it holds the
+    /// Claude panel under the Inspector, as approved, and this draws nothing.
     pub(crate) fn claude_box(&mut self, ui: &mut egui::Ui) {
+        if self.claude_docked {
+            return;
+        }
         let Some(mut pane) = self.claude.take() else { return };
         let mut open = true;
         let folder = self.folder.clone();

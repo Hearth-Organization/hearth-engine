@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 7): 104 done, 10 started, 1 not started, of 115.
+Count (Dec 7): 105 done, 9 started, 1 not started, of 115.
 
 ## The engine's core (O3DE's framework)
 
@@ -97,8 +97,8 @@ Count (Dec 7): 104 done, 10 started, 1 not started, of 115.
 
 ## Rendering (Atom)
 
-- [~] The renderer (Atom): `hearth-render` (PBR, sun with soft shadows, 16 lamps, sky lighting and reflections,
-  textures with mips, windows). Missing below.
+- [x] The renderer (Atom): `hearth-render` (PBR, sun with soft shadows, 16 lamps, sky lighting and reflections,
+  textures with mips, windows), with every part below it done (Particles' own item waits only for a look).
 - [x] Nanite-style detail (Meshlets): `hearth-detail` + `hearth-render::add_detail` (render test: 14716 → 4980 → 2246
   triangles by distance).
 - [x] Ray tracing (the owner wants it on in every level): `hearth-render::rt` switches itself on on graphics cards
@@ -431,7 +431,8 @@ Count (Dec 7): 104 done, 10 started, 1 not started, of 115.
   Edit, View, Level, Build; Search or run a command (Ctrl K); the build chip; Build; the Play full screen split
   button with Play in viewport (Ctrl G), Standalone game window (Ctrl F11) and Co-op test; Let Claude drive shown
   greyed, saying why: Claude can't play the game for you in the Rust editor yet) and the view's round tool bar; the Hub's cover, buttons and cards as
-  approved. Missing: each screen checked against its mockup, the right-hand Claude panel.
+  approved; the Claude panel under the Inspector on the right, as approved (View › Claude). Missing: each screen
+  checked against its mockup.
 - [x] Command palette (HearthCommandPalette): `hearth-editor::palette`, Ctrl+P, Ctrl+Shift+P or F1; every menu item
   is a command, found from a few letters, with its keys; ones that can't be used now are left out; recent commands
   first (test `recent_commands_come_first`); the project's levels (opened), prefabs and models (added) and the

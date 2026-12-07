@@ -354,6 +354,8 @@ pub struct Editor {
     pub bridge_for: Option<PathBuf>,
     /// The Claude panel, while it's open.
     pub claude: Option<claude_pane::ClaudePane>,
+    /// This frame the Claude panel is drawn in the right-hand panel (not as its own window).
+    pub claude_docked: bool,
     /// Tools › Python scripts, while open (or while one runs).
     pub python: Option<python_pane::PythonPane>,
 }
@@ -487,6 +489,7 @@ impl Editor {
             bridge: None,
             bridge_for: None,
             claude: None,
+            claude_docked: false,
             python: None,
             coop_logged: 0,
             full_screen: None,
@@ -1293,6 +1296,8 @@ impl Editor {
     // ---- The interface ----
 
     pub fn ui(&mut self, ui: &mut egui::Ui, renderer: &mut Renderer) {
+        // set again when the right-hand panel holds the Claude panel this frame
+        self.claude_docked = false;
         self.shortcuts(ui, renderer);
         if let Some(f) = self.wants_prefab_edit.take() {
             if let Err(e) = self.edit_prefab(Path::new(&f), renderer) {
@@ -1379,10 +1384,30 @@ impl Editor {
             }
         });
         egui::Panel::right("settings").resizable(true).default_size(310.0).frame(side).show(ui, |ui| {
+            // As approved: the Inspector, and the Claude panel under it on the right when it's open (View › Claude)
+            let claude_h = if self.claude.is_some() { (ui.available_height() * 0.45).clamp(280.0, 520.0) } else { 0.0 };
             look::card().show(ui, |ui| {
-                ui.set_min_height(ui.available_height() - 28.0);
-                egui::ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
+                ui.set_min_height(ui.available_height() - 28.0 - claude_h);
+                ui.set_max_height(ui.available_height() - 28.0 - claude_h);
+                egui::ScrollArea::vertical().id_salt("inspector").show(ui, |ui| self.inspector(ui));
             });
+            self.claude_docked = true;
+            if let Some(mut pane) = self.claude.take() {
+                ui.add_space(8.0);
+                let folder = self.folder.clone();
+                let mut close = false;
+                look::card().show(ui, |ui| {
+                    ui.set_min_height(claude_h - 36.0);
+                    ui.set_max_height(claude_h - 36.0);
+                    if let Some(m) = pane.ui(ui, &folder) {
+                        ui.ctx().copy_text(m);
+                    }
+                    close = ui.add(look::pill_button("Close")).on_hover_text("View › Claude opens it again").clicked();
+                });
+                if !close {
+                    self.claude = Some(pane);
+                }
+            }
         });
         egui::CentralPanel::default().show(ui, |ui| self.viewport(ui, renderer));
         self.asking_box(ui, renderer);
