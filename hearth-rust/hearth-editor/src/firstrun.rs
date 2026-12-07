@@ -228,7 +228,7 @@ impl Editor {
                         }
                         3 => {
                             ui.label(look::heading("Voice Studio", 26.0));
-                            ui.label(egui::RichText::new("Voice Studio records and cleans up the voice lines for a game. It isn't in the Rust editor yet, so there's nothing to set up here: it comes with a later update, and this step will set it up then.").color(look::DIM));
+                            ui.label(egui::RichText::new("Voice Studio makes a game's voice lines (designed voices, subtitles and lip sync) on your Hearth server, through the Hearth Engine helper. Nothing to set up here: open it from Voice Studio in the editor's menus, and it says what it needs if the server can't be reached.").color(look::DIM));
                         }
                         4 => {
                             ui.label(look::heading("Claude and logs", 26.0));

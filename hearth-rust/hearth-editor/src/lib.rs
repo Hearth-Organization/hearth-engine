@@ -1419,6 +1419,10 @@ impl Editor {
                     asked = g.ui(ui, &folder, &level, ran, playing);
                 });
             }
+            if asked.describe {
+                let claude = self.claude.get_or_insert_with(claude_pane::ClaudePane::default);
+                claude.text = format!("Build the Script Canvas script {} so it does this: ", g.file);
+            }
             // Saved: the script goes on its triggers (the things named in its When blocks).
             for (thing, file) in asked.attach {
                 match self.game.world.find(&thing) {
@@ -2109,7 +2113,7 @@ impl Editor {
                             self.item(ui, Command::CoopTest, "Co-op test…", renderer);
                             ui.separator();
                             let mut drive = false;
-                            ui.add_enabled(false, egui::Checkbox::new(&mut drive, "Let Claude drive")).on_disabled_hover_text("Needs Claude in the editor, which isn't in the Rust engine yet");
+                            ui.add_enabled(false, egui::Checkbox::new(&mut drive, "Let Claude drive")).on_disabled_hover_text("Claude can't play the game for you in the Rust editor yet: it can open levels, place things, Play and Stop through the editor's link");
                         });
                         // The split button's other half: the ember with a drawn chevron.
                         let r = more.response.rect;

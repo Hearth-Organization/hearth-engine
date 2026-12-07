@@ -108,6 +108,25 @@ pub struct Advice {
     pub text: String,
 }
 
+/// What "Ask Claude to explain" sends: the picked frame's time by part (slowest first), its memory, and the
+/// profiler's own advice over the frames shown.
+pub fn explain_text(f: &Frame, frames: &[Frame], level: &str) -> (String, String) {
+    let mut parts = f.parts.clone();
+    parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut d = format!("A frame in {level} took {:.1} ms ({:.0} frames a second; the aim is {TARGET_MS} ms). The editor used {:.0} MB.\nWhere the time went:", f.ms, 1000.0 / f.ms.max(0.01), f.memory);
+    for (name, ms) in parts.iter().take(12) {
+        d.push_str(&format!("\n- {name}: {ms:.2} ms"));
+    }
+    let tips = advice(frames);
+    if !tips.is_empty() {
+        d.push_str("\nThe profiler says:");
+        for a in tips.iter().take(5) {
+            d.push_str(&format!("\n- {}: {}", a.title, a.text));
+        }
+    }
+    (format!("Profiler: why does a frame in {level} take {:.1} ms?", f.ms), d)
+}
+
 /// A frame's thread work grouped into lanes: main first, then the workers by name.
 pub fn thread_lanes(spans: &[hearth_game::profile::ThreadSpan]) -> Vec<(String, Vec<hearth_game::profile::ThreadSpan>)> {
     let mut lanes: Vec<(String, Vec<hearth_game::profile::ThreadSpan>)> = Vec::new();
@@ -255,6 +274,7 @@ impl Editor {
         }
         let mut close = false;
         let mut save = false;
+        let mut explain = false;
         let mut record: Option<bool> = None;
         let recording = self.game.world.resource::<hearth_game::profile::Profile>().is_some_and(|p| p.recording.is_some());
         if let Some(p) = self.game.world.resource::<hearth_game::profile::Profile>() {
@@ -277,7 +297,9 @@ impl Editor {
                         if ui.add(look::pill_button("Close")).clicked() {
                             close = true;
                         }
-                        let _ = ui.add_enabled(false, look::ember_button("Ask Claude to explain")).on_disabled_hover_text("Not yet: Claude can't read a capture yet; Save capture and send it from the Claude panel");
+                        if ui.add_enabled(!frames.is_empty(), look::ember_button("Ask Claude to explain")).on_hover_text("Sends the picked frame's breakdown and what to fix to Claude").on_disabled_hover_text("No frames yet: play the level or wait a moment").clicked() {
+                            explain = true;
+                        }
                         if ui.add(look::pill_button("Save capture")).on_hover_text("Saves the frames (every one since Record, else these 60) next to the level").clicked() {
                             save = true;
                         }
@@ -479,6 +501,12 @@ impl Editor {
                 }
             }
         }
+        if explain {
+            if let Some(f) = frames.get(picked) {
+                let (title, details) = explain_text(f, &frames, &level);
+                self.let_claude_fix(ui.ctx(), &title, &details);
+            }
+        }
         if save {
             let folder = self.path.as_ref().and_then(|p| p.parent().map(std::path::Path::to_path_buf)).unwrap_or_else(|| self.folder.clone());
             let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
@@ -530,5 +558,20 @@ mod tests {
         assert!(a.iter().any(|x| x.title == "Physics is fine"));
         let steady: Vec<Frame> = (0..60).map(|_| frame(16.0, &[("game", 5.0)])).collect();
         assert_eq!(advice(&steady)[0].title, "It runs steadily");
+    }
+}
+
+#[cfg(test)]
+mod explain_tests {
+    use super::*;
+
+    #[test]
+    fn ask_claude_to_explain_sends_the_slowest_parts_first() {
+        let f = Frame { ms: 50.0, parts: vec![("physics".into(), 4.0), ("render".into(), 30.0), ("scripts".into(), 9.0)], memory: 812.0, threads: Vec::new() };
+        let (title, d) = explain_text(&f, std::slice::from_ref(&f), "Level0");
+        assert!(title.contains("Level0") && title.contains("50.0 ms"), "{title}");
+        let (r, s, p) = (d.find("render").unwrap(), d.find("scripts").unwrap(), d.find("physics").unwrap());
+        assert!(r < s && s < p, "slowest first: {d}");
+        assert!(d.contains("812 MB"));
     }
 }

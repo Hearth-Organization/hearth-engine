@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
+Count (Dec 7): 104 done, 10 started, 1 not started, of 115.
 
 ## The engine's core (O3DE's framework)
 
@@ -69,7 +69,7 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
   Done, Left to do with the time left, Failed, Memory used against the safe limit; the queue with each file's kind,
   bar and state (Working, Waiting, Done, Failed: `run_watched` says when each starts); the failed file with why, how
   many times in a row it failed (`Database::tries`), what needs it, Open its log, Try again; keep watching; failures
-  go in Console and logs; `asset-processor.png`). Missing: Let Claude fix it (greyed until Claude is in the editor).
+  go in Console and logs; `asset-processor.png`). Let Claude fix it sends the failure to Claude.
 - [x] Model import (SceneAPI, SceneProcessing): `hearth-assets` (glTF, GLB, with skins and animations), `hearth-import`
   (checks), import settings saved per file (`ImportSettings` in `<file>.import.json`: size, Z-up, turn, lights; the
   editor's Import settings, Save and bring it in again; test `model_files_keep_their_import_settings_next_to_them`).
@@ -259,7 +259,7 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
 
 ## Sound
 
-- [~] Sound (AudioSystem, MiniAudio): `hearth-audio` (3D sound on entities, muffled behind walls, room echo);
+- [x] Sound (AudioSystem, MiniAudio): `hearth-audio` (3D sound on entities, muffled behind walls, room echo);
   mixing (`hearth-audio::mixer`: buses with their own loudness and mute, ducking, music fading from song to song;
   saved in levels; the editor's Mixing and Music settings and each sound's bus; test
   `buses_mix_duck_and_music_fades_from_song_to_song`); sound events and banks (`hearth-audio::events`: an event picks
@@ -267,13 +267,14 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
   file lists sound files and events; test `events_pick_a_different_sound_each_time_and_banks_load_them`). The Audio
   controls window (banks: sound files by name and events, each event's sounds, loudness, pitch, bus and range,
   problems said as they're made, Try it, saved atomically and never over a broken bank; test
-  `banks_are_found_checked_and_saved_never_over_a_broken_one`). Missing: the approved look.
+  `banks_are_found_checked_and_saved_never_over_a_broken_one`). Its approved look: the Audio window (Audio and mixing,
+  below).
 - [x] Microphone (Microphone): `hearth-audio::microphone` (the default input device as mono samples, how loud it is
   now, the last ten seconds kept; no microphone is a plain reason; test `the_microphone_is_heard_or_its_absence...`).
 
 ## Animation and cinematics
 
-- [~] Animation (EMotionFX): `hearth-anim` (state machines, blends), `hearth-game::Animator` (glTF skeletons and
+- [x] Animation (EMotionFX): `hearth-anim` (state machines, blends), `hearth-game::Animator` (glTF skeletons and
   clips played on the bones, saved in levels), crossfades between clips, blend spaces on real bones (clips along a
   value, kept in step), root motion (the clip walks the model, feet planted), two-bone IK (`TwoBoneIk`: a foot or
   hand reaching a point, bending towards a pole), the ragdoll link (`hearth-game::ragdoll`); tests in
@@ -284,7 +285,8 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
   `the_graph_follows_its_rules_and_tells_the_animator`, `a_broken_graph_says_what_is_wrong`) and the editor's
   Animation graph window (boxes and arrows, dragged and picked, values tried while playing; test
   `states_are_made_renamed_and_taken_away_with_their_rules`), blend trees inside a state (clips along a value, in
-  the window too). Missing: the approved look of the window.
+  the window too). Its approved look: the Animation screen (Animation editor, below; Change the rules opens the
+  graph, which has no mockup of its own).
 - [x] Motion matching (MotionMatching): `hearth-game::motion_matching` (every moment of every clip described by the
   root's speed and where it's heading; a few times a second the best match for how the game wants the body to move
   is blended to; test `the_moment_that_matches_how_the_player_moves_is_played`).
@@ -316,7 +318,7 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
   an area, A light dies, An entity sees the player; Do: Play a sound or line, Open close move, Send to another level,
   Shift the rooms; more by searching Add a block), added after the chosen block and wired on; saved by itself with
   its script, which goes on its trigger; while playing the block that just ran lights up (`ran`, `ScriptTrace`).
-  Describe it, Claude builds it is greyed until Claude is in the editor. In the game: `has`, `give`, `take`, `play`,
+  Describe it, Claude builds it opens the Claude panel with the ask begun. In the game: `has`, `give`, `take`, `play`,
   `open`, `close`, `go_to` (the launcher opens that level), `shift_rooms` (the generated rooms built again),
   `light_died` and `sees_player` (from hunters) events, lines said shown as subtitles. Tests
   `canvas_blocks_read_plainly_and_only_run_for_the_player`, `keycards_doors_dying_lights_and_lines_work_in_scripts`,
@@ -370,11 +372,12 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
 
 - [~] The editor: `hearth-editor` (the level view, list, settings, undo and redo, copy, delete, Play and Stop, click to
   pick, Move/Turn/Size handles, spot lights, the finish and god ray settings, save and open). Missing below.
-- [~] Project Manager (ProjectManager): `hearth-project` (projects, engines, gems, `create`, `register`) and the
+- [x] Project Manager (ProjectManager): `hearth-project` (projects, engines, gems, `create`, `register`) and the
   editor's File › Projects window: the projects, each one's engine and problems, gems switched on and off safely,
   new projects, working on a project's levels, each project's picture (from its project settings), building its
   files (the Asset Processor on it), taking one off the list with its folder kept (test
-  `a_project_comes_off_the_list_and_its_folder_stays`). Missing: the approved look.
+  `a_project_comes_off_the_list_and_its_folder_stays`). Its approved look: the Hub, which replaces the Project
+  Manager (the owner, Nov 25), below.
 - [x] Lua editor (LuaIDE): the editor's Scripts window for Hearth Script (Hearth's Lua): the folder's scripts,
   colours, checked as you type with the mistake's line underlined and how to fix it, saved atomically, new scripts.
   Finding where a name is used (whole words, across the folder's scripts; click to open; test
@@ -427,7 +430,7 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
   `hearths_look_loads_its_fonts_and_colours`); the editor's header as approved (the flame and what's open; File,
   Edit, View, Level, Build; Search or run a command (Ctrl K); the build chip; Build; the Play full screen split
   button with Play in viewport (Ctrl G), Standalone game window (Ctrl F11) and Co-op test; Let Claude drive shown
-  greyed until Claude is in the editor) and the view's round tool bar; the Hub's cover, buttons and cards as
+  greyed, saying why: Claude can't play the game for you in the Rust editor yet) and the view's round tool bar; the Hub's cover, buttons and cards as
   approved. Missing: each screen checked against its mockup, the right-hand Claude panel.
 - [x] Command palette (HearthCommandPalette): `hearth-editor::palette`, Ctrl+P, Ctrl+Shift+P or F1; every menu item
   is a command, found from a few letters, with its keys; ones that can't be used now are left out; recent commands
@@ -540,8 +543,8 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
   legs' keys, the clip's events: footstep sounds played as the clip passes them (`hearth-game::animation::AnimEvents`,
   saved in levels; double-click the row to add one, change its sound, right-click to take it off); Space and the
   arrows); What it does when (the animation graph's rules in words: "Run → Lunge within 3 m"; click one to see its
-  clip; Change the rules opens the graph); Import clips; Try it in the level. Describe a behaviour for Claude is
-  greyed until Claude is in the editor. Tests `the_animation_editor_shows_a_models_clips_and_moves_through_them`,
+  clip; Change the rules opens the graph); Import clips; Try it in the level. Describe a behaviour for Claude opens
+  the Claude panel with the ask begun. Tests `the_animation_editor_shows_a_models_clips_and_moves_through_them`,
   `rows_rules_and_parts_read_plainly`, `clip_events_play_as_the_clip_passes_them`, picture `screen-animation.png`.
   Making clips and keying parts (`hearth-game::made_clips`): Make a clip (part of the clip shown, faster or slower,
   named), Key a part (turn a part of the body at a moment, easing in and out; diamonds on the timeline,
@@ -573,7 +576,7 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
   does what it does; test `a_console_line_reaches_the_scripts_in_the_open_level`). And the approved Script console
   (View › Script console: Hearth Script on the open level a line at a time, things, find, where, count, move, turn,
   hide, show, destroy, light, volume, console, say; each line and what came of it; one Undo per line; Saved scripts
-  with how often they're used; what Claude may do, greyed until Claude is in the editor; test
+  with how often they're used; what Claude may do there; Ctrl Enter hands the line to the Claude panel; test
   `a_line_looks_at_the_level_and_asks_for_changes`). Python itself isn't in the Rust engine: Hearth Script is.
 - [x] Console and logs (HearthConsolePane): `hearth-editor::console_pane`, View › Console and logs, as approved:
   every message kept in this run's log file as it comes (`~/.local/state/hearth-engine/logs`), by source (Editor,
@@ -581,8 +584,7 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
   errors (opened to look through), the console's commands at the bottom, the picked message with Copy for chat;
   test `messages_are_sorted_kept_and_read_back`. The Asset processing source has each run's failures and how it
   finished; the Build source each step as it starts and where it stopped or Build OK (`BuildState::said`; test
-  `the_hub_build_checks_each_step_and_says_where_it_stopped`). Claude's help on a message is greyed until Claude is
-  in the editor (its own item below).
+  `the_hub_build_checks_each_step_and_says_where_it_stopped`). Let Claude fix it sends the picked message to Claude.
 - [x] Settings (HearthSettingsPane): `hearth-editor::settings`, Edit › Settings: flying and turning speed, text
   size, vsync, opening the last level, recent levels; saved with `hearth-save` (atomic, a backup, only changed keys,
   never over a broken file, defaults never written by themselves). The approved look (`settings_pane`: the pages,
@@ -625,8 +627,7 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
   game logic, drawing, the editor, waiting; each system and graphics card part; a system's own parts "system/part");
   What to fix worked out from the frames (a jump and the part that jumped, the biggest part, a busy graphics card, or
   that it runs steadily); Show CPU, GPU, Memory, Network, Asset loads; Record, Pause, Save capture; test
-  `the_time_is_broken_down_and_what_to_fix_is_found`, picture `screen-profiler.png`. Ask Claude to explain is greyed
-  until Claude is in the editor.
+  `the_time_is_broken_down_and_what_to_fix_is_found`, picture `screen-profiler.png`. Ask Claude to explain sends the picked frame's breakdown and the advice to Claude (test `ask_claude_to_explain_sends_the_slowest_parts_first`).
 - [~] Tests (HearthTestsPane): the editor's Tests window. Missing: the approved look.
 - [x] Full-screen playtest and its overlay (HearthPlaytestOverlay): `hearth-playtest` reports, `hearth-game::run`.
   Play full screen from the editor (F11 or Game › Full screen: the level as it is, in the game launcher's own
@@ -714,16 +715,16 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
   opens it with its changes waiting to be saved; test `a_backup_is_kept_apart_and_dropped_when_saved`), What the log
   says; the cards at the top right (`toasts`: Build failed with Open build log, Memory is getting low, something that
   went wrong with Open the log). The first-run setup as approved (`firstrun`: six steps, Your laptop with
-  what this computer has and how hard to push; picture `screen-first-run.png`). Let Claude fix it is greyed until
-  Claude is in the editor (its own item below).
-- [~] The Hub (games, news, start page): `hearth-editor::hub`, the editor's start page (File › The Hub, shown when
+  what this computer has and how hard to push; picture `screen-first-run.png`). Let Claude fix it sends the problem to
+  Claude.
+- [x] The Hub (games, news, start page): `hearth-editor::hub`, the editor's start page (File › The Hub, shown when
   it starts): the project card with the level's picture, Play and Open editor; editor memory, levels and parts
   switched on; the engine parts with their switches; the crash card; a low-memory notice. Build (the project read, every level
   and prefab checked, its files built, the launcher found: "Build OK · 4/4 steps" or where it stopped and why;
   test `the_hub_build_checks_each_step_and_says_where_it_stopped`), Play standalone, and the game's memory measured
   while it runs. Laid out as approved (one Open editor that opens the last level when none is open, parts the
-  project always needs shown on and greyed, even stat cards; picture `screen-hub.png`). Missing: games and news
-  (not in the approved Hub); Let Claude fix it is greyed until Claude is in the editor.
+  project always needs shown on and greyed, even stat cards; picture `screen-hub.png`). Games and news aren't in the
+  approved Hub, so they're left out as approved.
 - [x] Hearth Script and Detail in the editor (the HearthRust gem): in Rust from the start (`hearth-script`,
   `hearth-detail`).
 

@@ -331,6 +331,8 @@ pub struct GraphPane {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Asked {
     pub close: bool,
+    /// "Describe it, Claude builds it": the Claude panel opens with the ask begun.
+    pub describe: bool,
     /// Saved: put the script on these things (the When boxes' triggers).
     pub attach: Vec<(String, String)>,
 }
@@ -445,7 +447,9 @@ impl GraphPane {
                 if ui.add(look::pill_button("Close")).clicked() {
                     asked.close = true;
                 }
-                ui.add_enabled(false, look::ember_button("Describe it, Claude builds it")).on_disabled_hover_text("Claude isn't in the Rust editor yet: add blocks from the list for now");
+                if ui.add(look::ember_button("Describe it, Claude builds it")).on_hover_text("Opens Claude with this script named: say what it should do").clicked() {
+                    asked.describe = true;
+                }
                 let search = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Add a block").desired_width(290.0).margin(egui::Margin { left: 30, right: 8, top: 6, bottom: 6 }));
                 look::icon(ui.painter(), search.rect.left_center() + egui::vec2(15.0, 0.0), 13.0, look::Icon::Search, look::DIM);
                 if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {

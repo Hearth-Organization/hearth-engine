@@ -265,6 +265,7 @@ impl Editor {
         let this_clip = |x: &AnimEvent| x.clip == clip.name || (x.clip.is_empty() && clip_i == 0);
         let graph = self.game.world.get::<hearth_game::AnimGraph>(e).cloned();
         let mut open_graph = false;
+        let mut describe = false;
         // Clips made here (beside the model file): the shown one may be one of them, and then its parts can be keyed.
         let model = self.model_file(e);
         let made_file: Result<ClipFile, String> = match &model {
@@ -589,7 +590,9 @@ impl Editor {
                         }
                     }
                     ui.add_space((ui.available_height() - 46.0).max(8.0));
-                    ui.add_enabled(false, look::pill_button("Describe a behaviour for Claude").min_size(egui::vec2(ui.available_width(), 34.0))).on_disabled_hover_text("Claude isn't in the Rust editor yet: write the rules with Change the rules for now");
+                    if ui.add(look::pill_button("Describe a behaviour for Claude").min_size(egui::vec2(ui.available_width(), 34.0))).on_hover_text("Opens Claude with this thing named: say how it should behave").clicked() {
+                        describe = true;
+                    }
                 });
             });
         });
@@ -622,6 +625,11 @@ impl Editor {
                 Ok(()) => format!("Saved in {}", made_clips::path_for(model).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
                 Err(why) => why,
             });
+        }
+        if describe {
+            let who = self.game.world.get::<Name>(e).map(|n| n.0.clone()).unwrap_or_else(|| "the chosen thing".into());
+            let claude = self.claude.get_or_insert_with(crate::claude_pane::ClaudePane::default);
+            claude.text = format!("Make {who}'s animation rules (its graph, from its clips) behave like this: ");
         }
         if open_graph {
             self.anim_graph = Some(crate::anim_graph_pane::AnimGraphPane { entity: e, picked: crate::anim_graph_pane::Picked::Nothing, new_value: String::new() });

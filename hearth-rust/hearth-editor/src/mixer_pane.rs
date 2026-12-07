@@ -165,6 +165,8 @@ impl Editor {
 
     pub(crate) fn mixer_box(&mut self, ui: &mut egui::Ui) {
         let Some(mut pane) = self.mixer_pane.take() else { return };
+        // "Let Claude look into it": the picked sound and what's known about it, sent once the window is drawn
+        let mut look_into: Option<(String, String)> = None;
         let project = crate::hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
         let banks: Vec<(PathBuf, SoundBank)> = hearth_audio::project_banks(&project).into_iter().filter_map(|p| SoundBank::read(&p).ok().map(|b| (p, b))).collect();
         let list = rows(&self.game.world, &banks);
@@ -362,7 +364,23 @@ impl Editor {
                             }
                             ui.add_space((ui.available_height() - 44.0).clamp(8.0, 300.0));
                             let w = ui.available_width();
-                            let _ = ui.add_enabled(false, look::ember_button("Let Claude look into it").min_size(egui::vec2(w, 34.0))).on_disabled_hover_text("Not yet: Claude can't hear the mix; describe it in the Claude panel (View › Claude)");
+                            if ui.add(look::ember_button("Let Claude look into it").min_size(egui::vec2(w, 34.0))).on_hover_text("Sends this sound, its bus and what's known about it to Claude").clicked() {
+                                let (asked, heard) = r.sounds.iter().filter_map(|s| stats.get(s)).fold((0, 0), |(a, h), s| (a + s.asked, h + s.heard));
+                                let mut details = format!(
+                                    "The sound \"{}\" ({}) plays from {} through the {} bus at {:.0} dB, {}. Asked to play {asked} times, heard {heard} times.",
+                                    r.name,
+                                    r.sounds.join(", "),
+                                    r.from,
+                                    r.bus,
+                                    r.volume,
+                                    if r.range > 0.0 { format!("heard to {:.0} m", r.range) } else { "not placed in 3D".into() }
+                                );
+                                if asked > 0 && heard == 0 {
+                                    details.push(' ');
+                                    details.push_str(&why_silent(r, &mixer));
+                                }
+                                look_into = Some((format!("Sound: {} can't be heard as it should", r.name), details));
+                            }
                         });
                     });
                 });
@@ -384,6 +402,9 @@ impl Editor {
                 },
                 Err(e) => e,
             });
+        }
+        if let Some((title, details)) = look_into {
+            self.let_claude_fix(ui.ctx(), &title, &details);
         }
         if !close {
             self.mixer_pane = Some(pane);

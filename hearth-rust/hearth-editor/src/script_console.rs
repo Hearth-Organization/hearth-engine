@@ -296,6 +296,8 @@ impl Editor {
         let scripts = saved(&project);
         let mut close = false;
         let mut run_now: Option<(String, Option<PathBuf>)> = None;
+        // Ctrl Enter: what was typed goes to the Claude panel (opened with it, to send)
+        let mut for_claude: Option<String> = None;
         let mut save_as: Option<String> = None;
         if crate::tabs::shown(ui.ctx(), "Script console") {
             crate::tabs::place(ui.ctx(), egui::Window::new("Script console").title_bar(false).default_size([1500.0, 860.0]).fade_in(false), "Script console").show(ui.ctx(), |ui| {
@@ -354,7 +356,8 @@ impl Editor {
                                 let r = ui.add(egui::TextEdit::singleline(&mut pane.input).hint_text("Type Hearth Script, or describe what you want and press Ctrl Enter for Claude").font(egui::TextStyle::Monospace).frame(egui::Frame::NONE).desired_width(ui.available_width() - 70.0));
                                 if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && !pane.input.trim().is_empty() {
                                     if ui.input(|i| i.modifiers.command) {
-                                        pane.said = Some("Claude isn't in the Rust editor yet: type Hearth Script and press Enter".into());
+                                        for_claude = Some(std::mem::take(&mut pane.input));
+                                        pane.said = Some("In the Claude panel: press Send".into());
                                     } else {
                                         run_now = Some((std::mem::take(&mut pane.input), None));
                                     }
@@ -415,7 +418,7 @@ impl Editor {
                                     ui.horizontal(|ui| {
                                         ui.label(egui::RichText::new(what).color(look::FAINT));
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            ui.label(egui::RichText::new(how).color(look::FAINT)).on_hover_text("Claude isn't in the Rust editor yet; these are what it will be allowed");
+                                            ui.label(egui::RichText::new(how).color(look::FAINT)).on_hover_text("What Claude may do here (Hearth Settings › Claude)");
                                         });
                                     });
                                 }
@@ -441,6 +444,10 @@ impl Editor {
                     Err(e) => format!("Couldn't save it: {e}"),
                 });
             }
+        }
+        if let Some(text) = for_claude {
+            let claude = self.claude.get_or_insert_with(crate::claude_pane::ClaudePane::default);
+            claude.text = format!("In the script console: {text}");
         }
         if !close {
             self.script_console = Some(pane);
