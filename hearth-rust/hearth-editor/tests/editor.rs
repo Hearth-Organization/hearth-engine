@@ -863,6 +863,20 @@ fn the_approved_screens_draw() {
         let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/renders/screen-{name}.png"));
         hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
     }
+    // The other tools' windows, each in an editor of its own (so nothing of one shows behind the next), to look at
+    // beside their mockups too.
+    for (name, c) in [("about", Command::About), ("import", Command::Import), ("voice-studio", Command::VoiceStudio), ("processing", Command::AssetProcessor), ("tests", Command::RunTests), ("particles", Command::ParticleEditor), ("live-parts", Command::LiveParts), ("python", Command::PythonScripts), ("remote", Command::RemoteConsole)] {
+        let mut other = Editor::new(&mut r);
+        other.folder = dir.join("Levels");
+        if !other.can(c) {
+            println!("::notice::{name} can't be opened in a new level, so it has no picture");
+            continue;
+        }
+        other.run(c, &mut r);
+        let img = screenshot(&mut other, &mut r, size, 3).unwrap();
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/renders/screen-{name}.png"));
+        hearth_render::save_png(&out, &img, size[0], size[1]).unwrap();
+    }
     // Assets, on a material (as approved).
     ed.script_console = None;
     for d in ["Levels/textures", "Levels/materials", "Levels/prefabs", "Player"] {
