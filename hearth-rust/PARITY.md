@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 7): 114 done, 4 started, 1 not started, of 119.
+Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not started (Noclip Protocol on it), of 119.
 
 ## The engine's core (O3DE's framework)
 
@@ -375,8 +375,8 @@ Count (Dec 7): 114 done, 4 started, 1 not started, of 119.
 
 ## The editor (O3DE's editor and tools)
 
-- [~] The editor: `hearth-editor` (the level view, list, settings, undo and redo, copy, delete, Play and Stop, click to
-  pick, Move/Turn/Size handles, spot lights, the finish and god ray settings, save and open). Missing below.
+- [x] The editor: `hearth-editor` (the level view, list, settings, undo and redo, copy, delete, Play and Stop, click to
+  pick, Move/Turn/Size handles, spot lights, the finish and god ray settings, save and open), with every part below.
 - [x] Project Manager (ProjectManager): `hearth-project` (projects, engines, gems, `create`, `register`) and the
   editor's File › Projects window: the projects, each one's engine and problems, gems switched on and off safely,
   new projects, working on a project's levels, each project's picture (from its project settings), building its
@@ -429,7 +429,7 @@ Count (Dec 7): 114 done, 4 started, 1 not started, of 119.
 
 - [x] One window with tabs, tools pulled out into windows (HearthEditorShell, HearthWorkspace): `hearth-editor` is
   one window. The tool tabs (every open tool a tab beside the level; dragged down or from its menu it's pulled out into a window, and back), game tabs (Open in a new tab: many games in one window, the hidden ones paused); `hearth-editor::tabs`, tests in it.
-- [~] Hearth's look (Geist font, Hearth colours, cards, pill buttons, the flame): `hearth-editor::look` puts the
+- [x] Hearth's look (Geist font, Hearth colours, cards, pill buttons, the flame): `hearth-editor::look` puts the
   approved screens' look on every window and panel (Geist and Geist Mono from the engine's own copies, the warm
   panels, the ember with dark words, rounded corners; ember and pill buttons, cards, chips, the flame tile; test
   `hearths_look_loads_its_fonts_and_colours`); the editor's header as approved (the flame and what's open; File,
@@ -437,8 +437,9 @@ Count (Dec 7): 114 done, 4 started, 1 not started, of 119.
   button with Play in viewport (Ctrl G), Standalone game window (Ctrl F11) and Co-op test; Let Claude drive, a
   switch that lets Claude hold the game's controls and look around through the link's `drive` while playing, off each
   time the editor starts: `input::Driven`, test `claude_holds_controls_for_their_seconds_then_lets_go`) and the view's round tool bar; the Hub's cover, buttons and cards as
-  approved; the Claude panel under the Inspector on the right, as approved (View › Claude). Missing: each screen
-  checked against its mockup.
+  approved; the Claude panel under the Inspector on the right, as approved (View › Claude). Every screen's CI picture
+  was checked beside its mockup on Dec 7 (`hearth-workspace/tools/engine-screens-vs-mockups.py`): what ran off the
+  window's edge or didn't fill its tab was fixed (`look::beside`, `tabs::fill`).
 - [x] Command palette (HearthCommandPalette): `hearth-editor::palette`, Ctrl+P, Ctrl+Shift+P or F1; every menu item
   is a command, found from a few letters, with its keys; ones that can't be used now are left out; recent commands
   first (test `recent_commands_come_first`); the project's levels (opened), prefabs and models (added) and the
@@ -498,7 +499,7 @@ Count (Dec 7): 114 done, 4 started, 1 not started, of 119.
   to start from and the project's own (Save as preset, `looks/*.look.json`); Apply, or Close puts it back; test
   `a_look_goes_on_the_level_and_comes_back_the_same`). The Level Generator places working, flickering, dying and
   dead lights by its Horror settings (Darkness, Flickering lights, Dying lights; `hearth-game::generated`).
-- [~] Material editor and material canvas (HearthMaterialPane, HearthMaterialCanvasPane): `hearth-game::materials`
+- [x] Material editor and material canvas (HearthMaterialPane, HearthMaterialCanvasPane): `hearth-game::materials`
   (material files with colour, metal, rough, glow and four pictures; things use one with UseMaterial and follow it
   when it changes) and the approved Material screen (`hearth-editor::material_pane`): its name (a menu: other
   materials, a new one, use it on the chosen thing), saved or not, Live in the level (the level shows changes before
@@ -519,7 +520,7 @@ Count (Dec 7): 114 done, 4 started, 1 not started, of 119.
   no wires needed: `MaterialFile::flicker_follow`, `view::FollowFlicker`; tests
   `a_flicker_block_makes_the_surface_follow_flickering_lamps`, `a_surface_dims_with_the_nearest_flickering_lamp_within_reach`),
   Describe a look for Claude (opens the Claude panel with the ask begun). Tests `the_damp_wallpaper_compiles_into_a_material`, `the_material_canvas_makes_a_damp_wallpaper_type`,
-  picture `screen-material-canvas.png` (needs checking against the mockup).
+  picture `screen-material-canvas.png` (checked beside the mockup, Dec 7).
 - [x] Physics settings (HearthPhysicsPane): editor's Physics and Collision shape, and the approved Physics window
   (Level › Physics: what collides with what, the project's collision matrix (`hearth_physics::Settings`, used with
   each shape's own layers); gravity and physics steps a second; kept in the project's physics.json as they change,
