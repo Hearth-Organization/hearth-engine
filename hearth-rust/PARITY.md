@@ -505,8 +505,10 @@ Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
   blocks, click a way out then a way in to wire, right-click to take one away; whether it compiles ("Compiles for
   Vulkan · light on this laptop") or what's wrong in plain words; the engine's preview on a wall; Save as a material
   type (a material file with its blocks kept; damp limited to a height from the floor: `Material::{damp_height,
-  damp_softness}`). Greyed with the reason: Flicker with nearby light (not in the Rust engine yet), Describe a look
-  for Claude. Tests `the_damp_wallpaper_compiles_into_a_material`, `the_material_canvas_makes_a_damp_wallpaper_type`,
+  damp_softness}`). Flicker with nearby light (the surface dims with the nearest flickering lamp within its reach,
+  no wires needed: `MaterialFile::flicker_follow`, `view::FollowFlicker`; tests
+  `a_flicker_block_makes_the_surface_follow_flickering_lamps`, `a_surface_dims_with_the_nearest_flickering_lamp_within_reach`),
+  Describe a look for Claude (opens the Claude panel with the ask begun). Tests `the_damp_wallpaper_compiles_into_a_material`, `the_material_canvas_makes_a_damp_wallpaper_type`,
   picture `screen-material-canvas.png` (needs checking against the mockup).
 - [x] Physics settings (HearthPhysicsPane): editor's Physics and Collision shape, and the approved Physics window
   (Level › Physics: what collides with what, the project's collision matrix (`hearth_physics::Settings`, used with

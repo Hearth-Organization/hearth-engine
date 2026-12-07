@@ -58,11 +58,15 @@ pub struct MaterialFile {
     pub virtual_texture: bool,
     /// The height map really moves the surface up close (a finer mesh), not only looks deep.
     pub displace: bool,
+    /// Dims with the nearest flickering lamp within `flicker_reach` metres (the Material canvas's Flicker with nearby
+    /// light): 0 steady, 1 just as much as the lamp.
+    pub flicker_follow: f32,
+    pub flicker_reach: f32,
 }
 
 impl Default for MaterialFile {
     fn default() -> MaterialFile {
-        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: String::new(), canvas: None, kind: "standard".into(), clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false }
+        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: String::new(), canvas: None, kind: "standard".into(), clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, flicker_follow: 0.0, flicker_reach: 4.0 }
     }
 }
 
@@ -143,6 +147,8 @@ pub struct MaterialCache {
     /// "Live in the level"): the file, and what it is now.
     pub live: Option<(PathBuf, MaterialFile)>,
     live_built: Option<(PathBuf, MaterialFile, Material)>,
+    /// Each file's Flicker with nearby light: (how much, metres).
+    follow: HashMap<PathBuf, (f32, f32)>,
 }
 
 fn modified(p: &Path) -> Option<SystemTime> {
@@ -231,6 +237,7 @@ impl MaterialCache {
                     }
                 }
                 let m = self.build(renderer, path.parent().unwrap_or(Path::new(".")), &f, notes);
+                self.follow.insert(p.clone(), (f.flicker_follow, f.flicker_reach));
                 self.live_built = Some((p, f, m));
                 return Ok(m);
             }
@@ -241,7 +248,10 @@ impl MaterialCache {
                 return m.clone();
             }
         }
-        let made = MaterialFile::load(path).map(|f| self.build(renderer, path.parent().unwrap_or(Path::new(".")), &f, notes));
+        let made = MaterialFile::load(path).map(|f| {
+            self.follow.insert(path.to_path_buf(), (f.flicker_follow, f.flicker_reach));
+            self.build(renderer, path.parent().unwrap_or(Path::new(".")), &f, notes)
+        });
         self.files.insert(path.to_path_buf(), (when, made.clone()));
         made
     }
@@ -258,6 +268,20 @@ pub fn apply(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
         if let Some(model) = world.get_mut::<crate::Model>(e) {
             if model.material != m {
                 model.material = m;
+            }
+        }
+        // Flicker with nearby light: the drawn copy dims with the nearest flickering lamp (view.rs)
+        match cache.follow.get(&path).copied().filter(|(amount, _)| *amount > 0.0) {
+            Some((amount, reach)) => {
+                let want = crate::view::FollowFlicker { amount, reach };
+                if world.get::<crate::view::FollowFlicker>(e) != Some(&want) {
+                    world.insert(e, want);
+                }
+            }
+            None => {
+                if world.has::<crate::view::FollowFlicker>(e) {
+                    world.remove::<crate::view::FollowFlicker>(e);
+                }
             }
         }
     }

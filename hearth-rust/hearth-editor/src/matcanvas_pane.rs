@@ -2,8 +2,9 @@
 //! (Texture, Noise, Blend: darken where damp, Height and distance: damp rising from the floor, into the Surface
 //! output's base colour, roughness and normal), whether it compiles and how heavy it is on this computer, the
 //! engine's own preview of it, the Blocks list, and Save as a material type (a material file the material editor
-//! and every level can use, the blocks kept in it so the canvas opens it again). Flicker with nearby light and
-//! Describe a look for Claude are greyed (not in the Rust engine yet; Claude isn't in the editor yet).
+//! and every level can use, the blocks kept in it so the canvas opens it again). Flicker with nearby light (the
+//! surface dims with the nearest flickering lamp: hearth-game's `FollowFlicker`) and Describe a look for Claude (opens
+//! the Claude panel with the ask begun).
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +25,9 @@ pub enum Block {
     Blend { name: String, amount: f32, softness: f32 },
     /// Damp rising from the floor this many metres.
     Height { name: String, metres: f32 },
+    /// The surface dims with the nearest flickering lamp within `reach` metres, by `amount` (1: just as much as the
+    /// lamp). Works on its own: no wires (a tube's own panel, or a wall by a dying light).
+    Flicker { name: String, amount: f32, reach: f32 },
     Output,
 }
 
@@ -60,7 +64,7 @@ pub fn inputs(b: &Block) -> &'static [&'static str] {
 
 pub fn title(b: &Block) -> String {
     match b {
-        Block::Texture { name, .. } | Block::Noise { name } | Block::Blend { name, .. } | Block::Height { name, .. } => name.clone(),
+        Block::Texture { name, .. } | Block::Noise { name } | Block::Blend { name, .. } | Block::Height { name, .. } | Block::Flicker { name, .. } => name.clone(),
         Block::Output => "Surface output".into(),
     }
 }
@@ -107,6 +111,15 @@ impl Canvas {
         m.metal_rough_map = None;
         m.damp = 0.0;
         m.damp_height = 0.0;
+        m.flicker_follow = 0.0;
+        // a Flicker block anywhere on the canvas: the surface follows the nearest flickering lamp
+        if let Some((amount, reach)) = self.nodes.iter().find_map(|n| match n.block {
+            Block::Flicker { amount, reach, .. } => Some((amount, reach)),
+            _ => None,
+        }) {
+            m.flicker_follow = amount.clamp(0.0, 1.0);
+            m.flicker_reach = reach.max(0.5);
+        }
         match self.feeding(out.id, 0).map(|n| &n.block) {
             Some(Block::Texture { file, .. }) => m.texture = Some(file.clone()).filter(|f| !f.is_empty()),
             Some(Block::Blend { amount, softness, .. }) => {
@@ -214,7 +227,7 @@ fn palette() -> Vec<(&'static str, Option<Block>, &'static str)> {
         ("Noise", Some(Block::Noise { name: "Noise".into() }), "Smooth patches (where damp is)"),
         ("Blend", Some(Block::Blend { name: "Darken where damp".into(), amount: 0.45, softness: 0.3 }), "Darkens the base where the noise says"),
         ("Height and distance", Some(Block::Height { name: "Height from floor".into(), metres: 0.6 }), "Only so high up from the floor"),
-        ("Flicker with nearby light", None, "Not in the Rust engine yet: the surface can't follow a lamp's flicker by itself"),
+        ("Flicker with nearby light", Some(Block::Flicker { name: "Flicker with nearby light".into(), amount: 0.8, reach: 4.0 }), "Dims with the nearest flickering lamp (no wires needed)"),
     ]
 }
 
@@ -222,6 +235,7 @@ impl Editor {
     pub(crate) fn matcanvas_box(&mut self, ui: &mut egui::Ui) {
         let Some(mut pane) = self.matcanvas.take() else { return };
         let mut close = false;
+        let mut describe: Option<String> = None;
         let compiled = pane.canvas.compile(&MaterialFile { color: [1.0; 4], roughness: 0.8, ..MaterialFile::default() });
         let cost = compiled.as_ref().map(crate::material_pane::shader_cost).unwrap_or("Heavy");
         let api = self.graphics_api.clone();
@@ -300,6 +314,7 @@ impl Editor {
                         Block::Texture { .. } => egui::Color32::from_rgb(0xC9, 0xB4, 0x6A),
                         Block::Noise { .. } => egui::Color32::from_rgb(0x9A, 0xB8, 0xE8),
                         Block::Height { .. } => egui::Color32::from_rgb(0x7F, 0xE0, 0xA0),
+                        Block::Flicker { .. } => egui::Color32::from_rgb(0xF0, 0xD0, 0x70),
                         _ => egui::Color32::from_rgb(0xC9, 0xB4, 0x6A),
                     };
                     for wire in &pane.canvas.wires {
@@ -335,6 +350,7 @@ impl Editor {
                             Block::Texture { .. } => egui::Color32::from_rgb(0x4A, 0x40, 0x2A),
                             Block::Noise { .. } => egui::Color32::from_rgb(0x34, 0x38, 0x48),
                             Block::Height { .. } => egui::Color32::from_rgb(0x2F, 0x4A, 0x36),
+                            Block::Flicker { .. } => egui::Color32::from_rgb(0x4A, 0x42, 0x22),
                             Block::Blend { .. } => egui::Color32::from_rgb(0x55, 0x30, 0x20),
                             Block::Output => egui::Color32::from_rgb(0x3A, 0x36, 0x32),
                         };
@@ -374,6 +390,9 @@ impl Editor {
                             }
                             Block::Height { metres, .. } => {
                                 p.text(r.left_top() + egui::vec2(12.0, 48.0), egui::Align2::LEFT_CENTER, format!("Damp rises {metres:.1} m"), egui::FontId::proportional(12.0), look::SOFT);
+                            }
+                            Block::Flicker { amount, reach, .. } => {
+                                p.text(r.left_top() + egui::vec2(12.0, 48.0), egui::Align2::LEFT_CENTER, format!("Follows {:.0} % · lamps within {reach:.0} m", amount * 100.0), egui::FontId::proportional(12.0), look::SOFT);
                             }
                             Block::Output => {
                                 for (k, name) in inputs(&n.block).iter().enumerate() {
@@ -452,6 +471,11 @@ impl Editor {
                                             ui.text_edit_singleline(name);
                                             ui.add(egui::Slider::new(metres, 0.1..=4.0).text("Rises (m)"));
                                         }
+                                        Block::Flicker { name, amount, reach } => {
+                                            ui.text_edit_singleline(name);
+                                            ui.add(egui::Slider::new(amount, 0.0..=1.0).text("How much it follows"));
+                                            ui.add(egui::Slider::new(reach, 0.5..=20.0).text("Lamps within (m)"));
+                                        }
                                         Block::Output => {
                                             ui.label(egui::RichText::new("Wire blocks into its base colour, roughness and normal.").color(look::DIM));
                                         }
@@ -494,7 +518,10 @@ impl Editor {
                                     ui.add_space(4.0);
                                 }
                                 ui.add_space((ui.available_height() - 46.0).max(8.0));
-                                ui.add_enabled(false, look::pill_button("Describe a look for Claude").min_size(egui::vec2(ui.available_width(), 34.0))).on_disabled_hover_text("Claude isn't in the Rust editor yet: build the look from the blocks for now");
+                                // Claude is in the editor (View › Claude): the panel opens with the ask written, to finish and send
+                                if ui.add(look::pill_button("Describe a look for Claude").min_size(egui::vec2(ui.available_width(), 34.0))).on_hover_text("Opens Claude with this surface type named: say how it should look").clicked() {
+                                    describe = Some(format!("Make the surface type \"{}\" on the Material canvas look like: ", pane.name));
+                                }
                             });
                         });
                     });
@@ -524,6 +551,10 @@ impl Editor {
             preview.material = shown;
             preview.preview_folder = Some(pane.folder.clone());
         }
+        if let Some(ask) = describe {
+            let claude = self.claude.get_or_insert_with(crate::claude_pane::ClaudePane::default);
+            claude.text = ask;
+        }
         if close {
             if self.materials.as_ref().is_some_and(|m| m.hidden) {
                 self.materials = None;
@@ -537,6 +568,16 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flicker_block_makes_the_surface_follow_flickering_lamps() {
+        let mut c = Canvas::damp_wallpaper("../textures/wall.png");
+        assert_eq!(c.compile(&MaterialFile::default()).unwrap().flicker_follow, 0.0, "steady without the block");
+        let block = palette().into_iter().find(|(n, ..)| *n == "Flicker with nearby light").and_then(|(_, b, _)| b).expect("the block is in the list, not greyed");
+        c.put(block, [30.0, 560.0]);
+        let m = c.compile(&MaterialFile::default()).unwrap();
+        assert!((m.flicker_follow - 0.8).abs() < 1e-6 && (m.flicker_reach - 4.0).abs() < 1e-6, "no wires needed: {} {}", m.flicker_follow, m.flicker_reach);
+    }
 
     #[test]
     fn the_damp_wallpaper_compiles_into_a_material() {

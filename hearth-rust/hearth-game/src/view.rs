@@ -116,6 +116,24 @@ impl Default for Flicker {
     }
 }
 
+/// A surface that dims with the nearest flickering lamp within `reach` metres, by `amount` (from its material file's
+/// Flicker with nearby light; not saved: the material file says it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FollowFlicker {
+    pub amount: f32,
+    pub reach: f32,
+}
+
+/// How bright a surface following flickering lamps is drawn (0 to 1): the nearest lamp within reach (`lamps`: where
+/// each flickering lamp is and how bright it is now, 1 its own brightness), followed by `amount`; 1 with none near.
+pub fn follow_factor(at: Vec3, amount: f32, reach: f32, lamps: &[(Vec3, f32)]) -> f32 {
+    let nearest = lamps.iter().filter(|(p, _)| p.distance(at) <= reach).min_by(|a, b| a.0.distance(at).total_cmp(&b.0.distance(at)));
+    match nearest {
+        Some((_, k)) => 1.0 - amount.clamp(0.0, 1.0) * (1.0 - k.clamp(0.0, 1.0)),
+        None => 1.0,
+    }
+}
+
 /// How bright a flickering lamp is at a moment (0 to 1): steady, with short dips that come at random but the same
 /// way every time for the same lamp.
 pub fn flicker_at(seed: u32, speed: f32, depth: f32, t: f64) -> f32 {
@@ -242,6 +260,15 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.objects.clear();
     scene.skinned.clear();
     let eye = scene.camera.eye;
+    // Flickering lamps as they are now (for surfaces that follow them).
+    let flickering: Vec<(Vec3, f32)> = w
+        .query::<Flicker>()
+        .filter_map(|(e, f)| {
+            let base = f.base.filter(|b| *b > 0.0)?;
+            let now = w.get::<Lamp>(e)?.intensity;
+            Some((world_matrix(w, e).transform_point3(Vec3::ZERO), now / base))
+        })
+        .collect();
     for (e, m) in w.query::<Model>().filter(|(e, _)| !w.has::<Hidden>(*e)) {
         let transform = world_matrix(w, e);
         // Far away: its LOD (fewer triangles), when it has them.
@@ -252,7 +279,15 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
             }
             None => m.mesh,
         };
-        let object = Object { mesh, transform, material: m.material };
+        let mut material = m.material;
+        if let Some(f) = w.get::<FollowFlicker>(e) {
+            let k = follow_factor(transform.transform_point3(Vec3::ZERO), f.amount, f.reach, &flickering);
+            for c in 0..3 {
+                material.color[c] *= k;
+                material.emissive[c] *= k;
+            }
+        }
+        let object = Object { mesh, transform, material };
         match w.get::<crate::Skinned>(e) {
             Some(s) => {
                 // Each bone: from the mesh at rest to where the bone is now, seen from the mesh.
@@ -306,5 +341,23 @@ impl Fly {
                 t.translation += along.clamp_length_max(1.0) * speed * dt;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod follow_tests {
+    use super::*;
+
+    #[test]
+    fn a_surface_dims_with_the_nearest_flickering_lamp_within_reach() {
+        let lamps = [(Vec3::new(0.0, 0.0, 3.0), 0.2), (Vec3::new(10.0, 0.0, 3.0), 1.0)];
+        // right under the dipping lamp, following fully: as dim as the lamp
+        assert!((follow_factor(Vec3::new(0.0, 0.0, 2.5), 1.0, 4.0, &lamps) - 0.2).abs() < 1e-6);
+        // following half: halfway
+        assert!((follow_factor(Vec3::new(0.0, 0.0, 2.5), 0.5, 4.0, &lamps) - 0.6).abs() < 1e-6);
+        // the nearest one counts (the steady lamp across the room)
+        assert_eq!(follow_factor(Vec3::new(9.0, 0.0, 3.0), 1.0, 4.0, &lamps), 1.0);
+        // none within reach: steady
+        assert_eq!(follow_factor(Vec3::new(5.0, 0.0, -20.0), 1.0, 4.0, &lamps), 1.0);
     }
 }
