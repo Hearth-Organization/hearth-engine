@@ -792,6 +792,8 @@ pub struct Renderer {
     rt: Option<rt::RayTracing>,
     /// Each mesh's triangles for rays (only with ray tracing).
     rt_meshes: HashMap<MeshId, rt::MeshBlas>,
+    /// Detail models' full-detail triangles, for the rays.
+    rt_details: HashMap<DetailId, rt::MeshBlas>,
     /// Kept to make a new device on (a lost one), with the window's surface.
     instance: wgpu::Instance,
     /// Set by the card's driver when the device is lost (a driver reset, a card pulled, a crash): why.
@@ -1357,6 +1359,7 @@ impl Renderer {
             gpu_times,
             rt,
             rt_meshes: HashMap::new(),
+            rt_details: HashMap::new(),
             rt_shadow,
             instance,
             lost,
@@ -1512,9 +1515,41 @@ impl Renderer {
         let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail vertices"), contents: bytemuck::cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX });
         let id = DetailId(self.next_id());
         let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail skin"), contents: &vec![0u8; vertices.len() * 8], usage: wgpu::BufferUsages::VERTEX });
+        // In the rays: the full detail's triangles (the pieces of level 0).
+        if self.rt.is_some() {
+            let full: Vec<u32> = detail.clusters.iter().filter(|c| c.level == 0).flat_map(|c| detail.indices[c.first_index as usize..(c.first_index + c.index_count) as usize].iter().copied()).collect();
+            let points: Vec<[f32; 3]> = detail.vertices.iter().map(|v| v.pos).collect();
+            if let Some(b) = self.rt_positions(&points, &full) {
+                self.rt_details.insert(id, b);
+            }
+        }
         self.kept.details.insert(id.0, detail.clone());
         self.details.insert(id, GpuDetail { detail, vertices: buffer, skin, bounds: (lo, hi) });
         Ok(id)
+    }
+
+    /// Triangles (points and three corners each) as a ray tracing structure, or None without ray tracing or with no
+    /// whole triangles.
+    fn rt_positions(&self, points: &[[f32; 3]], indices: &[u32]) -> Option<rt::MeshBlas> {
+        self.rt.as_ref()?;
+        if indices.is_empty() || !indices.len().is_multiple_of(3) || indices.iter().any(|&i| i as usize >= points.len()) {
+            return None;
+        }
+        let usage = wgpu::BufferUsages::BLAS_INPUT;
+        let vb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("ray points"), contents: bytemuck::cast_slice(points), usage });
+        let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("ray corners"), contents: bytemuck::cast_slice(indices), usage });
+        Some(rt::RayTracing::add_mesh(&self.device, &self.queue, &vb, &ib, points.len() as u32, indices.len() as u32, 12))
+    }
+
+    /// A bending character as its bones hold it this frame, for the rays (bent here on the processor, as the
+    /// vertex shader bends it for drawing). None when its mesh isn't kept or doesn't bend.
+    fn rt_bent(&self, s: &SkinnedObject) -> Option<rt::MeshBlas> {
+        let m = self.kept.meshes.get(&s.object.mesh.0)?;
+        if m.joints.len() != m.vertices.len() || m.weights.len() != m.vertices.len() || s.bones.is_empty() {
+            return None;
+        }
+        let points = bend_points(m, &s.bones);
+        self.rt_positions(&points, &m.indices)
     }
 
     /// Puts a colour texture on the graphics card (RGBA, 8 bits a channel, sRGB, top row first), with its mipmaps
@@ -2467,11 +2502,14 @@ impl Renderer {
         let light_traced = scene.post.reflections > 0.0 || scene.post.bounce > 0.0;
         let mut traced_light = false;
         if let (Some(rtx), true, true) = (&self.rt, scene.ray_tracing, shadows_traced || light_traced) {
+            // bending characters as their bones hold them this frame (their resting shape if that can't be made)
+            let bent: Vec<Option<rt::MeshBlas>> = scene.skinned.iter().map(|s| self.rt_bent(s)).collect();
             let things: Vec<(&wgpu::Blas, Mat4, ([f32; 3], [f32; 3]))> = scene
                 .objects
                 .iter()
-                .chain(scene.skinned.iter().map(|s| &s.object))
                 .filter_map(|o| self.rt_meshes.get(&o.mesh).map(|b| (&b.blas, o.transform, traced_look(&o.material))))
+                .chain(scene.skinned.iter().zip(&bent).filter_map(|(s, b)| b.as_ref().or_else(|| self.rt_meshes.get(&s.object.mesh)).map(|b| (&b.blas, s.object.transform, traced_look(&s.object.material)))))
+                .chain(scene.details.iter().filter_map(|d| self.rt_details.get(&d.detail).map(|b| (&b.blas, d.transform, traced_look(&d.material)))))
                 .collect();
             let placed: Vec<(&wgpu::Blas, Mat4)> = things.iter().map(|t| (t.0, t.1)).collect();
             let looks: Vec<([f32; 3], [f32; 3])> = things.iter().map(|t| t.2).collect();
@@ -2857,6 +2895,24 @@ impl Renderer {
         readback.unmap();
         Ok(out)
     }
+}
+
+/// A bending mesh's points where its bones hold them (the same blend as the vertex shader's `bone_matrix`: up to four
+/// bones, weights made to add up to one, bone numbers past the last one using the last).
+pub fn bend_points(m: &MeshData, bones: &[Mat4]) -> Vec<[f32; 3]> {
+    let last = bones.len().saturating_sub(1).min(MAX_BONES - 1);
+    m.vertices
+        .iter()
+        .zip(m.joints.iter().zip(&m.weights))
+        .map(|(v, (j, w))| {
+            let total: f32 = w.iter().sum::<f32>().max(1e-6);
+            let mut blend = Mat4::ZERO;
+            for c in 0..4 {
+                blend += bones[(j[c] as usize).min(last)] * (w[c] / total);
+            }
+            blend.transform_point3(Vec3::from(v.pos)).to_array()
+        })
+        .collect()
 }
 
 /// What a ray tracing ray sees of a thing: its colour (rgb, a metal shows its own colour) and what it gives off.

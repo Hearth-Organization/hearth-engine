@@ -1945,3 +1945,22 @@ fn ray_traced_reflections_and_bounced_light_see_what_is_off_screen() {
     println!("::notice title=ray traced bounce::red on the floor {} screen only, {} traced", red(&screen_bounce), red(&traced_bounce));
     assert!(red(&traced_bounce) > red(&screen_bounce) + 1500, "the glow off screen lights the floor red with rays: {} vs {}", red(&traced_bounce), red(&screen_bounce));
 }
+
+#[test]
+fn a_bending_character_is_bent_for_the_rays_as_its_bones_hold_it() {
+    // Two points: one on bone 0 (still), one half on bone 1 (moved 2 up) and half on bone 0; a bone past the last
+    // counts as the last, and weights that don't add up to one are made to.
+    let mut m = shapes::cube();
+    m.vertices.truncate(3);
+    m.indices = vec![0, 1, 2];
+    m.vertices[0].pos = [1.0, 0.0, 0.0];
+    m.vertices[1].pos = [0.0, 1.0, 0.0];
+    m.vertices[2].pos = [0.0, 0.0, 1.0];
+    m.joints = vec![[0, 0, 0, 0], [0, 1, 0, 0], [9, 0, 0, 0]];
+    m.weights = vec![[1.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.0, 0.0], [2.0, 0.0, 0.0, 0.0]];
+    let bones = [Mat4::IDENTITY, Mat4::from_translation(Vec3::new(0.0, 0.0, 2.0))];
+    let p = hearth_render::bend_points(&m, &bones);
+    assert_eq!(p[0], [1.0, 0.0, 0.0], "on a still bone it stays");
+    assert_eq!(p[1], [0.0, 1.0, 1.0], "half on the moved bone: half the way");
+    assert_eq!(p[2], [0.0, 0.0, 3.0], "bone 9 of 2 is the last one; weight 2 counts as all of it");
+}
