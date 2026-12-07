@@ -460,9 +460,9 @@ impl Editor {
                                         1 => egui::Color32::from_rgb(0xF0, 0xC0, 0x6A),
                                         _ => look::GOOD,
                                     });
-                                    ui.label(egui::RichText::new(&a.title).color(look::TEXT));
+                                    ui.add(egui::Label::new(egui::RichText::new(&a.title).color(look::TEXT)).wrap());
                                 });
-                                ui.label(egui::RichText::new(&a.text).color(look::DIM).small());
+                                ui.add(egui::Label::new(egui::RichText::new(&a.text).color(look::DIM).small()).wrap());
                             });
                             ui.add_space(6.0);
                         }

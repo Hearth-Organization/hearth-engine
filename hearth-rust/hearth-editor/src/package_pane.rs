@@ -410,7 +410,7 @@ impl Editor {
                         });
                     });
                     // The estimate, and the last package.
-                    look::card().show(ui, |ui| {
+                    look::card().show(ui, |ui| ui.vertical(|ui| {
                         ui.set_width(side);
                         ui.label(look::heading("Estimate", 14.0));
                         let pair = |ui: &mut egui::Ui, a: &str, b: &str| {
@@ -435,7 +435,7 @@ impl Editor {
                         ui.separator();
                         ui.label(look::heading("Last package", 14.0));
                         ui.label(egui::RichText::new(last_package(Path::new(&pane.out)).unwrap_or_else(|| "None yet".into())).color(look::DIM));
-                    });
+                    }));
                 });
             });
         }
