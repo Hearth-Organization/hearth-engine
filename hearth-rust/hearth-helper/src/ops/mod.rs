@@ -12,6 +12,7 @@ pub mod files;
 pub mod forge;
 pub mod hub;
 pub mod levelgen;
+pub mod rust_editor;
 pub mod voice;
 
 type Op = fn(&Value) -> Value;
@@ -25,6 +26,7 @@ pub const OPS: &[(&str, Op)] = &[
     ("coop_stop", coop::op_coop_stop),
     ("crash_report", core::op_crash_report),
     ("dismiss_crash", hub::op_dismiss_crash),
+    ("editor", rust_editor::op_editor),
     ("editor_start", core::op_editor_start),
     ("editor_stop", core::op_editor_stop),
     ("engine", hub::op_engine),
@@ -134,6 +136,8 @@ mod tests {
         n.sort();
         n.dedup();
         assert_eq!(n.len(), OPS.len(), "no operation twice");
-        assert_eq!(OPS.len(), 46);
+        // and one of its own: `editor`, driving the Rust editor through its link
+        assert!(find("editor").is_some());
+        assert_eq!(OPS.len(), 47);
     }
 }

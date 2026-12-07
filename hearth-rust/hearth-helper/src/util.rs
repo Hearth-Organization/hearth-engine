@@ -206,8 +206,16 @@ fn ours(pid: i32, args: &[String]) -> bool {
     }
 }
 
-/// The editors open on this game (each game's editor is its own program; the tabs show them in one window).
+/// The editors open on this game (each game's editor is its own program; the tabs show them in one window): the
+/// C++ editor's and the Rust editor's.
 pub fn editor_processes() -> Vec<(i32, Vec<String>)> {
+    let mut all = cpp_editor_processes();
+    all.extend(crate::ops::rust_editor::processes());
+    all
+}
+
+/// The C++ editor's processes on this game (`Editor`).
+pub fn cpp_editor_processes() -> Vec<(i32, Vec<String>)> {
     find_processes("Editor").into_iter().filter(|(pid, a)| basename(&a[0]) == "Editor" && ours(*pid, a)).collect()
 }
 

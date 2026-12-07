@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 7): 99 done, 15 started, 1 not started, of 115.
+Count (Dec 7): 100 done, 14 started, 1 not started, of 115.
 
 ## The engine's core (O3DE's framework)
 
@@ -695,8 +695,11 @@ Count (Dec 7): 99 done, 15 started, 1 not started, of 115.
   it works in the log, the crash screen, asset processing and the cards. Tests
   `the_bridge_checks_its_token_and_hands_requests_to_the_frame`, `the_chat_reads_both_sides_in_order`,
   `levels_are_found_by_name` (needs testing on a device).
-- [~] The Hearth Engine agent (HearthAgentClient, `scripts/hearth/agent`): `hearth-helper`. Missing: the agent
-  driving the Rust editor.
+- [x] The Hearth Engine agent (HearthAgentClient, `scripts/hearth/agent`): `hearth-helper`, driving either editor:
+  the Rust editor found by its program, started on the game's latest level (`editor_start`, or with `"rust": true`),
+  saved and stopped through its link (`editor_stop`), and every one of its link's requests through `editor`
+  ({"do": "open_level" | "play" | "stop" | "place" | "move" | "find" | "select" | "screenshot" | ...}, each behind
+  its Hearth Settings › Claude switch); tests in `hearth-helper/src/ops/rust_editor.rs` (needs testing on a device).
 - [x] Startup splash with real progress, About box, first-run setup, crash and error screen: `hearth-editor`'s About
   box, a welcome on the first run, and `crash` (a panic writes a report with the steps that led there; the next start
   shows it once, with Copy). The splash with real progress, as approved (`hearth-editor::splash`: drawn between each real step of starting:

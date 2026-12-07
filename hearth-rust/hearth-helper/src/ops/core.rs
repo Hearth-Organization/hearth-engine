@@ -32,7 +32,8 @@ pub fn bridge_python(code: &str, timeout: u64) -> Option<Value> {
 
 /// When the editor runs, keep exactly how it was started, so it can be started the same way again.
 pub fn remember_editor_launch() {
-    if let Some((pid, args)) = editor_processes().into_iter().next() {
+    // (the C++ editor's: the Rust editor is started by its program, rust_editor::program)
+    if let Some((pid, args)) = cpp_editor_processes().into_iter().next() {
         let Ok(raw) = fs::read(format!("/proc/{pid}/environ")) else { return };
         let keep = [
             "DISPLAY", "XAUTHORITY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "QT_QPA_PLATFORM", "XDG_SESSION_TYPE",
@@ -149,9 +150,13 @@ pub fn op_editor_start(args: &Value) -> Value {
             return json!({"ok": false, "error": format!("only {free} MB free; the editor needs about 1.8 GB"), "top_memory": top_memory(6)});
         }
     }
+    // The Rust editor when asked for ("rust": true), or when there's no C++ editor to start and the Rust one is here.
     let mut launch = launch_file();
     if !launch.is_object() {
         launch = default_editor_launch().unwrap_or(Value::Null);
+    }
+    if flag(args, "rust", false) || (!launch.is_object() && crate::ops::rust_editor::program().is_some()) {
+        return start_rust_editor(args);
     }
     if let (Some(engine_editor), true) = (project_engine_editor(), launch.is_object()) {
         let a = args_of(&launch);
@@ -212,13 +217,57 @@ pub fn op_editor_start(args: &Value) -> Value {
     json!({"ok": true, "pid": pid, "bridge": if bridge_alive(5.0) { "ready" } else { "starting" }})
 }
 
+/// Starts the Rust editor on the game's level ("level": a name, else the one changed last; the Hub when there's
+/// none), and with "wait_seconds" waits for its link.
+fn start_rust_editor(args: &Value) -> Value {
+    let Some(program) = crate::ops::rust_editor::program() else {
+        return err("the Rust editor isn't installed (the hearth-engine-rust .deb)");
+    };
+    let project = p().project.clone();
+    let mut cmd = vec![program.display().to_string()];
+    let level = crate::ops::rust_editor::level_to_open(&project, &text(args, "level"));
+    if let Some(l) = &level {
+        cmd.push(l.display().to_string());
+    } else if !text(args, "level").is_empty() {
+        return err(format!("there's no level called {} in this game", text(args, "level")));
+    }
+    let env = session_env(&json!({}));
+    let mut child = match spawn(&own_scope(cmd), &project, &env, &p().home.join("editor_stdout.log"), false) {
+        Ok(c) => c,
+        Err(e) => return err(format!("couldn't start the Rust editor: {e}")),
+    };
+    let pid = child.id();
+    log(&format!("Rust editor started, pid {pid}"));
+    let wait = num(args, "wait_seconds", 0.0);
+    let deadline = std::time::Instant::now() + Duration::from_secs_f64(wait.max(0.0));
+    let level_name = level.as_ref().and_then(|l| l.file_stem()).map(|s| s.to_string_lossy().into_owned());
+    while wait > 0.0 && std::time::Instant::now() < deadline {
+        if crate::ops::rust_editor::session().is_some() {
+            return json!({"ok": true, "pid": pid, "bridge": "ready", "editor": "rust", "level": level_name});
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            return json!({"ok": false, "pid": pid, "editor": "rust", "error": format!("the Rust editor exited with code {}", status.code().unwrap_or(-1)),
+                          "log": tail(&p().home.join("editor_stdout.log"), 40)});
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    ctx::spawn(move || {
+        let _ = child.wait();
+    });
+    json!({"ok": true, "pid": pid, "editor": "rust", "level": level_name, "bridge": if crate::ops::rust_editor::session().is_some() { "ready" } else { "starting" }})
+}
+
 pub fn op_editor_stop(args: &Value) -> Value {
     let procs = editor_processes();
     if procs.is_empty() {
         return json!({"ok": true, "note": "editor not running"});
     }
     let mut saved = Value::Null;
-    if flag(args, "save", true) && bridge_alive(10.0) {
+    if flag(args, "save", true) && crate::ops::rust_editor::session().is_some() {
+        // the Rust editor: out of Play, then saved, through its link
+        let _ = crate::ops::rust_editor::request("stop", &json!({}));
+        saved = json!(crate::ops::rust_editor::request("save_level", &json!({})).map(|r| r["ok"] == true).unwrap_or(false));
+    } else if flag(args, "save", true) && bridge_alive(10.0) {
         bridge_python("import azlmbr.legacy.general as g\nif g.is_in_game_mode(): g.exit_game_mode()\n", 30);
         std::thread::sleep(Duration::from_secs(1));
         let result = bridge_python("import azlmbr.legacy.general as g\ng.save_level()\nprint('saved')", 60);
