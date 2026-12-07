@@ -218,7 +218,10 @@ impl Editor {
                 let h = ui.available_height().min(ui.ctx().content_rect().height() - 130.0).max(420.0);
                 let side_w = 252.0;
                 let right_w = 340.0;
-                let middle_w = (ui.available_width() - side_w - right_w - 24.0).max(360.0);
+                // Never wider than the screen: a floating window grows to what's in it, so its own width can't be the
+                // measure (the canvas went off the right edge on Dec 7).
+                let full = ui.available_width().min(ui.ctx().content_rect().width() - 48.0);
+                let middle_w = (full - side_w - right_w - 24.0).max(360.0);
                 let order = layer_order(&pane.canvas);
                 ui.horizontal_top(|ui| {
                     // Layers and Add.
