@@ -82,8 +82,9 @@ fn a_part_is_built_loaded_run_and_swapped_while_playing() {
     assert_eq!(values(&world, "door.version"), 2.0, "the last good build still runs");
 
     // A panic is caught: the part stops, the game goes on.
+    // (Built while not playing, so it hasn't run yet when it's ready: it panics on its first tick.)
     lp.write("door", &DOOR.replace("let _ = x;", "if x == 0.0 { panic!(\"the door is stuck\"); }")).unwrap();
-    assert_eq!(wait(&mut lp, &mut world, "door", true), Status::Ready);
+    assert_eq!(wait(&mut lp, &mut world, "door", false), Status::Ready);
     world.get_mut::<Transform>(door).unwrap().translation = glam::Vec3::ZERO;
     lp.frame(&mut world, 1.0 / 60.0, true);
     assert!(matches!(lp.parts[0].status, Status::Stopped(_)), "{:?}", lp.parts[0].status);
