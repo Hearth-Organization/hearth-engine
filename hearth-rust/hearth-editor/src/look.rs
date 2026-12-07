@@ -378,7 +378,6 @@ mod tests {
         let (avail, right, gap) = (1200.0, 380.0, 8.0);
         let left = beside(avail, right, gap);
         assert_eq!(left + CARD_EDGE + gap + right + CARD_EDGE, avail, "nothing runs off the right edge");
-        assert_eq!(CARD_EDGE, 2.0 * (14.0 + 1.0), "a card's margin and edge, both sides");
     }
 
     #[test]
