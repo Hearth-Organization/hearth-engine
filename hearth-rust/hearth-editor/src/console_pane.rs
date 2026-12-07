@@ -57,8 +57,18 @@ pub struct Line {
 
 /// How bad a message is, from its words (the editor's notes say what went wrong in plain words).
 pub fn level_of(text: &str) -> Level {
-    let t = text.to_lowercase();
-    let error = ["couldn't", "can't", "cannot", "failed", "error", "broken", "isn't a setting", "panicked", "crashed", "not saved", "wasn't saved"];
+    // "0 failed", "no errors": a count of none is good news (Dec 7: "tests: 1 passed, 0 failed" came up as
+    // "Something went wrong").
+    let mut t = text.to_lowercase();
+    for none in ["0 failed", "0 errors", "0 error", "no errors", "nothing failed", "none failed"] {
+        if let Some(i) = t.find(none) {
+            let before_is_digit = t[..i].chars().last().is_some_and(|c| c.is_ascii_digit());
+            if !before_is_digit {
+                t.replace_range(i..i + none.len(), "");
+            }
+        }
+    }
+    let error = ["couldn't", "can't", "cannot", "failed", "error", "broken", "isn't a setting", "panicked", "crashed", "not saved", "wasn't saved", "didn't build", "the part stopped"];
     let warning = ["warning", "missing", "not found", "skipped", "slow", "isn't", "aren't", "no longer", "careful"];
     if error.iter().any(|w| t.contains(w)) {
         Level::Error
@@ -524,6 +534,9 @@ mod tests {
     fn messages_are_sorted_kept_and_read_back() {
         assert_eq!(level_of("Couldn't open the level (no such file)"), Level::Error);
         assert_eq!(level_of("the sky texture is missing"), Level::Warning);
+        assert_eq!(level_of("tests: 1 passed, 0 failed"), Level::Info, "none failed is good news");
+        assert_eq!(level_of("tests: 1 passed, 10 failed"), Level::Error);
+        assert_eq!(level_of("part door didn't build: src/lib.rs:3:5: error"), Level::Error);
         assert_eq!(level_of("playing: physics runs"), Level::Info);
         assert_eq!(parse_offset("-0600"), Some(-21_600));
         assert_eq!(parse_offset("+0530"), Some(19_800));

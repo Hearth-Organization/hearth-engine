@@ -1877,6 +1877,7 @@ impl Editor {
             Command::Wireframe => self.can_wireframe,
             Command::FocusSelection => sel,
             Command::PlayHere => self.playing.is_none(),
+            Command::ParticleEditor => self.selected.is_some_and(|e| self.game.world.has::<hearth_game::ParticleEmitter>(e)),
             _ => true,
         }
     }
@@ -2173,6 +2174,7 @@ impl Editor {
             Command::Undo => "Nothing to undo",
             Command::Redo => "Nothing to redo",
             Command::Unpack => "Choose a prefab first",
+            Command::ParticleEditor => "Choose something with particles first (Add › Particles makes some)",
             _ => "Can't be used right now",
         })
     }
