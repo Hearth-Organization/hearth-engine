@@ -361,6 +361,11 @@ pub struct Editor {
     pub claude_docked: bool,
     /// Things whose changes made while playing stay when Play stops (their numbers in the level as it was).
     pub keep_after_play: std::collections::BTreeSet<u64>,
+    /// Let Claude drive (the Play menu): Claude may hold the game's controls through the editor's link while playing.
+    /// Off each time the editor starts; never saved.
+    pub claude_drives: bool,
+    /// The controls Claude is holding now.
+    pub driven: hearth_game::input::Driven,
     /// Tools › Python scripts, while open (or while one runs).
     pub python: Option<python_pane::PythonPane>,
 }
@@ -497,6 +502,8 @@ impl Editor {
             claude: None,
             claude_docked: false,
             keep_after_play: Default::default(),
+            claude_drives: false,
+            driven: Default::default(),
             python: None,
             coop_logged: 0,
             full_screen: None,
@@ -999,6 +1006,7 @@ impl Editor {
         self.sound = None;
         if let Some(before) = self.playing.take() {
             crash::doing("stopping Play");
+            self.driven.release(self.game.input_mut());
             // Live parts' stop runs in the world they played in, before it's put back.
             let said = hearth_game::parts::run(&mut self.game.world, 0.0, false);
             self.note_all(said);
@@ -1067,6 +1075,12 @@ impl Editor {
         let folder = self.folder.clone();
         hearth_game::parts::ensure(&mut self.game.world, &folder);
         if self.playing.is_some() && !script_stopped {
+            // Claude's held controls (Let Claude drive), before the game reads its input.
+            if self.claude_drives {
+                self.driven.step(self.game.input_mut(), dt);
+            } else {
+                self.driven.release(self.game.input_mut());
+            }
             self.game.tick(dt);
             let n = std::mem::take(&mut self.game.notes);
             self.note_all(n);
@@ -2188,8 +2202,13 @@ impl Editor {
                             self.item(ui, Command::PlayStandalone, "Standalone game window", renderer);
                             self.item(ui, Command::CoopTest, "Co-op test…", renderer);
                             ui.separator();
-                            let mut drive = false;
-                            ui.add_enabled(false, egui::Checkbox::new(&mut drive, "Let Claude drive")).on_disabled_hover_text("Claude can't play the game for you in the Rust editor yet: it can open levels, place things, Play and Stop through the editor's link");
+                            // As approved: the words, and a switch on the right.
+                            ui.horizontal(|ui| {
+                                ui.label("Let Claude drive").on_hover_text("While playing, Claude can hold the game's keys and buttons (and look around) through the editor's link, to play-test it for you. Off each time the editor starts");
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let _ = crate::package_pane::toggle(ui, &mut self.claude_drives);
+                                });
+                            });
                         });
                         // The split button's other half: the ember with a drawn chevron.
                         let r = more.response.rect;

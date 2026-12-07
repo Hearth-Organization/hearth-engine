@@ -9,7 +9,7 @@
     print(ed.parts())                   # how each part's build went, and what parts said
 
 Each call is one of the editor's ops (level, open_level, save_level, play, stop, open_tool, selection, find, select,
-place, move, keep, console, screenshot, parts, part_write), with its fields as keyword arguments. A refused call raises EditorError with the
+place, move, keep, console, screenshot, parts, part_write, drive), with its fields as keyword arguments. A refused call raises EditorError with the
 editor's reason. The editor writes this file next to its session (user/ClaudeBridge) whenever a project is open, and
 "Run a Python script" in the editor puts that folder on the path.
 """

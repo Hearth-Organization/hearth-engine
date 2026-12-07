@@ -18,7 +18,7 @@ pub const PROGRAMS: [&str; 2] = ["hearth-editor", "hearth-engine-rust-editor"];
 
 /// What the helper may ask the Rust editor to do (its bridge's ops), and which of Hearth Settings › Claude's
 /// switches each one needs.
-pub const OPS: [(&str, &str); 16] = [
+pub const OPS: [(&str, &str); 17] = [
     ("level", "readLogs"),
     ("selection", "readLogs"),
     ("find", "readLogs"),
@@ -37,6 +37,8 @@ pub const OPS: [(&str, &str); 16] = [
     ("part_write", "editLevels"),
     ("play", "buildAndPlay"),
     ("stop", "buildAndPlay"),
+    // Let Claude drive (the person turns it on in the Play menu): hold controls for some seconds, and look.
+    ("drive", "buildAndPlay"),
 ];
 
 /// The Rust editors open on this game: their program, and the game's folder in their level's path or as where they

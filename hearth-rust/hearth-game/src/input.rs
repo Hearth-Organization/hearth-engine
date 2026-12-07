@@ -442,6 +442,103 @@ impl Input {
     }
 }
 
+/// A control by what someone calls it: one of the game's actions (its first control now), a key ("W", "Space",
+/// "Left"), a mouse button ("mouse left") or a controller button ("pad south", "pad start").
+pub fn control_named(input: &Input, name: &str) -> Option<Control> {
+    let n = name.trim();
+    if let Some(c) = input.bindings(n).first() {
+        return Some(*c);
+    }
+    let lower = n.to_ascii_lowercase();
+    if let Some(b) = lower.strip_prefix("mouse ") {
+        return match b.trim() {
+            "left" => Some(Control::Mouse(MouseButton::Left)),
+            "right" => Some(Control::Mouse(MouseButton::Right)),
+            "middle" => Some(Control::Mouse(MouseButton::Middle)),
+            _ => None,
+        };
+    }
+    if let Some(b) = lower.strip_prefix("pad ") {
+        use PadButton::*;
+        let all = [South, East, West, North, LeftBumper, RightBumper, LeftTrigger, RightTrigger, Select, Start, Home, LeftStick, RightStick, Up, Down, Left, Right];
+        let want: String = b.chars().filter(|c| c.is_alphanumeric()).collect();
+        return all.into_iter().find(|p| format!("{p:?}").to_ascii_lowercase() == want).map(Control::Pad);
+    }
+    key_named(n).map(Control::Key)
+}
+
+/// Controls held for a while on someone's behalf: Claude playing the game through the editor's link ("Let Claude
+/// drive"). Each is held for its seconds (at most ten) and let go after; a person's own keys still work beside it.
+#[derive(Clone, Debug, Default)]
+pub struct Driven {
+    holds: Vec<(Control, f32)>,
+}
+
+impl Driven {
+    pub fn hold(&mut self, c: Control, seconds: f32) {
+        self.holds.retain(|(h, _)| *h != c);
+        self.holds.push((c, seconds.clamp(0.0, 10.0)));
+    }
+
+    /// One frame: what's held is down (pressed on its first frame), what's run out is let go.
+    pub fn step(&mut self, input: &mut Input, dt: f32) {
+        for (c, left) in &mut self.holds {
+            if *left > 0.0 && !input.is_held(*c) {
+                input.set(*c, true);
+            }
+            *left -= dt;
+            if *left <= 0.0 {
+                input.set(*c, false);
+            }
+        }
+        self.holds.retain(|(_, left)| *left > 0.0);
+    }
+
+    /// Lets everything go (Stop, or driving turned off).
+    pub fn release(&mut self, input: &mut Input) {
+        for (c, _) in self.holds.drain(..) {
+            input.set(c, false);
+        }
+    }
+
+    pub fn holding(&self) -> Vec<(Control, f32)> {
+        self.holds.clone()
+    }
+}
+
+#[cfg(test)]
+mod drive_tests {
+    use super::*;
+
+    #[test]
+    fn claude_holds_controls_for_their_seconds_then_lets_go() {
+        let mut i = Input::new();
+        i.bind("jump", Control::Key(KeyCode::Space));
+        assert_eq!(control_named(&i, "jump"), Some(Control::Key(KeyCode::Space)), "an action is its control");
+        assert_eq!(control_named(&i, "W"), Some(Control::Key(KeyCode::KeyW)));
+        assert_eq!(control_named(&i, "mouse left"), Some(Control::Mouse(MouseButton::Left)));
+        assert_eq!(control_named(&i, "pad south"), Some(Control::Pad(PadButton::South)));
+        assert_eq!(control_named(&i, "pad left bumper"), Some(Control::Pad(PadButton::LeftBumper)));
+        assert_eq!(control_named(&i, "nothing like it"), None);
+        let mut d = Driven::default();
+        d.hold(Control::Key(KeyCode::KeyW), 0.45);
+        d.hold(Control::Key(KeyCode::Space), 60.0);
+        assert_eq!(d.holding()[1].1, 10.0, "at most ten seconds");
+        d.step(&mut i, 0.1);
+        assert!(i.is_held(Control::Key(KeyCode::KeyW)) && i.just_pressed(Control::Key(KeyCode::KeyW)));
+        assert!(i.pressed("jump"));
+        i.end_frame();
+        for _ in 0..4 {
+            d.step(&mut i, 0.1);
+            i.end_frame();
+        }
+        assert!(!i.is_held(Control::Key(KeyCode::KeyW)), "let go after its half second");
+        assert!(i.is_held(Control::Key(KeyCode::Space)));
+        d.release(&mut i);
+        assert!(!i.is_held(Control::Key(KeyCode::Space)) && d.holding().is_empty());
+    }
+}
+
 #[cfg(test)]
 mod rumble_tests {
     use super::*;

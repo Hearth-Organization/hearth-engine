@@ -434,8 +434,9 @@ Count (Dec 7): 114 done, 4 started, 1 not started, of 119.
   panels, the ember with dark words, rounded corners; ember and pill buttons, cards, chips, the flame tile; test
   `hearths_look_loads_its_fonts_and_colours`); the editor's header as approved (the flame and what's open; File,
   Edit, View, Level, Build; Search or run a command (Ctrl K); the build chip; Build; the Play full screen split
-  button with Play in viewport (Ctrl G), Standalone game window (Ctrl F11) and Co-op test; Let Claude drive shown
-  greyed, saying why: Claude can't play the game for you in the Rust editor yet) and the view's round tool bar; the Hub's cover, buttons and cards as
+  button with Play in viewport (Ctrl G), Standalone game window (Ctrl F11) and Co-op test; Let Claude drive, a
+  switch that lets Claude hold the game's controls and look around through the link's `drive` while playing, off each
+  time the editor starts: `input::Driven`, test `claude_holds_controls_for_their_seconds_then_lets_go`) and the view's round tool bar; the Hub's cover, buttons and cards as
   approved; the Claude panel under the Inspector on the right, as approved (View › Claude). Missing: each screen
   checked against its mockup.
 - [x] Command palette (HearthCommandPalette): `hearth-editor::palette`, Ctrl+P, Ctrl+Shift+P or F1; every menu item

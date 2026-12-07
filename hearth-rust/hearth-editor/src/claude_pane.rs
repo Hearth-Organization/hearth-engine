@@ -345,6 +345,33 @@ impl Editor {
                     None => no("live parts aren't ready"),
                 }
             }
+            // Let Claude drive: hold controls (actions, keys, "mouse left", "pad south") for some seconds, and look.
+            "drive" => {
+                let held: Vec<String> = req["hold"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+                let seconds = req["seconds"].as_f64().unwrap_or(0.5) as f32;
+                if !self.claude_drives {
+                    no("Let Claude drive is off (Play menu › Let Claude drive): the person turns it on")
+                } else if !self.is_playing() {
+                    no("drive is for while playing (press Play first)")
+                } else {
+                    let input = self.game.input_mut();
+                    let unknown: Vec<&String> = held.iter().filter(|n| hearth_game::input::control_named(input, n).is_none()).collect();
+                    if !unknown.is_empty() {
+                        no(format!("the game has no action or key called {}", unknown.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")))
+                    } else {
+                        for n in &held {
+                            if let Some(c) = hearth_game::input::control_named(input, n) {
+                                self.driven.hold(c, seconds);
+                            }
+                        }
+                        if let Some(look) = req["look"].as_array() {
+                            let (dx, dy) = (look.first().and_then(|v| v.as_f64()).unwrap_or(0.0) as f32, look.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0) as f32);
+                            self.game.input_mut().mouse_motion(dx, dy);
+                        }
+                        ok(json!({"holding": self.driven.holding().iter().map(|(c, s)| format!("{c:?} {s:.1} s")).collect::<Vec<_>>()}))
+                    }
+                }
+            }
             "selection" => ok(json!(self.selected.map(|e| vec![info(self, e)]).unwrap_or_default())),
             "find" => ok(json!(named(self, &name).into_iter().map(|e| info(self, e)).collect::<Vec<_>>())),
             "select" => {
