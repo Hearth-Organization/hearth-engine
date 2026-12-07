@@ -32,6 +32,12 @@ pub(crate) struct SsrPass {
     /// The colour metals give their reflections.
     pub tint: wgpu::Texture,
     result: wgpu::Texture,
+    /// Ray traced reflections and bounced light (rt.rs writes them on graphics cards with ray tracing; a is 1 where
+    /// there is something). Cleared when nothing traced them this frame, so the screen-space ones are used alone.
+    pub rt_reflected: wgpu::Texture,
+    pub rt_bounced: wgpu::Texture,
+    /// Whether the ray traced pictures hold this frame's light.
+    rt_fresh: std::sync::atomic::AtomicBool,
 }
 
 fn target(device: &wgpu::Device, label: &str, w: u32, h: u32) -> wgpu::Texture {
@@ -64,6 +70,8 @@ impl SsrPass {
                 e(3, float(true)),
                 e(4, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 e(5, float(false)),
+                e(6, float(false)),
+                e(7, float(false)),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth ssr"), source: wgpu::ShaderSource::Wgsl(include_str!("ssr.wgsl").into()) });
@@ -95,6 +103,9 @@ impl SsrPass {
             surface: target(device, "hearth surfaces", w, h),
             tint: target_as(device, "hearth reflection tint", w, h, TINT),
             result: target(device, "hearth reflections", w, h),
+            rt_reflected: target(device, "hearth ray traced reflections", w, h),
+            rt_bounced: target(device, "hearth ray traced bounce", w, h),
+            rt_fresh: std::sync::atomic::AtomicBool::new(false),
             layout,
         }
     }
@@ -105,6 +116,24 @@ impl SsrPass {
         self.result = target(device, "hearth reflections", w, h);
         self.gi_raw = target(device, "hearth bounce", w, h);
         self.gi_soft = target(device, "hearth bounce soft", w, h);
+        self.rt_reflected = target(device, "hearth ray traced reflections", w, h);
+        self.rt_bounced = target(device, "hearth ray traced bounce", w, h);
+        self.rt_fresh.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The ray traced pictures were written this frame (rt.rs); `forget_rt` at the frame's start undoes it.
+    pub fn rt_traced(&self) {
+        self.rt_fresh.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// No ray traced light this frame: its pictures are cleared so last frame's isn't reflected.
+    pub fn forget_rt(&self, encoder: &mut wgpu::CommandEncoder) {
+        if !self.rt_fresh.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let (a, b) = (self.rt_reflected.create_view(&Default::default()), self.rt_bounced.create_view(&Default::default()));
+        let clear = |view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } });
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("hearth ray traced light cleared"), color_attachments: &[clear(&a), clear(&b)], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None, multiview_mask: None });
     }
 
     /// Light bouncing off what's near, added onto the scene (see fs_gi). Run before the reflections.
@@ -115,6 +144,7 @@ impl SsrPass {
         let (surface, colour, tint) = (self.surface.create_view(&Default::default()), hdr.create_view(&Default::default()), self.tint.create_view(&Default::default()));
         let (raw, soft) = (self.gi_raw.create_view(&Default::default()), self.gi_soft.create_view(&Default::default()));
         let dummy = target(device, "bounce dummy", 1, 1).create_view(&Default::default());
+        let (rt_reflected, rt_bounced) = (self.rt_reflected.create_view(&Default::default()), self.rt_bounced.create_view(&Default::default()));
         let run = |encoder: &mut wgpu::CommandEncoder, pipeline: &wgpu::RenderPipeline, second: &wgpu::TextureView, colour_in: &wgpu::TextureView, out: &wgpu::TextureView, add: bool| {
             let g = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("bounce"),
@@ -126,6 +156,8 @@ impl SsrPass {
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(colour_in) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&tint) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&rt_reflected) },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&rt_bounced) },
                 ],
             });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -151,6 +183,7 @@ impl SsrPass {
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
         let (surface, result, colour) = (self.surface.create_view(&Default::default()), self.result.create_view(&Default::default()), hdr.create_view(&Default::default()));
         let tint = self.tint.create_view(&Default::default());
+        let (rt_reflected, rt_bounced) = (self.rt_reflected.create_view(&Default::default()), self.rt_bounced.create_view(&Default::default()));
         let group = |second: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ssr"),
@@ -162,6 +195,8 @@ impl SsrPass {
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&colour) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&tint) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&rt_reflected) },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&rt_bounced) },
                 ],
             })
         };
@@ -192,6 +227,8 @@ impl SsrPass {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&dummy) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&tint) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&rt_reflected) },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&rt_bounced) },
             ],
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

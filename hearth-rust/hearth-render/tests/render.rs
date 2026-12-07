@@ -1900,3 +1900,48 @@ fn ray_traced_lamp_shadows_darken_what_a_wall_hides_from_a_lamp() {
     println!("::notice title=ray traced lamp shadow::behind the wall {} without rays, {} with", side(&open), side(&traced));
     assert!(side(&traced) * 2 < side(&open), "the floor behind the wall is dark with rays: {} vs {}", side(&traced), side(&open));
 }
+
+#[test]
+fn ray_traced_reflections_and_bounced_light_see_what_is_off_screen() {
+    let (w, h) = (160, 120);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    if !r.ray_tracing() {
+        println!("no ray tracing here: {}", r.ray_tracing_note);
+        return;
+    }
+    let floor = r.add_mesh(&shapes::plane(12.0)).unwrap();
+    let cube = r.add_mesh(&shapes::cube()).unwrap();
+    let mut scene = Scene { camera: Camera { eye: Vec3::new(0.0, 0.0, 1.6), target: Vec3::new(0.0, 4.0, 0.0), up: Vec3::Z, ..Camera::default() }, ambient: [0.02; 3], shadows: false, ..Scene::default() };
+    scene.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 1.0, bounce: 0.0, ..hearth_render::Post::default() };
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.9, 0.9, 0.9, 1.0], metallic: 1.0, roughness: 0.05, ..Material::default() } });
+    // A glowing red roof above and ahead, never on screen: the screen alone can't reflect it, the rays can.
+    scene.objects.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(24.0, 19.0, 0.3), glam::Quat::IDENTITY, Vec3::new(0.0, 10.5, 6.0)), material: Material { color: [1.0, 0.1, 0.05, 1.0], emissive: [4.0, 0.3, 0.1], ..Material::default() } });
+    let red = |img: &[u8]| -> u64 { (h / 2..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| { let p = pixel(img, w, x, y); (p[0] as i64 - p[2] as i64).max(0) as u64 }).sum() };
+    scene.ray_tracing = false;
+    let screen_only = r.render(&scene).unwrap();
+    scene.ray_tracing = true;
+    let traced = r.render(&scene).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("rt-reflection.png"), &traced, w, h).unwrap();
+    println!("::notice title=ray traced reflection::red in the floor {} screen only, {} traced", red(&screen_only), red(&traced));
+    assert!(red(&traced) > red(&screen_only) + 3000, "the floor reflects the red roof off screen with rays: {} vs {}", red(&traced), red(&screen_only));
+    // Reflections off: nothing traced into them (last frame's light isn't kept either).
+    scene.post.reflections = 0.0;
+    let off = r.render(&scene).unwrap();
+    assert!(red(&off) * 10 < red(&traced) * 5, "reflections off take the red away: {} vs {}", red(&off), red(&traced));
+
+    // Bounced light: a rough floor, the roof's glow lights it from off screen (only the rays see the roof).
+    scene.objects[0].material = Material { color: [0.8, 0.8, 0.8, 1.0], roughness: 0.95, ..Material::default() };
+    scene.post.bounce = 2.0;
+    scene.post.bounce_reach = 12.0;
+    scene.ray_tracing = false;
+    let screen_bounce = r.render(&scene).unwrap();
+    scene.ray_tracing = true;
+    let traced_bounce = r.render(&scene).unwrap();
+    save_png(&dir.join("rt-bounce.png"), &traced_bounce, w, h).unwrap();
+    println!("::notice title=ray traced bounce::red on the floor {} screen only, {} traced", red(&screen_bounce), red(&traced_bounce));
+    assert!(red(&traced_bounce) > red(&screen_bounce) + 1500, "the glow off screen lights the floor red with rays: {} vs {}", red(&traced_bounce), red(&screen_bounce));
+}

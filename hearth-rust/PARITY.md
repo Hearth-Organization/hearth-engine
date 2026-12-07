@@ -8,7 +8,7 @@ started. "The current Hearth Engine" is what `engine.json` builds today (O3DE 26
 tools in `Code/Editor/Hearth*`, and the 35 approved engine screens (`noclip-protocol/notes/hearth-engine-1.1-checklist`
 in hearth-workspace).
 
-Count (Dec 5): 96 done, 18 started, 1 not started, of 115.
+Count (Dec 7): 98 done, 16 started, 1 not started, of 115.
 
 ## The engine's core (O3DE's framework)
 
@@ -105,10 +105,12 @@ Count (Dec 5): 96 done, 18 started, 1 not started, of 115.
   with ray tracing (sun shadows traced through the real triangles; the shader checked on the build machines by
   `the_ray_tracing_shader_is_valid...`), shadow maps elsewhere; the editor says which and has a switch. The build machines'
   software graphics card has ray tracing too, so `ray_traced_sun_shadows_match_the_shadow_maps` draws them there
-  (needs testing on a device: the owner's RTX 5070). Lamp shadows traced too (the nearest three lamps; render test `rt-lamp-shadow.png`). Missing: ray traced reflections, bounced light, detail models
-  and bending characters in the rays.
-- [~] Global illumination (DiffuseProbeGrid): `hearth-render` bounced light from what's on screen (a lit red wall
-  tints the floor; test `bounce-light.png`). Light probes that remember bounced light from off screen: the reflection probes light what's in their reach (irradiance from their blurriest sizes; test `a_probe_shows_a_red_roof_off_screen...`). Missing: ray traced bounces.
+  (needs testing on a device: the owner's RTX 5070). Lamp shadows traced too (the nearest three lamps; render test `rt-lamp-shadow.png`). Reflections and bounced light traced too (`fs_rt_light`: one ray along the mirror direction and four
+  round each surface, coloured by what they hit, lit by the sun with a shadow ray and by the light from all round; used
+  where the screen can't see; render test `rt-reflection.png`, `rt-bounce.png`). Missing: detail models and bending
+  characters in the rays.
+- [x] Global illumination (DiffuseProbeGrid): `hearth-render` bounced light from what's on screen (a lit red wall
+  tints the floor; test `bounce-light.png`). Light probes that remember bounced light from off screen: the reflection probes light what's in their reach (irradiance from their blurriest sizes; test `a_probe_shows_a_red_roof_off_screen...`). Ray traced bounces on cards with ray tracing (they see off screen and behind; test `ray_traced_reflections_and_bounced_light_see_what_is_off_screen`; needs testing on a device).
 - [x] Reflection probes and screen-space reflections: `hearth-render` screen-space reflections (shiny and wet floors,
   metal tinted by its colour; test `reflections.png`). Reflection probes: `hearth-render::probes` (8 probes, six views each at 128 px with every size kept, one photographed a frame, blended by reach; render test `probe-reflection.png`).
 - [x] Post effects: `hearth-render` finishing pass (bloom, ACES tone mapping, saturation, contrast, warmth, vignette,

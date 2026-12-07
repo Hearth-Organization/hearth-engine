@@ -2461,13 +2461,46 @@ impl Renderer {
             Renderer::draw_items(&mut pass, items.iter().filter(|i| i.opaque), false);
         }
         self.gpu_mark(encoder, "depth");
-        // Ray-traced sun shadows (only with ray tracing hardware).
-        if let (Some(rtx), true, true, true) = (&self.rt, scene.ray_tracing, scene.shadows, scene.sun.is_some() || !scene.lights.is_empty()) {
-            let placed: Vec<(&wgpu::Blas, Mat4)> = scene.objects.iter().chain(scene.skinned.iter().map(|s| &s.object)).filter_map(|o| self.rt_meshes.get(&o.mesh).map(|b| (&b.blas, o.transform))).collect();
+        // Ray tracing (only with ray tracing hardware): the sun's and lamps' shadows, and reflections and bounced
+        // light that see what the screen can't (off screen, or behind something).
+        let shadows_traced = scene.shadows && (scene.sun.is_some() || !scene.lights.is_empty());
+        let light_traced = scene.post.reflections > 0.0 || scene.post.bounce > 0.0;
+        let mut traced_light = false;
+        if let (Some(rtx), true, true) = (&self.rt, scene.ray_tracing, shadows_traced || light_traced) {
+            let things: Vec<(&wgpu::Blas, Mat4, ([f32; 3], [f32; 3]))> = scene
+                .objects
+                .iter()
+                .chain(scene.skinned.iter().map(|s| &s.object))
+                .filter_map(|o| self.rt_meshes.get(&o.mesh).map(|b| (&b.blas, o.transform, traced_look(&o.material))))
+                .collect();
+            let placed: Vec<(&wgpu::Blas, Mat4)> = things.iter().map(|t| (t.0, t.1)).collect();
+            let looks: Vec<([f32; 3], [f32; 3])> = things.iter().map(|t| t.2).collect();
             let vp = scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32);
             let out = self.rt_shadow.create_view(&wgpu::TextureViewDescriptor::default());
-            let lamps: Vec<Option<Vec3>> = scene.lights.iter().take(rt::TRACED_LAMPS).map(|l| l.shadows.then_some(l.position)).collect();
-            rtx.sun_shadows(&self.device, &self.queue, encoder, &placed, &self.depth, &self.ssr.surface, vp, scene.sun.map(|s| -s.direction), &lamps, &out);
+            // with shadows off, nothing is traced toward the sun or lamps (the shadow picture stays all lit)
+            let lamps: Vec<Option<Vec3>> = if scene.shadows { scene.lights.iter().take(rt::TRACED_LAMPS).map(|l| l.shadows.then_some(l.position)).collect() } else { Vec::new() };
+            let to_sun = if scene.shadows { scene.sun.map(|s| -s.direction) } else { None };
+            let (reflected, bounced) = (self.ssr.rt_reflected.create_view(&Default::default()), self.ssr.rt_bounced.create_view(&Default::default()));
+            let light = rt::TracedLight {
+                eye: scene.camera.eye,
+                sun_light: scene.sun.map(|s| Vec3::from(s.color) * s.intensity).unwrap_or(Vec3::ZERO),
+                to_sun: scene.sun.map(|s| -s.direction),
+                ambient: Vec3::from(scene.ambient),
+                reflections: scene.post.reflections > 0.0,
+                bounce: scene.post.bounce,
+                bounce_reach: scene.post.bounce_reach,
+                looks: &looks,
+                reflected: &reflected,
+                bounced: &bounced,
+            };
+            rtx.sun_shadows(&self.device, &self.queue, encoder, &placed, &self.depth, &self.ssr.surface, vp, to_sun, &lamps, &out, light_traced.then_some(&light));
+            if light_traced {
+                self.ssr.rt_traced();
+                traced_light = true;
+            }
+        }
+        if !traced_light {
+            self.ssr.forget_rt(encoder);
         }
         if scene.post.ao > 0.0 {
             let c = scene.camera;
@@ -2824,6 +2857,11 @@ impl Renderer {
         readback.unmap();
         Ok(out)
     }
+}
+
+/// What a ray tracing ray sees of a thing: its colour (rgb, a metal shows its own colour) and what it gives off.
+fn traced_look(m: &Material) -> ([f32; 3], [f32; 3]) {
+    ([m.color[0], m.color[1], m.color[2]], m.emissive)
 }
 
 fn rt_shadow_target(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {

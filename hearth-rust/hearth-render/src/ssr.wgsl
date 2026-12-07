@@ -8,6 +8,9 @@ struct View { view_proj: mat4x4<f32>, inv_view_proj: mat4x4<f32>, camera: vec4<f
 @group(0) @binding(3) var colour_tex: texture_2d<f32>;
 @group(0) @binding(4) var samp: sampler;
 @group(0) @binding(5) var tint_tex: texture_2d<f32>;
+// Ray traced reflections and bounced light (on graphics cards with ray tracing; a is 1 where there is some, else 0).
+@group(0) @binding(6) var rt_reflected_tex: texture_2d<f32>;
+@group(0) @binding(7) var rt_bounced_tex: texture_2d<f32>;
 
 struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> };
 
@@ -99,6 +102,13 @@ fn fs_trace(i: Out) -> @location(0) vec4<f32> {
         }
         prev = t;
     }
+    // Not on screen: what the ray traced reflection hit, if anything (only with ray tracing).
+    let rr = textureLoad(rt_reflected_tex, px, 0);
+    if (rr.a > 0.5) {
+        let st = textureLoad(tint_tex, px, 0);
+        let tint = mix(vec3<f32>(1.0), st.rgb, st.a);
+        return vec4<f32>(rr.rgb * tint * amount, 1.0);
+    }
     return vec4<f32>(0.0);
 }
 
@@ -160,7 +170,12 @@ fn fs_gi(i: Out) -> @location(0) vec4<f32> {
             dist += reach / 10.0;
         }
     }
-    let light = gathered / f32(rays);
+    var light = gathered / f32(rays);
+    // With ray tracing, the traced bounce sees what's off screen and behind too: it's used instead.
+    let rb = textureLoad(rt_bounced_tex, px, 0);
+    if (rb.a > 0.5) {
+        light = rb.rgb;
+    }
     return vec4<f32>(light * st.rgb * (1.0 - st.a) * view.params.x, 1.0);
 }
 
