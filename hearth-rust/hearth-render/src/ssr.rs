@@ -133,7 +133,7 @@ impl SsrPass {
         }
         let (a, b) = (self.rt_reflected.create_view(&Default::default()), self.rt_bounced.create_view(&Default::default()));
         let clear = |view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } });
-        encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("hearth ray traced light cleared"), color_attachments: &[clear(&a), clear(&b)], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None, multiview_mask: None });
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor { label: Some("hearth ray traced light cleared"), color_attachments: &[clear(&a), clear(&b)], depth_stencil_attachment: None, occlusion_query_set: None, timestamp_writes: None, multiview_mask: None }));
     }
 
     /// Light bouncing off what's near, added onto the scene (see fs_gi). Run before the reflections.

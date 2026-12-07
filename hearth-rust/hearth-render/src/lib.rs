@@ -2504,7 +2504,7 @@ impl Renderer {
         if let (Some(rtx), true, true) = (&self.rt, scene.ray_tracing, shadows_traced || light_traced) {
             // bending characters as their bones hold them this frame (their resting shape if that can't be made)
             let bent: Vec<Option<rt::MeshBlas>> = scene.skinned.iter().map(|s| self.rt_bent(s)).collect();
-            let things: Vec<(&wgpu::Blas, Mat4, ([f32; 3], [f32; 3]))> = scene
+            let things: Vec<TracedThing> = scene
                 .objects
                 .iter()
                 .filter_map(|o| self.rt_meshes.get(&o.mesh).map(|b| (&b.blas, o.transform, traced_look(&o.material))))
@@ -2914,6 +2914,9 @@ pub fn bend_points(m: &MeshData, bones: &[Mat4]) -> Vec<[f32; 3]> {
         })
         .collect()
 }
+
+/// A thing in the rays: its triangles, where it is, and its look (`traced_look`).
+type TracedThing<'a> = (&'a wgpu::Blas, Mat4, ([f32; 3], [f32; 3]));
 
 /// What a ray tracing ray sees of a thing: its colour (rgb, a metal shows its own colour) and what it gives off.
 fn traced_look(m: &Material) -> ([f32; 3], [f32; 3]) {
