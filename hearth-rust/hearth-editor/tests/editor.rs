@@ -868,6 +868,12 @@ fn the_approved_screens_draw() {
     for (name, c) in [("about", Command::About), ("import", Command::Import), ("voice-studio", Command::VoiceStudio), ("processing", Command::AssetProcessor), ("tests", Command::RunTests), ("particles", Command::ParticleEditor), ("live-parts", Command::LiveParts), ("python", Command::PythonScripts), ("remote", Command::RemoteConsole)] {
         let mut other = Editor::new(&mut r);
         other.folder = dir.join("Levels");
+        if name == "particles" {
+            // The Particle editor is for something with particles: a dust emitter, chosen.
+            let e = other.game.world.spawn_named("Dust", hearth_world::Transform::default());
+            other.game.world.insert(e, hearth_game::ParticleEmitter::default());
+            other.selected = Some(e);
+        }
         if !other.can(c) {
             println!("::notice::{name} can't be opened in a new level, so it has no picture");
             continue;
