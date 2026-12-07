@@ -1,14 +1,19 @@
-# The Rust Hearth Engine as an installable .deb. Only when someone runs it with the owner's version number (he picks
-# every version); the .deb is kept as the run's artifact, not released (releasing is his word too).
+# The Rust Hearth Engine as an installable .deb. Only with the owner's version number (he picks every version): run
+# by hand with it, or when hearth-rust/packaging/VERSION (his number) changes on hearth/main (this workflow isn't on
+# the default branch, so it can't be run by hand from there). The .deb is kept as the run's artifact, not released
+# (releasing is his word too).
 
 name: Hearth Engine Rust .deb
 
 on:
+  push:
+    branches: [hearth/main]
+    paths: [hearth-rust/packaging/VERSION]
   workflow_dispatch:
     inputs:
       version:
         description: "The version number (the owner's)"
-        required: true
+        required: false
 
 permissions:
   contents: read
@@ -35,6 +40,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
+          [ -n "$VERSION" ] || VERSION="$(tr -d ' \n' < packaging/VERSION)"
           case "$VERSION" in *[!0-9A-Za-z.+~-]*|"") echo "::error::$VERSION isn't a version number"; exit 1;; esac
           packaging/make-deb.sh "$VERSION" "hearth-engine-rust_${VERSION}_amd64.deb"
           dpkg-deb --info "hearth-engine-rust_${VERSION}_amd64.deb" | sed 's/^/::notice::/' | head -20
