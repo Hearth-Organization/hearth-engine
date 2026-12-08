@@ -808,6 +808,9 @@ pub struct Renderer {
     /// The far sun shadow as last drawn: its view and the frames since. It covers the whole place and barely changes
     /// (only things moving across it), so it's drawn again only when its view changes or every SUN_FAR_EVERY frames.
     sun_far_kept: Option<(Mat4, u32)>,
+    /// How far the sharp sun shadow reaches round the camera (metres; NEAR_SHADOW_RADIUS unless a game wants more:
+    /// a wide outdoor view wants its trees' shadows on the ground further off).
+    pub near_shadow_radius: f32,
     /// The graphics card's own timings of each part of the frame (cards that can stamp inside a frame).
     /// (Behind a lock: marks are made while the frame's draw list still borrows the renderer.)
     gpu_times: Option<std::sync::Mutex<gpu_times::GpuTimes>>,
@@ -1409,6 +1412,7 @@ impl Renderer {
             last_draws: 0,
             last_draw_calls: 0,
             sun_far_kept: None,
+            near_shadow_radius: NEAR_SHADOW_RADIUS,
             white,
             flat,
             no_bones,
@@ -1909,18 +1913,18 @@ impl Renderer {
         let sun = scene.sun?;
         let (lo, hi) = self.scene_bounds(scene)?;
         let whole = (hi - lo).length() * 0.5;
-        if whole < NEAR_SHADOW_RADIUS * 2.5 {
+        if whole < self.near_shadow_radius * 2.5 {
             return None;
         }
         let cam = scene.camera;
         let ahead = (cam.target - cam.eye).normalize_or(Vec3::Y);
-        let centre = cam.eye + ahead * NEAR_SHADOW_RADIUS * 0.5;
+        let centre = cam.eye + ahead * self.near_shadow_radius * 0.5;
         let d = sun.direction.normalize_or(Vec3::NEG_Z);
         let up = if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
         // Back far enough to catch everything between the sun and here that can cast onto it.
         let back = whole * 2.0;
         let view = glam::camera::rh::view::look_at_mat4(centre - d * back, centre, up);
-        let r = NEAR_SHADOW_RADIUS;
+        let r = self.near_shadow_radius;
         let m = glam::camera::rh::proj::directx::orthographic(-r, r, -r, r, 0.01, back + whole * 2.0) * view;
         let o = m * glam::Vec4::new(0.0, 0.0, 0.0, 1.0);
         let texels = glam::Vec2::new(o.x, o.y) * (SHADOW_SIZE as f32 * 0.5);
@@ -2031,7 +2035,7 @@ impl Renderer {
             sun_near_view_proj: near.unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
             // The bias is in the box's depth: about 10 cm of it.
             cascade: match (near, self.scene_bounds(scene)) {
-                (Some(_), Some((lo, hi))) => [1.0, 0.1 / ((hi - lo).length() * 2.0 + 0.01), NEAR_SHADOW_RADIUS * 1.4, 0.0],
+                (Some(_), Some((lo, hi))) => [1.0, 0.1 / ((hi - lo).length() * 2.0 + 0.01), self.near_shadow_radius * 1.4, 0.0],
                 _ => [0.0; 4],
             },
             spot_view_proj,
