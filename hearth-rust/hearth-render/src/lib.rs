@@ -52,6 +52,9 @@ pub struct Vertex {
     pub uv: [f32; 2],
 }
 
+/// How often (frames) the far sun shadow is drawn again when its view hasn't changed: for things moving across it.
+const SUN_FAR_EVERY: u32 = 8;
+
 /// Draw calls sent since the last frame began (every renderer in the process: there's one).
 static DRAW_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -800,6 +803,9 @@ pub struct Renderer {
     pub last_draws: u64,
     /// Draw calls sent in the last frame, every pass counted (shadows, depth, the picture, reflections).
     pub last_draw_calls: u64,
+    /// The far sun shadow as last drawn: its view and the frames since. It covers the whole place and barely changes
+    /// (only things moving across it), so it's drawn again only when its view changes or every SUN_FAR_EVERY frames.
+    sun_far_kept: Option<(Mat4, u32)>,
     /// The graphics card's own timings of each part of the frame (cards that can stamp inside a frame).
     /// (Behind a lock: marks are made while the frame's draw list still borrows the renderer.)
     gpu_times: Option<std::sync::Mutex<gpu_times::GpuTimes>>,
@@ -1397,6 +1403,7 @@ impl Renderer {
             last_triangles: 0,
             last_draws: 0,
             last_draw_calls: 0,
+            sun_far_kept: None,
             white,
             flat,
             no_bones,
@@ -2555,8 +2562,18 @@ impl Renderer {
         let cam_planes = instancing::frustum_planes(this_view);
         let in_cam: Vec<&Item> = items.iter().filter(|i| item_in(i, &cam_planes, 6)).collect();
         self.last_draw_calls = DRAW_CALLS.swap(0, std::sync::atomic::Ordering::Relaxed);
-        // The sun's shadow map first.
-        {
+        // The sun's shadow map first (kept from an earlier frame while its view hasn't changed: see sun_far_kept).
+        let sun_m = if scene.shadows && scene.sun.is_some() { self.sun_view(scene) } else { None };
+        let keep_far = match (sun_m, self.sun_far_kept) {
+            (Some(m), Some((was, n))) => was == m && n + 1 < SUN_FAR_EVERY,
+            _ => false,
+        };
+        self.sun_far_kept = match (sun_m, keep_far) {
+            (Some(m), true) => self.sun_far_kept.map(|(_, n)| (m, n + 1)),
+            (Some(m), false) => Some((m, 0)),
+            (None, _) => None,
+        };
+        if !keep_far {
             let shadow_view = self.shadow_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: 0, array_layer_count: Some(1), ..Default::default() });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hearth shadow"),
@@ -2573,7 +2590,7 @@ impl Renderer {
             if scene.shadows && scene.sun.is_some() {
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.shadow_frame_group, &[]);
-                match self.sun_view(scene) {
+                match sun_m {
                     Some(m) => {
                         let planes = instancing::frustum_planes(m);
                         Renderer::draw_items(&mut pass, items.iter().filter(|i| item_in(i, &planes, 4)), true);
