@@ -32,7 +32,7 @@ pub use water::Water;
 use std::collections::HashMap;
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
 /// Lamps lit at once (the nearest to the camera: `hearth-game`'s extract sorts them). Noclip Protocol's Level 0 has
@@ -51,6 +51,9 @@ pub struct Vertex {
     pub normal: [f32; 3],
     pub uv: [f32; 2],
 }
+
+/// Draw calls sent since the last frame began (every renderer in the process: there's one).
+static DRAW_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[derive(Clone, Debug, Default)]
 pub struct MeshData {
@@ -708,6 +711,18 @@ struct Item {
     opaque: bool,
     /// How far its middle is from the camera (see-through things are drawn farthest first).
     far: f32,
+    /// The ball round it in the world (its middle and reach), for leaving it out of views it isn't in; none for
+    /// copies (culled on the card) and bending things (their bones can take them past their mesh's box).
+    ball: Option<(Vec3, f32)>,
+}
+
+/// Whether an item can be seen by a view: inside the first `sides` of its planes (4: the sides only, for a light's
+/// view, where something behind its near plane still casts a shadow into it).
+fn item_in(item: &Item, planes: &[Vec4; 6], sides: usize) -> bool {
+    match item.ball {
+        Some((c, r)) => planes[..sides].iter().all(|p| p.truncate().dot(c) + p.w >= -r),
+        None => true,
+    }
 }
 
 struct GpuMesh {
@@ -783,6 +798,8 @@ pub struct Renderer {
     pub last_triangles: u64,
     /// Things drawn in the last frame (about one draw call each, before shadows).
     pub last_draws: u64,
+    /// Draw calls sent in the last frame, every pass counted (shadows, depth, the picture, reflections).
+    pub last_draw_calls: u64,
     /// The graphics card's own timings of each part of the frame (cards that can stamp inside a frame).
     /// (Behind a lock: marks are made while the frame's draw list still borrows the renderer.)
     gpu_times: Option<std::sync::Mutex<gpu_times::GpuTimes>>,
@@ -1379,6 +1396,7 @@ impl Renderer {
             details: HashMap::new(),
             last_triangles: 0,
             last_draws: 0,
+            last_draw_calls: 0,
             white,
             flat,
             no_bones,
@@ -1777,7 +1795,10 @@ impl Renderer {
         // Suboptimal (a scaled screen, a window being moved): still drawable; the window is set up again once this
         // frame is shown (never while its picture is held: that's a graphics error that stops the game).
         let mut set_up_again = false;
-        let frame = match w.surface.get_current_texture() {
+        let asked = std::time::Instant::now();
+        let got = w.surface.get_current_texture();
+        self.cpu_note("(processor) waiting for the window's picture", asked.elapsed().as_secs_f32() * 1000.0);
+        let frame = match got {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
                 set_up_again = true;
@@ -1822,12 +1843,19 @@ impl Renderer {
             }
         }
         overlay(&self.device, &self.queue, &mut encoder, &target);
+        let showing = std::time::Instant::now();
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(frame);
+        self.cpu_note("(processor) showing it in the window", showing.elapsed().as_secs_f32() * 1000.0);
         if set_up_again {
             w.surface.configure(&self.device, &w.config);
         }
         Ok(true)
+    }
+
+    /// How the window shows frames, and the ways it could (for a log: "Fifo of [Fifo, Mailbox]").
+    pub fn present_info(&self) -> Option<String> {
+        self.window.as_ref().map(|w| format!("{:?} (frames ahead {}) of {:?}", w.config.present_mode, w.config.desired_maximum_frame_latency, w.modes))
     }
 
     /// Whether frames wait for the screen (no tearing, the default) or go out as fast as they're drawn.
@@ -2130,6 +2158,10 @@ impl Renderer {
         };
         let eye = scene.camera.eye;
         let far = |t: &Mat4, (lo, hi): (Vec3, Vec3)| t.transform_point3((lo + hi) * 0.5).distance(eye);
+        let ball = |t: &Mat4, (lo, hi): (Vec3, Vec3)| {
+            let (scale, _, _) = t.to_scale_rotation_translation();
+            Some((t.transform_point3((lo + hi) * 0.5), (hi - lo).length() * 0.5 * scale.abs().max_element()))
+        };
         let mut seen: HashMap<MeshId, u32> = HashMap::new();
         for o in &scene.objects {
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
@@ -2144,7 +2176,7 @@ impl Renderer {
             let prev = self.prev_places.get(&(o.mesh, *n)).copied().unwrap_or(o.transform);
             *n += 1;
             let (group, offset) = place(&mut pool, &o.transform, &prev, &o.material)?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader, ball: ball(&o.transform, mesh.bounds) });
         }
         for s in &scene.skinned {
             let o = &s.object;
@@ -2152,7 +2184,7 @@ impl Renderer {
             // skinned: a buffer of its own (its bones change every frame)
             let own = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skinned object"), contents: bytemuck::bytes_of(&self.object_data(&o.transform, &o.transform, &o.material, Some(&s.bones))), usage: wgpu::BufferUsages::UNIFORM });
             let group = self.object_group_with(&own, &o.material, Some(&s.bones))?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader, ball: None });
         }
         // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
         let pixels_per_unit = self.height as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
@@ -2170,7 +2202,7 @@ impl Renderer {
             }
             let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
             let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material)?;
-            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
+            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
         }
         // Many copies of a mesh: the ones in view, culled and counted on the card (cull_instanced).
         for (k, inst) in scene.instanced.iter().enumerate() {
@@ -2181,7 +2213,7 @@ impl Renderer {
                 continue;
             }
             let (group, offset) = place(&mut pool, &Mat4::IDENTITY, &Mat4::IDENTITY, &inst.material)?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: inst.material.double_sided, far_copies: inst.min_distance > 0.0, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())), shader: inst.material.shader });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: inst.material.double_sided, far_copies: inst.min_distance > 0.0, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())), shader: inst.material.shader, ball: None });
         }
         if !pool.data.is_empty() {
             self.queue.write_buffer(&buffer, 0, &pool.data);
@@ -2302,10 +2334,12 @@ impl Renderer {
     fn draw_items<'a>(pass: &mut wgpu::RenderPass<'_>, items: impl IntoIterator<Item = &'a Item>, all_copies: bool) {
         // the callers asking for every copy are the shadow, probe and reflection passes: far copies are left out of them
         let shadow_like = all_copies;
+        let mut n = 0u64;
         for it in items {
             if shadow_like && it.far_copies {
                 continue;
             }
+            n += 1;
             pass.set_bind_group(1, &it.group, &[it.offset]);
             pass.set_vertex_buffer(0, it.vb.slice(..));
             pass.set_vertex_buffer(1, it.skin.slice(..));
@@ -2321,6 +2355,7 @@ impl Renderer {
                 }
             }
         }
+        DRAW_CALLS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Draws the scene's depth from one light's view into one layer of a shadow map.
@@ -2337,7 +2372,8 @@ impl Renderer {
         });
         pass.set_pipeline(&self.spot_pipeline);
         pass.set_bind_group(0, &self.spot_groups[slot], &[]);
-        Renderer::draw_items(&mut pass, items, true);
+        let planes = instancing::frustum_planes(m);
+        Renderer::draw_items(&mut pass, items.iter().filter(|i| item_in(i, &planes, 4)), true);
     }
 
     fn frame_group(&self) -> wgpu::BindGroup {
@@ -2515,6 +2551,10 @@ impl Renderer {
         let this_view = scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32);
         self.last_triangles = items.iter().map(|i| i.count as u64 / 3).sum();
         self.last_draws = items.len() as u64;
+        // What the camera can see: the depth pass and the picture draw only these.
+        let cam_planes = instancing::frustum_planes(this_view);
+        let in_cam: Vec<&Item> = items.iter().filter(|i| item_in(i, &cam_planes, 6)).collect();
+        self.last_draw_calls = DRAW_CALLS.swap(0, std::sync::atomic::Ordering::Relaxed);
         // The sun's shadow map first.
         {
             let shadow_view = self.shadow_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: 0, array_layer_count: Some(1), ..Default::default() });
@@ -2533,7 +2573,13 @@ impl Renderer {
             if scene.shadows && scene.sun.is_some() {
                 pass.set_pipeline(&self.shadow_pipeline);
                 pass.set_bind_group(0, &self.shadow_frame_group, &[]);
-                Renderer::draw_items(&mut pass, &items, true);
+                match self.sun_view(scene) {
+                    Some(m) => {
+                        let planes = instancing::frustum_planes(m);
+                        Renderer::draw_items(&mut pass, items.iter().filter(|i| item_in(i, &planes, 4)), true);
+                    }
+                    None => Renderer::draw_items(&mut pass, &items, true),
+                }
             }
         }
         // The near sun shadow, sharper, in the map's second layer.
@@ -2619,9 +2665,9 @@ impl Renderer {
             });
             pass.set_pipeline(&self.depth_pipeline);
             pass.set_bind_group(0, &frame_group, &[]);
-            Renderer::draw_items(&mut pass, items.iter().filter(|i| i.opaque && !i.two_sided && !i.far_copies), false);
+            Renderer::draw_items(&mut pass, in_cam.iter().copied().filter(|i| i.opaque && !i.two_sided && !i.far_copies), false);
             pass.set_pipeline(&self.depth_two_sided_pipeline);
-            Renderer::draw_items(&mut pass, items.iter().filter(|i| i.opaque && i.two_sided && !i.far_copies), false);
+            Renderer::draw_items(&mut pass, in_cam.iter().copied().filter(|i| i.opaque && i.two_sided && !i.far_copies), false);
         }
         self.gpu_mark(encoder, "depth");
         // Ray tracing (only with ray tracing hardware): the sun's and lamps' shadows, and reflections and bounced
@@ -2701,13 +2747,13 @@ impl Renderer {
         }
         // Solid things first, then see-through ones farthest first (so nearer glass shows what's behind it,
         // nearer glass included), not hiding what's drawn after them.
-        let mut see_through: Vec<&Item> = items.iter().filter(|i| !i.opaque).collect();
+        let mut see_through: Vec<&Item> = in_cam.iter().copied().filter(|i| !i.opaque).collect();
         see_through.sort_by(|a, b| b.far.total_cmp(&a.far));
         let solid = match (&self.wire_pipeline, scene.wireframe) {
             (Some(w), true) => w,
             _ => &self.pipeline,
         };
-        for (k, (pipeline, list)) in [(solid, items.iter().filter(|i| i.opaque).collect::<Vec<_>>()), (&self.see_through_pipeline, see_through)].into_iter().enumerate() {
+        for (k, (pipeline, list)) in [(solid, in_cam.iter().copied().filter(|i| i.opaque).collect::<Vec<_>>()), (&self.see_through_pipeline, see_through)].into_iter().enumerate() {
             pass.set_pipeline(pipeline);
             let two_sided_here = k == 0 && !scene.wireframe;
             Renderer::draw_items(&mut pass, list.iter().copied().filter(|i| i.shader.is_none() && !(two_sided_here && i.two_sided)), false);
@@ -2873,6 +2919,14 @@ impl Renderer {
         Ok(())
     }
 
+    /// The processor's time for a step outside the graphics card's parts (sending, waiting for the window), shown
+    /// with the next frame's parts.
+    fn cpu_note(&self, name: &'static str, ms: f32) {
+        if let Ok(mut c) = self.cpu_marks.lock() {
+            c.1.push((name, ms));
+        }
+    }
+
     fn gpu_mark(&self, encoder: &mut wgpu::CommandEncoder, name: &'static str) {
         if let Some(Ok(mut t)) = self.gpu_times.as_ref().map(|t| t.lock()) {
             t.mark(encoder, name);
@@ -2922,7 +2976,12 @@ impl Renderer {
         }
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hearth frame") });
         self.draw(scene, &mut encoder)?;
-        self.queue.submit(Some(encoder.finish()));
+        let sending = std::time::Instant::now();
+        let commands = encoder.finish();
+        let finished = std::time::Instant::now();
+        self.queue.submit(Some(commands));
+        self.cpu_note("(processor) finishing the frame's commands", (finished - sending).as_secs_f32() * 1000.0);
+        self.cpu_note("(processor) sending to the card", finished.elapsed().as_secs_f32() * 1000.0);
         if let Some(Ok(mut t)) = self.gpu_times.as_ref().map(|t| t.lock()) {
             t.sent();
         }
@@ -3129,6 +3188,8 @@ struct WindowTarget {
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
+    /// The ways this window can show frames.
+    modes: Vec<wgpu::PresentMode>,
 }
 
 impl WindowTarget {
@@ -3166,7 +3227,7 @@ impl WindowTarget {
             cache: None,
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("present"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
-        Ok(WindowTarget { surface, config, view_format, pipeline, layout, sampler })
+        Ok(WindowTarget { surface, config, view_format, pipeline, layout, sampler, modes: caps.present_modes.clone() })
     }
 }
 

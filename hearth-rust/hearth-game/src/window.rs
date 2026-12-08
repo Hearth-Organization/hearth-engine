@@ -405,6 +405,8 @@ impl App {
         self.draw();
         let drawing = draw_start.elapsed().as_secs_f32() * 1000.0;
         let triangles = self.renderer.as_ref().map(|r| r.last_triangles).unwrap_or(0);
+        let draw_calls = self.renderer.as_ref().map(|r| r.last_draw_calls).unwrap_or(0);
+        let present = self.renderer.as_ref().and_then(|r| r.present_info()).unwrap_or_default();
         let gpu = self.renderer.as_ref().map(|r| r.gpu_times()).unwrap_or_default();
         let cpu = self.renderer.as_ref().map(|r| r.cpu_times()).unwrap_or_default();
         if let Some(p) = self.game.world.resource_mut::<crate::profile::Profile>() {
@@ -418,6 +420,8 @@ impl App {
                 p.add(&format!("drawing: {name}"), ms);
             }
             p.triangles = triangles;
+            p.draw_calls = draw_calls;
+            p.present = present;
             p.end_frame(frame_ms);
         }
     }

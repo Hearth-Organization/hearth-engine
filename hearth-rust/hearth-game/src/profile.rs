@@ -97,6 +97,10 @@ pub struct Profile {
     pub frames: VecDeque<f32>,
     /// Triangles drawn last frame.
     pub triangles: u64,
+    /// Draw calls sent last frame (every pass).
+    pub draw_calls: u64,
+    /// How the window shows frames (vsync or not, and the ways it could).
+    pub present: String,
     /// Kept frame by frame while recording.
     pub recording: Option<Recording>,
     /// Frames finished so far.
