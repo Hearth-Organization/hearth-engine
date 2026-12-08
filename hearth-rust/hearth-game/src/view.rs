@@ -166,6 +166,10 @@ pub fn flicker_system(w: &mut World) {
 #[derive(Clone, Debug, Default)]
 pub struct MoreInstanced(pub Vec<hearth_render::Instanced>);
 
+/// Water surfaces a game sets itself (lakes, rivers' reaches, the sea), drawn each frame: a world resource.
+#[derive(Clone, Debug, Default)]
+pub struct MoreWater(pub Vec<hearth_render::water::Water>);
+
 /// How the whole place looks (a world resource).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Environment {
@@ -262,6 +266,9 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.instanced = crate::foliage::instanced(w);
     if let Some(more) = w.resource::<MoreInstanced>() {
         scene.instanced.extend(more.0.iter().copied());
+    }
+    if let Some(more) = w.resource::<MoreWater>() {
+        scene.water = more.0.clone();
     }
     scene.decals = crate::stains::decals(w);
     scene.lines = w.resource::<crate::debug::DebugDraw>().map(|d| d.lines()).unwrap_or_default();
