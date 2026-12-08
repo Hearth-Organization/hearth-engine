@@ -37,12 +37,21 @@ pub struct Settings {
     pub capture_mouse: bool,
     /// Play sound (off when there's no sound device; the game still runs).
     pub sound: bool,
+    /// The 3D picture drawn at this share of the window's size and stretched to fill it (a resolution scale: 0.67
+    /// draws a 2880-pixel-wide window's picture at 1920). 1: the window's own size.
+    pub render_scale: f32,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { width: 1280, height: 720, fullscreen: false, exclusive: false, refresh_mhz: 0, monitor: String::new(), vsync: true, capture_mouse: false, sound: true }
+        Settings { width: 1280, height: 720, fullscreen: false, exclusive: false, refresh_mhz: 0, monitor: String::new(), vsync: true, capture_mouse: false, sound: true, render_scale: 1.0 }
     }
+}
+
+/// The 3D picture's size for a window this big at the settings' render scale.
+pub fn picture_size(settings: &Settings, width: u32, height: u32) -> (u32, u32) {
+    let k = if settings.render_scale > 0.0 { settings.render_scale.clamp(0.25, 2.0) } else { 1.0 };
+    (((width.max(1) as f32 * k).round() as u32).max(1), ((height.max(1) as f32 * k).round() as u32).max(1))
 }
 
 impl Settings {
@@ -397,11 +406,16 @@ impl App {
         let drawing = draw_start.elapsed().as_secs_f32() * 1000.0;
         let triangles = self.renderer.as_ref().map(|r| r.last_triangles).unwrap_or(0);
         let gpu = self.renderer.as_ref().map(|r| r.gpu_times()).unwrap_or_default();
+        let cpu = self.renderer.as_ref().map(|r| r.cpu_times()).unwrap_or_default();
         if let Some(p) = self.game.world.resource_mut::<crate::profile::Profile>() {
             p.add("drawing", drawing);
             // The graphics card's own time for each part (a frame or two behind), kept in recordings too.
             for (name, ms) in gpu {
                 p.add(&format!("graphics card: {name}"), ms);
+            }
+            // and the processor's own time for each part of the drawing
+            for (name, ms) in cpu {
+                p.add(&format!("drawing: {name}"), ms);
             }
             p.triangles = triangles;
             p.end_frame(frame_ms);
@@ -528,6 +542,8 @@ impl ApplicationHandler for App {
             Ok(r) => r,
             Err(e) => return self.fail(event_loop, e),
         };
+        let (pw, ph) = picture_size(&self.settings, size.width, size.height);
+        renderer.resize_picture(pw, ph);
         renderer.set_vsync(self.settings.vsync);
         if let Some(format) = renderer.window_format() {
             self.egui_renderer = Some(egui_wgpu::Renderer::new(renderer.device(), format, egui_wgpu::RendererOptions::default()));
@@ -569,7 +585,9 @@ impl ApplicationHandler for App {
             WindowEvent::Resized(size) => {
                 input.screen = glam::Vec2::new(size.width as f32, size.height as f32);
                 if let Some(r) = &mut self.renderer {
-                    r.resize(size.width.max(1), size.height.max(1));
+                    let (pw, ph) = picture_size(&self.settings, size.width, size.height);
+                    r.resize_picture(pw, ph);
+                    r.resize_window(size.width.max(1), size.height.max(1));
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {

@@ -58,6 +58,10 @@ pub struct MaterialFile {
     pub virtual_texture: bool,
     /// The height map really moves the surface up close (a finer mesh), not only looks deep.
     pub displace: bool,
+    /// Cut out where the colour's alpha is under this (leaves, needles, grass cards). 0: off.
+    pub alpha_cutoff: f32,
+    /// Both sides drawn (leaves, cards).
+    pub double_sided: bool,
     /// Dims with the nearest flickering lamp within `flicker_reach` metres (the Material canvas's Flicker with nearby
     /// light): 0 steady, 1 just as much as the lamp.
     pub flicker_follow: f32,
@@ -66,7 +70,7 @@ pub struct MaterialFile {
 
 impl Default for MaterialFile {
     fn default() -> MaterialFile {
-        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: String::new(), canvas: None, kind: "standard".into(), clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, flicker_follow: 0.0, flicker_reach: 4.0 }
+        MaterialFile { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, normal_strength: 1.0, texture_scale: 0.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: String::new(), canvas: None, kind: "standard".into(), clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false, flicker_follow: 0.0, flicker_reach: 4.0 }
     }
 }
 
@@ -223,6 +227,8 @@ impl MaterialCache {
             occlusion_map: pic(&f.occlusion_map, 2),
             virtual_texture: f.virtual_texture,
             displace: f.displace,
+            alpha_cutoff: f.alpha_cutoff,
+            double_sided: f.double_sided,
         }
     }
 

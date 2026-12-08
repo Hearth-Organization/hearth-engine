@@ -161,6 +161,11 @@ pub fn flicker_system(w: &mut World) {
     }
 }
 
+/// Copies a game puts on the graphics card itself (`Renderer::add_instances`), drawn with the plants' each frame: a
+/// world resource. For forests and the like a game streams in its own way (Iron Horizon's trees from its own files).
+#[derive(Clone, Debug, Default)]
+pub struct MoreInstanced(pub Vec<hearth_render::Instanced>);
+
 /// How the whole place looks (a world resource).
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct Environment {
@@ -255,6 +260,9 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.particles = crate::particles::batches(w);
     scene.gpu_particles = crate::particles::gpu_emitters(w);
     scene.instanced = crate::foliage::instanced(w);
+    if let Some(more) = w.resource::<MoreInstanced>() {
+        scene.instanced.extend(more.0.iter().copied());
+    }
     scene.decals = crate::stains::decals(w);
     scene.lines = w.resource::<crate::debug::DebugDraw>().map(|d| d.lines()).unwrap_or_default();
     scene.objects.clear();

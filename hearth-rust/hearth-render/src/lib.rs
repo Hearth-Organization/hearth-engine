@@ -126,6 +126,11 @@ pub struct Material {
     /// The height map really moves the surface (a finer copy of the mesh, pushed in by `height_scale` metres where
     /// the map is low) within `FINE_DISTANCE` of the camera, instead of only looking deep (parallax).
     pub displace: bool,
+    /// Cut out where the colour's alpha (the picture's times `color`'s) is under this (leaves, needles, grass cards,
+    /// fences): the rest is drawn solid and casts its own shadow. 0: off.
+    pub alpha_cutoff: f32,
+    /// Both sides drawn (leaves, needles and grass cards, thin sheets): seen from behind it's lit as its back.
+    pub double_sided: bool,
 }
 
 /// A material shader (`Renderer::add_material_shader`).
@@ -185,7 +190,7 @@ impl MaterialKind {
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false }
     }
 }
 
@@ -663,14 +668,37 @@ struct GpuDetail {
 }
 
 /// One thing to draw this frame.
+/// The shared buffer of every thing's numbers (`GpuObject`s, each at a multiple of the card's uniform alignment) and
+/// the bindings for each set of pictures, kept while the buffer stays.
+#[derive(Default)]
+struct ObjectPool {
+    buffer: Option<wgpu::Buffer>,
+    /// how many things it holds
+    capacity: u64,
+    stride: u64,
+    data: Vec<u8>,
+    groups: HashMap<GroupKey, wgpu::BindGroup>,
+}
+
+/// A material's pictures and the ground's: what a binding depends on (besides the shared buffer).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct GroupKey([Option<TextureId>; 8]);
+
 struct Item {
     vb: wgpu::Buffer,
     skin: wgpu::Buffer,
     ib: wgpu::Buffer,
     count: u32,
     group: wgpu::BindGroup,
+    /// Where its numbers are in the group's buffer.
+    offset: u32,
+    /// Both sides drawn.
+    two_sided: bool,
+    /// Copies' far, simple meshes (a forest past its near trees): left out of shadows, the depth pass, probes and
+    /// reflections, where they cost the most and show the least.
+    far_copies: bool,
     /// Where its copies are (one, at its own place, for an ordinary thing), how many, and (instanced) the culled
-    /// copies' draw counted on the card; shadows use every copy.
+    /// copies' draw counted on the card (every pass draws those).
     places: wgpu::Buffer,
     copies: u32,
     culled: Option<(wgpu::Buffer, wgpu::Buffer)>,
@@ -702,6 +730,9 @@ pub struct Renderer {
     pipeline: wgpu::RenderPipeline,
     /// The same, for see-through things: they don't hide what's drawn after them.
     see_through_pipeline: wgpu::RenderPipeline,
+    /// Solid things drawn on both sides (leaves, cards), and their depth.
+    two_sided_pipeline: wgpu::RenderPipeline,
+    depth_two_sided_pipeline: wgpu::RenderPipeline,
     /// Lines for triangles (the editor's Wireframe), where the card can.
     wire_pipeline: Option<wgpu::RenderPipeline>,
     shadow_pipeline: wgpu::RenderPipeline,
@@ -719,6 +750,12 @@ pub struct Renderer {
     probes: probes::ProbeKit,
     /// Each thing's place last frame and the camera's view then (per-object motion blur), and the velocity picture.
     prev_places: HashMap<(MeshId, u32), Mat4>,
+    /// Every thing's numbers for this frame in one buffer, and the bindings of its pictures kept between frames
+    /// (made again only for a new set of pictures): no buffer or binding made per thing per frame.
+    object_pool: std::sync::Mutex<ObjectPool>,
+    /// The processor's time for each part of the last frame's drawing (between the graphics card's marks), and when
+    /// the current part began: what to make quicker when drawing holds a frame up.
+    cpu_marks: std::sync::Mutex<(Option<std::time::Instant>, Vec<(&'static str, f32)>, Vec<(&'static str, f32)>)>,
     prev_view_proj: Option<Mat4>,
     velocity: Option<(wgpu::Texture, [u32; 2])>,
     /// Bound instead of the probes while drawing into them.
@@ -948,7 +985,9 @@ impl Renderer {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("hearth"),
             required_features: (if rt_capable { wgpu::Features::EXPERIMENTAL_RAY_QUERY } else { wgpu::Features::empty() }) | (if timed { gpu_times::GpuTimes::FEATURES } else { wgpu::Features::empty() }) | (if wire { wgpu::Features::POLYGON_MODE_LINE } else { wgpu::Features::empty() }),
-            required_limits: if rt_capable { wgpu::Limits::downlevel_defaults().using_acceleration_structure_values(adapter.limits()) } else { wgpu::Limits::downlevel_defaults() },
+            // everything the card can do (big and scaled screens, huge worlds' pictures and copies), not the
+            // downlevel set's 2048-pixel pictures
+            required_limits: adapter.limits(),
             experimental_features: if rt_capable { unsafe { wgpu::ExperimentalFeatures::enabled() } } else { wgpu::ExperimentalFeatures::disabled() },
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
@@ -1015,7 +1054,13 @@ impl Renderer {
         let object_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("object"),
             entries: &[
-                uniform_entry(),
+                // each thing's own numbers: its part of one shared buffer, picked by an offset when it's drawn
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: true, min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<GpuObject>() as u64) },
+                    count: None,
+                },
                 texture_entry(1, wgpu::TextureSampleType::Float { filterable: true }),
                 // the sampler and the height map are read where the corners are too (displacement up close)
                 wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
@@ -1060,7 +1105,7 @@ impl Renderer {
             Some(wgpu::VertexBufferLayout { array_stride: 8, step_mode: wgpu::VertexStepMode::Vertex, attributes: &skin_attributes }),
             Some(wgpu::VertexBufferLayout { array_stride: 64, step_mode: wgpu::VertexStepMode::Instance, attributes: &place_attributes }),
         ];
-        let pbr = |label: &str, writes_depth: bool, lines: bool| {
+        let pbr = |label: &str, writes_depth: bool, lines: bool, two_sided: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
@@ -1071,7 +1116,7 @@ impl Renderer {
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState { format: HDR, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
                 }),
-                primitive: if lines { wgpu::PrimitiveState { polygon_mode: wgpu::PolygonMode::Line, ..Default::default() } } else { wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() } },
+                primitive: if lines { wgpu::PrimitiveState { polygon_mode: wgpu::PolygonMode::Line, ..Default::default() } } else { wgpu::PrimitiveState { cull_mode: if two_sided { None } else { Some(wgpu::Face::Back) }, ..Default::default() } },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: DEPTH,
                     depth_write_enabled: Some(writes_depth),
@@ -1084,27 +1129,31 @@ impl Renderer {
                 cache: None,
             })
         };
-        let pipeline = pbr("hearth pbr", true, false);
-        let see_through_pipeline = pbr("hearth pbr see-through", false, false);
-        let wire_pipeline = wire.then(|| pbr("hearth wireframe", true, true));
+        let pipeline = pbr("hearth pbr", true, false, false);
+        let two_sided_pipeline = pbr("hearth pbr two-sided", true, false, true);
+        let see_through_pipeline = pbr("hearth pbr see-through", false, false, false);
+        let wire_pipeline = wire.then(|| pbr("hearth wireframe", true, true, false));
         // Depth first (for ambient occlusion, and so hidden surfaces aren't lit for nothing).
-        let depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("hearth depth"),
+        let depth_with = |two_sided: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(if two_sided { "hearth depth two-sided" } else { "hearth depth" }),
             layout: Some(&layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_main"), compilation_options: Default::default(), buffers: &buffers },
             // Also each surface's facing and shine (for reflections).
             fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_prepass"), compilation_options: Default::default(), targets: &[Some(wgpu::ColorTargetState { format: ssr::SURFACE, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: ssr::TINT, blend: None, write_mask: wgpu::ColorWrites::ALL }), Some(wgpu::ColorTargetState { format: VELOCITY, blend: None, write_mask: wgpu::ColorWrites::ALL })] }),
-            primitive: wgpu::PrimitiveState { cull_mode: Some(wgpu::Face::Back), ..Default::default() },
+            primitive: wgpu::PrimitiveState { cull_mode: if two_sided { None } else { Some(wgpu::Face::Back) }, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState { format: DEPTH, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: Default::default(), bias: Default::default() }),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
+        let depth_pipeline = depth_with(false);
+        let depth_two_sided_pipeline = depth_with(true);
         let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hearth shadow"),
             layout: Some(&shadow_layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_shadow"), compilation_options: Default::default(), buffers: &buffers },
-            fragment: None,
+            // only to cut out leaves and other cut-out materials (it writes no colour)
+            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_shadow"), compilation_options: Default::default(), targets: &[] }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH,
@@ -1292,6 +1341,8 @@ impl Renderer {
             queue,
             pipeline,
             see_through_pipeline,
+            two_sided_pipeline,
+            depth_two_sided_pipeline,
             wire_pipeline,
             shadow_pipeline,
             sky_pipeline,
@@ -1305,6 +1356,8 @@ impl Renderer {
             mirror: None,
             probes: probe_kit,
             prev_places: HashMap::new(),
+            object_pool: std::sync::Mutex::new(ObjectPool::default()),
+            cpu_marks: std::sync::Mutex::new((None, Vec::new(), Vec::new())),
             prev_view_proj: None,
             velocity: None,
             probe_none,
@@ -1721,11 +1774,13 @@ impl Renderer {
     /// whatever `overlay` draws on top (an interface: the editor's panels, a game's menus).
     pub fn present_with(&self, show_picture: bool, overlay: impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView)) -> Result<bool, String> {
         let Some(w) = &self.window else { return Err("this renderer has no window (it was made headless)".into()) };
+        // Suboptimal (a scaled screen, a window being moved): still drawable; the window is set up again once this
+        // frame is shown (never while its picture is held: that's a graphics error that stops the game).
+        let mut set_up_again = false;
         let frame = match w.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) => t,
             wgpu::CurrentSurfaceTexture::Suboptimal(t) => {
-                // Still drawable; set the window up again for the next frame.
-                w.surface.configure(&self.device, &w.config);
+                set_up_again = true;
                 t
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => return Ok(false),
@@ -1769,6 +1824,9 @@ impl Renderer {
         overlay(&self.device, &self.queue, &mut encoder, &target);
         self.queue.submit(Some(encoder.finish()));
         self.queue.present(frame);
+        if set_up_again {
+            w.surface.configure(&self.device, &w.config);
+        }
         Ok(true)
     }
 
@@ -1963,12 +2021,9 @@ impl Renderer {
         }
     }
 
-    fn object_group(&self, transform: &Mat4, m: &Material, bones: Option<&[Mat4]>) -> Result<wgpu::BindGroup, String> {
-        self.object_group_moved(transform, transform, m, bones)
-    }
-
-    fn object_group_moved(&self, transform: &Mat4, prev: &Mat4, m: &Material, bones: Option<&[Mat4]>) -> Result<wgpu::BindGroup, String> {
-        let data = GpuObject {
+    /// A thing's numbers for the shader.
+    fn object_data(&self, transform: &Mat4, prev: &Mat4, m: &Material, bones: Option<&[Mat4]>) -> GpuObject {
+        GpuObject {
             model: transform.to_cols_array_2d(),
             normal: transform.inverse().transpose().to_cols_array_2d(),
             color: m.color,
@@ -1979,13 +2034,21 @@ impl Renderer {
             relief: [m.height_scale.max(0.0), if m.height_map.is_some() { 1.0 } else { 0.0 }, m.ground_blend.max(0.0), if self.ground_now.is_some() { 1.0 } else { 0.0 }],
             ground: self.ground_now.map(|g| [g.min[0], g.min[1], g.size[0].max(0.001), g.size[1].max(0.001)]).unwrap_or([0.0, 0.0, 1.0, 1.0]),
             // no height map: flat at the lowest (the white stand-in reads as 1)
-            motion: [m.sway.max(0.0), 0.0, 0.0, 0.0],
+            motion: [m.sway.max(0.0), m.alpha_cutoff.clamp(0.0, 1.0), 0.0, 0.0],
             prev_model: prev.to_cols_array_2d(),
             kind: [m.kind as u32 as f32, m.clear_coat.clamp(0.0, 1.0), if m.occlusion_map.is_some() { 1.0 } else { 0.0 }, if m.virtual_texture { 1.0 } else { 0.0 }],
             scatter: [m.scatter[0], m.scatter[1], m.scatter[2], if m.displace && m.height_map.is_some() { 1.0 } else { 0.0 }],
             ground_z: self.ground_now.map(|g| [g.heights[0], if g.height.is_some() { g.heights[1] } else { g.heights[0] }, 0.0, 0.0]).unwrap_or([0.0; 4]),
-        };
-        let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("object"), contents: bytemuck::bytes_of(&data), usage: wgpu::BufferUsages::UNIFORM });
+        }
+    }
+
+    fn group_key(&self, m: &Material) -> GroupKey {
+        GroupKey([m.texture, m.normal_map, m.metal_rough_map, m.emissive_map, m.height_map, m.occlusion_map, self.ground_now.map(|g| g.color), self.ground_now.and_then(|g| g.height)])
+    }
+
+    /// A thing's binding: its pictures, and `buffer` (its numbers at the offset it's drawn with; bones for a skinned
+    /// one).
+    fn object_group_with(&self, buffer: &wgpu::Buffer, m: &Material, bones: Option<&[Mat4]>) -> Result<wgpu::BindGroup, String> {
         let get = |t: Option<TextureId>, missing: &'static str| -> Result<&wgpu::TextureView, String> {
             match t {
                 Some(t) => self.textures.get(&t).ok_or_else(|| format!("a material uses texture {t:?}, which isn't on the graphics card")),
@@ -2013,7 +2076,7 @@ impl Renderer {
             label: Some("object"),
             layout: &self.object_layout,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size: wgpu::BufferSize::new(std::mem::size_of::<GpuObject>() as u64) }) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(normal) },
@@ -2031,6 +2094,40 @@ impl Renderer {
     /// Everything to draw this frame: (vertices, indices, index count, object bind group).
     fn items(&self, scene: &Scene) -> Result<Vec<Item>, String> {
         let mut items = Vec::with_capacity(scene.objects.len() + scene.details.len());
+        // Room in the shared buffer for every thing this frame (made bigger, and the bindings made again, only when
+        // it's too small).
+        let mut pool = self.object_pool.lock().unwrap_or_else(|e| e.into_inner());
+        let align = self.device.limits().min_uniform_buffer_offset_alignment.max(1) as u64;
+        let size = std::mem::size_of::<GpuObject>() as u64;
+        pool.stride = size.div_ceil(align) * align;
+        let wanted = (scene.objects.len() + scene.details.len() + scene.instanced.len()) as u64;
+        if pool.buffer.is_none() || pool.capacity < wanted.max(1) {
+            let capacity = wanted.max(256).next_power_of_two();
+            pool.buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("objects"), size: capacity * pool.stride, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
+            pool.capacity = capacity;
+            pool.groups.clear();
+        }
+        if pool.groups.len() > 8192 {
+            pool.groups.clear();
+        }
+        pool.data.clear();
+        let buffer = pool.buffer.clone().expect("made above");
+        // one thing's numbers into the shared buffer and its binding (kept for its pictures): (binding, offset)
+        let place = |pool: &mut ObjectPool, transform: &Mat4, prev: &Mat4, m: &Material| -> Result<(wgpu::BindGroup, u32), String> {
+            let offset = pool.data.len() as u64;
+            pool.data.extend_from_slice(bytemuck::bytes_of(&self.object_data(transform, prev, m, None)));
+            pool.data.resize((offset + pool.stride) as usize, 0);
+            let key = self.group_key(m);
+            let group = match pool.groups.get(&key) {
+                Some(g) => g.clone(),
+                None => {
+                    let g = self.object_group_with(&buffer, m, None)?;
+                    pool.groups.insert(key, g.clone());
+                    g
+                }
+            };
+            Ok((group, offset as u32))
+        };
         let eye = scene.camera.eye;
         let far = |t: &Mat4, (lo, hi): (Vec3, Vec3)| t.transform_point3((lo + hi) * 0.5).distance(eye);
         let mut seen: HashMap<MeshId, u32> = HashMap::new();
@@ -2046,12 +2143,16 @@ impl Renderer {
             let n = seen.entry(o.mesh).or_insert(0);
             let prev = self.prev_places.get(&(o.mesh, *n)).copied().unwrap_or(o.transform);
             *n += 1;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group_moved(&o.transform, &prev, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
+            let (group, offset) = place(&mut pool, &o.transform, &prev, &o.material)?;
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
         }
         for s in &scene.skinned {
             let o = &s.object;
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&o.transform, &o.material, Some(&s.bones))?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
+            // skinned: a buffer of its own (its bones change every frame)
+            let own = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skinned object"), contents: bytemuck::bytes_of(&self.object_data(&o.transform, &o.transform, &o.material, Some(&s.bones))), usage: wgpu::BufferUsages::UNIFORM });
+            let group = self.object_group_with(&own, &o.material, Some(&s.bones))?;
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
         }
         // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
         let pixels_per_unit = self.height as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
@@ -2068,7 +2169,8 @@ impl Renderer {
                 continue;
             }
             let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
-            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group: self.object_group(&o.transform, &o.material, None)?, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
+            let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material)?;
+            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader });
         }
         // Many copies of a mesh: the ones in view, culled and counted on the card (cull_instanced).
         for (k, inst) in scene.instanced.iter().enumerate() {
@@ -2078,7 +2180,11 @@ impl Renderer {
             if set.count == 0 {
                 continue;
             }
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group: self.object_group(&Mat4::IDENTITY, &inst.material, None)?, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())), shader: inst.material.shader });
+            let (group, offset) = place(&mut pool, &Mat4::IDENTITY, &Mat4::IDENTITY, &inst.material)?;
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: inst.material.double_sided, far_copies: inst.min_distance > 0.0, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())), shader: inst.material.shader });
+        }
+        if !pool.data.is_empty() {
+            self.queue.write_buffer(&buffer, 0, &pool.data);
         }
         Ok(items)
     }
@@ -2189,19 +2295,27 @@ impl Renderer {
         self.kept.instances.remove(&id.0);
     }
 
-    /// Draws items into a pass (their copies: all of them, or the ones the cull kept).
+    /// Draws items into a pass. Copies (trees, grass) are always the ones the cull kept, near and far meshes as the
+    /// camera sees them: shadows, probes and reflections drawing every copy of a million-tree forest at full detail
+    /// cost a hundred times the picture itself (Iron Horizon, Dec 7). `all_copies` is kept for callers that ask; it
+    /// only matters for copies that weren't culled.
     fn draw_items<'a>(pass: &mut wgpu::RenderPass<'_>, items: impl IntoIterator<Item = &'a Item>, all_copies: bool) {
+        // the callers asking for every copy are the shadow, probe and reflection passes: far copies are left out of them
+        let shadow_like = all_copies;
         for it in items {
-            pass.set_bind_group(1, &it.group, &[]);
+            if shadow_like && it.far_copies {
+                continue;
+            }
+            pass.set_bind_group(1, &it.group, &[it.offset]);
             pass.set_vertex_buffer(0, it.vb.slice(..));
             pass.set_vertex_buffer(1, it.skin.slice(..));
             pass.set_index_buffer(it.ib.slice(..), wgpu::IndexFormat::Uint32);
-            match (&it.culled, all_copies) {
-                (Some((dst, args)), false) => {
+            match &it.culled {
+                Some((dst, args)) => {
                     pass.set_vertex_buffer(2, dst.slice(..));
                     pass.draw_indexed_indirect(args, 0);
                 }
-                _ => {
+                None => {
                     pass.set_vertex_buffer(2, it.places.slice(..));
                     pass.draw_indexed(0..it.count, 0, 0..it.copies);
                 }
@@ -2353,6 +2467,11 @@ impl Renderer {
 
     /// Draws the scene into the renderer's picture.
     fn draw(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
+        if let Ok(mut c) = self.cpu_marks.lock() {
+            let done = std::mem::take(&mut c.1);
+            c.2 = done;
+            c.0 = Some(std::time::Instant::now());
+        }
         self.update_virtual_texture(&scene.camera);
         self.make_fine_meshes(scene);
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame_data(scene)));
@@ -2378,6 +2497,13 @@ impl Renderer {
         self.ground_now = scene.ground;
         self.cull_instanced(scene, encoder);
         let items = self.items(scene)?;
+        if let Ok(mut c) = self.cpu_marks.lock() {
+            let now = std::time::Instant::now();
+            if let Some(from) = c.0 {
+                c.1.push(("(processor) getting ready: culling, the things' numbers", (now - from).as_secs_f32() * 1000.0));
+            }
+            c.0 = Some(now);
+        }
         // Where everything is now, for next frame's motion blur.
         let mut places = HashMap::with_capacity(scene.objects.len());
         let mut seen: HashMap<MeshId, u32> = HashMap::new();
@@ -2493,7 +2619,9 @@ impl Renderer {
             });
             pass.set_pipeline(&self.depth_pipeline);
             pass.set_bind_group(0, &frame_group, &[]);
-            Renderer::draw_items(&mut pass, items.iter().filter(|i| i.opaque), false);
+            Renderer::draw_items(&mut pass, items.iter().filter(|i| i.opaque && !i.two_sided && !i.far_copies), false);
+            pass.set_pipeline(&self.depth_two_sided_pipeline);
+            Renderer::draw_items(&mut pass, items.iter().filter(|i| i.opaque && i.two_sided && !i.far_copies), false);
         }
         self.gpu_mark(encoder, "depth");
         // Ray tracing (only with ray tracing hardware): the sun's and lamps' shadows, and reflections and bounced
@@ -2581,7 +2709,12 @@ impl Renderer {
         };
         for (k, (pipeline, list)) in [(solid, items.iter().filter(|i| i.opaque).collect::<Vec<_>>()), (&self.see_through_pipeline, see_through)].into_iter().enumerate() {
             pass.set_pipeline(pipeline);
-            Renderer::draw_items(&mut pass, list.iter().copied().filter(|i| i.shader.is_none()), false);
+            let two_sided_here = k == 0 && !scene.wireframe;
+            Renderer::draw_items(&mut pass, list.iter().copied().filter(|i| i.shader.is_none() && !(two_sided_here && i.two_sided)), false);
+            if two_sided_here {
+                pass.set_pipeline(&self.two_sided_pipeline);
+                Renderer::draw_items(&mut pass, list.iter().copied().filter(|i| i.shader.is_none() && i.two_sided), false);
+            }
             // Material shaders: each one's things with its own pipeline (the wireframe view keeps the built-in one).
             for (id, (solid_p, see_p)) in &self.material_shaders {
                 let mine: Vec<&Item> = list.iter().copied().filter(|i| i.shader == Some(*id)).collect();
@@ -2744,6 +2877,19 @@ impl Renderer {
         if let Some(Ok(mut t)) = self.gpu_times.as_ref().map(|t| t.lock()) {
             t.mark(encoder, name);
         }
+        if let Ok(mut c) = self.cpu_marks.lock() {
+            let now = std::time::Instant::now();
+            if let Some(from) = c.0 {
+                c.1.push((name, (now - from).as_secs_f32() * 1000.0));
+            }
+            c.0 = Some(now);
+        }
+    }
+
+    /// The processor's time for each part of the last frame's drawing (milliseconds, under the graphics card's
+    /// names for the parts; "getting ready" is everything before the first).
+    pub fn cpu_times(&self) -> Vec<(&'static str, f32)> {
+        self.cpu_marks.lock().map(|c| c.2.clone()).unwrap_or_default()
     }
 
     /// The graphics card's own time for each part of a recent frame (milliseconds), newest read back; empty on cards

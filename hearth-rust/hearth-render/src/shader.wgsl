@@ -52,7 +52,7 @@ struct Object {
     relief: vec4<f32>,   // height map depth (m), has a height map, ground blend (m), has a ground
     ground: vec4<f32>,   // the ground's area: min x, min y, size x, size y
     ground_z: vec4<f32>, // the ground's lowest and highest heights
-    motion: vec4<f32>,   // sway in the wind (how far 1 m up bends at 1 m/s)
+    motion: vec4<f32>,   // sway in the wind (how far 1 m up bends at 1 m/s); cut out where the colour's alpha is under y (leaves)
     prev_model: mat4x4<f32>, // where it was last frame (motion blur)
     kind: vec4<f32>,     // 0 standard, 1 enhanced, 2 skin, 3 eye, 4 hair, 5 glass; clear coat; has an occlusion picture
     scatter: vec4<f32>,  // skin: the colour light comes out as
@@ -364,15 +364,18 @@ fn vs_main(v: VIn) -> VOut {
 struct Prepass { @location(0) surface: vec4<f32>, @location(1) tint: vec4<f32>, @location(2) velocity: vec2<f32> };
 
 @fragment
-fn fs_prepass(i: VOut) -> Prepass {
+fn fs_prepass(i: VOut, @builtin(front_facing) facing: bool) -> Prepass {
     let suv = surface_uv(i.uv, i.world, normalize(i.normal));
     let mr = textureSample(metal_rough_tex, base_sampler, suv);
     let tex = textureSample(base_tex, base_sampler, suv);
+    if (object.motion.y > 0.0 && tex.a * object.color.a < object.motion.y) {
+        discard;
+    }
     var metallic = clamp(object.params.x * mr.b, 0.0, 1.0);
     let rough = clamp(object.params.y * mr.g, 0.0, 1.0);
     let shine = mix(0.04, 1.0, metallic) * pow(1.0 - rough, 3.0);
     var o: Prepass;
-    o.surface = vec4<f32>(normalize(i.normal), shine);
+    o.surface = vec4<f32>(normalize(i.normal) * select(-1.0, 1.0, facing), shine);
     // The surface's colour and how metal it is: metals colour their reflections, and light bouncing off walls
     // takes the colour of what it lands on.
     o.tint = vec4<f32>(object.color.rgb * tex.rgb, metallic);
@@ -384,9 +387,22 @@ fn fs_prepass(i: VOut) -> Prepass {
 }
 
 // The sun's view, for the shadow map.
+struct ShadowOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 @vertex
-fn vs_shadow(v: VIn) -> @builtin(position) vec4<f32> {
-    return frame.light_view_proj * copy_place(v) * object.model * bone_matrix(v.joints, v.weights) * vec4<f32>(v.pos, 1.0);
+fn vs_shadow(v: VIn) -> ShadowOut {
+    var o: ShadowOut;
+    o.pos = frame.light_view_proj * copy_place(v) * object.model * bone_matrix(v.joints, v.weights) * vec4<f32>(v.pos, 1.0);
+    o.uv = v.uv;
+    return o;
+}
+
+// Cut-out materials (leaves, needles, grass cards) cast the shadow of what's drawn, not of their whole cards.
+@fragment
+fn fs_shadow(i: ShadowOut) {
+    let a = textureSample(base_tex, base_sampler, i.uv).a * object.color.a;
+    if (object.motion.y > 0.0 && a < object.motion.y) {
+        discard;
+    }
 }
 
 const PI: f32 = 3.14159265;
@@ -646,7 +662,7 @@ fn height_fog(dir: vec3<f32>, dist: f32) -> vec4<f32> {
 }
 
 @fragment
-fn fs_main(i: VOut) -> @location(0) vec4<f32> {
+fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f32> {
     // The mirror view for planar water reflections shows only what's above the water.
     if (frame.mirror.x > 0.5 && i.world.z < frame.mirror.y - 0.02) {
         discard;
@@ -663,11 +679,15 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         suv = relief_uv(suv0, normalize(frame.camera.xyz - i.world), normalize(i.normal), dp1, dp2, duv1, duv2, object.relief.x * fade);
     }
     let tex = textureSampleGrad(base_tex, base_sampler, suv, duv1, duv2);
+    if (object.motion.y > 0.0 && tex.a * object.color.a < object.motion.y) {
+        discard;
+    }
     let mr = textureSampleGrad(metal_rough_tex, base_sampler, suv, duv1, duv2);
     let glow = textureSampleGrad(glow_tex, base_sampler, suv, duv1, duv2).rgb;
     var nm = textureSampleGrad(normal_tex, base_sampler, suv, duv1, duv2).xyz * 2.0 - vec3<f32>(1.0);
     nm = vec3<f32>(nm.xy * object.wear.y, nm.z);
-    var n = normalize(i.normal);
+    // a two-sided surface seen from behind is lit as its back
+    var n = normalize(i.normal) * select(-1.0, 1.0, facing);
     if (object.params.z > 0.5) {
         n = bumped(n, i.world, suv, dp1, dp2, duv1, duv2, nm);
     }
