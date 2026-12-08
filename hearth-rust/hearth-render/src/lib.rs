@@ -607,6 +607,8 @@ struct GpuFrame {
     /// on, and the cache's pages across.
     vt: [f32; 4],
     vt_more: [f32; 4],
+    sun_mid_view_proj: [[f32; 4]; 4],
+    cascade_mid: [f32; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -625,6 +627,8 @@ pub const POINT_SHADOW_SIZE: u32 = 512;
 const SHADOW_VIEWS: usize = SPOT_SHADOWS + POINT_SHADOWS * 6;
 /// The near sun shadow's view, after the lights' ones.
 const SUN_NEAR_SLOT: usize = SHADOW_VIEWS;
+/// The middle sun shadow's view (a game's wider ring round the camera, `mid_shadow_radius`), after that.
+const SUN_MID_SLOT: usize = SHADOW_VIEWS + 1;
 /// How far round the camera the near sun shadow reaches (metres).
 pub const NEAR_SHADOW_RADIUS: f32 = 24.0;
 
@@ -811,6 +815,13 @@ pub struct Renderer {
     /// How far the sharp sun shadow reaches round the camera (metres; NEAR_SHADOW_RADIUS unless a game wants more:
     /// a wide outdoor view wants its trees' shadows on the ground further off).
     pub near_shadow_radius: f32,
+    /// A wider ring of sun shadow between the near one and the whole place's (metres; 0, none, unless a game sets
+    /// it): trees' shadows on a hillside a few hundred metres off.
+    pub mid_shadow_radius: f32,
+    /// The middle ring as drawn (its view, frames since), and this frame's: drawn every other frame, the view it
+    /// was drawn with kept until the next (the near ring covers what moves close by).
+    mid_kept: Option<(Mat4, u32)>,
+    mid_now: Option<(Mat4, bool)>,
     /// The graphics card's own timings of each part of the frame (cards that can stamp inside a frame).
     /// (Behind a lock: marks are made while the frame's draw list still borrows the renderer.)
     gpu_times: Option<std::sync::Mutex<gpu_times::GpuTimes>>,
@@ -1237,7 +1248,7 @@ impl Renderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let spot_views: Vec<wgpu::Buffer> = (0..SHADOW_VIEWS + 1)
+        let spot_views: Vec<wgpu::Buffer> = (0..SHADOW_VIEWS + 2)
             .map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("spot view"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }))
             .collect();
         let spot_groups: Vec<wgpu::BindGroup> = spot_views
@@ -1274,8 +1285,8 @@ impl Renderer {
         });
         let shadow_map = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("hearth shadow map"),
-            // The whole place, and near the camera.
-            size: wgpu::Extent3d { width: SHADOW_SIZE, height: SHADOW_SIZE, depth_or_array_layers: 2 },
+            // The whole place, near the camera, and (when a game asks) a wider ring round it.
+            size: wgpu::Extent3d { width: SHADOW_SIZE, height: SHADOW_SIZE, depth_or_array_layers: 3 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -1413,6 +1424,9 @@ impl Renderer {
             last_draw_calls: 0,
             sun_far_kept: None,
             near_shadow_radius: NEAR_SHADOW_RADIUS,
+            mid_shadow_radius: 0.0,
+            mid_kept: None,
+            mid_now: None,
             white,
             flat,
             no_bones,
@@ -1907,24 +1921,48 @@ impl Renderer {
     /// The near sun shadow's view: a box round what's in front of the camera, moved only in whole shadow-map
     /// pixels (so its edges don't crawl as the camera moves). None when the place is small enough for one.
     fn sun_near_view(&self, scene: &Scene) -> Option<Mat4> {
+        self.sun_box_view(scene, self.near_shadow_radius)
+    }
+
+    /// The middle sun shadow's view: the same, `mid_shadow_radius` round (None when that's 0, as it is unless a
+    /// game sets it).
+    fn sun_mid_view(&self, _scene: &Scene) -> Option<Mat4> {
+        self.mid_now.map(|(m, _)| m)
+    }
+
+    /// This frame's middle ring: a fresh view (drawn) every other frame, else the one drawn last frame.
+    fn choose_mid(&mut self, scene: &Scene) {
+        let fresh = if self.mid_shadow_radius > self.near_shadow_radius { self.sun_box_view(scene, self.mid_shadow_radius) } else { None };
+        self.mid_now = match (fresh, self.mid_kept) {
+            (None, _) => None,
+            (Some(_), Some((kept, 0))) => Some((kept, false)),
+            (Some(m), _) => Some((m, true)),
+        };
+        self.mid_kept = match self.mid_now {
+            Some((m, true)) => Some((m, 0)),
+            Some((m, false)) => Some((m, 1)),
+            None => None,
+        };
+    }
+
+    fn sun_box_view(&self, scene: &Scene, r: f32) -> Option<Mat4> {
         if !scene.shadow_cascades || !scene.shadows {
             return None;
         }
         let sun = scene.sun?;
         let (lo, hi) = self.scene_bounds(scene)?;
         let whole = (hi - lo).length() * 0.5;
-        if whole < self.near_shadow_radius * 2.5 {
+        if whole < r * 2.5 {
             return None;
         }
         let cam = scene.camera;
         let ahead = (cam.target - cam.eye).normalize_or(Vec3::Y);
-        let centre = cam.eye + ahead * self.near_shadow_radius * 0.5;
+        let centre = cam.eye + ahead * r * 0.5;
         let d = sun.direction.normalize_or(Vec3::NEG_Z);
         let up = if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
         // Back far enough to catch everything between the sun and here that can cast onto it.
         let back = whole * 2.0;
         let view = glam::camera::rh::view::look_at_mat4(centre - d * back, centre, up);
-        let r = self.near_shadow_radius;
         let m = glam::camera::rh::proj::directx::orthographic(-r, r, -r, r, 0.01, back + whole * 2.0) * view;
         let o = m * glam::Vec4::new(0.0, 0.0, 0.0, 1.0);
         let texels = glam::Vec2::new(o.x, o.y) * (SHADOW_SIZE as f32 * 0.5);
@@ -1993,6 +2031,7 @@ impl Renderer {
         let vp = self.post.jitter(&scene.post, self.width, self.height) * scene.camera.view_proj(self.width as f32 / self.height as f32);
         let light = if scene.shadows { self.sun_view(scene) } else { None };
         let near = if light.is_some() { self.sun_near_view(scene) } else { None };
+        let mid = if light.is_some() { self.sun_mid_view(scene) } else { None };
         let sky = scene.sky;
         // The physical sky lights the scene with its own colours, straight up and at the horizon.
         let to_sun = scene.sun.map(|s| -s.direction.normalize_or(Vec3::NEG_Z)).unwrap_or(Vec3::new(0.3, 0.2, 0.9).normalize());
@@ -2062,6 +2101,11 @@ impl Renderer {
             plain_view_proj: scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32).to_cols_array_2d(),
             prev_view_proj: self.prev_view_proj.unwrap_or_else(|| scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32)).to_cols_array_2d(),
             vt: self.vt.as_ref().map(|v| [v.cache.area.min.x, v.cache.area.min.y, v.cache.area.size.x, v.cache.area.size.y]).unwrap_or([0.0; 4]),
+            sun_mid_view_proj: mid.unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
+            cascade_mid: match (mid, self.scene_bounds(scene)) {
+                (Some(_), Some((lo, hi))) => [1.0, 0.15 / ((hi - lo).length() * 2.0 + 0.01), self.mid_shadow_radius * 1.4, 0.0],
+                _ => [0.0; 4],
+            },
             vt_more: self.vt.as_ref().map(|v| [v.cache.pages as f32, v.cache.mips as f32, 1.0, v.cache.cache_pages as f32]).unwrap_or([0.0; 4]),
         }
     }
@@ -2565,6 +2609,7 @@ impl Renderer {
             c.2 = done;
             c.0 = Some(std::time::Instant::now());
         }
+        self.choose_mid(scene);
         self.update_virtual_texture(&scene.camera);
         self.make_fine_meshes(scene);
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame_data(scene)));
@@ -2652,6 +2697,9 @@ impl Renderer {
         // The near sun shadow, sharper, in the map's second layer.
         if let Some(near) = self.sun_near_view(scene).filter(|_| self.sun_view(scene).is_some()) {
             self.shadow_view(encoder, &self.shadow_map, 1, SUN_NEAR_SLOT, near, &items);
+        }
+        if let Some((mid, true)) = self.mid_now.filter(|_| self.sun_view(scene).is_some()) {
+            self.shadow_view(encoder, &self.shadow_map, 2, SUN_MID_SLOT, mid, &items);
         }
         // Each shadowed spot light's view of the scene, then each shadowed lamp's six.
         if scene.shadows {

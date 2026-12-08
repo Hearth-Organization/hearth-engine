@@ -40,6 +40,8 @@ struct Frame {
     prev_view_proj: mat4x4<f32>,  // and last frame
     vt: vec4<f32>,           // virtual texturing: the ground area (min x, min y, size x, size y)
     vt_more: vec4<f32>,      // its pages across, sizes, on, the cache's pages across
+    sun_mid_view_proj: mat4x4<f32>,
+    cascade_mid: vec4<f32>,  // middle sun shadow: on, bias, used within this far of the camera
 };
 struct Object {
     model: mat4x4<f32>,
@@ -566,6 +568,16 @@ fn sun_visible(world: vec3<f32>, n: vec3<f32>, px: vec2<f32>) -> f32 {
     var p = frame.light_view_proj * lifted;
     var layer = 0;
     var bias = frame.shadow.y;
+    // Farther: the middle ring, where a game has one.
+    if (frame.cascade_mid.x > 0.5 && distance(world, frame.camera.xyz) < frame.cascade_mid.z) {
+        let q = frame.sun_mid_view_proj * lifted;
+        let qn = q.xyz / q.w;
+        if (abs(qn.x) < 0.98 && abs(qn.y) < 0.98 && qn.z <= 1.0) {
+            p = q;
+            layer = 2;
+            bias = frame.cascade_mid.y;
+        }
+    }
     // Close to the camera: the sharper near shadow, where it reaches.
     if (frame.cascade.x > 0.5 && distance(world, frame.camera.xyz) < frame.cascade.z) {
         let q = frame.sun_near_view_proj * lifted;
