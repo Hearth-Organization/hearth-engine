@@ -708,6 +708,8 @@ struct Item {
     places: wgpu::Buffer,
     copies: u32,
     culled: Option<(wgpu::Buffer, wgpu::Buffer)>,
+    /// Instanced: the copies culled to the near sun shadow's box (drawn there instead of the camera's).
+    near_culled: Option<(wgpu::Buffer, wgpu::Buffer)>,
     /// Drawn with a material shader instead of the built-in one.
     shader: Option<MaterialShaderId>,
     /// Not see-through (drawn in the depth pass too).
@@ -828,6 +830,9 @@ pub struct Renderer {
     instance_sets: HashMap<InstancesId, instancing::Set>,
     /// Each instanced mesh's culled copies this frame (by its place in `Scene::instanced`).
     culled: HashMap<usize, instancing::Culled>,
+    /// The same copies culled to the near sun shadow's box instead (the near shadow is a few dozen metres across;
+    /// the camera's copies reach hundreds).
+    near_culled: HashMap<usize, instancing::Culled>,
     /// One copy at its own place (what every ordinary thing is drawn with).
     one_place: wgpu::Buffer,
     /// This frame's ground (object bind groups read it).
@@ -1420,6 +1425,7 @@ impl Renderer {
             cull_pass,
             instance_sets: HashMap::new(),
             culled: HashMap::new(),
+            near_culled: HashMap::new(),
             one_place,
             ground_now: None,
             pbr_layout: layout.clone(),
@@ -2183,7 +2189,7 @@ impl Renderer {
             let prev = self.prev_places.get(&(o.mesh, *n)).copied().unwrap_or(o.transform);
             *n += 1;
             let (group, offset) = place(&mut pool, &o.transform, &prev, &o.material)?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader, ball: ball(&o.transform, mesh.bounds) });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, mesh.bounds) });
         }
         for s in &scene.skinned {
             let o = &s.object;
@@ -2191,7 +2197,7 @@ impl Renderer {
             // skinned: a buffer of its own (its bones change every frame)
             let own = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skinned object"), contents: bytemuck::bytes_of(&self.object_data(&o.transform, &o.transform, &o.material, Some(&s.bones))), usage: wgpu::BufferUsages::UNIFORM });
             let group = self.object_group_with(&own, &o.material, Some(&s.bones))?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader, ball: None });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: None });
         }
         // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
         let pixels_per_unit = self.height as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
@@ -2209,7 +2215,7 @@ impl Renderer {
             }
             let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
             let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material)?;
-            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
+            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
         }
         // Many copies of a mesh: the ones in view, culled and counted on the card (cull_instanced).
         for (k, inst) in scene.instanced.iter().enumerate() {
@@ -2220,7 +2226,7 @@ impl Renderer {
                 continue;
             }
             let (group, offset) = place(&mut pool, &Mat4::IDENTITY, &Mat4::IDENTITY, &inst.material)?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: inst.material.double_sided, far_copies: inst.min_distance > 0.0, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())), shader: inst.material.shader, ball: None });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: inst.material.double_sided, far_copies: inst.min_distance > 0.0, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())), near_culled: self.near_culled.get(&k).map(|n| (n.dst.clone(), n.args.clone())), shader: inst.material.shader, ball: None });
         }
         if !pool.data.is_empty() {
             self.queue.write_buffer(&buffer, 0, &pool.data);
@@ -2231,11 +2237,22 @@ impl Renderer {
     /// Culls each instanced mesh's copies to the ones the camera sees, on the card (before anything is drawn).
     fn cull_instanced(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) {
         self.culled.retain(|k, _| *k < scene.instanced.len());
+        self.near_culled.retain(|k, _| *k < scene.instanced.len());
         if scene.instanced.is_empty() {
             return;
         }
         let vp = scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32);
         let planes = instancing::frustum_planes(vp).map(|p| p.to_array());
+        // the near sun shadow's box, at its sides only (what's behind its near plane still casts into it)
+        let near_planes = self.sun_near_view(scene).filter(|_| scene.shadows && scene.sun.is_some()).map(|m| {
+            let mut p = instancing::frustum_planes(m).map(|p| p.to_array());
+            p[4] = [0.0, 0.0, 0.0, 1.0];
+            p[5] = [0.0, 0.0, 0.0, 1.0];
+            p
+        });
+        if near_planes.is_none() {
+            self.near_culled.clear();
+        }
         let mut pass_groups = Vec::new();
         for (k, inst) in scene.instanced.iter().enumerate() {
             let (Some(mesh), Some(set)) = (self.meshes.get(&inst.mesh), self.instance_sets.get(&inst.set)) else { continue };
@@ -2262,6 +2279,29 @@ impl Renderer {
                 ],
             });
             pass_groups.push((group, set.count));
+            // and into the near shadow's list (far copies never cast shadows: none for them)
+            if let Some(np) = near_planes.filter(|_| inst.min_distance <= 0.0) {
+                if self.near_culled.get(&k).map(|c| c.count != set.count).unwrap_or(true) {
+                    self.near_culled.insert(k, instancing::new_culled(&self.device, set.count));
+                }
+                let Some(c) = self.near_culled.get(&k) else { continue };
+                let u = instancing::Cull { planes: np, ..u };
+                self.queue.write_buffer(&c.uniform, 0, bytemuck::bytes_of(&u));
+                self.queue.write_buffer(&c.args, 0, bytemuck::cast_slice(&[mesh.count, 0u32, 0, 0, 0]));
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("instances: cull for the near shadow"),
+                    layout: &self.cull_pass.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: c.uniform.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: set.src.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: c.dst.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: c.args.as_entire_binding() },
+                    ],
+                });
+                pass_groups.push((group, set.count));
+            } else {
+                self.near_culled.remove(&k);
+            }
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hearth instances: cull"), timestamp_writes: None });
         pass.set_pipeline(&self.cull_pass.pipeline);
@@ -2339,6 +2379,11 @@ impl Renderer {
     /// cost a hundred times the picture itself (Iron Horizon, Dec 7). `all_copies` is kept for callers that ask; it
     /// only matters for copies that weren't culled.
     fn draw_items<'a>(pass: &mut wgpu::RenderPass<'_>, items: impl IntoIterator<Item = &'a Item>, all_copies: bool) {
+        Renderer::draw_items_as(pass, items, all_copies, false);
+    }
+
+    /// `near_shadow`: copies drawn from their near-shadow lists (`near_culled`).
+    fn draw_items_as<'a>(pass: &mut wgpu::RenderPass<'_>, items: impl IntoIterator<Item = &'a Item>, all_copies: bool, near_shadow: bool) {
         // the callers asking for every copy are the shadow, probe and reflection passes: far copies are left out of them
         let shadow_like = all_copies;
         let mut n = 0u64;
@@ -2351,7 +2396,8 @@ impl Renderer {
             pass.set_vertex_buffer(0, it.vb.slice(..));
             pass.set_vertex_buffer(1, it.skin.slice(..));
             pass.set_index_buffer(it.ib.slice(..), wgpu::IndexFormat::Uint32);
-            match &it.culled {
+            let culled = if near_shadow && it.near_culled.is_some() { &it.near_culled } else { &it.culled };
+            match culled {
                 Some((dst, args)) => {
                     pass.set_vertex_buffer(2, dst.slice(..));
                     pass.draw_indexed_indirect(args, 0);
@@ -2380,7 +2426,7 @@ impl Renderer {
         pass.set_pipeline(&self.spot_pipeline);
         pass.set_bind_group(0, &self.spot_groups[slot], &[]);
         let planes = instancing::frustum_planes(m);
-        Renderer::draw_items(&mut pass, items.iter().filter(|i| item_in(i, &planes, 4)), true);
+        Renderer::draw_items_as(&mut pass, items.iter().filter(|i| item_in(i, &planes, 4)), true, slot == SUN_NEAR_SLOT);
     }
 
     fn frame_group(&self) -> wgpu::BindGroup {
