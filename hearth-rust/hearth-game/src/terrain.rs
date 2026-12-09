@@ -730,7 +730,8 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
         if let Ok((tex, rough_map)) = pictures {
             world.insert(e, GroundPictures(tex, rough_map));
             // Far away, each chunk with fewer points (every 2nd, then every 4th, with skirts): huge terrains' distance.
-            let chunk = 64;
+            // (64 points a side; more on very fine terrains so the count of chunks, each a draw, stays about 1,000)
+            let chunk = (t.cells() / 32).max(64);
             let coarse: Vec<Vec<MeshData>> = [2usize, 4].iter().map(|&st| t.chunks_at(picture.as_deref(), chunk, st, t.height.max(1.0) * 0.05 + t.spacing)).collect();
             let chunk_size = chunk as f32 * t.size / t.cells().max(1) as f32;
             for (k, mut mesh) in t.chunks_with(picture.as_deref(), chunk).into_iter().enumerate() {
@@ -763,7 +764,11 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
                     })
                     .collect();
                 if far.len() == 2 {
-                    world.insert(c, crate::models::Lods { meshes: far, size: chunk_size });
+                    // a finer terrain than 2,048 points a side steps down sooner (as the points get closer, a chunk
+                    // would otherwise keep every one of them out to 12 chunks: miles); at 4,096, every point within
+                    // about 1.1 miles, every 2nd to 2.8, every 4th past
+                    let finer = (2048.0 / t.cells().max(1) as f32).min(1.0);
+                    world.insert(c, crate::models::Lods { meshes: far, size: chunk_size * finer * finer });
                 }
                 let _ = world.set_parent(c, Some(e));
             }
