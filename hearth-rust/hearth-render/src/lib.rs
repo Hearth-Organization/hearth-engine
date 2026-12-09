@@ -1821,6 +1821,63 @@ impl Renderer {
 
     /// Shows a frame in the window: the renderer's picture over the whole window (when `show_picture`), then
     /// whatever `overlay` draws on top (an interface: the editor's panels, a game's menus).
+    /// The same picture `present_with` would show (the 3D view and the overlay drawn over it), drawn into a picture of
+    /// its own instead of the window and read back, for a screenshot that has the interface on it: (width, height,
+    /// RGBA). The window isn't drawn this frame.
+    pub fn capture_with(&self, overlay: impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView)) -> Result<(u32, u32, Vec<u8>), String> {
+        let Some(w) = &self.window else { return Err("this renderer has no window (it was made headless)".into()) };
+        let (width, height) = (w.config.width.max(1), w.config.height.max(1));
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hearth capture"),
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: w.view_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let target = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let picture = self.color.create_view(&wgpu::TextureViewDescriptor::default());
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("capture"),
+            layout: &w.layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&picture) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&w.sampler) },
+            ],
+        });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("hearth capture") });
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hearth capture"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &target,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.02, g: 0.02, b: 0.025, a: 1.0 }), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&w.pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+        overlay(&self.device, &self.queue, &mut encoder, &target);
+        self.queue.submit(Some(encoder.finish()));
+        let mut rgba = self.read_rgba(&texture)?;
+        // a window's picture is often blue-green-red
+        if matches!(w.view_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
+            for px in rgba.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
+        Ok((width, height, rgba))
+    }
+
     pub fn present_with(&self, show_picture: bool, overlay: impl FnOnce(&wgpu::Device, &wgpu::Queue, &mut wgpu::CommandEncoder, &wgpu::TextureView)) -> Result<bool, String> {
         let Some(w) = &self.window else { return Err("this renderer has no window (it was made headless)".into()) };
         // Suboptimal (a scaled screen, a window being moved): still drawable; the window is set up again once this

@@ -444,6 +444,18 @@ impl App {
         state.handle_platform_output(window, std::mem::take(&mut full.platform_output));
         let size = window.inner_size();
         let ctx = self.egui.clone();
+        // a screenshot asked for (the console's `screenshot`, a test's): this frame drawn with its interface into a
+        // picture of its own and saved, instead of shown
+        let capture = self.game.world.resource_mut::<crate::automation::ScreenshotRequest>().and_then(|q| q.0.take());
+        if let Some(path) = capture {
+            let said = r
+                .capture_with(|device, queue, encoder, target| crate::ui::paint(egui_r, &ctx, full, [size.width.max(1), size.height.max(1)], device, queue, encoder, target))
+                .and_then(|(w, h, rgba)| crate::automation::save_png(&path, w, h, rgba))
+                .map(|p| format!("Saved {}", p.display()))
+                .unwrap_or_else(|e| e);
+            self.game.note(vec![said]);
+            return;
+        }
         if let Err(e) = r.present_with(true, |device, queue, encoder, target| crate::ui::paint(egui_r, &ctx, full, [size.width.max(1), size.height.max(1)], device, queue, encoder, target)) {
             self.game.note(vec![e]);
         }
