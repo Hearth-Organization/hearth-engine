@@ -743,10 +743,14 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         let dirt = frame.weather.z * smoothstep(0.45, 0.75, blot + (1.0 - up) * 0.1);
         albedo = mix(albedo, vec3<f32>(0.22, 0.17, 0.11), dirt * 0.85);
         rough = mix(rough, 0.9, dirt * (1.0 - wet));
-        let cover = frame.weather.y * smoothstep(0.25, 0.7, up + (blot - 0.5) * 0.35 - (1.0 - frame.weather.y) * 0.3);
+        // snow lies thick on what's flat (a car's roof, the ties, a tender's deck) once a little has fallen, thinner and
+        // patchier as a surface tilts, and fills in the small bumps of what it covers
+        let lying = min(1.0, frame.weather.y * 2.2);
+        let cover = lying * smoothstep(0.3, 0.72, up + (blot - 0.5) * 0.35 - (1.0 - frame.weather.y) * 0.2);
         albedo = mix(albedo, vec3<f32>(0.88, 0.91, 0.96), cover);
         rough = mix(rough, 0.55, cover);
         metallic = metallic * (1.0 - cover);
+        n = normalize(mix(n, normalize(i.normal), cover * 0.7));
     }
     // Grown out of the ground: a rock's or trunk's foot takes the terrain's colour, fading out going up.
     if (object.relief.w > 0.5 && object.relief.z > 0.0) {
