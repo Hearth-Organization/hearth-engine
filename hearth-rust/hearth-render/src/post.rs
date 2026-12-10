@@ -301,8 +301,9 @@ impl PostChain {
         if !p.temporal || w == 0 || h == 0 {
             return Mat4::IDENTITY;
         }
+        // half the textbook offset: enough to smooth edges and shading samples, small enough not to wobble
         let (jx, jy) = halton_jitter(self.frame.wrapping_add(1));
-        Mat4::from_translation(Vec3::new(2.0 * jx / w as f32, 2.0 * jy / h as f32, 0.0))
+        Mat4::from_translation(Vec3::new(jx / w as f32, jy / h as f32, 0.0))
     }
 
     #[allow(clippy::too_many_arguments)]

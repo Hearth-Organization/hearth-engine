@@ -48,16 +48,28 @@ fn fs_taa(i: Out) -> @location(0) vec4<f32> {
     if (post.taa.y < 0.5) {
         return vec4<f32>(unsquash(cur), 1.0);
     }
-    // This frame's colours around the pixel: the history may not stray outside them.
+    // This frame's colours around the pixel: the history may not stray far outside them. Their spread (mean and
+    // deviation, "variance clipping"), not their bare min and max: on fine detail (snow, twigs) the min and max of a
+    // jittered frame jump about, snapping the history to this frame's jitter, and the whole picture shook.
+    var m1 = vec3<f32>(0.0);
+    var m2 = vec3<f32>(0.0);
     var lo = cur;
     var hi = cur;
     for (var dy = -1; dy <= 1; dy++) {
         for (var dx = -1; dx <= 1; dx++) {
             let c = squash(finite3(textureLoad(src, clamp(px + vec2<i32>(dx, dy), vec2<i32>(0), size - vec2<i32>(1)), 0).rgb));
+            m1 += c;
+            m2 += c * c;
             lo = min(lo, c);
             hi = max(hi, c);
         }
     }
+    let mean = m1 / 9.0;
+    let dev = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
+    lo = max(lo, mean - dev * 1.25);
+    hi = min(hi, mean + dev * 1.25);
+    lo = min(lo, cur);
+    hi = max(hi, cur);
     // Where this spot was on screen last frame.
     let d = textureLoad(depth_tex, px, 0);
     let w = post.inv_view_proj * vec4<f32>(i.uv.x * 2.0 - 1.0, 1.0 - i.uv.y * 2.0, min(d, 0.999999), 1.0);
