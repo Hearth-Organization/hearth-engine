@@ -192,6 +192,8 @@ pub struct Cinematic {
     pub voices: Vec<VoiceClip>,
     pub sounds: Vec<SoundClip>,
     pub lights: Vec<LightClip>,
+    /// Characters' animation (Sequencer's skeletal animation track): clips placed on the timeline per thing.
+    pub animations: Vec<AnimTrack>,
     pub time: f32,
     /// Plays when the game runs.
     pub playing: bool,
@@ -205,8 +207,102 @@ pub struct Cinematic {
 
 impl Default for Cinematic {
     fn default() -> Cinematic {
-        Cinematic { length: 10.0, shots: Vec::new(), tracks: Vec::new(), moments: Vec::new(), values: Vec::new(), voices: Vec::new(), sounds: Vec::new(), lights: Vec::new(), time: 0.0, playing: false, looping: false, lens: hearth_render::MovieLens::default(), vertical: true }
+        Cinematic { length: 10.0, shots: Vec::new(), tracks: Vec::new(), moments: Vec::new(), values: Vec::new(), voices: Vec::new(), sounds: Vec::new(), lights: Vec::new(), animations: Vec::new(), time: 0.0, playing: false, looping: false, lens: hearth_render::MovieLens::default(), vertical: true }
     }
+}
+
+/// A clip placed on a cinematic's timeline for one character: from `at` for `length` seconds, starting `start`
+/// seconds into the clip, at `speed`, mixed in from the clip before it over `blend` seconds (a crossfade where
+/// they overlap), looping the clip if it's shorter than its place.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AnimSection {
+    pub clip: String,
+    pub at: f32,
+    pub length: f32,
+    pub start: f32,
+    pub speed: f32,
+    pub blend: f32,
+    pub looping: bool,
+}
+
+impl Default for AnimSection {
+    fn default() -> AnimSection {
+        AnimSection { clip: String::new(), at: 0.0, length: 1.0, start: 0.0, speed: 1.0, blend: 0.0, looping: true }
+    }
+}
+
+/// One character's clips on the timeline (its name, as other tracks).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct AnimTrack {
+    pub thing: String,
+    pub sections: Vec<AnimSection>,
+}
+
+impl AnimTrack {
+    /// What plays at `t`: each section on and how much (they add up to 1), with the time into its clip.
+    pub fn weights(&self, t: f32, clip_length: impl Fn(&str) -> f32) -> Vec<(usize, f32, f32)> {
+        let mut on: Vec<(usize, f32, f32)> = Vec::new();
+        for (k, s) in self.sections.iter().enumerate() {
+            if t < s.at || t > s.at + s.length {
+                continue;
+            }
+            let len = clip_length(&s.clip).max(1e-3);
+            let raw = s.start + (t - s.at) * s.speed;
+            let time = if s.looping { raw.rem_euclid(len) } else { raw.clamp(0.0, len) };
+            let fade = if s.blend > 0.0 { ((t - s.at) / s.blend).clamp(0.0, 1.0) } else { 1.0 };
+            // Fading in takes its share from what was on before it.
+            for o in &mut on {
+                o.1 *= 1.0 - fade;
+            }
+            on.push((k, fade, time));
+        }
+        let total: f32 = on.iter().map(|o| o.1).sum();
+        if total > 0.0 {
+            for o in &mut on {
+                o.1 /= total;
+            }
+        }
+        on.retain(|o| o.1 > 1e-4);
+        on
+    }
+}
+
+/// Poses each character with an animation track at `t` (its clips by name from its model, mixed where they blend).
+pub fn apply_animations(w: &mut World, c: &Cinematic, t: f32) -> Vec<String> {
+    let mut notes = Vec::new();
+    for track in &c.animations {
+        let Some(e) = named(w, &track.thing) else {
+            notes.push(format!("the cinematic animates {:?}, which isn't in the level", track.thing));
+            continue;
+        };
+        let Some(nodes) = w.get::<crate::ModelNodes>(e).cloned() else {
+            notes.push(format!("{:?} isn't a model with a skeleton to animate", track.thing));
+            continue;
+        };
+        let clip = |name: &str| nodes.clips.iter().find(|c| c.name == name);
+        let on = track.weights(t, |name| clip(name).map(|c| c.length).unwrap_or(1.0));
+        let mut pose: Option<(crate::animation::Pose, f32)> = None;
+        for (k, weight, time) in on {
+            let s = &track.sections[k];
+            let Some(asset) = clip(&s.clip) else {
+                notes.push(format!("{:?} has no clip called {:?}", track.thing, s.clip));
+                continue;
+            };
+            let p = crate::animation::sample_pose(asset, time);
+            pose = Some(match pose {
+                None => (p, weight),
+                Some((acc, w_acc)) => {
+                    let total = w_acc + weight;
+                    (crate::animation::mix(&acc, &p, weight / total.max(1e-6)), total)
+                }
+            });
+        }
+        if let Some((p, _)) = pose {
+            crate::animation::pose_mixed(w, &nodes, &p);
+        }
+    }
+    notes
 }
 
 /// The camera the picture is seen through, when a cinematic has cut to one (else the first camera).
@@ -269,6 +365,9 @@ fn named(w: &World, name: &str) -> Option<Entity> {
 
 /// Puts everything where the cinematic has it at `t`, and returns the camera it's seen through then.
 pub fn apply(w: &mut World, c: &Cinematic, t: f32) -> Option<Entity> {
+    if !c.animations.is_empty() {
+        let _ = apply_animations(w, c, t);
+    }
     for track in &c.tracks {
         let (Some(e), Some((p, r))) = (named(w, &track.thing), track.place(t)) else { continue };
         if let Some(tr) = w.get_mut::<Transform>(e) {
