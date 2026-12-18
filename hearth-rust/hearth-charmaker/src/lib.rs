@@ -467,3 +467,15 @@ fn surface_nets(parts: &[Part], s: &Settings) -> (Vec<Vec3>, Vec<u32>) {
     }
     (positions, indices)
 }
+
+/// Which of a part's vertices its triangles use. A merged VRoid mesh gives every part the whole mesh's vertex list,
+/// so measuring a part (an eye, the face's skin) must look only at the vertices it draws.
+pub fn drawn(data: &hearth_render::MeshData) -> Vec<bool> {
+    let mut used = vec![false; data.vertices.len()];
+    for &i in &data.indices {
+        if let Some(u) = used.get_mut(i as usize) {
+            *u = true;
+        }
+    }
+    used
+}

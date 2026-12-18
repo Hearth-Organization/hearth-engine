@@ -144,7 +144,8 @@ fn find_head(file: &ModelFile) -> Option<(Head, usize)> {
             if !(name.contains("face") && name.contains("skin")) {
                 continue;
             }
-            for v in &data.vertices {
+            let used = crate::drawn(data);
+            for v in data.vertices.iter().zip(&used).filter(|(_, u)| **u).map(|(v, _)| v) {
                 lo = lo.min(Vec3::from(v.pos));
                 hi = hi.max(Vec3::from(v.pos));
                 any = true;

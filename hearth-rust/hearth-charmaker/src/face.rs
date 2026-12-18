@@ -80,7 +80,8 @@ pub fn apply(file: &mut ModelFile, f: &Face) -> bool {
     for mesh in &file.meshes {
         for (data, mat) in &mesh.parts {
             let kind = mat.and_then(|m| file.materials.get(m)).map(|m| kind_of(&m.name)).unwrap_or(Kind::Other);
-            for v in &data.vertices {
+            let used = crate::drawn(data);
+            for v in data.vertices.iter().zip(&used).filter(|(_, u)| **u).map(|(v, _)| v) {
                 let p = Vec3::from(v.pos);
                 match kind {
                     Kind::Eye => {
@@ -111,7 +112,8 @@ pub fn apply(file: &mut ModelFile, f: &Face) -> bool {
             if !(name.contains("eyewhite") || name.contains("iris")) {
                 continue;
             }
-            for v in &data.vertices {
+            let used = crate::drawn(data);
+            for v in data.vertices.iter().zip(&used).filter(|(_, u)| **u).map(|(v, _)| v) {
                 let p = Vec3::from(v.pos);
                 let (c, e) = if p.x > 0.0 { (cl, &mut eyes_l) } else { (cr, &mut eyes_r) };
                 e.2 = e.2.max(((p - c) * Vec3::new(1.0, 1.0, 0.0)).length());
