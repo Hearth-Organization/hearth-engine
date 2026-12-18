@@ -200,7 +200,7 @@ impl AbilityPane {
 }
 
 /// A list of names typed with commas between ("Burn, Stagger"). Kept as typed while it has the focus.
-fn names_field(ui: &mut egui::Ui, salt: impl std::hash::Hash, hint: &str, values: &mut Vec<String>) -> bool {
+fn names_field(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, hint: &str, values: &mut Vec<String>) -> bool {
     let id = ui.make_persistent_id(salt);
     let mut text: String = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| values.join(", "));
     let r = ui.add(egui::TextEdit::singleline(&mut text).hint_text(hint).desired_width(ui.available_width().min(420.0)));
@@ -217,7 +217,7 @@ fn names_field(ui: &mut egui::Ui, salt: impl std::hash::Hash, hint: &str, values
     changed
 }
 
-fn tags_field(ui: &mut egui::Ui, salt: impl std::hash::Hash, hint: &str, tags: &mut Vec<Tag>) -> bool {
+fn tags_field(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, hint: &str, tags: &mut Vec<Tag>) -> bool {
     let mut names: Vec<String> = tags.iter().map(|t| t.to_string()).collect();
     if names_field(ui, salt, hint, &mut names) {
         *tags = names.iter().map(|n| Tag::new(n)).collect();
@@ -240,7 +240,7 @@ fn seconds(ui: &mut egui::Ui, v: &mut f32, most: f32) -> bool {
     crate::finished(&ui.add(egui::DragValue::new(v).range(0.0..=most).speed(0.01).suffix(" s")))
 }
 
-fn pick_name(ui: &mut egui::Ui, salt: impl std::hash::Hash, value: &mut String, choices: &[String]) -> bool {
+fn pick_name(ui: &mut egui::Ui, salt: impl std::hash::Hash + std::fmt::Debug, value: &mut String, choices: &[String]) -> bool {
     let mut changed = false;
     egui::ComboBox::from_id_salt(salt).selected_text(if value.is_empty() { "(none)".to_string() } else { value.clone() }).show_ui(ui, |ui| {
         for c in choices {
