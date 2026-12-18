@@ -19,6 +19,8 @@ pub struct CoopPane {
     pub together: bool,
     pub lag_ms: f32,
     pub loss: f32,
+    /// Interest management: metres each player is sent around their own thing (0: everything).
+    pub radius: f32,
     pub monsters: bool,
     pub second_window: bool,
     /// The second window, while it runs.
@@ -41,7 +43,7 @@ fn fresh() -> (u64, String) {
 impl Default for CoopPane {
     fn default() -> CoopPane {
         let (seed, password) = fresh();
-        CoopPane { port: 47900, password, log: Vec::new(), seed, together: true, lag_ms: 0.0, loss: 0.0, monsters: true, second_window: false, window: None, seen: Vec::new(), started: false }
+        CoopPane { port: 47900, password, log: Vec::new(), seed, together: true, lag_ms: 0.0, loss: 0.0, radius: 0.0, monsters: true, second_window: false, window: None, seen: Vec::new(), started: false }
     }
 }
 
@@ -281,6 +283,7 @@ impl Editor {
                         });
                         changed |= row(ui, "Start together in the spawn room", "", &mut |ui| crate::package_pane::toggle(ui, &mut pane.together).changed());
                         changed |= row(ui, "Fake network lag", "Test how it feels online", &mut |ui| ui.add(egui::Slider::new(&mut pane.lag_ms, 0.0..=300.0).suffix(" ms").fixed_decimals(0)).changed());
+                        changed |= row(ui, "Each player gets", "What's this near them (0: everything)", &mut |ui| ui.add(egui::Slider::new(&mut pane.radius, 0.0..=500.0).suffix(" m").fixed_decimals(0)).changed());
                         let mut loss = pane.loss * 100.0;
                         if row(ui, "Packet loss", "Updates lost on the way", &mut |ui| ui.add(egui::Slider::new(&mut loss, 0.0..=20.0).suffix("%").fixed_decimals(0)).changed()) {
                             pane.loss = loss / 100.0;
@@ -305,6 +308,7 @@ impl Editor {
             if let Some(h) = self.game.world.resource_mut::<hearth_game::net::Host>() {
                 h.fake_lag_ms = pane.lag_ms;
                 h.fake_loss = pane.loss;
+                h.radius = pane.radius;
             }
             if let Some(c) = self.game.world.resource_mut::<hearth_game::console::Console>() {
                 let _ = c.change("monsters", if pane.monsters { "1" } else { "0" });

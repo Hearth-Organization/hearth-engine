@@ -184,7 +184,7 @@ pub fn instanced(world: &World) -> Vec<hearth_render::Instanced> {
                     (true, _) => (kind.far_from, kind.max_distance),
                     (false, false) => (0.0, kind.max_distance),
                 };
-                out.push(hearth_render::Instanced { mesh, material, set, max_distance, min_distance });
+                out.push(hearth_render::Instanced { mesh, material, set, max_distance, min_distance, crowd: None });
             }
         }
     }

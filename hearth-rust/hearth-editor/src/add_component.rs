@@ -38,6 +38,7 @@ const ENGINE: &[(&str, &str, &str, &str, look::Icon)] = &[
     ("Physics", "joint", "Joint (hinge)", "Swings on a hinge (doors, lids).", look::Icon::Turn),
     ("Physics", "push", "Push region", "Wind, a fan or water: pushes what's inside.", look::Icon::Sparkle),
     ("Physics", "walker", "Walker", "Walks on the ground, up steps and slopes.", look::Icon::Move),
+    ("Physics", "destructible", "Breaks", "Breaks into pieces when hit (set up in Destruction).", look::Icon::Solid),
     ("Audio", "emitter", "Sound emitter", "Plays a sound here, with distance falloff.", look::Icon::Sound),
     ("Audio", "listener", "Listener", "Hears for the player (the head or camera).", look::Icon::Sound),
     ("AI and pathing", "hunter", "Hunter", "A monster: hears, sees, hunts the players.", look::Icon::Empty),
@@ -45,6 +46,7 @@ const ENGINE: &[(&str, &str, &str, &str, look::Icon)] = &[
     ("AI and pathing", "prey", "Prey", "What hunters hunt (the players).", look::Icon::Empty),
     ("Scripting", "script", "Script", "A Hearth Script on it (pick the file after).", look::Icon::Search),
     ("Scripting", "tweens", "Tweens", "Moves, turns or fades it over time.", look::Icon::Turn),
+    ("Scripting", "fighter", "Fighter", "Abilities, a combo, hit and hurt boxes (Abilities and combat sets them up).", look::Icon::Move),
     ("Rendering", "particles", "Particles", "Sparks, dust, smoke or rain.", look::Icon::Sparkle),
     ("Rendering", "fx", "Effect", "Emitters made of modules: events, ribbons, meshes (the effect editor).", look::Icon::Sparkle),
     ("Rendering", "shape", "Basic shape", "A cube, ball, cylinder or plane.", look::Icon::Shape),
@@ -70,6 +72,7 @@ fn has(w: &World, e: Entity, key: &str) -> bool {
         "joint" => w.has::<hearth_physics::Joint>(e),
         "push" => w.has::<hearth_physics::ForceRegion>(e),
         "walker" => w.has::<hearth_game::Walker>(e),
+        "destructible" => w.has::<hearth_game::destruction::Destructible>(e),
         "emitter" => w.has::<hearth_audio::Emitter>(e),
         "listener" => w.has::<hearth_audio::Listener>(e),
         "hunter" => w.has::<hearth_nav::hunt::Hunter>(e),
@@ -77,6 +80,7 @@ fn has(w: &World, e: Entity, key: &str) -> bool {
         "prey" => w.has::<hearth_nav::hunt::Prey>(e),
         "script" => w.has::<hearth_game::scripting::Script>(e),
         "tweens" => w.has::<hearth_game::Tweens>(e),
+        "fighter" => w.has::<hearth_game::combat::Combatant>(e),
         "particles" => w.has::<hearth_game::ParticleEmitter>(e),
         "fx" => w.has::<hearth_game::fx::Fx>(e),
         "shape" => w.has::<hearth_game::Primitive>(e),
@@ -214,8 +218,18 @@ pub fn add(w: &mut World, e: Entity, part: &Part) -> String {
         "hunter" => w.insert(e, hearth_nav::hunt::Hunter::default()),
         "navigator" => w.insert(e, hearth_nav::Navigator::default()),
         "prey" => w.insert(e, hearth_nav::hunt::Prey),
+        "destructible" => {
+            w.insert(e, hearth_game::destruction::Destructible::default());
+            if !w.has::<Body>(e) {
+                w.insert(e, Body::Fixed);
+            }
+            if !w.has::<hearth_physics::Shape>(e) {
+                w.insert(e, hearth_physics::Shape::new(hearth_physics::ShapeKind::Box { half: glam::Vec3::splat(0.5) }));
+            }
+        }
         "script" => w.insert(e, hearth_game::scripting::Script { file: String::new() }),
         "tweens" => w.insert(e, hearth_game::Tweens::default()),
+        "fighter" => w.insert(e, hearth_game::combat::Combatant::default()),
         "particles" => w.insert(e, hearth_game::ParticleEmitter::default()),
         "fx" => w.insert(e, hearth_game::fx::Fx::default()),
         "shape" => w.insert(e, hearth_game::Primitive::new(hearth_game::BasicShape::Cube)),

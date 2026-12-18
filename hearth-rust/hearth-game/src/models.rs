@@ -157,6 +157,11 @@ impl Uploaded {
     /// Every mesh part with its place inside the model (its node tree walked from the roots, upright as imported):
     /// for drawing it as copies (plants).
     pub fn flat_parts(&self) -> Vec<(Model, glam::Mat4)> {
+        self.parts_with_nodes().into_iter().map(|(m, at, _)| (m, at)).collect()
+    }
+
+    /// `flat_parts` with the node each part hangs on (its `skin` says which skeleton bends it: crowds).
+    pub fn parts_with_nodes(&self) -> Vec<(Model, glam::Mat4, usize)> {
         let mut out = Vec::new();
         let base = self.settings.upright().matrix();
         let mut todo: Vec<(usize, glam::Mat4, u32)> = self.file.roots.iter().map(|&n| (n, base, 0)).collect();
@@ -168,7 +173,7 @@ impl Uploaded {
             let m = parent * glam::Mat4::from_scale_rotation_translation(node.scale, node.rotation, node.translation);
             if let Some(parts) = node.mesh.and_then(|k| self.parts.get(k)) {
                 for p in parts {
-                    out.push((*p, m));
+                    out.push((*p, m, n));
                 }
             }
             todo.extend(node.children.iter().map(|&c| (c, m, depth + 1)));
@@ -623,6 +628,7 @@ pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec
     notes.append(&mut crate::terrain::build(world, renderer, folder));
     notes.append(&mut crate::whitebox::build(world, renderer));
     notes.append(&mut crate::fx::build(world, renderer));
+    notes.append(&mut crate::destruction::build(world, renderer));
     notes.append(&mut crate::materials::apply(world, renderer, folder));
     notes
 }

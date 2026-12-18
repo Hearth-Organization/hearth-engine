@@ -214,6 +214,14 @@ impl ClaudePane {
             })
             .response
             .on_disabled_hover_text("The editor's link for Claude isn't running (see Settings › Claude)");
+            if ui
+                .small_button("Copy the set-up for any AI app (MCP)")
+                .on_hover_text("hearth-mcp: Claude Desktop, Claude Code or any app that speaks MCP can drive this editor and the engine helper, with this game's token and Settings › Claude's switches")
+                .clicked()
+            {
+                copy = Some(mcp_setup(&crate::hub::project_of(project).unwrap_or_else(|| project.to_path_buf())));
+                self.said = Some("The MCP set-up is on the clipboard: paste it into your AI app's MCP servers".into());
+            }
         });
         let r = ui.add(egui::TextEdit::singleline(&mut self.text).hint_text("Describe a change…").desired_width(f32::INFINITY).min_size(egui::vec2(0.0, 40.0)));
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -231,6 +239,12 @@ impl ClaudePane {
         }
         copy
     }
+}
+
+/// What an AI app needs to drive this game's engine over MCP (its MCP servers entry for `hearth-mcp`).
+pub fn mcp_setup(project: &Path) -> String {
+    let v = json!({ "mcpServers": { "hearth-engine": { "command": "hearth-mcp", "args": ["--project", project.display().to_string()] } } });
+    serde_json::to_string_pretty(&v).unwrap_or_default()
 }
 
 fn info(ed: &Editor, e: hearth_world::Entity) -> Value {
@@ -494,6 +508,13 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mcp_set_up_names_hearth_mcp_and_this_game() {
+        let v: Value = serde_json::from_str(&mcp_setup(Path::new("/home/me/Projects/Noclip"))).unwrap();
+        assert_eq!(v["mcpServers"]["hearth-engine"]["command"], "hearth-mcp");
+        assert_eq!(v["mcpServers"]["hearth-engine"]["args"], json!(["--project", "/home/me/Projects/Noclip"]));
+    }
 
     #[test]
     fn the_chat_reads_both_sides_in_order() {

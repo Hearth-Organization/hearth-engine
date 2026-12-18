@@ -7,7 +7,7 @@
 //!   `SetLocalRotation(id, degrees about Z)`, with `Vector3(x, y, z)` (a table with x, y, z and `+ - *`).
 //! - `Debug.Log(text)`, `Entity.Find(name)` (an id or nil), `Entity.Name(id)`, `Time.Now()`,
 //!   `Input.Held(action)`, `Input.Pressed(action)`, `Console(line)`, `Send(event, ...)` (Hearth Script's events:
-//!   a Lua table's `OnEvent(self, name, ...)` hears them too).
+//!   a Lua table's `OnEvent(self, name, ...)` hears them too), and `Ability.*` for fighting (see `combat`).
 //!
 //! Saving the file reloads it while the game runs; a script with a mistake keeps its last good version and the
 //! mistake is a note, never a crash. Lua runs sandboxed: no files, no programs (`io`, `os.execute`, `require` of C
@@ -45,7 +45,14 @@ struct Frame {
     logs: Vec<String>,
     console: Vec<String>,
     sends: Vec<(String, Vec<String>)>,
+    /// Fighters as scripts see them (by name) and what scripts asked of them.
+    fighters: std::collections::BTreeMap<String, hearth_ability::Look>,
+    orders: Vec<(String, hearth_ability::Order)>,
 }
+
+/// Events for every Lua script from elsewhere in the game (fighting's `hit`, `died`, …), heard by `OnEvent`.
+#[derive(Clone, Debug, Default)]
+pub struct LuaEvents(pub Vec<(String, Vec<String>)>);
 
 struct Loaded {
     lua: Lua,
@@ -174,6 +181,57 @@ fn new_lua(frame: Rc<RefCell<Frame>>) -> mlua::Result<Lua> {
         f.borrow_mut().console.push(line);
         Ok(())
     })?)?;
+    // Fighting (hearth-ability): orders by the fighter's id, carried out at the next fight step.
+    let ability = lua.create_table()?;
+    let orders: [(&str, OrderOf); 6] = [
+        ("Start", hearth_ability::Order::Start),
+        ("Press", hearth_ability::Order::Press),
+        ("Apply", hearth_ability::Order::Apply),
+        ("Remove", hearth_ability::Order::Remove),
+        ("AddTag", hearth_ability::Order::AddTag),
+        ("RemoveTag", hearth_ability::Order::RemoveTag),
+    ];
+    for (fname, make) in orders {
+        let f = frame.clone();
+        ability.set(fname, lua.create_function(move |_, (id, what): (u64, String)| {
+            let mut fr = f.borrow_mut();
+            let Some(who) = fr.ids.get(&id).map(|e| e.0.clone()) else { return Ok(false) };
+            fr.orders.push((who, make(what)));
+            Ok(true)
+        })?)?;
+    }
+    let f = frame.clone();
+    ability.set("SetAttribute", lua.create_function(move |_, (id, name, value): (u64, String, f32)| {
+        let mut fr = f.borrow_mut();
+        let Some(who) = fr.ids.get(&id).map(|e| e.0.clone()) else { return Ok(false) };
+        fr.orders.push((who, hearth_ability::Order::SetBase(name, value)));
+        Ok(true)
+    })?)?;
+    let f = frame.clone();
+    ability.set("Attribute", lua.create_function(move |_, (id, name): (u64, String)| {
+        let fr = f.borrow();
+        let v = fr.ids.get(&id).and_then(|e| fr.fighters.get(&e.0)).and_then(|l| l.attribute(&name));
+        Ok(v)
+    })?)?;
+    let f = frame.clone();
+    ability.set("HasTag", lua.create_function(move |_, (id, tag): (u64, String)| {
+        let fr = f.borrow();
+        let v = fr.ids.get(&id).and_then(|e| fr.fighters.get(&e.0)).is_some_and(|l| l.has_tag(&tag));
+        Ok(v)
+    })?)?;
+    let f = frame.clone();
+    ability.set("Cooldown", lua.create_function(move |_, (id, name): (u64, String)| {
+        let fr = f.borrow();
+        let v = fr.ids.get(&id).and_then(|e| fr.fighters.get(&e.0)).map(|l| l.cooldown(&name)).unwrap_or(0.0);
+        Ok(v)
+    })?)?;
+    let f = frame.clone();
+    ability.set("IsDown", lua.create_function(move |_, id: u64| {
+        let fr = f.borrow();
+        let v = fr.ids.get(&id).and_then(|e| fr.fighters.get(&e.0)).is_some_and(|l| l.down);
+        Ok(v)
+    })?)?;
+    g.set("Ability", ability)?;
     let f = frame;
     g.set("Send", lua.create_function(move |_, (name, rest): (String, MultiValue)| {
         let args = rest.iter().map(|v| v.to_string().unwrap_or_default()).collect();
@@ -222,6 +280,7 @@ pub fn system(w: &mut World) {
         let input = w.resource::<crate::Input>();
         f.held = input.map(|i| i.held_actions()).unwrap_or_default();
         f.pressed = input.map(|i| i.held_actions().into_iter().filter(|a| i.pressed(a)).collect()).unwrap_or_default();
+        f.fighters = w.resource::<crate::combat::CombatLooks>().map(|l| l.0.clone()).unwrap_or_default();
     }
     // load new and changed files; drop the ones whose entity or script went
     let want: Vec<(Entity, String)> = w.query::<LuaScript>().map(|(e, sc)| (e, sc.file.clone())).collect();
@@ -264,7 +323,10 @@ pub fn system(w: &mut World) {
             }
         }
     }
-    let sends = std::mem::take(&mut s.frame.borrow_mut().sends);
+    let mut sends = std::mem::take(&mut s.frame.borrow_mut().sends);
+    if let Some(ev) = w.remove_resource::<LuaEvents>() {
+        sends.extend(ev.0);
+    }
     for l in s.loaded.values_mut() {
         if !l.started {
             l.started = true;
@@ -287,10 +349,16 @@ pub fn system(w: &mut World) {
         }
     }
     // what the scripts asked for
-    let (moves, turns, logs, console) = {
+    let (moves, turns, logs, console, orders) = {
         let mut f = s.frame.borrow_mut();
-        (std::mem::take(&mut f.moves), std::mem::take(&mut f.turns), std::mem::take(&mut f.logs), std::mem::take(&mut f.console))
+        (std::mem::take(&mut f.moves), std::mem::take(&mut f.turns), std::mem::take(&mut f.logs), std::mem::take(&mut f.console), std::mem::take(&mut f.orders))
     };
+    if !orders.is_empty() {
+        match w.resource_mut::<crate::combat::CombatOrders>() {
+            Some(o) => o.0.extend(orders),
+            None => w.insert_resource(crate::combat::CombatOrders(orders)),
+        }
+    }
     for (id, to) in moves {
         let e = entity_of(id);
         if let Some(t) = w.get_mut::<Transform>(e) {
@@ -315,3 +383,6 @@ pub fn system(w: &mut World) {
     }
     w.insert_resource(s);
 }
+
+/// Makes a fighting order from a name (Lua and Hearth Script map their words to these).
+type OrderOf = fn(String) -> hearth_ability::Order;
