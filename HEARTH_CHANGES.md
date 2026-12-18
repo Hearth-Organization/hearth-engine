@@ -6,6 +6,7 @@ The whole engine in Hearth's own look, built from the approved mockups:
 
 - Hearth colours, the Geist font, rounded cards and pill buttons in every window and tool.
 - The Hearth flame in place of the O3DE logo.
+- Full-body IK and Control Rig (Rust engine): characters reach with their whole body (hips drop, the body leans, feet stay planted), heads look at things, and tails or ponytails swing inside the rig.
 - New splash screen with real startup progress, and a new About box.
 - Better motion matching (Rust engine): it looks ahead at where the body will go and face, keeps the feet's stride going, and searches thousands of moments quickly; strafing keeps the body facing where you aim.
 - One window: Voice Studio, Animation, Level Generator and every other Hearth tool open as tabs beside the 3D view (World), never as windows of their own unless you want one: drag a tab off the row (or right-click it › Open in its own window) and it becomes its own window; Put back in the tabs returns it. Play always goes back to World.
@@ -17,6 +18,14 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - `hearth-mcp`: Claude Desktop, Claude Code or any app that speaks the Model Context Protocol can open levels, place
   and move things, Play, read logs, build and use every helper operation, with the same token and the same
   Settings › Claude switches as Claude. The Claude panel copies the set-up to paste into the app.
+
+## Online play upgrades (Dec 18, 2026)
+
+- Big worlds online: each player is sent only what's near them (the Co-op window's "Each player gets"), nearest
+  first, so the link stays light.
+- Calls on things both ways (open this door, play this effect), which the host only takes when its rules allow.
+- Shots are checked where the shooter saw their target, so hits that land on your screen land on the host.
+- `hearth-server`: run a game's host on a spare PC or server with no window (a password is required).
 
 ## Destruction (Dec 18, 2026)
 

@@ -363,6 +363,17 @@ switch and a cheap setting for the i3/Intel laptop.
   hand reaching a point, bending towards a pole), the ragdoll link (`hearth-game::ragdoll`); tests in
   `hearth-game/tests/animation.rs`; longer IK chains (`ChainIk`, FABRIK: spines, tails, cables) and look-at
   (`LookAt`, turning a head at most so far), saved in levels (test `chains_reach_and_heads_look_within_their_limit`);
+  a full-body IK solver and a small Control Rig (Dec 18): `hearth-game::rig::ControlRig` (saved in levels), steps run
+  on the pose after the animation each frame: `Reach` gathers where hands, feet and hips should be, `FullBody`
+  solves them together (`solve_full_body`: the hips shift as freely as allowed while the legs keep their feet,
+  the upper body leans toward a hand out of reach, each limb reaches exactly with knees forward and elbows back),
+  `LookAt`, `Offset` by game values, and `Physics` (Control Rig Physics: a tail, ponytail or charm swinging and
+  springing back inside the rig); places from game values (`values`), bones or fixed points; a missing bone is
+  said in `notes`; the rig starts from the animation every frame. Tests
+  `the_whole_body_leans_to_reach_further_than_an_arm_can_and_keeps_its_feet`,
+  `the_hips_drop_to_crouch_when_the_feet_go_down_and_the_knees_bend_forward`,
+  `a_tail_swings_behind_when_the_body_moves_and_springs_back`, `rig_steps_read_values_and_say_what_is_missing`,
+  `a_girl_reaches_down_for_a_point_with_her_whole_body_and_looks_at_it`; picture `rig-reach.png`.
   animation graphs (`hearth-game::AnimGraph`: states with a clip each, rules tested on values the game sets, "*"
   from any state, only at a clip's end, blended with the crossfade; console `anim_value`; saved in levels; tests
   `the_graph_follows_its_rules_and_tells_the_animator`, `a_broken_graph_says_what_is_wrong`) and the editor's
@@ -460,6 +471,15 @@ switch and a cheap setting for the i3/Intel laptop.
   their input at once, eased back only when it drifts from the host; test
   `the_joining_players_own_thing_moves_at_once_and_is_only_corrected_when_it_drifts`). The co-op lobby is the editor's Co-op window.
   Encryption of the link itself: X25519 keys, HKDF-SHA256 with the password, ChaCha20-Poly1305 (protocol 3; test in `tests/net.rs`).
+- [x] Networking upgrades (beyond the current engine; our own build of the ideas of relevancy, RPCs, lag
+  compensation and dedicated servers, protocol 4): relevance (`Host::radius`, a thing's own `Relevance` with its own
+  reach or kept to its owner; nearest first, far things updated every few updates, things out of reach leave a
+  player's game and come back; the Co-op window's "Each player gets"), calls on a component both ways (`Join::rpc`,
+  `Host::rpc`, the host's `RpcRules`: on the caller's own things or from anyone, refusals in plain words), lag-
+  compensated shots (`hearth-game::lagcomp`: the last second of where shared things with body shapes were, a shot
+  checked where its player saw them, up to `Host::max_rewind`; `Join::shoot`, `NetEvent::Shot`, `Host::rewound_ray`),
+  and a dedicated server (`hearth-game::server`, the `hearth-server` command: no window, software graphics when there
+  are any, a password needed). Tests `tests/net_upgrades.rs` and `lagcomp`'s own.
 - [x] Genre kits (Hearth's): `hearth-rts`, `hearth-kits`, `hearth-levelgen` (tests in each crate).
 
 ## Gameplay, physics, tools and audio (beyond the current engine: the UE 5.8 audit, Dec 18, 2026)

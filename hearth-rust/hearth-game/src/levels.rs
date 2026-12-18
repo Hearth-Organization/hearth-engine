@@ -31,6 +31,7 @@ pub fn registry() -> Registry {
     r.add::<crate::FogBox>("FogBox");
     r.add::<crate::cloth::Cloth>("Cloth");
     r.add::<crate::hair::Hair>("Hair");
+    r.add::<crate::rig::ControlRig>("ControlRig");
     r.add::<crate::worn_cloth::WornCloth>("WornCloth");
     r.add::<crate::video::VideoScreen>("VideoScreen");
     r.add::<crate::streaming::StreamedLevel>("StreamedLevel");
@@ -61,6 +62,7 @@ pub fn registry() -> Registry {
     r.add::<hearth_audio::Emitter>("Sound");
     r.add::<hearth_audio::Listener>("Listener");
     r.add::<crate::net::ControlledBy>("ControlledBy");
+    r.add::<crate::net::Relevance>("Relevance");
     r.add::<crate::animation::TwoBoneIk>("TwoBoneIk");
     r.add::<crate::animation::ChainIk>("ChainIk");
     r.add::<crate::animation::LookAt>("LookAt");

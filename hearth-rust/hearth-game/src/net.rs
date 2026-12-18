@@ -11,6 +11,15 @@
 //!   is encrypted: each side sends a fresh X25519 key, and both derive the keys (HKDF-SHA256 of the shared secret
 //!   and the host's password) that seal every message with ChaCha20-Poly1305. Without the password nobody in between
 //!   can read or change anything (a wrong password can't read the host's first reply, and is told so).
+//! - Relevance (interest management): with `Host::radius` set (or a thing's own `Relevance`), each player is sent
+//!   only what's near the thing they control (nearest first; far things less often), and things that go out of
+//!   reach leave their game until they come back. `Relevance::owner_only` keeps a thing to its own player.
+//! - Calls on a component (RPCs): a joining game asks the host (`Join::rpc`), which takes only the calls its
+//!   `RpcRules` allow (on the caller's own things, or from anyone) and hears them as `NetEvent::Rpc`; the host calls
+//!   one player or everyone who has the thing (`Host::rpc`).
+//! - Lag compensation: `Join::shoot` sends a shot with the moment its player saw; the host checks it against where
+//!   things were then (`lagcomp`, up to `Host::max_rewind`) and hears `NetEvent::Shot`.
+//! - A dedicated server runs the host without a window (`server`, the `hearth-server` command).
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
@@ -23,7 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// The version of what travels; a host and a joining game must have the same.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 const COMPRESS_OVER: usize = 512;
 const MAX_FRAME: usize = 16 << 20;
 
@@ -45,6 +54,37 @@ pub struct Predicted;
 pub const DRIFT: f32 = 0.35;
 pub const TOO_FAR: f32 = 2.0;
 
+/// How far from a player a thing is still sent to them (interest management), on the host's things. Saved in
+/// levels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Relevance {
+    /// Metres from the player's own thing (0: the host's `radius`).
+    pub radius: f32,
+    /// Only the player who controls it gets it (their inventory, their own sounds).
+    pub owner_only: bool,
+}
+
+/// Who may make a call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Caller {
+    /// The player who controls the thing.
+    Owner,
+    Anyone,
+}
+
+/// A call the host takes from players: on which component, which method (`*`: any), from whom.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RpcRule {
+    pub component: String,
+    pub method: String,
+    pub caller: Caller,
+}
+
+/// The calls the host takes (a world resource on the host; none by default).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RpcRules(pub Vec<RpcRule>);
+
 /// On a joining game's copies: the host's number for the entity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct NetId(pub u64);
@@ -61,6 +101,8 @@ enum ToHost {
     Hello { name: String, password: String, protocol: u32 },
     Input { held: Vec<String>, axes: Vec<(String, f32)> },
     Say { kind: String, data: Value },
+    Rpc { entity: u64, component: String, method: String, args: Value },
+    Shot { time: f64, origin: Vec3, dir: Vec3, range: f32, tag: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -68,8 +110,10 @@ enum ToJoiner {
     Welcome { you: u32 },
     Refused { why: String },
     /// `total`: how many things the host shares in all (so a joining game knows how far along it is).
-    Snapshot { tick: u64, changed: Vec<NetEntity>, removed: Vec<u64>, total: usize },
+    /// `time`: the host's clock when it was sent (for lag compensation).
+    Snapshot { tick: u64, time: f64, changed: Vec<NetEntity>, removed: Vec<u64>, total: usize },
     Say { kind: String, data: Value },
+    Rpc { entity: u64, component: String, method: String, args: Value },
 }
 
 /// What happened on the network since the last update.
@@ -87,6 +131,13 @@ pub enum NetEvent {
     Disconnected(String),
     /// Something the host sent couldn't be used here (a component this game doesn't have).
     Problem(String),
+    /// A call on one thing's component: on the host from a player (`from`), on a joining game from the host (0).
+    Rpc { from: u32, entity: Entity, component: String, method: String, args: Value },
+    /// A player's call the host turned down, and why.
+    RpcRefused { from: u32, why: String },
+    /// A player's shot, checked against where things were when they saw them (`rewound_ms` back): what it hit
+    /// (the thing, where, how far along), or None.
+    Shot { from: u32, tag: String, hit: Option<(Entity, Vec3, f32)>, rewound_ms: f32 },
 }
 
 /// The link's seal: the keys each way and how many messages have gone each way (the nonces).
@@ -356,6 +407,16 @@ pub struct Host {
     pub fake_loss: f32,
     rng: u64,
     since_ping: f32,
+    /// Interest management: metres from a player's own thing that things are sent to them (0: everything).
+    pub radius: f32,
+    /// Things beyond half the radius are updated only every this many updates (1: every one).
+    pub far_every: u32,
+    /// Lag compensation: how far back a shot may be checked (seconds).
+    pub max_rewind: f32,
+    /// Where shared things with body shapes were, for checking shots.
+    pub history: crate::lagcomp::History,
+    /// The host's clock (seconds since it started).
+    pub time: f64,
 }
 
 impl Host {
@@ -367,7 +428,7 @@ impl Host {
     pub fn listen_on(addr: SocketAddr, password: &str, registry: Registry) -> Result<Host, String> {
         let listener = TcpListener::bind(addr).map_err(|e| format!("can't host on {addr}: {e} (is another game using that port?)"))?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        Ok(Host { listener, players: Vec::new(), password: password.to_string(), registry, rate: 20.0, since: 0.0, tick: 0, next_player: 1, ids: HashMap::new(), next_id: 1, fake_lag_ms: 0.0, fake_loss: 0.0, rng: 0x9E37_79B9_7F4A_7C15, since_ping: 0.0 })
+        Ok(Host { listener, players: Vec::new(), password: password.to_string(), registry, rate: 20.0, since: 0.0, tick: 0, next_player: 1, ids: HashMap::new(), next_id: 1, fake_lag_ms: 0.0, fake_loss: 0.0, rng: 0x9E37_79B9_7F4A_7C15, since_ping: 0.0, radius: 0.0, far_every: 3, max_rewind: 0.5, history: crate::lagcomp::History::default(), time: 0.0 })
     }
 
     pub fn port(&self) -> u16 {
@@ -418,6 +479,42 @@ impl Host {
         }
     }
 
+    /// A call on one thing's component to one player (`Some(player)`) or everyone who has the thing (`None`).
+    /// Players who haven't been sent the thing don't get it (they don't have it).
+    pub fn rpc(&mut self, player: Option<u32>, e: Entity, component: &str, method: &str, args: Value) -> Result<(), String> {
+        let id = *self.ids.get(&e).ok_or("that thing isn't shared (give it Replicate)")?;
+        let mut sent = false;
+        for p in self.players.iter_mut().filter(|p| p.joined && player.is_none_or(|n| n == p.id) && p.sent.contains_key(&id)) {
+            p.link.send(&ToJoiner::Rpc { entity: id, component: component.to_string(), method: method.to_string(), args: args.clone() });
+            sent = true;
+        }
+        if sent || player.is_none() {
+            Ok(())
+        } else {
+            Err("that player doesn't have the thing (it's out of their reach, or they've left)".into())
+        }
+    }
+
+    /// The thing a shot from `from` would hit at the host's moment `time` (rewound): the thing and how far along.
+    pub fn rewound_ray(&self, w: &World, time: f64, origin: Vec3, dir: Vec3, range: f32, ignore: &[Entity]) -> Option<(Entity, f32)> {
+        let places = self.history.at(time);
+        let shape_of = |e: Entity| w.get::<hearth_physics::Shape>(e).map(|s| (s.kind.clone(), w.get::<Transform>(e).map(|t| t.scale).unwrap_or(Vec3::ONE)));
+        crate::lagcomp::first_hit(&places, shape_of, origin, dir, range, ignore)
+    }
+
+    fn record(&mut self, w: &World) {
+        let places: Vec<(Entity, Vec3, glam::Quat)> = w
+            .query::<Replicate>()
+            .map(|(e, _)| e)
+            .filter(|e| w.get::<hearth_physics::Shape>(*e).is_some_and(|s| matches!(s.kind, hearth_physics::ShapeKind::Ball { .. } | hearth_physics::ShapeKind::Box { .. } | hearth_physics::ShapeKind::Capsule { .. } | hearth_physics::ShapeKind::Cylinder { .. } | hearth_physics::ShapeKind::Cone { .. })))
+            .map(|e| {
+                let (_, r, t) = crate::view::world_matrix(w, e).to_scale_rotation_translation();
+                (e, t, r)
+            })
+            .collect();
+        self.history.record(self.time, places);
+    }
+
     fn id_of(&mut self, e: Entity) -> u64 {
         if let Some(id) = self.ids.get(&e) {
             return *id;
@@ -431,6 +528,10 @@ impl Host {
     /// Lets new players in, reads what they sent and, `rate` times a second, sends each what changed.
     pub fn update(&mut self, w: &World, dt: f32) -> Vec<NetEvent> {
         let mut events = Vec::new();
+        self.time += dt as f64;
+        self.record(w);
+        let by_id: HashMap<u64, Entity> = self.ids.iter().map(|(e, id)| (*id, *e)).collect();
+        let mut shots: Vec<(u32, f64, Vec3, Vec3, f32, String)> = Vec::new();
         while let Ok((stream, addr)) = self.listener.accept() {
             if let Ok(link) = Link::new(stream, true, &self.password) {
                 let id = self.next_player;
@@ -472,9 +573,28 @@ impl Host {
                     ToHost::Say { kind, .. } if p.joined && kind == READY => p.ready = true,
                     ToHost::Say { kind, data } if p.joined && kind == LOADING => p.loading = data.as_f64().map(|f| (f as f32).clamp(0.0, 1.0)),
                     ToHost::Say { kind, data } if p.joined => events.push(NetEvent::Said(p.id, kind, data)),
+                    ToHost::Rpc { entity, component, method, args } if p.joined => {
+                        let rules = w.resource::<RpcRules>().map(|r| r.0.as_slice()).unwrap_or(&[]);
+                        match rpc_allowed(w, &self.registry, rules, by_id.get(&entity).copied(), p.id, &component, &method) {
+                            Ok(e) => events.push(NetEvent::Rpc { from: p.id, entity: e, component, method, args }),
+                            Err(why) => events.push(NetEvent::RpcRefused { from: p.id, why }),
+                        }
+                    }
+                    ToHost::Shot { time, origin, dir, range, tag } if p.joined => shots.push((p.id, time, origin, dir, range, tag)),
                     _ => {}
                 }
             }
+        }
+        // Shots, each checked against where things were when its player saw them.
+        for (from, time, origin, dir, range, tag) in shots {
+            let at = time.clamp(self.time - self.max_rewind.max(0.0) as f64, self.time);
+            let own: Vec<Entity> = w.query::<ControlledBy>().filter(|(_, c)| c.0 == from).map(|(e, _)| e).collect();
+            let hit = if origin.is_finite() && dir.is_finite() && range.is_finite() {
+                self.rewound_ray(w, at, origin, dir, range.clamp(0.0, 10_000.0), &own).map(|(e, t)| (e, origin + dir.normalize_or_zero() * t, t))
+            } else {
+                None
+            };
+            events.push(NetEvent::Shot { from, tag, hit, rewound_ms: ((self.time - at) * 1000.0) as f32 });
         }
         self.since += dt;
         if self.since >= 1.0 / self.rate.max(1.0) {
@@ -505,11 +625,25 @@ impl Host {
         let shared: Vec<Entity> = w.query::<Replicate>().map(|(e, _)| e).collect();
         self.ids.retain(|e, _| w.is_alive(*e) && w.has::<Replicate>(*e));
         let mut now: HashMap<u64, NetEntity> = HashMap::new();
+        // For relevance: each thing's top shared parent, where that is, and who controls it.
+        let mut reach: HashMap<u64, (Vec3, Option<u32>, Relevance)> = HashMap::new();
         for e in shared {
             let id = self.id_of(e);
             let parent = w.get::<Parent>(e).map(|p| p.0).filter(|p| w.has::<Replicate>(*p)).map(|p| self.id_of(p));
             now.insert(id, NetEntity { id, parent, components: self.registry.save_one(w, e) });
+            let mut top = e;
+            for _ in 0..64 {
+                match w.get::<Parent>(top).map(|p| p.0).filter(|p| w.has::<Replicate>(*p)) {
+                    Some(up) => top = up,
+                    None => break,
+                }
+            }
+            let at = crate::view::world_matrix(w, top).w_axis.truncate();
+            reach.insert(id, (at, w.get::<ControlledBy>(top).map(|c| c.0), w.get::<Relevance>(top).copied().unwrap_or_default()));
         }
+        // Each player's own place (the first shared thing they control).
+        let views: HashMap<u32, Vec3> = w.query::<ControlledBy>().filter(|(e, _)| w.has::<Replicate>(*e)).map(|(e, c)| (c.0, crate::view::world_matrix(w, e).w_axis.truncate())).collect();
+        let (radius, far_every) = (self.radius, self.far_every.max(1) as u64);
         let tick = self.tick;
         let lost: Vec<bool> = (0..self.players.len()).map(|_| self.chance() < self.fake_loss).collect();
         let lag = std::time::Duration::from_secs_f32(self.fake_lag_ms.max(0.0) / 1000.0);
@@ -518,10 +652,30 @@ impl Host {
             if lost[k] {
                 continue;
             }
-            let mut changed: Vec<NetEntity> = now.values().filter(|n| p.sent.get(&n.id) != Some(*n)).cloned().collect();
+            // What this player should have: everything, or what's in reach of their own thing.
+            let view = views.get(&p.id).copied();
+            let wanted = |id: &u64| -> Option<f32> {
+                let Some((at, owner, rel)) = reach.get(id) else { return Some(0.0) };
+                if rel.owner_only && *owner != Some(p.id) {
+                    return None;
+                }
+                let r = if rel.radius > 0.0 { rel.radius } else { radius };
+                let Some(v) = view else { return Some(0.0) };
+                let d = at.distance(v);
+                (r <= 0.0 || d <= r || *owner == Some(p.id)).then_some(d)
+            };
+            let mine: HashMap<u64, f32> = now.keys().filter_map(|id| wanted(id).map(|d| (*id, d))).collect();
+            let mut changed: Vec<(f32, NetEntity)> = now
+                .values()
+                .filter(|n| mine.contains_key(&n.id) && p.sent.get(&n.id) != Some(*n))
+                // Far things already there wait for every few updates.
+                .filter(|n| radius <= 0.0 || !p.sent.contains_key(&n.id) || mine[&n.id] <= radius * 0.5 || tick.is_multiple_of(far_every))
+                .map(|n| (mine[&n.id], n.clone()))
+                .collect();
             // Parents before children, so a child always finds its parent (a child whose parent isn't sent yet
-            // waits for the next update).
-            changed.sort_by_key(|n| (n.parent.is_some(), n.id));
+            // waits for the next update); then the nearest first.
+            changed.sort_by(|a, b| (a.1.parent.is_some(), a.0, a.1.id).partial_cmp(&(b.1.parent.is_some(), b.0, b.1.id)).unwrap_or(std::cmp::Ordering::Equal));
+            let changed: Vec<NetEntity> = changed.into_iter().map(|(_, n)| n).collect();
             let mut going: Vec<NetEntity> = Vec::new();
             for n in changed {
                 if going.len() >= MOST_PER_UPDATE {
@@ -532,7 +686,7 @@ impl Host {
                     going.push(n);
                 }
             }
-            let mut removed: Vec<u64> = p.sent.keys().filter(|id| !now.contains_key(id)).copied().collect();
+            let mut removed: Vec<u64> = p.sent.keys().filter(|id| !mine.contains_key(id)).copied().collect();
             removed.sort();
             if going.is_empty() && removed.is_empty() {
                 continue;
@@ -543,13 +697,31 @@ impl Host {
             for n in &going {
                 p.sent.insert(n.id, n.clone());
             }
-            let m = ToJoiner::Snapshot { tick, changed: going, removed, total: now.len() };
+            let m = ToJoiner::Snapshot { tick, time: self.time, changed: going, removed, total: mine.len() };
             if lag.is_zero() {
                 p.link.send(&m);
             } else {
                 p.delayed.push_back((std::time::Instant::now() + lag, m));
             }
         }
+    }
+}
+
+/// Whether the host takes a player's call: the thing is there and has the component, and a rule lets this player
+/// make it. The thing, or why not (in plain words).
+fn rpc_allowed(w: &World, registry: &Registry, rules: &[RpcRule], e: Option<Entity>, player: u32, component: &str, method: &str) -> Result<Entity, String> {
+    let e = e.filter(|e| w.is_alive(*e)).ok_or_else(|| format!("{component}.{method}: that thing is gone"))?;
+    if !registry.save_one(w, e).contains_key(component) {
+        return Err(format!("{component}.{method}: that thing has no {component}"));
+    }
+    let owner = w.get::<ControlledBy>(e).map(|c| c.0);
+    let allowed = rules.iter().any(|r| r.component == component && (r.method == "*" || r.method == method) && (r.caller == Caller::Anyone || owner == Some(player)));
+    if allowed {
+        Ok(e)
+    } else if rules.iter().any(|r| r.component == component && (r.method == "*" || r.method == method)) {
+        Err(format!("{component}.{method}: only the player who controls it may call that"))
+    } else {
+        Err(format!("{component}.{method}: the host doesn't take that call from players (add it to RpcRules)"))
     }
 }
 
@@ -570,6 +742,8 @@ pub struct Join {
     hello: bool,
     /// Told the host it has the world.
     ready_sent: bool,
+    /// The host's clock in the last update taken in.
+    host_time: f64,
 }
 
 impl Join {
@@ -579,12 +753,31 @@ impl Join {
         let target = addr.to_socket_addrs().map_err(|e| format!("can't find {addr}: {e}"))?.next().ok_or_else(|| format!("can't find {addr}"))?;
         let stream = TcpStream::connect_timeout(&target, std::time::Duration::from_secs(5)).map_err(|e| format!("can't reach the host at {addr}: {e} (is it hosting, and on the same network or Tailscale?)"))?;
         let link = Link::new(stream, false, password).map_err(|e| e.to_string())?;
-        Ok(Join { link, registry, me: None, map: HashMap::new(), heading: HashMap::new(), nudge: HashMap::new(), since_input: 0.0, name: name.to_string(), password: password.to_string(), hello: false, ready_sent: false })
+        Ok(Join { link, registry, me: None, map: HashMap::new(), heading: HashMap::new(), nudge: HashMap::new(), since_input: 0.0, name: name.to_string(), password: password.to_string(), hello: false, ready_sent: false, host_time: 0.0 })
     }
 
     /// A message to the host.
     pub fn say(&mut self, kind: &str, data: Value) {
         self.link.send(&ToHost::Say { kind: kind.to_string(), data });
+    }
+
+    /// A call on one of the host's things (its copy here), for the host to take if its rules allow.
+    pub fn rpc(&mut self, e: Entity, component: &str, method: &str, args: Value) -> Result<(), String> {
+        let id = self.map.iter().find(|(_, x)| **x == e).map(|(id, _)| *id).ok_or("that thing isn't one of the host's")?;
+        self.link.send(&ToHost::Rpc { entity: id, component: component.to_string(), method: method.to_string(), args });
+        Ok(())
+    }
+
+    /// The host's moment this player is seeing: things glide towards the host's last update, about a fifteenth of
+    /// a second behind it.
+    pub fn view_time(&self) -> f64 {
+        (self.host_time - 1.0 / 15.0).max(0.0)
+    }
+
+    /// A shot from here (`origin`, along `dir`, up to `range` metres), checked by the host against what this player
+    /// saw; the host hears it as `NetEvent::Shot` with `tag`.
+    pub fn shoot(&mut self, origin: Vec3, dir: Vec3, range: f32, tag: &str) {
+        self.link.send(&ToHost::Shot { time: self.view_time(), origin, dir, range, tag: tag.to_string() });
     }
 
     /// The local copy of one of the host's entities.
@@ -619,7 +812,12 @@ impl Join {
                     }
                     events.push(NetEvent::Said(0, kind, data));
                 }
-                ToJoiner::Snapshot { changed, removed, total, .. } => {
+                ToJoiner::Rpc { entity, component, method, args } => match self.map.get(&entity) {
+                    Some(e) => events.push(NetEvent::Rpc { from: 0, entity: *e, component, method, args }),
+                    None => events.push(NetEvent::Problem(format!("the host called {component}.{method} on a thing this game doesn't have"))),
+                },
+                ToJoiner::Snapshot { changed, removed, total, time, .. } => {
+                    self.host_time = self.host_time.max(time);
                     // How far along: the things it has of all the host shares; ready once it has them all.
                     let new = changed.iter().filter(|n| !self.map.contains_key(&n.id)).count();
                     let gone = removed.iter().filter(|id| self.map.contains_key(id)).count();

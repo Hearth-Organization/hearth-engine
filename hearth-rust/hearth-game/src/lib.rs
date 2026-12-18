@@ -41,6 +41,8 @@ pub mod levels;
 pub mod made_clips;
 pub mod materials;
 pub mod net;
+pub mod lagcomp;
+pub mod server;
 pub mod particles;
 pub mod parts;
 
@@ -53,6 +55,7 @@ pub const VERSION: &str = match option_env!("HEARTH_VERSION") {
 pub mod popups;
 pub mod prefabs;
 pub mod ragdoll;
+pub mod rig;
 pub mod profile;
 pub mod playtest;
 pub mod scripting;
@@ -152,6 +155,7 @@ impl Game {
         update.add("motion matching", motion_matching::system);
         update.add("animation graphs", anim_graph::system);
         update.add("animation", Animator::system);
+        update.add("control rigs", rig::system);
         update.add("fighting", combat::system);
         update.add("ragdolls", ragdoll::system);
         update.add("cloth", cloth::system);
