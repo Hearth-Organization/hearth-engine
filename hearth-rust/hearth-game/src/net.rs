@@ -669,7 +669,7 @@ impl Host {
                 .values()
                 .filter(|n| mine.contains_key(&n.id) && p.sent.get(&n.id) != Some(*n))
                 // Far things already there wait for every few updates.
-                .filter(|n| radius <= 0.0 || !p.sent.contains_key(&n.id) || mine[&n.id] <= radius * 0.5 || tick % far_every == 0)
+                .filter(|n| radius <= 0.0 || !p.sent.contains_key(&n.id) || mine[&n.id] <= radius * 0.5 || tick.is_multiple_of(far_every))
                 .map(|n| (mine[&n.id], n.clone()))
                 .collect();
             // Parents before children, so a child always finds its parent (a child whose parent isn't sent yet
