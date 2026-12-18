@@ -1,0 +1,223 @@
+//! Terrain that a height grid can't hold (Unreal 5.8's mesh terrain idea, our own build): tunnels, cuttings, caves
+//! and overhangs. Where a terrain has cuts, the ground inside their box is a field of voxels (how far each point is
+//! above the ground, then dug and filled by the cuts in order), meshed with the character maker's surface nets
+//! (`hearth_charmaker::nets`), drawn as ground and rock and solid for physics. The height grid drops below the box
+//! there, so trains run into the tunnel and nothing stands on the old hillside. Iron Horizon's rail tunnels are the
+//! first use (`CutEdit::Tunnel`: a round bore with a flat floor, from portal to portal).
+
+use glam::{Vec2, Vec3};
+use hearth_physics::{Body, Shape, ShapeKind};
+use hearth_render::{Material, MeshData, Renderer, Vertex};
+use hearth_world::{Entity, Transform, World};
+use serde::{Deserialize, Serialize};
+
+use crate::models::FromModel;
+use crate::terrain::{HeightPicture, Terrain, TerrainGround};
+use crate::Model;
+
+/// One cut, relative to the terrain's middle (metres).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CutEdit {
+    /// Takes ground away in a ball (a cave, a cutting's side).
+    Dig { at: [f32; 3], radius: f32 },
+    /// Adds ground in a ball (an overhang, an arch of rock).
+    Fill { at: [f32; 3], radius: f32 },
+    /// A tunnel from portal to portal: a round bore `radius` across with a flat floor `floor` metres below its
+    /// middle line (a rail tunnel: the track runs on the floor).
+    Tunnel { from: [f32; 3], to: [f32; 3], radius: f32, floor: f32 },
+}
+
+impl CutEdit {
+    /// The box it reaches (low, high).
+    fn reach(&self) -> (Vec3, Vec3) {
+        match self {
+            CutEdit::Dig { at, radius } | CutEdit::Fill { at, radius } => (Vec3::from(*at) - Vec3::splat(*radius), Vec3::from(*at) + Vec3::splat(*radius)),
+            CutEdit::Tunnel { from, to, radius, .. } => {
+                let (a, b) = (Vec3::from(*from), Vec3::from(*to));
+                (a.min(b) - Vec3::splat(*radius), a.max(b) + Vec3::splat(*radius))
+            }
+        }
+    }
+
+    /// Applies it to a field value at `p` (above the ground positive, solid negative).
+    fn apply(&self, f: f32, p: Vec3) -> f32 {
+        match self {
+            CutEdit::Dig { at, radius } => f.max(radius - p.distance(Vec3::from(*at))),
+            CutEdit::Fill { at, radius } => f.min(p.distance(Vec3::from(*at)) - radius),
+            CutEdit::Tunnel { from, to, radius, floor } => {
+                let (a, b) = (Vec3::from(*from), Vec3::from(*to));
+                let ab = b - a;
+                let t = if ab.length_squared() > 0.0 { ((p - a).dot(ab) / ab.length_squared()).clamp(0.0, 1.0) } else { 0.0 };
+                let on = a + ab * t;
+                // inside the bore and above its floor: air
+                let bore = radius - p.distance(on);
+                let above_floor = p.z - (on.z - floor);
+                f.max(bore.min(above_floor))
+            }
+        }
+    }
+}
+
+impl Terrain {
+    /// The height grid's floor under the cut part at a place (None outside it): the grid drops there so only the
+    /// voxels' mesh is the ground.
+    pub(crate) fn cut_floor_at(&self, x: f32, y: f32) -> Option<f32> {
+        let b = self.cut_box?;
+        let inset = self.size / self.cells().max(1) as f32 * 1.5 + self.cut_cell.max(0.1);
+        (x > b[0] + inset && x < b[3] - inset && y > b[1] + inset && y < b[4] - inset).then_some(b[2] - 1.0)
+    }
+
+    /// Cuts the ground (a tunnel, a cave, an overhang): added after the others, and the box the voxels fill made to
+    /// hold them all with room round them, from the ground as it is there.
+    pub fn cut(&mut self, edit: CutEdit, picture: Option<&HeightPicture>) {
+        self.cuts.push(edit);
+        self.cut_box = self.make_cut_box(picture);
+    }
+
+    /// Takes every cut away (the plain height grid again).
+    pub fn clear_cuts(&mut self) {
+        self.cuts.clear();
+        self.cut_box = None;
+    }
+
+    fn make_cut_box(&self, picture: Option<&HeightPicture>) -> Option<[f32; 6]> {
+        let (mut lo, mut hi) = self.cuts.iter().map(|c| c.reach()).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))?;
+        // Room round the cuts: a few voxels and two of the height grid's steps (where it drops under the box).
+        let step = self.size / self.cells().max(1) as f32;
+        let cell = self.cut_cell.max(0.1);
+        let room = step * 2.0 + cell * 3.0;
+        let half = self.size * 0.5;
+        lo = Vec3::new((lo.x - room).max(-half), (lo.y - room).max(-half), lo.z);
+        hi = Vec3::new((hi.x + room).min(half), (hi.y + room).min(half), hi.z);
+        // The ground's own highs and lows inside.
+        let n = 24;
+        for i in 0..=n {
+            for j in 0..=n {
+                let x = lo.x + (hi.x - lo.x) * i as f32 / n as f32;
+                let y = lo.y + (hi.y - lo.y) * j as f32 / n as f32;
+                let g = self.ground_raw(picture, x, y);
+                lo.z = lo.z.min(g);
+                hi.z = hi.z.max(g);
+            }
+        }
+        Some([lo.x, lo.y, lo.z - cell * 3.0, hi.x, hi.y, hi.z + cell * 3.0])
+    }
+
+    /// The voxels' value at a place: how far above the ground (negative inside it), cut by each cut in order.
+    pub fn cut_field_at(&self, picture: Option<&HeightPicture>, p: Vec3) -> f32 {
+        let f = p.z - self.ground_raw(picture, p.x, p.y);
+        self.cuts.iter().fold(f, |f, c| c.apply(f, p))
+    }
+
+    /// The cut part's surface as a mesh (relative to the terrain's middle), and how many voxels it took. Empty
+    /// without cuts.
+    pub fn cut_mesh(&self, picture: Option<&HeightPicture>) -> (Vec<Vec3>, Vec<u32>) {
+        let Some(b) = self.cut_box else { return (Vec::new(), Vec::new()) };
+        let cell = self.cut_cell.max(0.1);
+        let (lo, hi) = (Vec3::new(b[0], b[1], b[2]), Vec3::new(b[3], b[4], b[5]));
+        let n = ((hi - lo) / cell).ceil().as_uvec3() + glam::UVec3::ONE;
+        let (nx, ny, nz) = (n.x as usize, n.y as usize, n.z as usize);
+        // A safety limit: about 16 million voxels (a coarser cell is needed past it).
+        if nx * ny * nz > 16_000_000 {
+            return (Vec::new(), Vec::new());
+        }
+        let ground: Vec<f32> = (0..ny).flat_map(|y| (0..nx).map(move |x| (x, y))).map(|(x, y)| self.ground_raw(picture, lo.x + x as f32 * cell, lo.y + y as f32 * cell)).collect();
+        let mut field = vec![0.0f32; nx * ny * nz];
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let p = lo + Vec3::new(x as f32, y as f32, z as f32) * cell;
+                    let f = p.z - ground[y * nx + x];
+                    field[(z * ny + y) * nx + x] = self.cuts.iter().fold(f, |f, c| c.apply(f, p));
+                }
+            }
+        }
+        let dist = |p: Vec3| self.cut_field_at(picture, p);
+        hearth_charmaker::nets(&field, [nx, ny, nz], lo, cell, &dist, 1)
+    }
+
+    /// Too many voxels for one cut box (the cell needs to be coarser).
+    pub fn cut_too_big(&self) -> bool {
+        let Some(b) = self.cut_box else { return false };
+        let cell = self.cut_cell.max(0.1);
+        let n = |a: f32, b: f32| ((b - a) / cell).ceil() as usize + 1;
+        n(b[0], b[3]) * n(b[1], b[4]) * n(b[2], b[5]) > 16_000_000
+    }
+}
+
+/// The cut part's mesh in two: ground (facing up, gentler than the rock slope) and rock (steep walls, tunnels' and
+/// caves' insides), with normals from the field.
+pub fn split_by_slope(t: &Terrain, picture: Option<&HeightPicture>, positions: &[Vec3], indices: &[u32]) -> (MeshData, MeshData) {
+    let up_limit = t.rock_slope.to_radians().cos();
+    let normal = |p: Vec3| {
+        let e = t.cut_cell.max(0.1) * 0.5;
+        let g = Vec3::new(
+            t.cut_field_at(picture, p + Vec3::X * e) - t.cut_field_at(picture, p - Vec3::X * e),
+            t.cut_field_at(picture, p + Vec3::Y * e) - t.cut_field_at(picture, p - Vec3::Y * e),
+            t.cut_field_at(picture, p + Vec3::Z * e) - t.cut_field_at(picture, p - Vec3::Z * e),
+        );
+        g.normalize_or(Vec3::Z)
+    };
+    let normals: Vec<Vec3> = positions.iter().map(|&p| normal(p)).collect();
+    let mut ground = MeshData::default();
+    let mut rock = MeshData::default();
+    for tri in indices.chunks_exact(3) {
+        let (a, b, c) = (positions[tri[0] as usize], positions[tri[1] as usize], positions[tri[2] as usize]);
+        let facing = (b - a).cross(c - a).normalize_or_zero();
+        let into = if facing.z >= up_limit { &mut ground } else { &mut rock };
+        for &i in tri {
+            let p = positions[i as usize];
+            into.vertices.push(Vertex { pos: p.to_array(), normal: normals[i as usize].to_array(), uv: [p.x / t.picture_size.max(0.1), p.y / t.picture_size.max(0.1)] });
+            into.indices.push(into.vertices.len() as u32 - 1);
+        }
+    }
+    (ground, rock)
+}
+
+/// Makes a terrain's cut part: drawn (ground and rock, children of the terrain) and solid (a mesh body where the
+/// terrain is). Called by `terrain::build` whenever the terrain changes.
+pub(crate) fn build(world: &mut World, renderer: &mut Renderer, e: Entity, t: &Terrain, picture: Option<&HeightPicture>, at: Transform) -> Vec<String> {
+    let mut notes = Vec::new();
+    if t.cuts.is_empty() || t.cut_box.is_none() {
+        return notes;
+    }
+    if t.cut_too_big() {
+        notes.push("the terrain's cuts cover too much for their voxel size: make the voxels bigger (cut_cell) or the cuts smaller".into());
+        return notes;
+    }
+    let (positions, indices) = t.cut_mesh(picture);
+    if indices.is_empty() {
+        return notes;
+    }
+    let (ground, rock) = split_by_slope(t, picture, &positions, &indices);
+    for (name, mesh, color) in [("Terrain cut ground", ground, t.color), ("Terrain cut rock", rock, t.slope_color)] {
+        if mesh.indices.is_empty() {
+            continue;
+        }
+        match renderer.add_mesh(&mesh) {
+            Ok(id) => {
+                let c = world.spawn_named(name, Transform::default());
+                world.insert(c, FromModel);
+                world.insert(c, Model { mesh: id, material: Material { color, roughness: 0.95, ..Material::default() } });
+                let _ = world.set_parent(c, Some(e));
+            }
+            Err(err) => notes.push(format!("the terrain's cut part: {err}")),
+        }
+    }
+    let solid = world.spawn_named("Terrain cut solid", at);
+    world.insert(solid, FromModel);
+    world.insert(solid, TerrainGround(e));
+    world.insert(solid, Body::Fixed);
+    world.insert(solid, Shape::new(ShapeKind::Mesh { vertices: positions, triangles: indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect() }));
+    notes
+}
+
+/// A rail tunnel through a terrain along a line (relative to the terrain's middle), sized for a train: a bore 9 m
+/// across with its flat floor at `rail_height` (the rails' height), from portal to portal (start and end it outside
+/// the hill so its portals are open).
+pub fn rail_tunnel(t: &mut Terrain, picture: Option<&HeightPicture>, from: Vec2, to: Vec2, rail_height: f32) {
+    let floor = 1.5;
+    let radius = 4.5;
+    let mid = |p: Vec2| Vec3::new(p.x, p.y, rail_height + floor);
+    t.cut(CutEdit::Tunnel { from: mid(from).to_array(), to: mid(to).to_array(), radius, floor }, picture);
+}

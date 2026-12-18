@@ -135,11 +135,16 @@ pub struct TerrainBrush {
     pub layer: Option<u8>,
     /// Planting a kind of plant (the terrain's `Plants`, by place in its list); Ctrl takes them away.
     pub plant: Option<usize>,
+    /// Cutting caves, cuttings and overhangs (voxels, `hearth_game::terrain_cuts`): drag digs a ball the brush's
+    /// size (Ctrl: adds rock), one ball every half a brush moved.
+    pub cave: bool,
+    /// Where the last ball was cut in this stroke.
+    pub last_cut: Option<Vec3>,
 }
 
 impl Default for TerrainBrush {
     fn default() -> TerrainBrush {
-        TerrainBrush { radius: 4.0, strength: 2.0, lower: false, at: None, stroking: false, layer: None, plant: None }
+        TerrainBrush { radius: 4.0, strength: 2.0, lower: false, at: None, stroking: false, layer: None, plant: None, cave: false, last_cut: None }
     }
 }
 
@@ -2918,6 +2923,19 @@ impl Editor {
                             b.stroking = true;
                         }
                     }
+                } else if b.cave {
+                    // A ball dug (Ctrl: filled) every half a brush moved, so a drag carves a tunnel or a cave.
+                    let far_enough = b.last_cut.is_none_or(|p| p.distance(at) >= b.radius * 0.5);
+                    if far_enough {
+                        let fill = ui.input(|i| i.modifiers.ctrl) != b.lower;
+                        let local = (at - middle).to_array();
+                        let edit = if fill { hearth_game::terrain_cuts::CutEdit::Fill { at: local, radius: b.radius } } else { hearth_game::terrain_cuts::CutEdit::Dig { at: local, radius: b.radius } };
+                        if let Some(t) = self.game.world.get_mut::<hearth_game::Terrain>(e) {
+                            t.cut(edit, picture.as_deref());
+                        }
+                        b.last_cut = Some(at);
+                        b.stroking = true;
+                    }
                 } else if let Some(t) = self.game.world.get_mut::<hearth_game::Terrain>(e) {
                     match b.layer {
                         Some(l) => t.paint_layer(at.x - middle.x, at.y - middle.y, b.radius, l),
@@ -2931,6 +2949,7 @@ impl Editor {
         let ended = b.stroking && !response.dragged_by(egui::PointerButton::Primary);
         if ended {
             b.stroking = false;
+            b.last_cut = None;
         }
         self.brush = Some(b);
         if ended {
@@ -3430,7 +3449,18 @@ impl Editor {
                         b.layer = None;
                     }
                     ui.add(egui::Slider::new(&mut b.radius, 0.5..=64.0).logarithmic(true).text("Brush size (m)"));
-                    if b.layer.is_none() {
+                    ui.checkbox(&mut b.cave, "Caves and overhangs (dig into the ground)").on_hover_text("Cuts into the ground in 3D: tunnels, caves, cuttings, overhangs. Ctrl adds rock instead.");
+                    if b.cave {
+                        ui.checkbox(&mut b.lower, "Add rock instead of digging");
+                        ui.weak("Drag on the terrain to dig a tunnel or a cave the brush's size (Ctrl: the other way). Each stroke is one Undo.");
+                        if !t.cuts.is_empty() {
+                            ui.label(format!("{} cuts", t.cuts.len()));
+                            if ui.button("Fill every cut in").on_hover_text("The plain hills again").clicked() {
+                                t.clear_cuts();
+                                done = true;
+                            }
+                        }
+                    } else if b.layer.is_none() {
                         ui.add(egui::Slider::new(&mut b.strength, 0.1..=20.0).logarithmic(true).text("Strength (m a second)"));
                         ui.checkbox(&mut b.lower, "Dig down");
                         ui.weak("Drag on the terrain to raise it (Ctrl: the other way). Each stroke is one Undo.");

@@ -257,6 +257,14 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   per terrain (`Terrain::ground_picture`, `blend_at`): painted kinds fade into each other across a square, rock
   fades in over a few degrees, roughness blended too; made again after each stroke, the old one let go (test in
   the same). Pictures on each kind (`TerrainLayer::picture`, `ground_picture`, `rock_picture`: streamed as the virtual texture, sharp up close however big; test `each_kind_of_ground_wears_its_own_picture...`), distant detail (each chunk with every 2nd and 4th point far off, skirted; test in `terrain_...`), vegetation (`hearth-game::foliage`: plants painted on, drawn as copies, far models).
+- [x] Mesh terrain: tunnels, cuttings, caves and overhangs (Unreal 5.8 parity; Iron Horizon's rail tunnels, Dec 18):
+  `hearth-game::terrain_cuts`. `Terrain::cuts` (Dig, Fill, Tunnel) make the ground inside their box a field of
+  voxels, meshed with the character maker's surface nets (now shared: `hearth_charmaker::nets`), drawn as ground and
+  rock and solid for physics (a mesh body); the height grid drops under the box there. `rail_tunnel` cuts a bore
+  9 m across with a flat floor at the rails. Editor: Terrain › Paint the ground › Caves and overhangs (drag digs,
+  Ctrl adds rock; each stroke one Undo; Fill every cut in). Quality: `cut_cell` (voxel size). Tests
+  `a_rail_tunnel_runs_through_a_hill_open_from_portal_to_portal_and_solid_round_it`,
+  `a_tunnel_is_drawn_into_the_hillside` (pictures `terrain-tunnel-before.png`, `terrain-tunnel-after.png`).
 - [x] Video playback (VideoPlaybackFramework): `hearth-video` (H.264 films, raw or in .mp4, played at their own
   speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
   and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test
