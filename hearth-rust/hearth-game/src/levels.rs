@@ -28,6 +28,7 @@ pub fn registry() -> Registry {
     r.add::<crate::foliage::Plants>("Plants");
     r.add::<crate::rails::RailVehicle>("Rail vehicle");
     r.add::<crate::Terrain>("Terrain");
+    r.add::<crate::FogBox>("FogBox");
     r.add::<crate::cloth::Cloth>("Cloth");
     r.add::<crate::hair::Hair>("Hair");
     r.add::<crate::worn_cloth::WornCloth>("WornCloth");
