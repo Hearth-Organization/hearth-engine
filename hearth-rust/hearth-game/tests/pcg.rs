@@ -133,5 +133,5 @@ fn scatter_rules_picture_before_and_after() {
         shots.push(img);
     }
     let differ = shots[0].iter().zip(&shots[1]).filter(|(a, b)| a.abs_diff(**b) > 20).count();
-    assert!(differ > shots[0].len() / 40, "the rules put things in the picture ({differ} values differ)");
+    assert!(differ > 400, "the rules put things in the picture ({differ} values differ)");
 }

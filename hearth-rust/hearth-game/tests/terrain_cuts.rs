@@ -103,5 +103,5 @@ fn a_tunnel_is_drawn_into_the_hillside() {
     hearth_render::save_png(&dir.join("terrain-tunnel-after.png"), &after, w, h).unwrap();
     // The portal and the cave show.
     let differ = before.iter().zip(&after).filter(|(a, b)| a.abs_diff(**b) > 20).count();
-    assert!(differ > before.len() / 50, "the cuts change the picture ({differ} values)");
+    assert!(differ > 1000, "the cuts change the picture ({differ} values)");
 }

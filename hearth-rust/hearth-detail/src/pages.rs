@@ -501,7 +501,7 @@ pub fn open_table(path: &std::path::Path) -> Result<Paged, String> {
     let mut head = [0u8; 12];
     f.read_exact(&mut head).map_err(|e| format!("{}: {e}", path.display()))?;
     let n = table_length(&head)?;
-    if n < 12 || n > 1 << 30 {
+    if !(12..=1 << 30).contains(&n) {
         return Err(format!("{}: the table's length is broken", path.display()));
     }
     let mut b = head.to_vec();
