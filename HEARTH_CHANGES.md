@@ -5,6 +5,7 @@
 The whole engine in Hearth's own look, built from the approved mockups:
 
 - Hearth colours, the Geist font, rounded cards and pill buttons in every window and tool.
+- Better retargeting (Rust engine): motions are matched chain by chain (a chain editor), hands and feet land where the motion's did on characters of any build, and planted feet never slide.
 - The Hearth flame in place of the O3DE logo.
 - Full-body IK and Control Rig (Rust engine): characters reach with their whole body (hips drop, the body leans, feet stay planted), heads look at things, and tails or ponytails swing inside the rig.
 - New splash screen with real startup progress, and a new About box.
@@ -12,6 +13,21 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - One window: Voice Studio, Animation, Level Generator and every other Hearth tool open as tabs beside the 3D view (World), never as windows of their own unless you want one: drag a tab off the row (or right-click it › Open in its own window) and it becomes its own window; Put back in the tabs returns it. Play always goes back to World.
 - Capes, skirts and coats on characters (Rust engine): hung from the bones, swinging as they walk and run, never through the body; a cloth quality setting (Off, Low, High).
 - One window, many games: a row of game tabs on top. + opens another game in this window; each game runs in its own engine and shows inside its tab, so switching is instant. On computers under 12 GB the games you aren't looking at pause after half a minute, and when memory runs short the one used longest ago is saved and closed (its tab says so; a click reopens it).
+- Animated crowds (Rust engine): thousands of people walking their own way, whole characters up close, animated copies drawn by the graphics card further out and flat pictures far away, switching without a jump; a Crowds setting (Off, Low for the laptop, High).
+
+## Any AI can drive the engine (MCP) (Dec 18, 2026)
+
+- `hearth-mcp`: Claude Desktop, Claude Code or any app that speaks the Model Context Protocol can open levels, place
+  and move things, Play, read logs, build and use every helper operation, with the same token and the same
+  Settings › Claude switches as Claude. The Claude panel copies the set-up to paste into the app.
+
+## Online play upgrades (Dec 18, 2026)
+
+- Big worlds online: each player is sent only what's near them (the Co-op window's "Each player gets"), nearest
+  first, so the link stays light.
+- Calls on things both ways (open this door, play this effect), which the host only takes when its rules allow.
+- Shots are checked where the shooter saw their target, so hits that land on your screen land on the host.
+- `hearth-server`: run a game's host on a spare PC or server with no window (a password is required).
 
 ## Worlds and geometry (Dec 18, 2026)
 
