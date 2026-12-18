@@ -5,6 +5,7 @@
 The whole engine in Hearth's own look, built from the approved mockups:
 
 - Hearth colours, the Geist font, rounded cards and pill buttons in every window and tool.
+- Better retargeting (Rust engine): motions are matched chain by chain (a chain editor), hands and feet land where the motion's did on characters of any build, and planted feet never slide.
 - The Hearth flame in place of the O3DE logo.
 - Full-body IK and Control Rig (Rust engine): characters reach with their whole body (hips drop, the body leans, feet stay planted), heads look at things, and tails or ponytails swing inside the rig.
 - New splash screen with real startup progress, and a new About box.

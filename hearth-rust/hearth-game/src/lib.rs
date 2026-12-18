@@ -38,6 +38,7 @@ pub mod walker;
 pub mod vrm;
 pub mod creator;
 pub mod retarget;
+pub mod retarget_chains;
 pub mod levels;
 pub mod made_clips;
 pub mod materials;
