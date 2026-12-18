@@ -71,7 +71,7 @@ impl Sculpt {
         let base: Vec<Vec3> = mesh.vertices.iter().map(|v| Vec3::from(v.pos)).collect();
         let normals = mesh.vertices.iter().map(|v| Vec3::from(v.normal)).collect();
         let mut neighbours = vec![Vec::new(); base.len()];
-        for t in mesh.indices.chunks_exact(3) {
+        for t in mesh.indices.as_chunks::<3>().0 {
             for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
                 if !neighbours[a as usize].contains(&b) {
                     neighbours[a as usize].push(b);
@@ -207,7 +207,7 @@ impl Sculpt {
 /// Each vertex's facing from its triangles (area-weighted).
 pub fn normals_of(points: &[Vec3], indices: &[u32]) -> Vec<Vec3> {
     let mut n = vec![Vec3::ZERO; points.len()];
-    for t in indices.chunks_exact(3) {
+    for t in indices.as_chunks::<3>().0 {
         let (a, b, c) = (points[t[0] as usize], points[t[1] as usize], points[t[2] as usize]);
         let f = (b - a).cross(c - a);
         for &i in t {
@@ -308,8 +308,9 @@ mod tests {
         let cheek = Vec3::new(0.07, 0.0, 0.07);
         s.stroke(&Stroke { brush: Brush::Grab, at: cheek, radius: 0.03, strength: 1.0, pull: Vec3::new(0.01, 0.01, 0.0), mirror: true });
         let o = &s.offsets;
-        let left = (0..o.len()).filter(|&i| s.base[i].x > 0.05 && s.base[i].z > 0.05).map(|i| o[i]).fold(Vec3::ZERO, |a, b| a + b);
-        let right = (0..o.len()).filter(|&i| s.base[i].x < -0.05 && s.base[i].z > 0.05).map(|i| o[i]).fold(Vec3::ZERO, |a, b| a + b);
+        // The biggest move on each side (the ball's seam doubles some corners on one side, so not sums).
+        let most = |side: f32| (0..o.len()).filter(|&i| s.base[i].x * side > 0.05 && s.base[i].z > 0.05).map(|i| o[i]).max_by(|a, b| a.length().total_cmp(&b.length())).unwrap_or(Vec3::ZERO);
+        let (left, right) = (most(1.0), most(-1.0));
         assert!(left.x > 0.0 && right.x < 0.0 && (left.y - right.y).abs() < left.y.abs() * 0.2, "mirrored: {left:?} {right:?}");
         // Undo the grab, then the swelling; redo comes back.
         assert!(s.undo());
