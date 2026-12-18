@@ -151,9 +151,30 @@ pub struct Uploaded {
     clips: std::sync::Arc<Vec<hearth_assets::AnimationAsset>>,
     /// How it's brought in (from the file's `.import.json`).
     pub settings: ImportSettings,
+    /// Every picture it put on the graphics card.
+    pictures: Vec<hearth_render::TextureId>,
 }
 
 impl Uploaded {
+    /// Everything this model put on the graphics card (meshes, their LODs, pictures), to take it off again when the
+    /// model is thrown away (a character creator rebuilding its model).
+    pub fn gpu_ids(&self) -> (Vec<hearth_render::MeshId>, Vec<hearth_render::TextureId>) {
+        let mut meshes = Vec::new();
+        let mut pictures = self.pictures.clone();
+        for m in self.parts.iter().flatten() {
+            meshes.push(m.mesh);
+            pictures.extend([m.material.texture, m.material.normal_map, m.material.metal_rough_map, m.material.emissive_map, m.material.height_map, m.material.occlusion_map].into_iter().flatten());
+        }
+        for (lods, _) in self.lods.iter().flatten() {
+            meshes.extend(lods.iter().copied());
+        }
+        meshes.sort_by_key(|m| format!("{m:?}"));
+        meshes.dedup();
+        pictures.sort_by_key(|t| format!("{t:?}"));
+        pictures.dedup();
+        (meshes, pictures)
+    }
+
     /// Every mesh part with its place inside the model (its node tree walked from the roots, upright as imported):
     /// for drawing it as copies (plants).
     pub fn flat_parts(&self) -> Vec<(Model, glam::Mat4)> {
@@ -300,6 +321,7 @@ pub fn finish(renderer: &mut Renderer, prepared: Prepared) -> (Uploaded, Vec<Str
 
 /// The model's materials and parts from what went on the graphics card.
 fn assemble(file: ModelFile, pictures: HashMap<(usize, u8), Result<hearth_render::TextureId, String>>, ids: PartIds) -> (Uploaded, Vec<String>) {
+    let all_pictures: Vec<hearth_render::TextureId> = pictures.values().filter_map(|r| r.as_ref().ok().copied()).collect();
     let mut notes = file.notes.clone();
     let mut told: Vec<usize> = Vec::new();
     let mut texture = |i: Option<usize>, kind: u8, notes: &mut Vec<String>| -> Option<hearth_render::TextureId> {
@@ -354,7 +376,7 @@ fn assemble(file: ModelFile, pictures: HashMap<(usize, u8), Result<hearth_render
         lods.push(list_lods);
     }
     let clips = std::sync::Arc::new(file.animations.clone());
-    (Uploaded { file, parts, lods, clips, settings: ImportSettings::default() }, notes)
+    (Uploaded { file, parts, lods, clips, settings: ImportSettings::default(), pictures: all_pictures }, notes)
 }
 
 /// How big a mesh is: the longest side of its box (metres, before its entity's size).

@@ -15,6 +15,7 @@ pub mod sculpt;
 pub mod colors;
 pub mod hair;
 pub mod hair_parts;
+pub mod outfits;
 
 /// What the character looks like. All sizes in metres; the "factor" settings scale around 1.0.
 #[derive(Clone, Debug)]

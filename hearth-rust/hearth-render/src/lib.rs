@@ -2074,7 +2074,24 @@ impl Renderer {
     }
 
     /// Lets a texture go (one that's made again, like a terrain's ground picture after a brush stroke).
+    /// How many of each thing the renderer holds (for finding leaks).
+    pub fn holding(&self) -> String {
+        format!(
+            "meshes {} fine {} rt {} textures {} prev {} groups {} kept: meshes {} textures {}",
+            self.meshes.len(),
+            self.fine.len(),
+            self.rt_meshes.len(),
+            self.textures.len(),
+            self.prev_places.len(),
+            self.object_pool.lock().map(|p| p.groups.len()).unwrap_or(0),
+            self.kept.meshes.len(),
+            self.kept.textures.len()
+        )
+    }
+
     pub fn remove_texture(&mut self, id: TextureId) {
+        // bindings made for it would keep the picture alive on the card
+        self.object_pool.lock().unwrap_or_else(|e| e.into_inner()).groups.retain(|k, _| !k.0.contains(&Some(id)));
         self.textures.remove(&id);
         self.video_textures.remove(&id);
         self.kept.textures.remove(&id.0);

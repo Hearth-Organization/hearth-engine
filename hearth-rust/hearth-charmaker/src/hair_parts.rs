@@ -83,6 +83,32 @@ pub fn head_box(file: &ModelFile, head: usize, world: &[Mat4]) -> Option<(Vec3, 
     any.then_some((lo, hi))
 }
 
+/// Keeps only the vertices a part draws (VRoid's merged meshes give every part the whole mesh's vertex list).
+pub fn compact(data: &mut hearth_render::MeshData) {
+    let n = data.vertices.len();
+    let mut new_index = vec![u32::MAX; n];
+    let mut keep = Vec::new();
+    for i in data.indices.iter_mut() {
+        let old = *i as usize;
+        if old >= n {
+            continue;
+        }
+        if new_index[old] == u32::MAX {
+            new_index[old] = keep.len() as u32;
+            keep.push(old);
+        }
+        *i = new_index[old];
+    }
+    fn pick<T: Copy>(v: &mut Vec<T>, keep: &[usize], n: usize) {
+        if v.len() == n {
+            *v = keep.iter().map(|&k| v[k]).collect();
+        }
+    }
+    pick(&mut data.vertices, &keep, n);
+    pick(&mut data.joints, &keep, n);
+    pick(&mut data.weights, &keep, n);
+}
+
 /// Takes the base's own hair off (its hair parts; its hair bones stay, they move nothing).
 pub fn remove_hair(file: &mut ModelFile) {
     let hair_mats: Vec<bool> = file.materials.iter().map(|m| is_hair_material(&m.name)).collect();
@@ -212,6 +238,7 @@ pub fn transplant(base: &mut ModelFile, donor: &ModelFile) -> Result<usize, Stri
     for &(k, pi, ni) in &parts {
         let (data, mat) = &donor.meshes[k].parts[pi];
         let mut data = data.clone();
+        compact(&mut data);
         let skin = donor.nodes[ni].skin.and_then(|s| donor.skins.get(s));
         for (v, j) in data.vertices.iter_mut().zip(data.joints.iter_mut()) {
             v.pos = to_base.transform_point3(Vec3::from(v.pos)).into();

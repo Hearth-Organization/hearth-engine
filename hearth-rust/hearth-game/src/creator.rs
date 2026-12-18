@@ -33,6 +33,9 @@ pub struct Character {
     pub hair: String,
     /// A colour preset, or empty for the base's own colours.
     pub colors: String,
+    /// Outfit: empty for the base's own, `file:<path>` for another VRoid character's whole outfit.
+    #[serde(default)]
+    pub outfit: String,
     /// Shoes and accessories taken off (their material names; clothing never comes off).
     #[serde(default)]
     pub hidden: Vec<String>,
@@ -59,6 +62,8 @@ pub struct Packs {
     pub bases: Vec<PathBuf>,
     /// Hand-made hair to put on any base: VRoid characters whose hair is taken (`creator/hair/*.vrm`).
     pub hair: Vec<PathBuf>,
+    /// Whole outfits to put on any base: VRoid characters whose clothes are taken (`creator/outfits/*.vrm`).
+    pub outfits: Vec<PathBuf>,
     /// Packs that couldn't be read, and why.
     pub problems: Vec<String>,
 }
@@ -99,6 +104,9 @@ impl Packs {
             let mut hair: Vec<PathBuf> = std::fs::read_dir(dir.join("hair")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vrm"))).collect();
             hair.sort();
             out.hair.extend(hair);
+            let mut outfits: Vec<PathBuf> = std::fs::read_dir(dir.join("outfits")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vrm"))).collect();
+            outfits.sort();
+            out.outfits.extend(outfits);
         }
         out
     }
@@ -115,6 +123,8 @@ pub struct Creator {
     pub face: face::Face,
     pub hair: String,
     pub colors: colors::Colors,
+    /// The outfit (as in [`Character::outfit`]).
+    pub outfit: String,
     /// Shoes and accessories taken off (material names).
     pub hidden: std::collections::BTreeSet<String>,
     pub tab: Tab,
@@ -149,6 +159,8 @@ struct Built {
     /// Parts that don't bend, each at its node's place.
     still: Vec<(MeshId, Material, Mat4)>,
     upright: Mat4,
+    /// Everything it put on the graphics card (LODs included), freed when it's rebuilt.
+    gpu: (Vec<MeshId>, Vec<hearth_render::TextureId>),
 }
 
 /// The creator's camera (moved for the close-up).
@@ -171,6 +183,7 @@ impl Creator {
             body: shape::Body::default(),
             face: face::Face::default(),
             hair: String::new(),
+            outfit: String::new(),
             colors: colors::Colors::default(),
             hidden: Default::default(),
             tab: Tab::Body,
@@ -239,7 +252,7 @@ impl Creator {
 
     /// The choices as a saved character.
     pub fn character(&self) -> Character {
-        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), hidden: self.hidden.iter().cloned().collect() }
+        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), outfit: self.outfit.clone(), hidden: self.hidden.iter().cloned().collect() }
     }
 
     /// Takes a saved character's choices (its base must be this creator's base).
@@ -248,6 +261,7 @@ impl Creator {
         self.body = shape::Body::from_spec(&c.body);
         self.face = face::Face::from_spec(&c.face);
         self.hair = c.hair.clone();
+        self.outfit = c.outfit.clone();
         self.colors = colors::Colors::from_spec(&c.colors);
         // only pieces this base lets come off
         let can: Vec<String> = self.optional_pieces().into_iter().map(|(_, m)| m).collect();
@@ -331,6 +345,7 @@ impl Creator {
         self.body = shape::Body::default();
         self.face = face::Face::default();
         self.hair.clear();
+        self.outfit.clear();
         self.colors = colors::Colors::default();
         self.hidden.clear();
         self.dirty = true;
@@ -487,36 +502,34 @@ pub fn system(world: &mut World) {
         c.building = true;
         let (base, body, fc, hr, cl) = (c.base.clone(), c.body.clone(), c.face.clone(), c.hair.clone(), c.colors.clone());
         let hidden = c.hidden.clone();
-        let donor: Option<Arc<ModelFile>> = c.hair.strip_prefix("file:").map(PathBuf::from).and_then(|p| {
-            // only the hair in use stays loaded (each donor is a whole character with its pictures)
-            c.donors.retain(|k, _| *k == p);
-            if !c.donors.contains_key(&p) {
-                match hearth_assets::load(&p) {
+        // only the hair and outfit in use stay loaded (each donor is a whole character with its pictures)
+        let want: Vec<PathBuf> = [&c.hair, &c.outfit].iter().filter_map(|x| x.strip_prefix("file:")).map(PathBuf::from).collect();
+        c.donors.retain(|k, _| want.contains(k));
+        for p in &want {
+            if !c.donors.contains_key(p) {
+                match hearth_assets::load(p) {
                     Ok(m) => {
                         c.donors.insert(p.clone(), Arc::new(m));
                     }
-                    Err(e) => c.said = format!("Couldn't load the hair {}: {e}", p.display()),
+                    Err(e) => c.said = format!("Couldn't load {}: {e}", p.display()),
                 }
             }
-            c.donors.get(&p).cloned()
-        });
-        let old: Vec<MeshId> = c.built.as_ref().map(|b| b.parts.iter().map(|p| p.0).chain(b.still.iter().map(|p| p.0)).collect()).unwrap_or_default();
-        // the old model's pictures go too (each rebuild uploads its own)
-        let mut old_pictures: Vec<hearth_render::TextureId> = c
-            .built
-            .as_ref()
-            .map(|b| b.parts.iter().map(|p| p.1).chain(b.still.iter().map(|p| p.1)).flat_map(|m| [m.texture, m.normal_map, m.metal_rough_map, m.emissive_map, m.height_map, m.occlusion_map]).flatten().collect())
-            .unwrap_or_default();
-        old_pictures.sort_by_key(|t| format!("{t:?}"));
-        old_pictures.dedup();
+        }
+        let donor: Option<Arc<ModelFile>> = c.hair.strip_prefix("file:").and_then(|p| c.donors.get(Path::new(p)).cloned());
+        let outfit: Option<Arc<ModelFile>> = c.outfit.strip_prefix("file:").and_then(|p| c.donors.get(Path::new(p)).cloned());
+        let (old, old_pictures) = c.built.as_ref().map(|b| b.gpu.clone()).unwrap_or_default();
         if let Some(jobs) = world.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
-                let built = build(r, base, &body, &fc, &hr, &cl, &hidden, donor.as_deref());
+                let built = build(r, base, &body, &fc, &hr, &cl, &hidden, donor.as_deref(), outfit.as_deref());
                 for m in old {
                     r.remove_mesh(m);
                 }
                 for t in old_pictures {
                     r.remove_texture(t);
+                }
+                if std::env::var_os("HEARTH_CREATOR_MEM").is_some() {
+                    let rss = std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().find(|l| l.starts_with("VmRSS")).unwrap_or("").to_string();
+                    eprintln!("creator rebuilt: {} | {rss}", r.holding());
                 }
                 if let Some(c) = w.resource_mut::<Creator>() {
                     c.built = Some(built);
@@ -591,9 +604,17 @@ pub fn system(world: &mut World) {
 
 /// The base with every choice applied, put on the graphics card and stood in a relaxed pose.
 #[allow(clippy::too_many_arguments)]
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>) -> Built {
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfit: Option<&ModelFile>) -> Built {
     let mut file = base;
     face::apply(&mut file, fc);
+    if let Some(o) = outfit {
+        // a whole outfit for a whole outfit: if it can't be put on, she keeps her own
+        let before = file.clone();
+        if let Err(e) = hearth_charmaker::outfits::transplant(&mut file, o) {
+            eprintln!("creator: outfit: {e}");
+            file = before;
+        }
+    }
     match donor {
         Some(d) => {
             if let Err(e) = hearth_charmaker::hair_parts::transplant(&mut file, d) {
@@ -672,7 +693,7 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
             None => still.push((m.mesh, mat, world[node])),
         }
     }
-    Built { parts, still, upright }
+    Built { parts, still, upright, gpu: up.gpu_ids() }
 }
 
 /// The creator's screen: tabs of sliders and choices on the left, the turntable's buttons along the bottom.
@@ -846,6 +867,25 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
                     }
                 }
                 Tab::Outfit => {
+                    ui.label(egui::RichText::new("Outfit").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(egui::Button::new("Her own").selected(c.outfit.is_empty())).clicked() {
+                            c.outfit.clear();
+                            changed = true;
+                        }
+                        for p in c.packs.outfits.clone() {
+                            let key = format!("file:{}", p.display());
+                            let name = p.file_stem().map(|s| s.to_string_lossy().replace("AvatarSample_", "Outfit ")).unwrap_or_default();
+                            if ui.add(egui::Button::new(name).selected(c.outfit == key)).clicked() {
+                                c.outfit = key;
+                                changed = true;
+                            }
+                        }
+                    });
+                    if c.packs.outfits.is_empty() {
+                        ui.label(egui::RichText::new("Add outfit packs in mods/<pack>/creator/outfits/").weak());
+                    }
+                    ui.add_space(8.0);
                     ui.label(egui::RichText::new("Shoes and accessories").strong());
                     let pieces = c.optional_pieces();
                     if pieces.is_empty() {
@@ -985,7 +1025,7 @@ mod tests {
     fn a_character_saves_and_loads_the_same() {
         let body = shape::Body { height: 1.05, bust: 1.1, ..shape::Body::default() };
         let f = face::Face { ear_point: 1.0, ..face::Face::default() };
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec(), hidden: Vec::new() };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec(), outfit: String::new(), hidden: Vec::new() };
         let text = serde_json::to_string(&c).unwrap();
         let back: Character = serde_json::from_str(&text).unwrap();
         assert_eq!(back, c);
@@ -1019,7 +1059,7 @@ mod tests {
 
     #[test]
     fn a_card_carries_its_character() {
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into(), hidden: vec!["Shoes".into()] };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into(), outfit: String::new(), hidden: vec!["Shoes".into()] };
         let px = vec![200u8; 4 * 4 * 4];
         let bytes = card_bytes(&px, 4, 4, &c).unwrap();
         assert!(image::load_from_memory(&bytes).is_ok());
