@@ -46,6 +46,7 @@ pub mod firstrun;
 pub mod profiler_pane;
 pub mod lighting_pane;
 pub mod physics_pane;
+pub mod ability_pane;
 pub mod mixer_pane;
 pub mod level_dialogs;
 pub mod script_console;
@@ -323,6 +324,8 @@ pub struct Editor {
     pub sound: Option<Result<hearth_audio::Audio<kira::backend::cpal::CpalBackend>, String>>,
     /// Physics settings, when open.
     pub physics_pane: Option<physics_pane::PhysicsPane>,
+    /// Abilities and combat, open on the project's abilities file.
+    pub ability_pane: Option<ability_pane::AbilityPane>,
     /// Every collision shape drawn in the view (Physics › Show colliders in the viewport).
     pub show_colliders: bool,
     /// Lighting and look, when open.
@@ -479,6 +482,7 @@ impl Editor {
             profiler: None,
             lighting: None,
             physics_pane: None,
+            ability_pane: None,
             mixer_pane: None,
             level_dialog: None,
             script_console: None,
@@ -1095,12 +1099,14 @@ impl Editor {
             // Cloth hangs in the editor too.
             hearth_game::cloth::system(&mut self.game.world);
             hearth_game::hair::system(&mut self.game.world);
+            hearth_game::worn_cloth::system(&mut self.game.world);
             // Builds finish and are swapped in while not playing too.
             let said = hearth_game::parts::run(&mut self.game.world, dt, false);
             self.note_all(said);
         }
         let mut notes = hearth_game::cloth::upload(&mut self.game.world, renderer);
         notes.extend(hearth_game::hair::upload(&mut self.game.world, renderer));
+        notes.extend(hearth_game::worn_cloth::upload(&mut self.game.world, renderer));
         notes.extend(hearth_game::video::upload(&mut self.game.world, renderer));
         self.note_all(notes);
         let _ = extract(&self.game.world, &mut self.scene);
@@ -1526,6 +1532,7 @@ impl Editor {
         self.profiler_window(ui, renderer);
         self.lighting_box(ui);
         self.physics_box(ui);
+        self.ability_box(ui);
         self.mixer_box(ui);
         self.script_console_box(ui);
         self.add_component_box(ui);
@@ -2075,6 +2082,10 @@ impl Editor {
                 let (settings, problem) = hearth_physics::Settings::load(&project);
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
+            Command::Abilities => {
+                let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                self.ability_pane = Some(ability_pane::AbilityPane::open(&project));
+            }
             Command::AddComponent => self.add_component = Some(add_component::AddComponent::default()),
             Command::ScriptConsole => self.script_console = Some(script_console::ScriptConsole::default()),
             Command::AudioMixing => self.mixer_pane = Some(mixer_pane::MixerPane::default()),
@@ -2304,6 +2315,7 @@ impl Editor {
             self.item(ui, Command::ConsoleAndLogs, "Console and logs…", renderer);
             self.item(ui, Command::Lighting, "Lighting and look…", renderer);
             self.item(ui, Command::PhysicsSettings, "Physics…", renderer);
+            self.item(ui, Command::Abilities, "Abilities and combat…", renderer);
             self.item(ui, Command::AudioMixing, "Audio and mixing…", renderer);
             self.item(ui, Command::ScriptConsole, "Script console…", renderer);
             self.item(ui, Command::RemoteConsole, "Remote console (a running game)…", renderer);
@@ -3513,6 +3525,44 @@ impl Editor {
                 }
             });
         }
+        if let Some(c) = w.get_mut::<hearth_game::combat::Combatant>(e) {
+            egui::CollapsingHeader::new("Fighter").default_open(true).show(ui, |ui| {
+                if ui.button("Open Abilities and combat").on_hover_text("Its abilities, effects and combo, and a fight to try them on").clicked() {
+                    let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                    self.ability_pane = Some(ability_pane::AbilityPane::open(&project));
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Team");
+                    done |= finished(&ui.add(egui::DragValue::new(&mut c.team).range(0..=64)));
+                    ui.weak("(0: hurts and is hurt by everyone)");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Combo");
+                    done |= ui.text_edit_singleline(&mut c.combo).lost_focus();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Abilities");
+                    let mut text = c.abilities.join(", ");
+                    if ui.text_edit_singleline(&mut text).lost_focus() {
+                        c.abilities = text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                        done = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Weapon held in");
+                    done |= ui.text_edit_singleline(&mut c.weapon_on).lost_focus();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Player's buttons");
+                    let mut text = c.controls.join(", ");
+                    if ui.text_edit_singleline(&mut text).lost_focus() {
+                        c.controls = text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                        done = true;
+                    }
+                });
+                ui.weak(format!("{} hurt boxes, {} weapon hit boxes", c.hurtboxes.len(), c.weapon.len()));
+            });
+        }
         if let Some(b) = w.get_mut::<Body>(e) {
             egui::CollapsingHeader::new("Physics").default_open(true).show(ui, |ui| {
                 egui::ComboBox::from_id_salt("body").selected_text(body_name(*b)).show_ui(ui, |ui| {
@@ -3741,6 +3791,33 @@ impl Editor {
             }
             done |= finished(&ui.add(egui::Slider::new(&mut env.exposure, 0.1..=4.0).logarithmic(true).text("Exposure")));
             done |= ui.checkbox(&mut env.shadows, "Sun shadows").changed();
+            ui.horizontal(|ui| {
+                ui.label("Sun shadows far off (clipmap)");
+                egui::ComboBox::from_id_salt("sun clipmap").selected_text(env.sun_clipmap.name()).show_ui(ui, |ui| {
+                    for c in hearth_render::SunClipmap::ALL {
+                        let what = if c == hearth_render::SunClipmap::Off { "Off (whole place and near cascades)".to_string() } else { format!("{} ({} rings of {} px, {} m round)", c.name(), c.levels(), c.size(), c.first() * (1u32 << (c.levels() - 1)) as f32) };
+                        done |= ui.selectable_value(&mut env.sun_clipmap, c, what).clicked();
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Shadows for many lamps");
+                egui::ComboBox::from_id_salt("lamp shadows").selected_text(env.lamp_shadows.name()).show_ui(ui, |ui| {
+                    for s in hearth_render::LampShadows::ALL {
+                        let what = if s == hearth_render::LampShadows::Off { "Off (the first 4 spots and 2 lamps)".to_string() } else { format!("{} ({} views, {} a frame)", s.name(), s.layers(), s.per_frame()) };
+                        done |= ui.selectable_value(&mut env.lamp_shadows, s, what).clicked();
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Light from all round (probe grid)");
+                egui::ComboBox::from_id_salt("gi volume").selected_text(env.gi.name()).show_ui(ui, |ui| {
+                    for g in hearth_render::GiVolume::ALL {
+                        let what = if g == hearth_render::GiVolume::Off { "Off (the sky's)".to_string() } else { let [x, y, z] = g.dims(); format!("{} ({x} x {y} x {z} probes, {} m apart, {} a frame)", g.name(), g.spacing(), g.per_frame()) };
+                        done |= ui.selectable_value(&mut env.gi, g, what).clicked();
+                    }
+                });
+            });
             done |= ui.checkbox(&mut env.ray_tracing, "Ray tracing (on graphics cards that have it)").changed();
         });
         egui::CollapsingHeader::new("Finish").default_open(true).show(ui, |ui| {
@@ -3756,6 +3833,18 @@ impl Editor {
             done |= finished(&ui.add(egui::Slider::new(&mut p.ao_radius, 0.1..=3.0).text("AO reach (m)")));
             done |= ui.checkbox(&mut p.smooth_edges, "Smooth jagged edges").changed();
             done |= ui.checkbox(&mut p.temporal, "Smooth edges over time (TAA)").changed();
+            ui.horizontal(|ui| {
+                ui.label("Upscaler (draws smaller, rebuilds over frames)");
+                egui::ComboBox::from_id_salt("upscaler").selected_text(p.upscale.name()).show_ui(ui, |ui| {
+                    for u in hearth_render::Upscale::ALL {
+                        let pct = (u.scale() * 100.0).round();
+                        done |= ui.selectable_value(&mut p.upscale, u, if u == hearth_render::Upscale::Off { "Off (full size)".to_string() } else { format!("{} ({pct}% size)", u.name()) }).clicked();
+                    }
+                });
+            });
+            if p.upscale != hearth_render::Upscale::Off {
+                done |= finished(&ui.add(egui::Slider::new(&mut p.upscale_sharpen, 0.0..=1.0).text("Upscaler sharpening")));
+            }
             done |= finished(&ui.add(egui::Slider::new(&mut p.reflections, 0.0..=2.0).text("Reflections")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.bounce, 0.0..=3.0).text("Bounced light")));
             ui.separator();
@@ -3777,6 +3866,22 @@ impl Editor {
             if ui.checkbox(&mut on, "Fog, thickest low down").changed() {
                 env.fog = if on { Some(hearth_render::Fog::default()) } else { None };
                 done = true;
+            }
+            ui.horizontal(|ui| {
+                ui.label("Volumetric fog (lit by the sun and lamps; fog boxes)");
+                egui::ComboBox::from_id_salt("volumetric fog").selected_text(env.volumetric.quality.name()).show_ui(ui, |ui| {
+                    for q in hearth_render::FogQuality::ALL {
+                        let what = if q == hearth_render::FogQuality::Off { "Off (height fog and god rays)".to_string() } else { let [x, y, z] = q.dims(); format!("{} ({x} x {y} x {z})", q.name()) };
+                        done |= ui.selectable_value(&mut env.volumetric.quality, q, what).clicked();
+                    }
+                });
+            });
+            if env.volumetric.quality != hearth_render::FogQuality::Off {
+                let v = &mut env.volumetric;
+                done |= finished(&ui.add(egui::Slider::new(&mut v.distance, 10.0..=500.0).logarithmic(true).text("Reaches (m)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut v.forward, 0.0..=0.9).text("Beams toward the light")));
+                done |= finished(&ui.add(egui::Slider::new(&mut v.brightness, 0.0..=4.0).text("Light in the fog")));
+                done |= ui.checkbox(&mut v.lamps, "Lamps light the fog").changed();
             }
             if let Some(f) = &mut env.fog {
                 ui.horizontal(|ui| {
