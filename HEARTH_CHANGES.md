@@ -19,6 +19,10 @@ The whole engine in Hearth's own look, built from the approved mockups:
   six. The lamps nearest and brightest in view share a set of small shadow pictures, a few redrawn each frame.
   Noclip Protocol's fluorescent ceilings and Iron Horizon's yards at night. Off, Low (the laptop), Medium, High, Max
   in the editor's Sky and light.
+- **Light from all round, worked out in the world** (like Unreal's Lumen Lite): a grid of light probes follows the
+  camera and remembers the light reaching each one, so a closed room is lit by the room, not the sky, and colour
+  bounces off walls even off screen. A few probes are refreshed each frame. Off, Low (the laptop), Medium, High in
+  the editor's Sky and light.
 
 ## 1.0
 

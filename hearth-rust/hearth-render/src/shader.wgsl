@@ -42,6 +42,8 @@ struct Frame {
     vt_more: vec4<f32>,      // its pages across, sizes, on, the cache's pages across
     sun_mid_view_proj: mat4x4<f32>,
     cascade_mid: vec4<f32>,  // middle sun shadow: on, bias, used within this far of the camera
+    gi: vec4<f32>,           // the light probe grid: its lowest cell, spacing (metres)
+    gi_more: vec4<f32>,      // its probes across, along, up; on
 };
 struct Object {
     model: mat4x4<f32>,
@@ -118,6 +120,60 @@ fn damp_noise(p: vec3<f32>) -> f32 {
 struct AtlasView { view_proj: mat4x4<f32>, info: vec4<f32> };  // info: layer, drawn yet, texel size, views of the lamp
 @group(0) @binding(14) var lamp_atlas: texture_depth_2d_array;
 @group(0) @binding(15) var<storage, read> atlas_views: array<AtlasView>;
+// The light probe grid (gi.rs): six colours a probe (+x, -x, +y, -y, +z, -z; w 1 once photographed).
+@group(0) @binding(16) var<storage, read> gi_probes: array<vec4<f32>>;
+
+// A probe's light from the way `n` faces (its ambient cube).
+fn gi_cube(at: u32, n: vec3<f32>) -> vec3<f32> {
+    let n2 = n * n;
+    let x = gi_probes[at * 6u + select(1u, 0u, n.x > 0.0)].rgb;
+    let y = gi_probes[at * 6u + select(3u, 2u, n.y > 0.0)].rgb;
+    let z = gi_probes[at * 6u + select(5u, 4u, n.z > 0.0)].rgb;
+    return x * n2.x + y * n2.y + z * n2.z;
+}
+
+// Light from all round at a point, from the eight grid probes round it (rgb), and how much of it the grid covers
+// (a): probes not photographed yet or outside the grid don't count; those behind the surface count little.
+fn gi_light(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    if (frame.gi_more.w < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let sp = frame.gi.w;
+    let base = vec3<i32>(frame.gi.xyz);
+    let dims = vec3<i32>(frame.gi_more.xyz);
+    // probes sit in the middle of their cells; nudged off the surface a little
+    let f = (world + n * sp * 0.2) / sp - vec3<f32>(0.5);
+    let c0 = vec3<i32>(floor(f));
+    let t = f - floor(f);
+    var sum = vec3<f32>(0.0);
+    var wsum = 0.0;
+    var cover = 0.0;
+    for (var k = 0; k < 8; k++) {
+        let o = vec3<i32>(k & 1, (k >> 1u) & 1, (k >> 2u) & 1);
+        let c = c0 + o;
+        let rel = c - base;
+        if (any(rel < vec3<i32>(0)) || any(rel >= dims)) {
+            continue;
+        }
+        let wrap = ((c % dims) + dims) % dims;
+        let slot = u32((wrap.z * dims.y + wrap.y) * dims.x + wrap.x);
+        if (gi_probes[slot * 6u].w < 0.5) {
+            continue;
+        }
+        let tri = select(vec3<f32>(1.0) - t, t, o == vec3<i32>(1));
+        let w0 = tri.x * tri.y * tri.z;
+        let d = (vec3<f32>(c) + vec3<f32>(0.5)) * sp - world;
+        let facing = (dot(d / max(length(d), 1.0e-4), n) + 1.0) * 0.5;
+        let w = w0 * (facing * facing + 0.05);
+        sum += gi_cube(slot, n) * w;
+        wsum += w;
+        cover += w0;
+    }
+    if (wsum <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(sum / wsum, clamp(cover, 0.0, 1.0));
+}
 
 // The virtual texture's colour at a ground point; `lod` the size wanted (0 sharpest, from how fast uv changes).
 fn vt_color(world_xy: vec2<f32>, lod: f32) -> vec4<f32> {
@@ -925,6 +981,17 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
             }
             env = true;
         }
+    }
+    // The light probe grid: the light that really reaches here from all round (the room, not the sky).
+    let gi = gi_light(i.world, n);
+    if (gi.a > 0.0) {
+        if (!env) {
+            irradiance = frame.ambient.rgb;
+            reflected = frame.ambient.rgb;
+        }
+        irradiance = mix(irradiance, gi.rgb, gi.a);
+        reflected = mix(reflected, mix(reflected, gi.rgb, rough), gi.a);
+        env = true;
     }
     if (env) {
         let f0 = mix(vec3<f32>(0.04), albedo, metallic);

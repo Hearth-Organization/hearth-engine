@@ -3750,6 +3750,15 @@ impl Editor {
                     }
                 });
             });
+            ui.horizontal(|ui| {
+                ui.label("Light from all round (probe grid)");
+                egui::ComboBox::from_id_salt("gi volume").selected_text(env.gi.name()).show_ui(ui, |ui| {
+                    for g in hearth_render::GiVolume::ALL {
+                        let what = if g == hearth_render::GiVolume::Off { "Off (the sky's)".to_string() } else { let [x, y, z] = g.dims(); format!("{} ({x} x {y} x {z} probes, {} m apart, {} a frame)", g.name(), g.spacing(), g.per_frame()) };
+                        done |= ui.selectable_value(&mut env.gi, g, what).clicked();
+                    }
+                });
+            });
             done |= ui.checkbox(&mut env.ray_tracing, "Ray tracing (on graphics cards that have it)").changed();
         });
         egui::CollapsingHeader::new("Finish").default_open(true).show(ui, |ui| {

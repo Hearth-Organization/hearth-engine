@@ -199,6 +199,10 @@ pub struct Environment {
     /// Shadows for many lamps (past the first 4 spots and 2 lamps): Off, Low (the laptop), Medium, High, Max.
     #[serde(default)]
     pub lamp_shadows: hearth_render::LampShadows,
+    /// Light from all round worked out in the world (a grid of light probes round the camera): Off, Low (the
+    /// laptop), Medium, High.
+    #[serde(default)]
+    pub gi: hearth_render::GiVolume,
 }
 
 fn on() -> bool {
@@ -207,7 +211,7 @@ fn on() -> bool {
 
 impl Default for Environment {
     fn default() -> Environment {
-        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3], weather: hearth_render::Weather::default(), lamp_shadows: hearth_render::LampShadows::Off }
+        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3], weather: hearth_render::Weather::default(), lamp_shadows: hearth_render::LampShadows::Off, gi: hearth_render::GiVolume::Off }
     }
 }
 
@@ -232,6 +236,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.wind = Vec3::from(env.wind);
     scene.weather = env.weather;
     scene.lamp_shadows = env.lamp_shadows;
+    scene.gi = env.gi;
     scene.origin = w.origin();
     scene.time = w.resource::<hearth_world::Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     // A cinematic's shot, else the camera picked, else the first camera; blended and shaken (cameras.rs).

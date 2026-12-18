@@ -18,6 +18,7 @@ pub mod compute;
 pub mod gpu_particles;
 pub mod instancing;
 pub mod many_lights;
+pub mod gi;
 mod particles;
 mod post;
 pub mod rt;
@@ -28,6 +29,7 @@ pub use compute::{ComputeId, ComputeRun};
 pub use gpu_particles::{GpuCollide, GpuEmitter};
 pub use instancing::{Instanced, InstancesId};
 pub use many_lights::LampShadows;
+pub use gi::GiVolume;
 pub use post::{halton_jitter, halton_jitter_n, Post, Upscale};
 pub use water::Water;
 
@@ -456,6 +458,9 @@ pub struct Scene {
     /// Shadows for many lamps (many_lights.rs): past the first 4 spots and 2 lamps, the lamps that matter most
     /// share an atlas of small shadow views, a few drawn again a frame. Off: only those first few.
     pub lamp_shadows: LampShadows,
+    /// Light from all round worked out in the world (gi.rs): a grid of light probes round the camera, a few
+    /// photographed again a frame (indoors lit by the room, not the sky; colour off walls; off screen too).
+    pub gi: GiVolume,
 }
 
 /// The ground under everything (a terrain): its colour and its heights over an area of the world.
@@ -558,7 +563,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new(), lamp_shadows: LampShadows::Off }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new(), lamp_shadows: LampShadows::Off, gi: GiVolume::Off }
     }
 }
 
@@ -627,6 +632,9 @@ struct GpuFrame {
     vt_more: [f32; 4],
     sun_mid_view_proj: [[f32; 4]; 4],
     cascade_mid: [f32; 4],
+    /// The light probe grid (gi.rs): its lowest cell and spacing; its size and whether it's on.
+    gi: [f32; 4],
+    gi_more: [f32; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -774,6 +782,11 @@ pub struct Renderer {
     atlas_groups: Vec<wgpu::BindGroup>,
     atlas: many_lights::Atlas,
     atlas_first: HashMap<usize, u32>,
+    /// The light probe grid (gi.rs): its setting, bookkeeping, what's on the card, and a frame buffer per view drawn.
+    gi_setting: GiVolume,
+    gi_grid: gi::GiGrid,
+    gi_gpu: gi::GiGpu,
+    gi_frames: Vec<wgpu::Buffer>,
     spot_map: wgpu::Texture,
     spot_views: Vec<wgpu::Buffer>,
     spot_groups: Vec<wgpu::BindGroup>,
@@ -1134,6 +1147,8 @@ impl Renderer {
                 // many lamps' shadows: the atlas and its views
                 wgpu::BindGroupLayoutEntry { binding: 14, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
                 storage_entry(15),
+                // the light probe grid
+                storage_entry(16),
             ],
         });
         let shadow_frame_layout = uniform_layout(&device, "shadow frame", wgpu::ShaderStages::VERTEX_FRAGMENT);
@@ -1308,6 +1323,8 @@ impl Renderer {
             .collect();
         let atlas_views = storage_buffer(&device, "lamp atlas views", (LampShadows::Max.layers() as usize * std::mem::size_of::<many_lights::AtlasView>()) as u64);
         let (atlas_map, atlas_array) = atlas_target(&device, LampShadows::Off);
+        let gi_gpu = gi::GiGpu::new(&device, GiVolume::Off, HDR, DEPTH);
+        let gi_frames: Vec<wgpu::Buffer> = (0..gi::MOST_PER_FRAME * 6).map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("gi probe frame"), size: std::mem::size_of::<GpuFrame>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })).collect();
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hearth sky"),
             layout: Some(&sky_layout),
@@ -1436,6 +1453,10 @@ impl Renderer {
             atlas_groups,
             atlas: many_lights::Atlas::default(),
             atlas_first: HashMap::new(),
+            gi_setting: GiVolume::Off,
+            gi_grid: gi::GiGrid::new(GiVolume::Off),
+            gi_gpu,
+            gi_frames,
             spot_map,
             spot_views,
             spot_groups,
@@ -2247,6 +2268,14 @@ impl Renderer {
                 _ => [0.0; 4],
             },
             vt_more: self.vt.as_ref().map(|v| [v.cache.pages as f32, v.cache.mips as f32, 1.0, v.cache.cache_pages as f32]).unwrap_or([0.0; 4]),
+            gi: {
+                let b = self.gi_grid.base;
+                [b.x as f32, b.y as f32, b.z as f32, self.gi_grid.spacing()]
+            },
+            gi_more: {
+                let d = self.gi_grid.dims();
+                [d[0] as f32, d[1] as f32, d[2] as f32, if self.gi_setting != GiVolume::Off && self.gi_grid.ready() > 0 { 1.0 } else { 0.0 }]
+            },
         }
     }
 
@@ -2664,6 +2693,89 @@ impl Renderer {
         plan.draw
     }
 
+    /// Makes the light probe grid for the scene's setting and moves it with the camera (forgotten probes cleared).
+    fn follow_gi(&mut self, scene: &Scene) {
+        if scene.gi != self.gi_setting {
+            self.gi_gpu = gi::GiGpu::new(&self.device, scene.gi, HDR, DEPTH);
+            self.gi_grid = gi::GiGrid::new(scene.gi);
+            self.gi_setting = scene.gi;
+        }
+        if scene.gi == GiVolume::Off {
+            return;
+        }
+        let forgotten = self.gi_grid.follow(scene.camera.eye);
+        let zero = [0u8; gi::PROBE_BYTES as usize];
+        if forgotten.len() == scene.gi.probes() {
+            let all = vec![0u8; scene.gi.probes() * gi::PROBE_BYTES as usize];
+            self.queue.write_buffer(&self.gi_gpu.probes, 0, &all);
+        } else {
+            for s in forgotten {
+                self.queue.write_buffer(&self.gi_gpu.probes, s as u64 * gi::PROBE_BYTES, &zero);
+            }
+        }
+    }
+
+    /// Photographs this frame's share of the light probe grid (the scene's solid things, lit as usual, the grid's
+    /// own light included so light bounces more each time) and turns the views into the probes' colours.
+    fn photograph_gi(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder, items: &[Item]) {
+        let jobs = self.gi_grid.pick(scene.camera.eye, scene.gi.per_frame().min(gi::MOST_PER_FRAME));
+        if jobs.is_empty() {
+            return;
+        }
+        let depth_view = self.gi_gpu.depth.create_view(&Default::default());
+        let c = scene.clear;
+        let reach = self.gi_grid.spacing() * self.gi_grid.dims()[0] as f32;
+        let base = self.frame_data(scene);
+        for (j, (_, cell)) in jobs.iter().enumerate() {
+            let at = self.gi_grid.position(*cell);
+            for (face, (f, up)) in probes::FACES.into_iter().enumerate() {
+                let fcam = Camera { eye: at, target: at + f, up, fov: 90.0, near: 0.05, far: reach };
+                let fvp = fcam.view_proj(1.0);
+                let mut ff = base;
+                ff.view_proj = fvp.to_cols_array_2d();
+                ff.inv_view_proj = fvp.inverse().to_cols_array_2d();
+                ff.camera = [at.x, at.y, at.z, 1.0];
+                ff.shadow[3] = 0.0; // the screen's occlusion and traced shadows are the main view's
+                ff.rays_more[3] = 0.0;
+                ff.counts[2] = 0.0;
+                ff.cluster_more[3] = 0.0; // the clusters are the main view's: the first lamps light it
+                ff.probe_count[0] = 0.0;
+                let buf = &self.gi_frames[j * 6 + face];
+                self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&ff));
+                let group = self.frame_group_with(buf, &self.probe_none);
+                let target = self.gi_gpu.view(j, face);
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("hearth gi probe"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 }), store: wgpu::StoreOp::Store } })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &group, &[]);
+                if scene.sky.is_some() {
+                    pass.set_pipeline(&self.sky_pipeline);
+                    pass.draw(0..3, 0..1);
+                }
+                pass.set_pipeline(&self.pipeline);
+                let planes = instancing::frustum_planes(fvp);
+                Renderer::draw_items(&mut pass, items.iter().filter(|i| i.opaque && i.shader.is_none() && !i.far_copies && item_in(i, &planes, 6)), true);
+            }
+        }
+        let slots: Vec<usize> = jobs.iter().map(|(s, _)| *s).collect();
+        self.gi_gpu.reduce(&self.device, &self.queue, encoder, &slots);
+        self.gpu_mark(encoder, "light probe grid");
+    }
+
+    /// Light probes in the grid photographed so far.
+    pub fn gi_probes_ready(&self) -> usize {
+        if self.gi_setting == GiVolume::Off {
+            0
+        } else {
+            self.gi_grid.ready()
+        }
+    }
+
     /// Lamps casting shadows from the many-lamp atlas in the last frame.
     pub fn atlas_lamps(&self) -> usize {
         self.atlas_first.len()
@@ -2695,6 +2807,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(self.vt.as_ref().map(|v| &v.table_view).unwrap_or(&self.vt_none.1)) },
                 wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&self.atlas_array) },
                 wgpu::BindGroupEntry { binding: 15, resource: self.atlas_views.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 16, resource: self.gi_gpu.probes.as_entire_binding() },
             ],
         })
     }
@@ -2812,6 +2925,7 @@ impl Renderer {
         self.update_virtual_texture(&scene.camera);
         self.make_fine_meshes(scene);
         let atlas_draw = self.plan_lamp_shadows(scene);
+        self.follow_gi(scene);
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame_data(scene)));
         // The lamps past the first MAX_LIGHTS, listed in the clusters they reach.
         if scene.lights.len() > MAX_LIGHTS {
@@ -2969,6 +3083,10 @@ impl Renderer {
             self.probes.make_smaller(&self.device, encoder, k);
             self.probes.captured[k] = Some(p);
             self.gpu_mark(encoder, "probe");
+        }
+        // The light probe grid: this frame's few probes photographed, six tiny views each, then turned into colours.
+        if self.gi_setting != GiVolume::Off {
+            self.photograph_gi(scene, encoder, &items);
         }
         let frame_group = self.frame_group();
         let depth_view = self.depth.create_view(&wgpu::TextureViewDescriptor::default());

@@ -263,6 +263,16 @@ switch and a cheap setting for the i3/Intel laptop.
   4096 clustered lamps can take part. The editor's Sky and light › Shadows for many lamps. Unit tests (choice,
   budget, moved lamps) and render test `tests/many_lights.rs` (a ceiling of 100 panels: `many-lamps-before.png`,
   `many-lamps-after-low.png`, `many-lamps-after-high.png`). Not yet: ray-traced lamp shadows past the nearest three.
+- [~] World-space light from all round (Lumen Lite-style): `Scene::gi` / `Environment::gi` Off / Low (12 x 12 x 6
+  probes 3 m apart, 1 a frame, 8 px views: the laptop) / Medium (16 x 16 x 8, 2 m, 3) / High (24 x 24 x 12, 1.5 m,
+  8); `hearth-render::gi`: a probe grid round the camera that moves in whole cells (only the slots falling off one
+  side are forgotten), each probe six tiny views drawn with the scene's own lighting (the grid's included: more
+  bounces each time) and averaged on the card into an ambient cube; points lit by the eight probes round them
+  (those behind the surface count little); near probes come round every few frames, far ones now and then; on top
+  of the sky, the reflection probes and screen-space bounce. The editor's Sky and light › Light from all round.
+  Unit tests (the grid following the camera, the order) and render test `tests/gi.rs` (a closed room under a bright
+  sky: `gi-before.png`, `gi-after.png`; red bounced across the room: `gi-lamp-before.png`, `gi-lamp-after.png`).
+  Not yet: the ray-traced update on RT cards (rays instead of the six views), probes moved out of walls.
 
 ## Physics (PhysX)
 
