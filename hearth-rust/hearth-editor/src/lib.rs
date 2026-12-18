@@ -3808,6 +3808,22 @@ impl Editor {
                 env.fog = if on { Some(hearth_render::Fog::default()) } else { None };
                 done = true;
             }
+            ui.horizontal(|ui| {
+                ui.label("Volumetric fog (lit by the sun and lamps; fog boxes)");
+                egui::ComboBox::from_id_salt("volumetric fog").selected_text(env.volumetric.quality.name()).show_ui(ui, |ui| {
+                    for q in hearth_render::FogQuality::ALL {
+                        let what = if q == hearth_render::FogQuality::Off { "Off (height fog and god rays)".to_string() } else { let [x, y, z] = q.dims(); format!("{} ({x} x {y} x {z})", q.name()) };
+                        done |= ui.selectable_value(&mut env.volumetric.quality, q, what).clicked();
+                    }
+                });
+            });
+            if env.volumetric.quality != hearth_render::FogQuality::Off {
+                let v = &mut env.volumetric;
+                done |= finished(&ui.add(egui::Slider::new(&mut v.distance, 10.0..=500.0).logarithmic(true).text("Reaches (m)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut v.forward, 0.0..=0.9).text("Beams toward the light")));
+                done |= finished(&ui.add(egui::Slider::new(&mut v.brightness, 0.0..=4.0).text("Light in the fog")));
+                done |= ui.checkbox(&mut v.lamps, "Lamps light the fog").changed();
+            }
             if let Some(f) = &mut env.fog {
                 ui.horizontal(|ui| {
                     ui.label("Colour");

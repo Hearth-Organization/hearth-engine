@@ -282,6 +282,17 @@ switch and a cheap setting for the i3/Intel laptop.
   `name-vertical.h264`). The editor's Cinematics › Movie lens. Unit tests (the focus plane stays still, linear
   averaging, the crops) and render test `tests/accum.rs` (`movie-dof-before.png`, `movie-dof-after.png`,
   `movie-landscape.png`, `movie-vertical.png`); the editor's film test checks the vertical film.
+- [x] Volumetric fog (froxels) with fog volumes and light scattering: `Scene::volumetric` / `Environment::volumetric`
+  (`hearth-render::fog`: Off / Low 80 x 45 x 32, the first 8 lamps: the laptop / Medium 120 x 68 x 48 / High 160 x 90 x
+  64, every lamp of the first 64; reach, beams toward the light (Henyey-Greenstein), brightness, lamps on or off),
+  `Scene::fog_volumes` from `FogBox` components (saved in levels): a compute pass fills a grid in front of the camera
+  with the height fog and the boxes, lit by the sun through its shadow map, the lamps and the light from all round;
+  a second adds it up from the camera; every surface and the sky look it up (it takes the height fog's and god rays'
+  place while on; reflection probes, the probe grid and the water mirror keep the plain height fog). The editor's
+  Fog › Volumetric fog. Unit tests (the slices, the shaders valid) and render test `tests/fog.rs` (sunlit air
+  brighter than the air under a roof: `fog-volumetric-before.png`, `fog-volumetric-after.png`; a lamp glowing in
+  the mist and a fog box: `fog-lamp-before.png`, `fog-lamp-after.png`). Not yet: lamp shadows in the air, smoothing
+  the grid over frames.
 
 ## Physics (PhysX)
 

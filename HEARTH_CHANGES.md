@@ -27,6 +27,9 @@ The whole engine in Hearth's own look, built from the approved mockups:
   f-number, focus) and a shutter: each frame is several pictures averaged, so out-of-focus things blur like a real
   camera and moving things streak. Every movie also comes out vertical (9:16) beside the landscape one, cut from the
   same render. In the editor's Cinematics › Movie lens.
+- **Volumetric fog**: the fog is lit by the sun through its shadows (beams through windows and trees), lamps glow
+  in the mist, and fog boxes put mist just where you want it (a pit, steam over a yard). Off, Low (the laptop),
+  Medium, High in the editor's Fog.
 
 ## 1.0
 

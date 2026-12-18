@@ -92,6 +92,28 @@ pub struct ReflectionProbe {
     pub version: u32,
 }
 
+/// A box of mist here (a pit, a doorway's haze, steam over a yard), seen with volumetric fog on
+/// (`Environment::volumetric`); its middle is the entity's place. Saved in levels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FogBox {
+    /// Half its size each way (metres).
+    pub half_size: [f32; 3],
+    /// How thick it is inside (0.05 light, 0.3 thick).
+    pub density: f32,
+    /// Its colour (linear).
+    pub color: [f32; 3],
+    /// How far in from its sides it fades in (metres).
+    pub soft: f32,
+}
+
+impl Default for FogBox {
+    fn default() -> FogBox {
+        let v = hearth_render::FogVolume::default();
+        FogBox { half_size: v.half_size, density: v.density, color: v.color, soft: v.soft }
+    }
+}
+
 impl Default for ReflectionProbe {
     fn default() -> ReflectionProbe {
         ReflectionProbe { radius: 8.0, version: 0 }
@@ -203,6 +225,9 @@ pub struct Environment {
     /// laptop), Medium, High.
     #[serde(default)]
     pub gi: hearth_render::GiVolume,
+    /// Volumetric fog (the height fog and fog boxes lit by the sun and lamps): Off, Low (the laptop), Medium, High.
+    #[serde(default)]
+    pub volumetric: hearth_render::VolumetricFog,
 }
 
 fn on() -> bool {
@@ -211,7 +236,7 @@ fn on() -> bool {
 
 impl Default for Environment {
     fn default() -> Environment {
-        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3], weather: hearth_render::Weather::default(), lamp_shadows: hearth_render::LampShadows::Off, gi: hearth_render::GiVolume::Off }
+        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3], weather: hearth_render::Weather::default(), lamp_shadows: hearth_render::LampShadows::Off, gi: hearth_render::GiVolume::Off, volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Off, distance: 120.0, forward: 0.5, brightness: 1.0, lamps: true } }
     }
 }
 
@@ -237,6 +262,11 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.weather = env.weather;
     scene.lamp_shadows = env.lamp_shadows;
     scene.gi = env.gi;
+    scene.volumetric = env.volumetric;
+    scene.fog_volumes = w
+        .query::<FogBox>()
+        .map(|(e, f)| hearth_render::FogVolume { center: world_matrix(w, e).transform_point3(Vec3::ZERO).to_array(), half_size: f.half_size, density: f.density, color: f.color, soft: f.soft })
+        .collect();
     scene.origin = w.origin();
     scene.time = w.resource::<hearth_world::Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     // A cinematic's shot, else the camera picked, else the first camera; blended and shaken (cameras.rs).

@@ -20,6 +20,7 @@ pub mod instancing;
 pub mod many_lights;
 pub mod gi;
 pub mod accum;
+pub mod fog;
 mod particles;
 mod post;
 pub mod rt;
@@ -32,6 +33,7 @@ pub use instancing::{Instanced, InstancesId};
 pub use many_lights::LampShadows;
 pub use gi::GiVolume;
 pub use accum::MovieLens;
+pub use fog::{FogQuality, FogVolume, VolumetricFog};
 pub use post::{halton_jitter, halton_jitter_n, Post, Upscale};
 pub use water::Water;
 
@@ -463,6 +465,12 @@ pub struct Scene {
     /// Light from all round worked out in the world (gi.rs): a grid of light probes round the camera, a few
     /// photographed again a frame (indoors lit by the room, not the sky; colour off walls; off screen too).
     pub gi: GiVolume,
+    /// Volumetric fog (fog.rs): the height fog and the fog volumes worked out in a grid in front of the camera, lit
+    /// by the sun through its shadow and by the lamps (beams, glowing lamps in the mist). Off: height fog and god
+    /// rays as before.
+    pub volumetric: VolumetricFog,
+    /// Boxes of mist (a pit, steam over a yard), seen with `volumetric` on (the first MAX_FOG_VOLUMES).
+    pub fog_volumes: Vec<FogVolume>,
 }
 
 /// The ground under everything (a terrain): its colour and its heights over an area of the world.
@@ -565,7 +573,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new(), lamp_shadows: LampShadows::Off, gi: GiVolume::Off }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new(), lamp_shadows: LampShadows::Off, gi: GiVolume::Off, volumetric: VolumetricFog::default(), fog_volumes: Vec::new() }
     }
 }
 
@@ -637,6 +645,8 @@ struct GpuFrame {
     /// The light probe grid (gi.rs): its lowest cell and spacing; its size and whether it's on.
     gi: [f32; 4],
     gi_more: [f32; 4],
+    /// Volumetric fog: on, slices, the grid's near and far ends (metres).
+    froxel: [f32; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -789,6 +799,8 @@ pub struct Renderer {
     gi_grid: gi::GiGrid,
     gi_gpu: gi::GiGpu,
     gi_frames: Vec<wgpu::Buffer>,
+    /// Volumetric fog's grid and passes (a tiny one while off).
+    fog_pass: fog::FogPass,
     spot_map: wgpu::Texture,
     spot_views: Vec<wgpu::Buffer>,
     spot_groups: Vec<wgpu::BindGroup>,
@@ -1151,6 +1163,8 @@ impl Renderer {
                 storage_entry(15),
                 // the light probe grid
                 storage_entry(16),
+                // volumetric fog, added up from the camera (read with the probes' sampler)
+                wgpu::BindGroupLayoutEntry { binding: 17, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }, count: None },
             ],
         });
         let shadow_frame_layout = uniform_layout(&device, "shadow frame", wgpu::ShaderStages::VERTEX_FRAGMENT);
@@ -1326,6 +1340,7 @@ impl Renderer {
         let atlas_views = storage_buffer(&device, "lamp atlas views", (LampShadows::Max.layers() as usize * std::mem::size_of::<many_lights::AtlasView>()) as u64);
         let (atlas_map, atlas_array) = atlas_target(&device, LampShadows::Off);
         let gi_gpu = gi::GiGpu::new(&device, GiVolume::Off, HDR, DEPTH);
+        let fog_pass = fog::FogPass::new(&device, FogQuality::Off);
         let gi_frames: Vec<wgpu::Buffer> = (0..gi::MOST_PER_FRAME * 6).map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("gi probe frame"), size: std::mem::size_of::<GpuFrame>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })).collect();
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hearth sky"),
@@ -1459,6 +1474,7 @@ impl Renderer {
             gi_grid: gi::GiGrid::new(GiVolume::Off),
             gi_gpu,
             gi_frames,
+            fog_pass,
             spot_map,
             spot_views,
             spot_groups,
@@ -2278,6 +2294,11 @@ impl Renderer {
                 let d = self.gi_grid.dims();
                 [d[0] as f32, d[1] as f32, d[2] as f32, if self.gi_setting != GiVolume::Off && self.gi_grid.ready() > 0 { 1.0 } else { 0.0 }]
             },
+            froxel: if scene.volumetric.quality != FogQuality::Off && self.fog_pass.quality() == scene.volumetric.quality {
+                [1.0, scene.volumetric.quality.dims()[2] as f32, fog::FOG_NEAR, scene.volumetric.distance.max(fog::FOG_NEAR * 4.0)]
+            } else {
+                [0.0; 4]
+            },
         }
     }
 
@@ -2742,6 +2763,7 @@ impl Renderer {
                 ff.counts[2] = 0.0;
                 ff.cluster_more[3] = 0.0; // the clusters are the main view's: the first lamps light it
                 ff.probe_count[0] = 0.0;
+                ff.froxel[0] = 0.0;
                 let buf = &self.gi_frames[j * 6 + face];
                 self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&ff));
                 let group = self.frame_group_with(buf, &self.probe_none);
@@ -2810,6 +2832,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&self.atlas_array) },
                 wgpu::BindGroupEntry { binding: 15, resource: self.atlas_views.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 16, resource: self.gi_gpu.probes.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&self.fog_pass.integrated_view) },
             ],
         })
     }
@@ -2928,6 +2951,9 @@ impl Renderer {
         self.make_fine_meshes(scene);
         let atlas_draw = self.plan_lamp_shadows(scene);
         self.follow_gi(scene);
+        if scene.volumetric.quality != self.fog_pass.quality() {
+            self.fog_pass = fog::FogPass::new(&self.device, scene.volumetric.quality);
+        }
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame_data(scene)));
         // The lamps past the first MAX_LIGHTS, listed in the clusters they reach.
         if scene.lights.len() > MAX_LIGHTS {
@@ -3044,6 +3070,13 @@ impl Renderer {
             }
         }
         self.gpu_mark(encoder, "shadows");
+        // Volumetric fog: the grid in front of the camera, lit through the sun's shadow just drawn.
+        if scene.volumetric.quality != FogQuality::Off {
+            let cam = scene.camera;
+            let input = fog::FogInput { settings: &scene.volumetric, fog: scene.fog.as_ref(), volumes: &scene.fog_volumes, view_proj: cam.view_proj(self.width as f32 / self.height.max(1) as f32), eye: cam.eye, forward: (cam.target - cam.eye).normalize_or(Vec3::Y) };
+            self.fog_pass.run(&self.device, &self.queue, encoder, &input, &self.frame_buffer, &self.shadow_view, &self.shadow_sampler);
+            self.gpu_mark(encoder, "volumetric fog");
+        }
         // Probes: one not yet photographed (or moved, or asked to look again) photographs its six views this frame.
         for c in self.probes.captured.iter_mut().skip(scene.probes.len().min(probes::MAX_PROBES)) {
             *c = None;
@@ -3063,6 +3096,7 @@ impl Renderer {
                 ff.counts[2] = 0.0; // the traced lamp shadows are the main view's
                 ff.cluster_more[3] = 0.0;
                 ff.probe_count[0] = 0.0; // no probe lights its own photograph
+                ff.froxel[0] = 0.0; // the fog grid is the main view's
                 self.queue.write_buffer(&self.probes.frames[face], 0, bytemuck::bytes_of(&ff));
                 let group = self.frame_group_with(&self.probes.frames[face], &self.probe_none);
                 let target = self.probes.face_view((k * 6 + face) as u32, 0);
@@ -3245,6 +3279,7 @@ impl Renderer {
             mf.counts[2] = 0.0;
             mf.cluster_more[3] = 0.0; // the nearest lamps light it
             mf.mirror = [1.0, h, 0.0, 0.0];
+            mf.froxel[0] = 0.0;
             self.queue.write_buffer(&self.mirror_frame, 0, bytemuck::bytes_of(&mf));
             let group = self.frame_group_with(&self.mirror_frame, &self.probes.view);
             if let Some((mc, md, _)) = &self.mirror {

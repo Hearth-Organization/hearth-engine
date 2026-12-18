@@ -44,6 +44,7 @@ struct Frame {
     cascade_mid: vec4<f32>,  // middle sun shadow: on, bias, used within this far of the camera
     gi: vec4<f32>,           // the light probe grid: its lowest cell, spacing (metres)
     gi_more: vec4<f32>,      // its probes across, along, up; on
+    froxel: vec4<f32>,       // volumetric fog: on, slices, the grid's near and far ends
 };
 struct Object {
     model: mat4x4<f32>,
@@ -122,6 +123,25 @@ struct AtlasView { view_proj: mat4x4<f32>, info: vec4<f32> };  // info: layer, d
 @group(0) @binding(15) var<storage, read> atlas_views: array<AtlasView>;
 // The light probe grid (gi.rs): six colours a probe (+x, -x, +y, -y, +z, -z; w 1 once photographed).
 @group(0) @binding(16) var<storage, read> gi_probes: array<vec4<f32>>;
+// Volumetric fog (fog.rs), added up from the camera: the light it scatters toward the camera (rgb) and how much of
+// what's behind still shows (a), per screen tile and depth slice.
+@group(0) @binding(17) var fog_volume: texture_3d<f32>;
+
+// The volumetric fog in front of a point `dist` metres away along `dir` from the camera.
+fn froxel_fog(dir: vec3<f32>, dist: f32) -> vec4<f32> {
+    let p = frame.camera.xyz + dir * min(dist, 1.0e5);
+    let c = frame.plain_view_proj * vec4<f32>(p, 1.0);
+    var uv = vec2<f32>(0.5);
+    if (c.w > 1.0e-4) {
+        uv = vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+    }
+    let z = max(dot(p - frame.camera.xyz, frame.cluster.xyz), frame.froxel.z);
+    let w = log(z / frame.froxel.z) / log(frame.froxel.w / frame.froxel.z);
+    // the slices' values are at their far ends: half a slice back to line up with the texels' middles
+    let tz = clamp(w - 0.5 / frame.froxel.y, 0.0, 1.0);
+    let f = textureSampleLevel(fog_volume, probe_samp, vec3<f32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), tz), 0.0);
+    return vec4<f32>(max(f.rgb, vec3<f32>(0.0)), clamp(f.a, 0.0, 1.0));
+}
 
 // A probe's light from the way `n` faces (its ambient cube).
 fn gi_cube(at: u32, n: vec3<f32>) -> vec3<f32> {
@@ -728,7 +748,8 @@ fn air_lit(p: vec3<f32>) -> f32 {
 // (rgb) and how much of what's behind still shows through (a).
 fn air(to: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
     let steps = u32(frame.rays.y);
-    if (steps == 0u || frame.sun_color.a <= 0.0) {
+    // volumetric fog's own beams take the god rays' place
+    if (steps == 0u || frame.sun_color.a <= 0.0 || frame.froxel.x > 0.5) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let start = frame.camera.xyz;
@@ -759,6 +780,9 @@ fn air(to: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
 // behind still shows (a). The fog's thickness falls off exponentially with height, worked out exactly along the
 // ray.
 fn height_fog(dir: vec3<f32>, dist: f32) -> vec4<f32> {
+    if (frame.froxel.x > 0.5) {
+        return froxel_fog(dir, dist);
+    }
     let density = frame.fog.x;
     if (density <= 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
