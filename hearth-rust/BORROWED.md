@@ -23,3 +23,10 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+
+## Ideas from public talks, papers and docs (no code copied)
+
+| What | From | Where it went |
+|------|------|---------------|
+| A world cut into a streamed grid with data layers and merged far proxies (HLOD) | Unreal Engine's public World Partition and HLOD documentation | `hearth-game::world_grid` |
+| Meshes and textures made ready off the main thread so streaming never stalls a frame | Unreal Engine 5.8's Fast Geometry Streaming (public release notes) | `hearth-render::Uploader`, `hearth-game::models::prepare` |

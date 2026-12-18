@@ -1579,30 +1579,12 @@ impl Renderer {
 
     /// Puts a mesh on the graphics card.
     pub fn add_mesh(&mut self, mesh: &MeshData) -> Result<MeshId, String> {
-        if mesh.indices.is_empty() || !mesh.indices.len().is_multiple_of(3) {
-            return Err("a mesh needs whole triangles".into());
-        }
-        if let Some(bad) = mesh.indices.iter().find(|&&i| i as usize >= mesh.vertices.len()) {
-            return Err(format!("a triangle uses vertex {bad}, but the mesh has {}", mesh.vertices.len()));
-        }
+        check_mesh(mesh)?;
         let rays = if self.rt.is_some() { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
         let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | rays });
         let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("indices"), contents: bytemuck::cast_slice(&mesh.indices), usage: wgpu::BufferUsages::INDEX | rays });
         // Bones: four indices and four weights (0 to 255) a vertex; zeros for meshes that don't bend.
-        let mut skin_bytes = vec![0u8; mesh.vertices.len() * 8];
-        if !mesh.joints.is_empty() {
-            if mesh.joints.len() != mesh.vertices.len() || mesh.weights.len() != mesh.vertices.len() {
-                return Err("a skinned mesh needs bones and weights for every vertex".into());
-            }
-            for (k, (j, w)) in mesh.joints.iter().zip(&mesh.weights).enumerate() {
-                let total: f32 = w.iter().sum::<f32>().max(1e-6);
-                skin_bytes[k * 8..k * 8 + 4].copy_from_slice(j);
-                for c in 0..4 {
-                    skin_bytes[k * 8 + 4 + c] = ((w[c] / total).clamp(0.0, 1.0) * 255.0).round() as u8;
-                }
-            }
-        }
-        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skin"), contents: &skin_bytes, usage: wgpu::BufferUsages::VERTEX });
+        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skin"), contents: &skin_bytes(mesh), usage: wgpu::BufferUsages::VERTEX });
         let id = MeshId(self.next_id());
         let (lo, hi) = mesh.vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| {
             let p = Vec3::from(v.pos);
@@ -1614,6 +1596,45 @@ impl Renderer {
         }
         self.meshes.insert(id, GpuMesh { vertices, indices, skin, count: mesh.indices.len() as u32, bounds: (lo, hi) });
         self.kept.meshes.insert(id.0, mesh.clone());
+        Ok(id)
+    }
+
+    /// A helper that puts meshes and textures on the graphics card from other threads (fast geometry streaming:
+    /// a streamed part's buffers and pictures, mipmaps and all, are made off the window's thread). What it makes is
+    /// handed back here with `add_ready_mesh` / `add_ready_texture`, which only file it under an id.
+    pub fn uploader(&self) -> Uploader {
+        Uploader { device: self.device.clone(), queue: self.queue.clone(), rays: self.rt.is_some(), generation: self.recoveries }
+    }
+
+    /// Which graphics device this is (it changes when a lost device is made again); an `Uploader` from an older
+    /// one is replaced.
+    pub fn generation(&self) -> u32 {
+        self.recoveries
+    }
+
+    /// Files a mesh an `Uploader` made. One made for a lost device is made again here from its kept data.
+    pub fn add_ready_mesh(&mut self, ready: ReadyMesh) -> Result<MeshId, String> {
+        if ready.generation != self.recoveries || ready.rays != self.rt.is_some() {
+            return self.add_mesh(&ready.data);
+        }
+        let id = MeshId(self.next_id());
+        if self.rt.is_some() {
+            let b = rt::RayTracing::add_mesh(&self.device, &self.queue, &ready.vertices, &ready.indices, ready.data.vertices.len() as u32, ready.data.indices.len() as u32, std::mem::size_of::<Vertex>() as u64);
+            self.rt_meshes.insert(id, b);
+        }
+        self.meshes.insert(id, GpuMesh { vertices: ready.vertices, indices: ready.indices, skin: ready.skin, count: ready.data.indices.len() as u32, bounds: ready.bounds });
+        self.kept.meshes.insert(id.0, ready.data);
+        Ok(id)
+    }
+
+    /// Files a texture an `Uploader` made (made again here when it was for a lost device).
+    pub fn add_ready_texture(&mut self, ready: ReadyTexture) -> Result<TextureId, String> {
+        if ready.generation != self.recoveries {
+            return self.add_texture_as(&ready.rgba, ready.width, ready.height, ready.data);
+        }
+        let id = TextureId(self.next_id());
+        self.textures.insert(id, ready.view);
+        self.kept.textures.insert(id.0, (ready.rgba, ready.width, ready.height, ready.data));
         Ok(id)
     }
 
@@ -3413,6 +3434,104 @@ impl WindowTarget {
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("present"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         Ok(WindowTarget { surface, config, view_format, pipeline, layout, sampler, modes: caps.present_modes.clone() })
+    }
+}
+
+/// Whole triangles, every corner a real vertex, and bones for every vertex when it has any.
+fn check_mesh(mesh: &MeshData) -> Result<(), String> {
+    if mesh.indices.is_empty() || !mesh.indices.len().is_multiple_of(3) {
+        return Err("a mesh needs whole triangles".into());
+    }
+    if let Some(bad) = mesh.indices.iter().find(|&&i| i as usize >= mesh.vertices.len()) {
+        return Err(format!("a triangle uses vertex {bad}, but the mesh has {}", mesh.vertices.len()));
+    }
+    if !mesh.joints.is_empty() && (mesh.joints.len() != mesh.vertices.len() || mesh.weights.len() != mesh.vertices.len()) {
+        return Err("a skinned mesh needs bones and weights for every vertex".into());
+    }
+    Ok(())
+}
+
+/// Bones as the vertex shader reads them: four indices and four weights (0 to 255) a vertex; zeros for meshes that
+/// don't bend.
+fn skin_bytes(mesh: &MeshData) -> Vec<u8> {
+    let mut bytes = vec![0u8; mesh.vertices.len() * 8];
+    if mesh.joints.len() == mesh.vertices.len() && mesh.weights.len() == mesh.vertices.len() {
+        for (k, (j, w)) in mesh.joints.iter().zip(&mesh.weights).enumerate() {
+            let total: f32 = w.iter().sum::<f32>().max(1e-6);
+            bytes[k * 8..k * 8 + 4].copy_from_slice(j);
+            for c in 0..4 {
+                bytes[k * 8 + 4 + c] = ((w[c] / total).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+    bytes
+}
+
+/// Makes meshes' buffers and textures (with their mipmaps) on the graphics card from any thread (Unreal 5.8's
+/// fast geometry streaming idea, our own build): the slow part of bringing a streamed piece of the world in happens
+/// off the window's thread, and the window only files the result (`Renderer::add_ready_mesh`, `add_ready_texture`).
+/// Cheap to clone; one per thread is fine.
+#[derive(Clone)]
+pub struct Uploader {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    rays: bool,
+    generation: u32,
+}
+
+/// A mesh on the graphics card, waiting to be filed under an id (`Renderer::add_ready_mesh`).
+pub struct ReadyMesh {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    skin: wgpu::Buffer,
+    bounds: (Vec3, Vec3),
+    data: MeshData,
+    rays: bool,
+    generation: u32,
+}
+
+impl ReadyMesh {
+    /// Its triangles.
+    pub fn triangles(&self) -> usize {
+        self.data.indices.len() / 3
+    }
+}
+
+/// A texture on the graphics card, waiting to be filed under an id (`Renderer::add_ready_texture`).
+pub struct ReadyTexture {
+    view: wgpu::TextureView,
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    data: Option<DataKind>,
+    generation: u32,
+}
+
+impl Uploader {
+    /// Which graphics device it makes things for (`Renderer::generation`).
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// A mesh's buffers (checked as `Renderer::add_mesh` checks it).
+    pub fn mesh(&self, mesh: &MeshData) -> Result<ReadyMesh, String> {
+        check_mesh(mesh)?;
+        let rays = if self.rays { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
+        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("streamed vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | rays });
+        let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("streamed indices"), contents: bytemuck::cast_slice(&mesh.indices), usage: wgpu::BufferUsages::INDEX | rays });
+        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("streamed skin"), contents: &skin_bytes(mesh), usage: wgpu::BufferUsages::VERTEX });
+        let bounds = mesh.vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(Vec3::from(v.pos)), hi.max(Vec3::from(v.pos))));
+        Ok(ReadyMesh { vertices, indices, skin, bounds, data: mesh.clone(), rays: self.rays, generation: self.generation })
+    }
+
+    /// A texture with its whole mip chain (`None`: colours, sRGB; or a kind of data).
+    pub fn texture(&self, rgba: &[u8], width: u32, height: u32, data: Option<DataKind>) -> Result<ReadyTexture, String> {
+        if width == 0 || height == 0 || rgba.len() != (width * height * 4) as usize {
+            return Err(format!("the texture's pixels don't match its size ({width} x {height})"));
+        }
+        let pixels: Vec<[u8; 4]> = rgba.as_chunks::<4>().0.to_vec();
+        let view = upload_texture(&self.device, &self.queue, &pixels, width, height, data);
+        Ok(ReadyTexture { view, rgba: rgba.to_vec(), width, height, data, generation: self.generation })
     }
 }
 

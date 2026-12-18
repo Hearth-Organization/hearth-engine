@@ -39,6 +39,24 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   thread when the camera comes near and added from their anchor, nearest and most important first, a few at a
   time, taken away when far; their models loaded on the window's next frame; test
   `parts_of_the_world_come_in_near_the_camera_and_go_far_from_it`).
+- [x] World grid streaming and far proxies (Unreal 5.8's World Partition, HLOD and Fast Geometry Streaming; Iron
+  Horizon's continent, Dec 18): `hearth-game::world_grid`. `split` cuts a level into square cells sized by themselves
+  (per data layer, the smallest power-of-two size where things share a cell with `per_cell` others, so a town decides
+  it and the empty country round it doesn't), each cell its own level streamed by `StreamedLevel` in whole-world
+  double-precision places (works with the floating origin); data layers (`DataLayer`) stream on their own and switch
+  on and off while playing (`set_layer`); `AlwaysLoaded`, cameras, the sun, terrain, rails and trains stay in the
+  level; `gather` brings it all back to edit. Far proxies (HLOD): each cell's things merged into one simplified
+  model, a part per colour (pictures averaged in), small things left out, drawn past the loaded cells out to
+  `proxies_within` and hidden the moment the cell is in. Quality: `WorldGrid::range` (the laptop's Low: 0.6) and
+  `far_proxies` off. Background upload: `hearth-render::Uploader` makes meshes' buffers and textures (mipmaps and
+  all) on the reading thread, `ModelCache` makes LODs there too, and streaming places a part's models only once
+  they're ready, so the window never waits for a file or an upload. Editor: Level › World grid (Split, Bring back,
+  Build the far proxies). Tests `a_big_level_is_cut_into_cells_sized_by_how_busy_it_is_and_comes_back_whole`,
+  `a_far_proxy_is_one_simple_model_a_part_per_colour_without_the_small_things`,
+  `the_grid_streams_cells_near_the_camera_far_proxies_beyond_and_layers_switch`,
+  `models_go_on_the_graphics_card_off_the_window_thread_and_draw_the_same`,
+  `far_proxies_look_like_the_town_with_far_fewer_triangles_and_draws` (pictures `world-grid-before-everything.png`,
+  `world-grid-after-far-proxies.png`), `a_level_splits_into_a_world_grid_and_comes_back_from_the_level_menu`.
 - [x] Archives and compression (Archive, Compression): `hearth-vfs` reads a game's files out of .pak archives (zip,
   as O3DE's) at run time: every pak next to the game mounted in name order, later paks win, loose files win over paks,
   models load from them (`hearth-assets::load`), `hearth-pack pak FOLDER OUT.pak` makes one (already-compressed files

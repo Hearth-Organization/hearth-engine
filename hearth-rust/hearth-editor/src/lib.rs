@@ -523,6 +523,55 @@ impl Editor {
         e
     }
 
+    /// The world grid's commands (hearth_game::world_grid): split the level into streamed cells next to its file
+    /// (`<level>-grid`), bring them back to edit, or build the far proxies again. Splitting and gathering change
+    /// files on disk, so the level is saved straight after (undo can't put the files back).
+    pub fn world_grid(&mut self, c: Command) {
+        use hearth_game::world_grid;
+        if self.playing.is_some() {
+            self.note("World grid: stop playing first");
+            return;
+        }
+        let Some(path) = self.path.clone() else {
+            self.note("World grid: save the level first (its cells are kept next to it)");
+            return;
+        };
+        let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.folder.clone());
+        let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "level".into());
+        let folder = format!("{}-grid", name.replace(['/', '\\', '.'], "-"));
+        let said = match c {
+            Command::WorldGridSplit => world_grid::split(&mut self.game.world, &self.registry, &dir, &folder, &world_grid::GridSettings::default()).map(|r| {
+                let layers: Vec<String> = r.layers.iter().map(|(n, size, cells)| format!("{n}: {cells} cells of {size} m")).collect();
+                self.note_all(r.notes.clone());
+                format!("World grid: {} things cut into cells ({}), {} kept in the level, {} far proxies", r.moved, layers.join(", "), r.kept, r.proxies)
+            }),
+            Command::WorldGridGather => world_grid::gather(&mut self.game.world, &self.registry, &dir).map(|n| format!("World grid: {n} things are back in the level to edit; split again when you're done")),
+            _ => {
+                let grid = self.game.world.query::<world_grid::WorldGrid>().next().map(|(_, g)| g.folder.clone());
+                match grid {
+                    Some(f) => world_grid::build_proxies(&self.registry, &dir, &f).map(|(n, notes)| {
+                        self.note_all(notes);
+                        format!("World grid: {n} far proxies built")
+                    }),
+                    None => Err("this level has no world grid yet (split it first)".into()),
+                }
+            }
+        };
+        match said {
+            Ok(text) => {
+                self.note(text);
+                if c != Command::WorldGridProxies {
+                    self.selected = None;
+                    self.changed();
+                    if let Err(e) = self.save(&path) {
+                        self.note(format!("World grid: the level couldn't be saved: {e}"));
+                    }
+                }
+            }
+            Err(e) => self.note(format!("World grid: {e}")),
+        }
+    }
+
     pub fn world(&self) -> &World {
         &self.game.world
     }
@@ -995,6 +1044,11 @@ impl Editor {
             // Cinematics' voice lines and sounds are named from the project's folder.
             let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
             self.game.world.insert_resource(hearth_game::cinematics::ProjectFolder(project));
+            // Streamed parts and the world grid's cells are read from the level's own folder, as the game does.
+            let dir = self.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_else(|| self.folder.clone());
+            if let Some(s) = self.game.world.resource_mut::<hearth_game::streaming::Streaming>() {
+                s.folder = dir;
+            }
             self.note("playing: physics runs. Stop puts everything back.");
             crash::doing("playing");
         }
@@ -1878,6 +1932,8 @@ impl Editor {
             Command::FocusSelection => sel,
             Command::PlayHere => self.playing.is_none(),
             Command::ParticleEditor => self.selected.is_some_and(|e| self.game.world.has::<hearth_game::ParticleEmitter>(e)),
+            Command::WorldGridSplit => self.playing.is_none() && self.path.is_some() && self.game.world.query::<hearth_game::world_grid::WorldGrid>().next().is_none(),
+            Command::WorldGridGather | Command::WorldGridProxies => self.playing.is_none() && self.game.world.query::<hearth_game::world_grid::WorldGrid>().next().is_some(),
             _ => true,
         }
     }
@@ -1957,6 +2013,7 @@ impl Editor {
             Command::AddEmpty => {
                 self.add_empty(renderer);
             }
+            Command::WorldGridSplit | Command::WorldGridGather | Command::WorldGridProxies => self.world_grid(c),
             Command::AddWhiteBox => {
                 let e = self.add_empty(renderer);
                 if let Some(t) = self.game.world.get_mut::<Transform>(e) {
@@ -2175,6 +2232,11 @@ impl Editor {
             Command::Redo => "Nothing to redo",
             Command::Unpack => "Choose a prefab first",
             Command::ParticleEditor => "Choose something with particles first (Add › Particles makes some)",
+            Command::WorldGridSplit if self.playing.is_some() => "Stop playing first",
+            Command::WorldGridSplit if self.path.is_none() => "Save the level first: its cells are kept next to it",
+            Command::WorldGridSplit => "This level is already split: bring the cells back in first",
+            Command::WorldGridGather | Command::WorldGridProxies if self.playing.is_some() => "Stop playing first",
+            Command::WorldGridGather | Command::WorldGridProxies => "This level has no world grid yet (split it first)",
             _ => "Can't be used right now",
         })
     }
@@ -2320,6 +2382,11 @@ impl Editor {
             self.item(ui, Command::LevelGenerator, "Level Generator", renderer);
             self.item(ui, Command::Lighting, "Lighting and look", renderer);
             self.item(ui, Command::Pathing, "Monster pathing", renderer);
+            ui.menu_button("World grid (huge worlds)", |ui| {
+                self.item(ui, Command::WorldGridSplit, "Split into streamed cells", renderer);
+                self.item(ui, Command::WorldGridGather, "Bring the cells back in to edit", renderer);
+                self.item(ui, Command::WorldGridProxies, "Build the far proxies again", renderer);
+            });
             ui.separator();
             self.item(ui, Command::SaveAs, "Export level…", renderer);
             if ui.button("Level settings").on_hover_text("The whole level's sky, light and finish (nothing picked)").clicked() {

@@ -60,6 +60,7 @@ pub mod stains;
 pub mod terrain;
 pub mod testing;
 pub mod whitebox;
+pub mod world_grid;
 pub mod generated;
 pub mod tweens;
 pub mod touch;
@@ -160,6 +161,7 @@ impl Game {
         update.add("canvases on things", canvas::show_system);
         update.add("cameras", cameras::system);
         update.add("key binds", console::binds_system);
+        update.add("world grid", world_grid::system);
         update.add("streaming", streaming::system);
         update.add("hosting", net::host_system);
         update.add("joined", net::join_system);

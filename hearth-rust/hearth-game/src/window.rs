@@ -384,6 +384,10 @@ impl App {
             notes.extend(crate::video::upload(&mut self.game.world, r));
             self.game.note(notes);
         }
+        // Models read in the background go on the graphics card on their reading thread (fast geometry streaming).
+        if let (Some(r), Some(cache)) = (&self.renderer, self.game.world.resource_mut::<crate::ModelCache>()) {
+            cache.keep_uploader(r);
+        }
         // Parts of the world that streamed in: their models onto the graphics card.
         if let Some(folder) = self.game.world.resource_mut::<crate::streaming::Pending>().and_then(|p| p.0.take()) {
             if let Some(r) = &mut self.renderer {

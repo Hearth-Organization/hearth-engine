@@ -1267,3 +1267,35 @@ fn the_material_canvas_makes_a_damp_wallpaper_type() {
     assert!(m.damp > 0.0 && m.damp_height > 0.0 && m.canvas.is_some(), "saved as a material type, blocks kept: {m:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_level_splits_into_a_world_grid_and_comes_back_from_the_level_menu() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-grid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.folder = dir.clone();
+    assert!(!ed.can(Command::WorldGridSplit), "an unsaved level can't be split");
+    assert!(ed.why_not(Command::WorldGridSplit).unwrap().contains("Save the level first"));
+    assert!(ed.why_not(Command::WorldGridGather).unwrap().contains("no world grid"));
+    for i in 0..30 {
+        let e = ed.add_primitive(BasicShape::Cube, &mut r);
+        ed.game.world.get_mut::<Transform>(e).unwrap().translation = Vec3::new(i as f32 * 40.0, 300.0, 0.0);
+    }
+    let shapes = ed.world().query::<Primitive>().count();
+    let level = dir.join("plains.json");
+    ed.save(&level).unwrap();
+    ed.run(Command::WorldGridSplit, &mut r);
+    assert!(dir.join("plains-grid/grid.json").exists(), "{:?}", ed.notes);
+    assert!(ed.world().query::<Primitive>().count() < shapes - 29, "the cubes went into cells");
+    assert!(ed.can(Command::WorldGridGather) && ed.can(Command::WorldGridProxies) && !ed.can(Command::WorldGridSplit));
+    assert!(std::fs::read_to_string(&level).unwrap().contains("WorldGrid"), "saved straight after");
+    ed.run(Command::WorldGridProxies, &mut r);
+    assert!(ed.notes.iter().any(|n| n.contains("far proxies built")), "{:?}", ed.notes);
+    ed.run(Command::WorldGridGather, &mut r);
+    assert_eq!(ed.world().query::<Primitive>().count(), shapes);
+    assert!(!dir.join("plains-grid").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
