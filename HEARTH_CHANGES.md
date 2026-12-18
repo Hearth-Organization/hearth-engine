@@ -9,7 +9,17 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - Full-body IK and Control Rig (Rust engine): characters reach with their whole body (hips drop, the body leans, feet stay planted), heads look at things, and tails or ponytails swing inside the rig.
 - New splash screen with real startup progress, and a new About box.
 - One window: Voice Studio, Animation, Level Generator and every other Hearth tool open as tabs beside the 3D view (World), never as windows of their own unless you want one: drag a tab off the row (or right-click it › Open in its own window) and it becomes its own window; Put back in the tabs returns it. Play always goes back to World.
+- Capes, skirts and coats on characters (Rust engine): hung from the bones, swinging as they walk and run, never through the body; a cloth quality setting (Off, Low, High).
 - One window, many games: a row of game tabs on top. + opens another game in this window; each game runs in its own engine and shows inside its tab, so switching is instant. On computers under 12 GB the games you aren't looking at pause after half a minute, and when memory runs short the one used longest ago is saved and closed (its tab says so; a click reopens it).
+
+## Abilities and combat (Dec 18, 2026)
+
+- Fighting for the anime RPG and Noclip Protocol's weapons (`hearth-rust/hearth-ability`): health, stamina, mana and
+  ammo; effects that hit, heal, buff, slow, stun, burn and stack; abilities with costs and cooldowns that say why
+  they can't be used; hit boxes on weapons and hurt boxes on bodies (head shots count double); sword combos that
+  chain when you press inside the animation's window; guns with a fire rate, a magazine and reloading.
+- Put a Fighter on a character in the editor; Level › Abilities and combat edits everything and "Try it" plays the
+  combo on a training dummy. Hearth Script and Lua scripts can use abilities and hear every hit.
 
 ## 1.0
 
