@@ -271,11 +271,13 @@ pub struct ModelFile {
     pub notes: Vec<String>,
 }
 
+/// For each mesh part a face shape moves: (mesh, part, [(shape, strength)]).
+pub type ExpressionWeights = Vec<(usize, usize, Vec<(usize, f32)>)>;
+
 impl ModelFile {
     /// The face shapes to mix into each mesh part for these expressions at these strengths (0..1): (mesh, part,
     /// [(shape, strength)]) for every part that changes.
-    #[allow(clippy::type_complexity)]
-    pub fn expression_weights(&self, wanted: &[(&str, f32)]) -> Vec<(usize, usize, Vec<(usize, f32)>)> {
+    pub fn expression_weights(&self, wanted: &[(&str, f32)]) -> ExpressionWeights {
         let mut by_mesh: std::collections::BTreeMap<usize, Vec<(usize, f32)>> = Default::default();
         for &(name, strength) in wanted {
             let Some(e) = self.expressions.iter().find(|e| e.name.eq_ignore_ascii_case(name)) else { continue };
