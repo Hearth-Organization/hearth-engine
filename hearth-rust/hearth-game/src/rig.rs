@@ -636,22 +636,22 @@ mod tests {
         let mut sim = ChainSim::default();
         let rest: Vec<Vec3> = (0..5).map(|k| Vec3::new(0.0, 0.2 * k as f32, 1.0)).collect();
         let lengths = [0.0, 0.2, 0.2, 0.2, 0.2];
-        sim.step(&rest, &lengths, 0.1, 0.1, 9.81, 1.0 / 60.0);
+        sim.step(&rest, &lengths, 0.03, 0.1, 0.0, 1.0 / 60.0);
         // The body darts 1 m to +x over a quarter second: the tail's tip lags behind (less +x than its root).
         for k in 1..=15 {
             let moved: Vec<Vec3> = rest.iter().map(|p| *p + Vec3::X * (k as f32 / 15.0)).collect();
-            sim.step(&moved, &lengths, 0.1, 0.1, 9.81, 1.0 / 60.0);
+            sim.step(&moved, &lengths, 0.03, 0.1, 0.0, 1.0 / 60.0);
         }
         assert!(sim.now[4].x < sim.now[0].x - 0.05, "the tip lags: {:?}", sim.now[4]);
         for k in 1..5 {
             assert!((sim.now[k].distance(sim.now[k - 1]) - 0.2).abs() < 1e-4, "links keep their length");
         }
-        // Then held still a while: back near the animated pose (gravity sags it a little).
+        // Then held still a while: back near the animated pose.
         let still: Vec<Vec3> = rest.iter().map(|p| *p + Vec3::X).collect();
         for _ in 0..240 {
-            sim.step(&still, &lengths, 0.1, 0.1, 9.81, 1.0 / 60.0);
+            sim.step(&still, &lengths, 0.03, 0.1, 0.0, 1.0 / 60.0);
         }
-        assert!(sim.now[4].distance(still[4]) < 0.15, "springs back: {:?}", sim.now[4]);
+        assert!(sim.now[4].distance(still[4]) < 0.05, "springs back: {:?}", sim.now[4]);
     }
 
     #[test]
