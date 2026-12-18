@@ -23,3 +23,4 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+| 21 | The Model Context Protocol (the open MCP specification, modelcontextprotocol.io): JSON-RPC 2.0 over stdio, tools with JSON schemas, image results | our own code (the spec only) | `hearth-link::mcp`, `hearth-mcp` | done |
