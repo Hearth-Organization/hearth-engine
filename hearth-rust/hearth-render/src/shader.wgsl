@@ -820,9 +820,17 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         }
         let shadow_tint = vec3<f32>(0.86, 0.86, 1.02);
         let sun = frame.sun_color.rgb * 1.05;
-        c += albedo * flat_sky * shadow_tint * mix(1.0, open, 0.6) * 0.62;
         // the lit tone, and a brighter third tone facing the sun
-        c += albedo / PI * sun * lit * (0.82 + 0.18 * smoothstep(0.8, 0.84, ndl));
+        let lit_tone = albedo / PI * sun * (0.82 + 0.18 * smoothstep(0.8, 0.84, ndl));
+        if (object.scatter.w > 1.5) {
+            // the model's own painted shadow colour (a VRM's MToon shade colour)
+            let fill = albedo * flat_sky * 0.12;
+            let shade_tone = albedo * object.scatter.rgb * (sun / PI * 0.82) * mix(1.0, open, 0.4) + fill;
+            c += mix(shade_tone, lit_tone + fill, lit);
+        } else {
+            c += albedo * flat_sky * shadow_tint * mix(1.0, open, 0.6) * 0.62;
+            c += lit_tone * lit;
+        }
         // rim light round the edge (strongest on the lit side)
         let rim = smoothstep(0.66, 0.7, 1.0 - nv) * (0.3 + 0.7 * lit);
         c += albedo / PI * sun * rim * 0.45;

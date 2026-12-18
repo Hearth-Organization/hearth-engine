@@ -143,6 +143,7 @@ fn convert(scene: &ufbx::Scene, base: Option<&Path>) -> ModelFile {
             metal_rough_map: None,
             emissive_map: tex(&m.pbr.emission_color),
             occlusion_in_red: false,
+            ..MaterialAsset::default()
         });
     }
 

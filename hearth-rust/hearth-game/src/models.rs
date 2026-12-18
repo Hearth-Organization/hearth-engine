@@ -212,6 +212,12 @@ pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String
             metal_rough_map: texture(m.metal_rough_map, 2, &mut notes),
             emissive_map: texture(m.emissive_map, 0, &mut notes),
             occlusion_in_red: m.occlusion_in_red,
+            alpha_cutoff: m.alpha_cutoff,
+            double_sided: m.double_sided,
+            // a VRM's anime material: toon shading, its shadow colour, ink where it has an outline
+            kind: if m.toon.is_some() { hearth_render::MaterialKind::Toon } else { hearth_render::MaterialKind::Standard },
+            shade: m.toon.as_ref().map(|t| t.shade),
+            ink: m.toon.as_ref().is_none_or(|t| t.outline),
             ..Material::default()
         });
     }

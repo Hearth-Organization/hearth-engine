@@ -8,7 +8,7 @@ publish = false
 
 [dependencies]
 # gltf (MIT OR Apache-2.0): reads glTF 2.0; images through the image crate (PNG, JPEG).
-gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names", "KHR_lights_punctual"] }
+gltf = { version = "1.4", default-features = false, features = ["import", "utils", "names", "KHR_lights_punctual", "extensions", "KHR_materials_unlit"] }
 glam = "0.34"
 hearth-vfs = { path = "../hearth-vfs" }
 hearth-render = { path = "../hearth-render" }

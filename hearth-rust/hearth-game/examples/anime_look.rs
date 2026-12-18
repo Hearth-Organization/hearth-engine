@@ -355,14 +355,60 @@ fn main() {
     let scale = 1.65 / tall;
     let place = Mat4::from_translation(Vec3::new(0.0, 0.0, -lo.z * scale)) * Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_translation(Vec3::new(-(lo.x + hi.x) * 0.5, -(lo.y + hi.y) * 0.5, 0.0));
     let stand = if shot == "courtyard" { Vec3::new(1.0, 0.4, 0.0) } else { Vec3::ZERO };
-    let place = Mat4::from_translation(stand) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2 * -1.0 + 0.3) * place;
+    let place = Mat4::from_translation(stand) * Mat4::from_rotation_z(if model.ends_with(".vrm") { 0.3 } else { std::f32::consts::FRAC_PI_2 * -1.0 + 0.3 }) * place;
     println!("model: {} parts, {:.2} tall as made, scaled {:.3}", parts.len(), tall, scale);
-    for (m, t) in parts {
+    // A relaxed standing pose instead of the T-pose: the upper arms turned down (in the world, round the model's
+    // front-to-back axis), by bone name (VRoid's and Mixamo's).
+    let file = &up.file;
+    let mut world = vec![Mat4::IDENTITY; file.nodes.len()];
+    let mut todo: Vec<(usize, Mat4, bool)> = file.roots.iter().map(|&n| (n, Mat4::IDENTITY, false)).collect();
+    while let Some((n, parent, turned)) = todo.pop() {
+        let node = &file.nodes[n];
+        let mut rot = node.rotation;
+        let lower = |name: &str| name.to_ascii_lowercase();
+        let name = lower(&node.name);
+        // the arm and the bones beside it that carry the sleeve (VRoid's J_Aim/J_Sec ..._TopsUpperArm), once each
+        let left = name.contains("l_upperarm") || name.contains("l_topsupperarm") || name.ends_with("leftarm");
+        let right = name.contains("r_upperarm") || name.contains("r_topsupperarm") || name.ends_with("rightarm");
+        let down = if turned { None } else if left { Some(-1.2f32) } else if right { Some(1.2f32) } else { None };
+        if let Some(a) = down {
+            let (_, parent_rot, _) = parent.to_scale_rotation_translation();
+            rot = parent_rot.inverse() * Quat::from_rotation_z(a) * parent_rot * rot;
+        }
+        let m = parent * Mat4::from_scale_rotation_translation(node.scale, rot, node.translation);
+        world[n] = m;
+        let now_turned = turned || down.is_some();
+        todo.extend(node.children.iter().map(|&c| (c, m, now_turned)));
+    }
+    // each drawn part's node, in the order flat_parts walks them
+    let mut part_node = Vec::new();
+    let mut walk: Vec<usize> = file.roots.clone();
+    while let Some(n) = walk.pop() {
+        if let Some(k) = file.nodes[n].mesh {
+            for _ in &file.meshes[k].parts {
+                part_node.push(n);
+            }
+        }
+        walk.extend(file.nodes[n].children.iter().copied());
+    }
+    let upright = up.settings.upright().matrix();
+    let mut skinned = Vec::new();
+    for (i, (m, t)) in parts.into_iter().enumerate() {
         let mut mat = m.material;
-        mat.kind = MaterialKind::Toon;
+        // a VRM brings its own anime materials; anything else is made toon here
+        if mat.kind != MaterialKind::Toon {
+            mat.kind = MaterialKind::Toon;
+        }
         mat.roughness = mat.roughness.max(0.35);
         mat.metallic = 0.0;
-        objs.push((Object { mesh: m.mesh, transform: place * t, material: mat }, true));
+        let skin = part_node.get(i).and_then(|&n| file.nodes[n].skin).and_then(|k| file.skins.get(k));
+        match skin {
+            Some(skin) => {
+                let bones = skin.joints.iter().zip(&skin.inverse_bind).map(|(&j, ib)| world[j] * *ib).collect();
+                skinned.push(hearth_render::SkinnedObject { object: Object { mesh: m.mesh, transform: place * upright, material: mat }, bones });
+            }
+            None => objs.push((Object { mesh: m.mesh, transform: place * t, material: mat }, true)),
+        }
     }
 
     let (eye, target, sun_dir, sun_col, sun_k, zen, hor) = match shot.as_str() {
@@ -386,6 +432,7 @@ fn main() {
     // The anime look.
     let mut anime = base.clone();
     anime.objects = objs.iter().map(|(o, _)| o.clone()).collect();
+    anime.skinned = skinned.clone();
     anime.post = Post { ink: 2.2, flat_tone: true, bloom: 0.14, bloom_threshold: 0.7, light_wash: 0.6, light_wash_from: 20.0, saturation: 1.0, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..Post::default() };
     let img = r.render(&anime).unwrap();
     hearth_render::save_png(&out.join(format!("anime-{shot}.png")), &img, w, h).unwrap();
@@ -398,6 +445,14 @@ fn main() {
             let mut o = o.clone();
             o.material.kind = MaterialKind::Standard;
             o
+        })
+        .collect();
+    plain.skinned = skinned
+        .iter()
+        .map(|k| {
+            let mut k = k.clone();
+            k.object.material.kind = MaterialKind::Standard;
+            k
         })
         .collect();
     plain.post = Post::default();

@@ -36,11 +36,28 @@ pub struct MaterialAsset {
     pub emissive_map: Option<usize>,
     /// The occlusion picture is the rough-and-metal one (its red: glTF's packed occlusion-rough-metal).
     pub occlusion_in_red: bool,
+    /// Cut out where the colour's alpha is under this (glTF's mask mode; 0: off).
+    pub alpha_cutoff: f32,
+    /// Both sides drawn.
+    pub double_sided: bool,
+    /// Anime (toon) shading, from a VRM model's MToon material (VRoid Studio and other VRM makers).
+    pub toon: Option<ToonAsset>,
+}
+
+/// A VRM model's anime material (MToon): the colour its shadow side is painted, and whether it gets an outline.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToonAsset {
+    /// The shadow side's colour (linear), times the colour picture.
+    pub shade: [f32; 3],
+    /// Drawn with ink outlines (MToon's outline width above zero).
+    pub outline: bool,
+    /// Not lit at all (eye highlights, some face parts): shown as painted.
+    pub unlit: bool,
 }
 
 impl Default for MaterialAsset {
     fn default() -> MaterialAsset {
-        MaterialAsset { name: String::new(), color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false }
+        MaterialAsset { name: String::new(), color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, alpha_cutoff: 0.0, double_sided: false, toon: None }
     }
 }
 
@@ -257,6 +274,34 @@ fn make_normals(vertices: &mut [Vertex], indices: &[u32]) {
     }
 }
 
+/// A material's anime settings: VRM 1.0's MToon extension on the material, or VRM 0.x's list.
+fn toon_of(m: &gltf::Material, vrm0: &[gltf::json::Value]) -> Option<ToonAsset> {
+    let num = |v: Option<&gltf::json::Value>| v.and_then(|x| x.as_f64()).map(|x| x as f32);
+    let rgb = |v: Option<&gltf::json::Value>| -> Option<[f32; 3]> {
+        let a = v?.as_array()?;
+        Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32, a.get(2)?.as_f64()? as f32])
+    };
+    if let Some(e) = m.extension_value("VRMC_materials_mtoon") {
+        let shade = rgb(e.get("shadeColorFactor")).unwrap_or([1.0; 3]);
+        let width = num(e.get("outlineWidthFactor")).unwrap_or(0.0);
+        let mode = e.get("outlineWidthMode").and_then(|v| v.as_str()).unwrap_or("none");
+        return Some(ToonAsset { shade, outline: width > 0.0 && mode != "none", unlit: false });
+    }
+    let p = m.index().and_then(|i| vrm0.get(i))?;
+    let shader = p.get("shader").and_then(|v| v.as_str()).unwrap_or("");
+    if shader == "VRM/MToon" {
+        let vec = p.get("vectorProperties");
+        let shade = rgb(vec.and_then(|v| v.get("_ShadeColor"))).unwrap_or([1.0; 3]);
+        let width = num(p.get("floatProperties").and_then(|f| f.get("_OutlineWidth"))).unwrap_or(0.0);
+        let mode = num(p.get("floatProperties").and_then(|f| f.get("_OutlineWidthMode"))).unwrap_or(0.0);
+        return Some(ToonAsset { shade, outline: width > 0.0 && mode > 0.5, unlit: false });
+    }
+    if shader.starts_with("VRM/Unlit") || m.unlit() {
+        return Some(ToonAsset { shade: [1.0; 3], outline: false, unlit: true });
+    }
+    None
+}
+
 fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<gltf::image::Data>]) -> ModelFile {
     let mut out = ModelFile::default();
     for (i, img) in images.iter().enumerate() {
@@ -272,8 +317,19 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
             }
         }
     }
+    // VRM 0.x keeps its anime materials in one list at the top of the file, by material index.
+    let vrm0: Vec<gltf::json::Value> = doc
+        .as_json()
+        .extensions
+        .as_ref()
+        .and_then(|e| e.others.get("VRM"))
+        .and_then(|v| v.get("materialProperties"))
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     for m in doc.materials() {
         let pbr = m.pbr_metallic_roughness();
+        let toon = toon_of(&m, &vrm0);
         out.materials.push(MaterialAsset {
             name: m.name().unwrap_or("").to_string(),
             color: pbr.base_color_factor(),
@@ -285,6 +341,14 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
             metal_rough_map: pbr.metallic_roughness_texture().map(|t| t.texture().source().index()).filter(|&i| i < out.images.len()),
             emissive_map: m.emissive_texture().map(|t| t.texture().source().index()).filter(|&i| i < out.images.len()),
             occlusion_in_red: m.occlusion_texture().map(|t| t.texture().source().index()).is_some_and(|o| Some(o) == pbr.metallic_roughness_texture().map(|t| t.texture().source().index())),
+            alpha_cutoff: match m.alpha_mode() {
+                gltf::material::AlphaMode::Mask => m.alpha_cutoff().unwrap_or(0.5).max(0.01),
+                // see-through parts (VRoid's eyelashes, hair tips, eye highlights): cut out at half
+                gltf::material::AlphaMode::Blend if toon.is_some() => 0.5,
+                _ => 0.0,
+            },
+            double_sided: m.double_sided(),
+            toon,
         });
     }
     for mesh in doc.meshes() {
