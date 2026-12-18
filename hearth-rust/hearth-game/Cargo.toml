@@ -18,6 +18,8 @@ wgpu = "30"
 gilrs = "0.11"
 glam = { version = "0.34", features = ["serde"] }
 hearth-render = { path = "../hearth-render" }
+# Surface nets for terrain cuts (tunnels, caves).
+hearth-charmaker = { path = "../hearth-charmaker" }
 hearth-world = { path = "../hearth-world" }
 hearth-physics = { path = "../hearth-physics" }
 hearth-audio = { path = "../hearth-audio" }
@@ -50,4 +52,3 @@ libc = "0.2"
 
 [dev-dependencies]
 serde_json = "1"
-hearth-charmaker = { path = "../hearth-charmaker" }
