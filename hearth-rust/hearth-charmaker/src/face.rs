@@ -44,6 +44,9 @@ impl Default for Face {
     }
 }
 
+/// The presets by name, in the creator's order.
+pub const PRESETS: &[&str] = &["cute", "sharp", "mature", "round", "wide-eyed", "fierce", "elf"];
+
 impl Face {
     pub fn preset(name: &str) -> Face {
         let f = Face::default();
@@ -59,6 +62,29 @@ impl Face {
         }
     }
 
+    /// Every slider by name, in the creator's order.
+    pub fn sliders(&mut self) -> [(&'static str, &mut f32); 22] {
+        [("eye_size", &mut self.eye_size), ("eye_width", &mut self.eye_width), ("eye_spacing", &mut self.eye_spacing), ("eye_height", &mut self.eye_height), ("eye_tilt", &mut self.eye_tilt), ("brow_height", &mut self.brow_height), ("brow_tilt", &mut self.brow_tilt), ("brow_spacing", &mut self.brow_spacing), ("nose_height", &mut self.nose_height), ("nose_size", &mut self.nose_size), ("nose_length", &mut self.nose_length), ("mouth_size", &mut self.mouth_size), ("mouth_width", &mut self.mouth_width), ("mouth_height", &mut self.mouth_height), ("cheeks", &mut self.cheeks), ("jaw_width", &mut self.jaw_width), ("chin_length", &mut self.chin_length), ("chin_width", &mut self.chin_width), ("chin_forward", &mut self.chin_forward), ("face_width", &mut self.face_width), ("ear_size", &mut self.ear_size), ("ear_point", &mut self.ear_point)]
+    }
+
+    /// The range a slider may take.
+    pub fn range(name: &str) -> (f32, f32) {
+        match name {
+            "eye_tilt" => (-0.35, 0.35),
+            "ear_point" => (0.0, 1.5),
+            "eye_spacing" | "eye_height" | "brow_height" | "brow_tilt" | "brow_spacing" | "nose_height" | "mouth_height" | "cheeks" | "chin_forward" => (-1.0, 1.0),
+            _ => (0.6, 1.5),
+        }
+    }
+
+    /// Only the sliders changed from the default: "eye_tilt=0.200,ear_point=1.000".
+    pub fn to_spec(&self) -> String {
+        let mut me = self.clone();
+        let mut d = Face::default();
+        let base: Vec<f32> = d.sliders().iter().map(|(_, v)| **v).collect();
+        me.sliders().iter().zip(base).filter(|((_, v), b)| (**v - b).abs() > 1e-4).map(|((k, v), _)| format!("{k}={:.3}", **v)).collect::<Vec<_>>().join(",")
+    }
+
     /// A preset and any slider changes: "sharp,eye_tilt=0.2,ear_point=1".
     pub fn from_spec(spec: &str) -> Face {
         let mut parts = spec.split(',').map(str::trim).filter(|p| !p.is_empty());
@@ -72,32 +98,11 @@ impl Face {
         for p in parts {
             let Some((k, v)) = p.split_once('=') else { continue };
             let Ok(v) = v.trim().parse::<f32>() else { continue };
-            let slot = match k.trim() {
-                "eye_size" => &mut f.eye_size,
-                "eye_width" => &mut f.eye_width,
-                "eye_spacing" => &mut f.eye_spacing,
-                "eye_height" => &mut f.eye_height,
-                "brow_height" => &mut f.brow_height,
-                "mouth_size" => &mut f.mouth_size,
-                "mouth_height" => &mut f.mouth_height,
-                "jaw_width" => &mut f.jaw_width,
-                "chin_length" => &mut f.chin_length,
-                "face_width" => &mut f.face_width,
-                "eye_tilt" => &mut f.eye_tilt,
-                "brow_tilt" => &mut f.brow_tilt,
-                "brow_spacing" => &mut f.brow_spacing,
-                "nose_height" => &mut f.nose_height,
-                "nose_size" => &mut f.nose_size,
-                "nose_length" => &mut f.nose_length,
-                "mouth_width" => &mut f.mouth_width,
-                "cheeks" => &mut f.cheeks,
-                "chin_width" => &mut f.chin_width,
-                "chin_forward" => &mut f.chin_forward,
-                "ear_size" => &mut f.ear_size,
-                "ear_point" => &mut f.ear_point,
-                _ => continue,
-            };
-            *slot = v.clamp(-2.0, 2.5);
+            let k = k.trim();
+            let (lo, hi) = Face::range(k);
+            if let Some((_, slot)) = f.sliders().into_iter().find(|(n, _)| *n == k) {
+                *slot = v.clamp(lo, hi);
+            }
         }
         f
     }

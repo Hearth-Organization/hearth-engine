@@ -51,6 +51,9 @@ impl Group {
     }
 }
 
+/// The presets by name, in the creator's order.
+pub const PRESETS: &[&str] = &["long", "bob", "ponytail", "twintails", "short"];
+
 impl Style {
     /// The hairstyle presets.
     pub fn preset(name: &str) -> Style {
