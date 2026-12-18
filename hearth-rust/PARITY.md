@@ -897,6 +897,14 @@ never Unreal code. Each has a cheap path for the i3 laptop.
 ## "add it and finish the Engine, Also add the ability for more AI control specificly you so you can write new parts
 ## into the engine without needing a full rebuild")
 
+- [x] Any AI drives the engine over the Model Context Protocol (the audit's "5.8 MCP plugin", our own build):
+  `hearth-link::mcp` and the `hearth-mcp` command (MCP over stdio, versions 2025-06-18, 2025-03-26 and 2024-11-05):
+  13 editor tools through Hearth Link (level, open, save, Play, Stop, tools, selection, find, select, place, move,
+  console, a picture of the view as an image) and one tool for each of the helper's 47 operations through its request
+  files, so the game's token and Settings › Claude's switches apply to every AI; nothing listens on the network and
+  tokens never come back in answers. The Claude panel's "Copy the set-up for any AI app (MCP)". Tests in
+  `hearth-link` (the protocol, a stand-in helper, every helper operation a tool) and the editor's
+  `the_claude_panel_offers_the_mcp_set_up` (picture `screen-claude-mcp.png`).
 - [x] Controller rumble: `Input::rumble(strong, weak, seconds)` from the game (both motors, at most ten seconds),
   played by the game window on every controller that can rumble (gilrs force feedback), never when the player
   turned it off (`Input::rumble_off`); test `rumbles_are_kept_for_the_window_within_limits_and_never_when_turned_off`
