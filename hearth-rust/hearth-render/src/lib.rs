@@ -2688,7 +2688,7 @@ impl Renderer {
                 if lists.triangles == 0 {
                     continue;
                 }
-                let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material)?;
+                let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material, None)?;
                 let shadow = lists.shadow.as_ref().map(|(a, _)| (self.one_place.clone(), a.clone()));
                 items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib: lists.out.clone(), count: lists.triangles * 3, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: Some((self.one_place.clone(), lists.args.clone())), near_culled: shadow, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
                 continue;
