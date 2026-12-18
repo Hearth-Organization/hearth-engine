@@ -19,6 +19,7 @@ pub mod gpu_particles;
 pub mod instancing;
 pub mod many_lights;
 pub mod gi;
+pub mod accum;
 mod particles;
 mod post;
 pub mod rt;
@@ -30,6 +31,7 @@ pub use gpu_particles::{GpuCollide, GpuEmitter};
 pub use instancing::{Instanced, InstancesId};
 pub use many_lights::LampShadows;
 pub use gi::GiVolume;
+pub use accum::MovieLens;
 pub use post::{halton_jitter, halton_jitter_n, Post, Upscale};
 pub use water::Water;
 

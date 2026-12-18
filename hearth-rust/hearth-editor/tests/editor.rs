@@ -824,6 +824,11 @@ fn a_cinematic_renders_to_a_film_that_plays_back() {
     assert_eq!((film.width, film.height), (1280, 720));
     film.advance(10.0).unwrap();
     assert!((14..=15).contains(&film.frames), "half a second at 30 a second: {}", film.frames);
+    // the vertical film from the same render (the owner's rule: every video in both shapes)
+    let mut tall = hearth_video::Video::open(&dir.join("opening-vertical.h264"), 30.0).unwrap();
+    assert_eq!((tall.width, tall.height), (720, 1280));
+    tall.advance(10.0).unwrap();
+    assert_eq!(tall.frames, film.frames);
     assert_eq!((r.width, r.height), (640, 400), "the editor's picture size is put back");
     let _ = std::fs::remove_dir_all(&dir);
 }

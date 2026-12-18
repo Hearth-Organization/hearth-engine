@@ -23,6 +23,10 @@ The whole engine in Hearth's own look, built from the approved mockups:
   camera and remembers the light reaching each one, so a closed room is lit by the room, not the sky, and colour
   bounces off walls even off screen. A few probes are refreshed each frame. Off, Low (the laptop), Medium, High in
   the editor's Sky and light.
+- **Movie render: real lens blur, motion blur, and both shapes.** A cinematic's movie can use a lens (focal length,
+  f-number, focus) and a shutter: each frame is several pictures averaged, so out-of-focus things blur like a real
+  camera and moving things streak. Every movie also comes out vertical (9:16) beside the landscape one, cut from the
+  same render. In the editor's Cinematics › Movie lens.
 
 ## 1.0
 

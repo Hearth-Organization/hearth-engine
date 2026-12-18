@@ -273,6 +273,15 @@ switch and a cheap setting for the i3/Intel laptop.
   Unit tests (the grid following the camera, the order) and render test `tests/gi.rs` (a closed room under a bright
   sky: `gi-before.png`, `gi-after.png`; red bounced across the room: `gi-lamp-before.png`, `gi-lamp-after.png`).
   Not yet: the ray-traced update on RT cards (rays instead of the six views), probes moved out of walls.
+- [x] Accumulation depth of field and both shapes from one movie render (Movie Render Queue-style): `Cinematic::lens`
+  (`hearth-render::MovieLens`: focal length, f-number, focus distance, pictures per frame, shutter) averages several
+  pictures per frame in linear light (`hearth-render::accum`): the camera moved across the lens's opening looking at
+  the focus point (true lens blur), and moments across the shutter (motion blur). `Cinematic::vertical` (on by
+  default, the owner's rule): each frame drawn once as an open-gate square, the landscape film its middle rows and
+  the vertical (9:16) film its middle columns (`render_movie_shapes`; the editor writes `name.h264` and
+  `name-vertical.h264`). The editor's Cinematics › Movie lens. Unit tests (the focus plane stays still, linear
+  averaging, the crops) and render test `tests/accum.rs` (`movie-dof-before.png`, `movie-dof-after.png`,
+  `movie-landscape.png`, `movie-vertical.png`); the editor's film test checks the vertical film.
 
 ## Physics (PhysX)
 

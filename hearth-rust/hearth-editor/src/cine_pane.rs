@@ -247,13 +247,19 @@ impl Editor {
         }
     }
 
-    /// Renders a cinematic to a film next to the level (name.h264, 1280 x 720, 30 a second).
+    /// Renders a cinematic to films next to the level, 30 a second: landscape (name.h264, 1280 x 720) and, from the
+    /// same render, vertical (name-vertical.h264, 720 x 1280) unless the cinematic turns that off (the owner's rule:
+    /// every video in both shapes). The cinematic's lens gives depth of field and motion blur.
     pub fn render_movie(&mut self, cinematic: Entity, renderer: &mut hearth_render::Renderer) -> Result<PathBuf, String> {
         let name = self.game.world.get::<Name>(cinematic).map(|n| n.0.to_lowercase().replace(' ', "-")).unwrap_or_else(|| "cinematic".into());
         let path = self.folder.join(format!("{name}.h264"));
-        match hearth_game::cinematics::render_movie(&mut self.game.world, renderer, cinematic, 30.0, (1280, 720), &path) {
-            Ok(frames) => {
-                self.note(format!("rendered {frames} pictures to {}", path.display()));
+        let vertical = self.folder.join(format!("{name}-vertical.h264"));
+        match hearth_game::cinematics::render_movie_shapes(&mut self.game.world, renderer, cinematic, 30.0, (1280, 720), &path, Some(&vertical)) {
+            Ok(made) => {
+                match &made.vertical {
+                    Some(v) => self.note(format!("rendered {} pictures to {} and {}", made.frames, path.display(), v.display())),
+                    None => self.note(format!("rendered {} pictures to {}", made.frames, path.display())),
+                }
                 Ok(path)
             }
             Err(e) => {
@@ -837,6 +843,19 @@ impl Editor {
                             }
                         }
                     });
+                    ui.separator();
+                    ui.label("Movie lens");
+                    edited |= ui.add(egui::Slider::new(&mut c.lens.samples, 1..=64).text("Pictures per frame (smoother blur, slower)")).changed();
+                    edited |= ui.add(egui::Slider::new(&mut c.lens.f_stop, 0.0..=22.0).text("f-number (0: everything sharp)")).changed();
+                    if c.lens.f_stop > 0.0 {
+                        edited |= ui.add(egui::Slider::new(&mut c.lens.focal_mm, 12.0..=200.0).text("Focal length (mm)")).changed();
+                        edited |= ui.add(egui::Slider::new(&mut c.lens.focus_distance, 0.3..=200.0).logarithmic(true).text("Focus at (m)")).changed();
+                    }
+                    edited |= ui.add(egui::Slider::new(&mut c.lens.shutter, 0.0..=1.0).text("Shutter (motion blur; 0.5 the film look)")).changed();
+                    if c.lens.samples < 2 && (c.lens.f_stop > 0.0 || c.lens.shutter > 0.0) {
+                        ui.label("Depth of field and motion blur need 2 or more pictures per frame.");
+                    }
+                    edited |= ui.checkbox(&mut c.vertical, "Vertical (9:16) film too, from the same render").changed();
                     if ui.button("Render a movie").on_hover_text("Every moment of it, through its shots' cameras, as a film next to the level").clicked() {
                         pane.movie = true;
                     }
