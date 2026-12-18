@@ -57,6 +57,9 @@ pub struct Vertex {
 /// How often (frames) the far sun shadow is drawn again when its view hasn't changed: for things moving across it.
 const SUN_FAR_EVERY: u32 = 8;
 
+/// When the frame began, its parts' processor times so far, and the last whole frame's.
+type CpuMarks = (Option<std::time::Instant>, Vec<(&'static str, f32)>, Vec<(&'static str, f32)>);
+
 /// Draw calls sent since the last frame began (every renderer in the process: there's one).
 static DRAW_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -791,7 +794,7 @@ pub struct Renderer {
     object_pool: std::sync::Mutex<ObjectPool>,
     /// The processor's time for each part of the last frame's drawing (between the graphics card's marks), and when
     /// the current part began: what to make quicker when drawing holds a frame up.
-    cpu_marks: std::sync::Mutex<(Option<std::time::Instant>, Vec<(&'static str, f32)>, Vec<(&'static str, f32)>)>,
+    cpu_marks: std::sync::Mutex<CpuMarks>,
     prev_view_proj: Option<Mat4>,
     velocity: Option<(wgpu::Texture, [u32; 2])>,
     /// Bound instead of the probes while drawing into them.
@@ -1898,7 +1901,7 @@ impl Renderer {
         let mut rgba = self.read_rgba(&texture)?;
         // a window's picture is often blue-green-red
         if matches!(w.view_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
-            for px in rgba.chunks_exact_mut(4) {
+            for px in rgba.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
         }
