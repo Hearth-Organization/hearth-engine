@@ -262,7 +262,7 @@ pub fn tree_box(ui: &mut egui::Ui, w: &mut World, e: Entity, folder: &std::path:
             ui.label("Leaves");
         });
         done |= ui.checkbox(&mut t.detail, "Nanite-style detail (full up close, fewer triangles far away)").changed();
-        let said = egui::Id::new(("tree saved", e));
+        let said = egui::Id::unique(("tree saved", e));
         if ui.button("Save as a plant model").on_hover_text("A .glb in the project's trees folder, for the terrain's plants").clicked() {
             let path = folder.join("trees").join(format!("tree-{}.glb", t.seed));
             let text = match hearth_game::trees::save_model(t, &path) {
