@@ -322,9 +322,9 @@ fn picture(s: &Style) -> Image {
             // the shine ring: a bright band a fifth of the way down, shaped like a row of brush strokes
             let wave = 0.012 * (u * 3.0 * std::f32::consts::TAU).sin();
             let band = (1.0 - ((t - 0.2 - wave).abs() / 0.035).min(1.0)) * s.shine;
-            for k in 0..3 {
-                let v = c[k] * strand;
-                c[k] = v + (1.0 - v) * band * 0.75;
+            for ck in c.iter_mut().take(3) {
+                let v = *ck * strand;
+                *ck = v + (1.0 - v) * band * 0.75;
             }
             let i = ((y * w + x) * 4) as usize;
             rgba[i] = srgb(c[0]);
