@@ -155,7 +155,8 @@ pub struct FogInput<'a> {
 pub(crate) struct FogPass {
     quality: FogQuality,
     scatter: wgpu::Texture,
-    pub integrated: wgpu::Texture,
+    /// Kept with its view (what the main shader reads).
+    _integrated: wgpu::Texture,
     pub integrated_view: wgpu::TextureView,
     params: wgpu::Buffer,
     inject_layout: wgpu::BindGroupLayout,
@@ -216,7 +217,7 @@ impl FogPass {
         };
         let inject = make(&inject_layout, "inject");
         let integrate = make(&integrate_layout, "integrate");
-        FogPass { quality, scatter, integrated, integrated_view, params, inject_layout, integrate_layout, inject, integrate }
+        FogPass { quality, scatter, _integrated: integrated, integrated_view, params, inject_layout, integrate_layout, inject, integrate }
     }
 
     pub fn quality(&self) -> FogQuality {

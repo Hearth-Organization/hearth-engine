@@ -74,7 +74,7 @@ fn a_lamp_glows_in_the_mist_and_a_fog_box_is_misty_inside() {
     scene.objects.push(Object { mesh: cube, transform: Mat4::from_translation(Vec3::new(0.0, 6.0, 2.0)) * Mat4::from_scale(Vec3::new(30.0, 0.2, 10.0)), material: Material { color: [0.05, 0.05, 0.05, 1.0], ..Material::default() } });
     scene.lights.push(PointLight { position: Vec3::new(-2.0, 0.0, 1.5), color: [1.0, 0.8, 0.5], intensity: 6.0, range: 4.0, spot: None, shadows: false, size: 0.0, along: Vec3::ZERO, across: Vec3::ZERO });
     scene.fog = Some(Fog { color: [0.7, 0.7, 0.75], density: 0.03, height_falloff: 0.0, base_height: 0.0, max: 1.0, sun_glow: 0.0 });
-    scene.fog_volumes.push(FogVolume { center: [2.5, 0.0, 1.5], half_size: [1.0, 1.0, 1.0], density: 0.6, color: [0.6, 0.9, 1.0], soft: 0.3 });
+    scene.fog_volumes.push(FogVolume { center: [0.5, 0.0, 1.5], half_size: [1.0, 1.0, 1.0], density: 0.6, color: [0.6, 0.9, 1.0], soft: 0.3 });
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
     let before = r.render(&scene).unwrap();
     save_png(&dir.join("fog-lamp-before.png"), &before, w, h).unwrap();
@@ -87,12 +87,14 @@ fn a_lamp_glows_in_the_mist_and_a_fog_box_is_misty_inside() {
     };
     let (lx, ly) = at(Vec3::new(-2.0, 0.0, 1.5));
     let glow = area(&after, w, lx - 3, ly + 8, lx + 3, ly + 14);
-    let glow_before = area(&before, w, lx - 3, ly + 8, lx + 3, ly + 14);
-    let (bx, by) = at(Vec3::new(2.5, 0.0, 1.5));
+    // air out of the lamp's reach, and the same distance from the lamp as the box but outside it
+    let (dx, dy) = at(Vec3::new(4.0, 0.0, 2.8));
+    let dark = area(&after, w, dx - 4, dy - 4, dx + 4, dy + 4);
+    let (bx, by) = at(Vec3::new(0.5, 0.0, 1.5));
     let boxed = area(&after, w, bx - 4, by - 4, bx + 4, by + 4);
-    let (ox, oy) = at(Vec3::new(0.3, 0.0, 2.8));
+    let (ox, oy) = at(Vec3::new(-4.5, 0.0, 1.5));
     let open = area(&after, w, ox - 4, oy - 4, ox + 4, oy + 4);
-    println!("lamp glow {glow_before:.1} -> {glow:.1}; in the box {boxed:.1}, open air {open:.1}");
-    assert!(glow > glow_before + 6.0, "the lamp lights the mist round it: {glow:.1} vs {glow_before:.1}");
-    assert!(boxed > open + 6.0, "the fog box is mistier than the air: {boxed:.1} vs {open:.1}");
+    println!("lamp glow {glow:.1}, unlit air {dark:.1}; in the box {boxed:.1}, open air as near the lamp {open:.1}");
+    assert!(glow > dark + 20.0, "the lamp lights the mist round it: {glow:.1} vs {dark:.1}");
+    assert!(boxed > open * 1.5 + 4.0, "the fog box is mistier than the air: {boxed:.1} vs {open:.1}");
 }
