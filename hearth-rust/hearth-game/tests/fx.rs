@@ -28,7 +28,7 @@ fn effects_play_on_entities_and_are_drawn() {
     g.world.insert(gun, fx_of("Shell casings"));
     let floor = g.world.spawn_named("Floor", Transform { translation: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::splat(12.0) });
     g.world.insert(floor, hearth_game::Primitive { color: [0.25, 0.27, 0.3, 1.0], ..hearth_game::Primitive::new(hearth_game::BasicShape::Plane) });
-    let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(0.0, -7.0, 1.8)));
+    let cam = g.world.spawn_named("Camera", Transform::at(Vec3::new(0.0, -4.6, 1.4)));
     g.world.insert(cam, View { fov: 55.0, ..View::default() });
     for f in 0..80 {
         // The sword swings round.
