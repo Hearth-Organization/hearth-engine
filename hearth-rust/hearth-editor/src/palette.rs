@@ -183,7 +183,7 @@ pub const COMMANDS: &[(Command, &str, &str, &str)] = &[
     (Command::ShowLevel, "Show what's in the level", "View", ""),
     (Command::Settings, "Settings", "Edit", ""),
     (Command::PhysicsSettings, "Physics (what collides with what, gravity, the player's body)", "Level", ""),
-    (Command::Sandbox, "Sandbox (try changes without touching the level, merge the ones you like)", "Level", ""),
+    (Command::Sandbox, "Sandbox: try out changes, keep the good ones", "Level", ""),
     (Command::AddComponent, "Add component (give the picked thing a part)", "Level", ""),
     (Command::ScriptConsole, "Script console (Hearth Script on the open level)", "View", ""),
     (Command::AudioMixing, "Audio and mixing (every sound, the mixer, why one can't be heard)", "View", ""),
