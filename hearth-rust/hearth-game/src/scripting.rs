@@ -8,6 +8,9 @@
 //! z, or nil), `distance(a, b)`, `time()`, `held(action)`, `move_to(name, x, y, z)`, `move_by(name, x, y, z)`,
 //! `turn_to(name, degrees)`, `hide(name)`, `show(name)`, `destroy(name)`, `console(line)`, `send(event, …)` (to
 //! every script), `after(seconds, event, …)` (to this script, later) and `eval(text)` (works out a sum).
+//! Fighting (see `combat`): `use_ability`, `press`, `apply_effect`, `remove_effect`, `add_tag`, `remove_tag`,
+//! `set_attribute`, `attribute`, `has_tag`, `cooldown`, `is_down`; and `when hit(attacker, target, ability, part)`,
+//! `when died(who, by)` and the other fight events.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -43,6 +46,7 @@ enum Cmd {
     GoTo(String),
     Shift,
     Ran(String, u32),
+    Fight(String, hearth_ability::Order),
 }
 
 /// Events for every script from elsewhere in the game (a hunter sees the player: "sees_player"), sent next frame.
@@ -94,6 +98,8 @@ struct Shared {
     commands: Vec<Cmd>,
     items: std::collections::BTreeMap<String, i64>,
     file: String,
+    /// Fighters as scripts see them this frame (by name).
+    fighters: std::collections::BTreeMap<String, hearth_ability::Look>,
 }
 
 struct Loaded {
@@ -185,6 +191,13 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("take", "item", "the player loses an item"),
     ("go_to", "level", "the game opens another level"),
     ("shift_rooms", "", "the generated rooms rearrange"),
+    ("use_ability", "fighter, ability", "the fighter uses an ability (its cost and cooldown count)"),
+    ("press", "fighter, action", "presses the fighter's combo (light, heavy)"),
+    ("apply_effect", "fighter, effect", "puts an effect on the fighter (Burn, Rage)"),
+    ("remove_effect", "fighter, effect", "takes an effect off the fighter"),
+    ("add_tag", "fighter, tag", "gives the fighter a tag (State.Invulnerable)"),
+    ("remove_tag", "fighter, tag", "takes a tag away"),
+    ("set_attribute", "fighter, attribute, value", "sets an attribute (health 100)"),
 ];
 
 fn game_functions(engine: &mut Engine, shared: &Rc<RefCell<Shared>>) {
@@ -284,6 +297,55 @@ fn game_functions(engine: &mut Engine, shared: &Rc<RefCell<Shared>>) {
             Ok(Value::Nil)
         });
     }
+    // Fighting (hearth-ability): orders by the fighter's name, carried out at the next fight step.
+    let orders: [(&str, fn(String) -> hearth_ability::Order); 6] = [
+        ("use_ability", hearth_ability::Order::Start),
+        ("press", hearth_ability::Order::Press),
+        ("apply_effect", hearth_ability::Order::Apply),
+        ("remove_effect", hearth_ability::Order::Remove),
+        ("add_tag", hearth_ability::Order::AddTag),
+        ("remove_tag", hearth_ability::Order::RemoveTag),
+    ];
+    for (fname, make) in orders {
+        let s = shared.clone();
+        engine.register(fname, move |a| {
+            let (who, what) = (text_arg(a, 0, fname)?, text_arg(a, 1, fname)?);
+            s.borrow_mut().commands.push(Cmd::Fight(who, make(what)));
+            Ok(Value::Nil)
+        });
+    }
+    let s = shared.clone();
+    engine.register("set_attribute", move |a| {
+        let (who, name) = (text_arg(a, 0, "set_attribute")?, text_arg(a, 1, "set_attribute")?);
+        let v = num_arg(a, 2, "set_attribute")?;
+        s.borrow_mut().commands.push(Cmd::Fight(who, hearth_ability::Order::SetBase(name, v as f32)));
+        Ok(Value::Nil)
+    });
+    let s = shared.clone();
+    engine.register("attribute", move |a| {
+        let (who, name) = (text_arg(a, 0, "attribute")?, text_arg(a, 1, "attribute")?);
+        let sh = s.borrow();
+        let look = sh.fighters.get(&who).ok_or_else(|| format!("attribute: \"{who}\" isn't a fighter"))?;
+        Ok(look.attribute(&name).map(|v| Value::Num(v as f64)).unwrap_or(Value::Nil))
+    });
+    let s = shared.clone();
+    engine.register("has_tag", move |a| {
+        let (who, tag) = (text_arg(a, 0, "has_tag")?, text_arg(a, 1, "has_tag")?);
+        let has = s.borrow().fighters.get(&who).is_some_and(|l| l.has_tag(&tag));
+        Ok(Value::Bool(has))
+    });
+    let s = shared.clone();
+    engine.register("cooldown", move |a| {
+        let (who, ability) = (text_arg(a, 0, "cooldown")?, text_arg(a, 1, "cooldown")?);
+        let left = s.borrow().fighters.get(&who).map(|l| l.cooldown(&ability)).unwrap_or(0.0);
+        Ok(Value::Num(left as f64))
+    });
+    let s = shared.clone();
+    engine.register("is_down", move |a| {
+        let who = text_arg(a, 0, "is_down")?;
+        let down = s.borrow().fighters.get(&who).is_some_and(|l| l.down);
+        Ok(Value::Bool(down))
+    });
     let s = shared.clone();
     engine.register("has", move |a| {
         let item = text_arg(a, 0, "has")?;
@@ -395,6 +457,7 @@ pub fn system(w: &mut World) {
         sh.places = w.query::<Name>().map(|(e, n)| (n.0.clone(), crate::view::world_matrix(w, e).w_axis.truncate())).collect();
         sh.held = w.resource::<crate::Input>().map(|i| i.held_actions().into_iter().collect()).unwrap_or_default();
         sh.items = w.resource::<Inventory>().map(|i| i.0.clone()).unwrap_or_default();
+        sh.fighters = w.resource::<crate::combat::CombatLooks>().map(|l| l.0.clone()).unwrap_or_default();
     }
     // Things sliding along (doors opening).
     if let Some(mut sl) = w.remove_resource::<Slides>() {
@@ -593,6 +656,10 @@ pub fn system(w: &mut World) {
                 Cmd::GoTo(level) => w.insert_resource(NextLevel(level)),
                 Cmd::Shift => w.insert_resource(ShiftRooms),
                 Cmd::Ran(file, block) => w.insert_resource(ScriptTrace { file, block, at: now }),
+                Cmd::Fight(who, order) => match w.resource_mut::<crate::combat::CombatOrders>() {
+                    Some(o) => o.0.push((who, order)),
+                    None => w.insert_resource(crate::combat::CombatOrders(vec![(who, order)])),
+                },
             }
         }
     }

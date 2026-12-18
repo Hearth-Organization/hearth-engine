@@ -23,3 +23,4 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+| 18 | Abilities, effects, tags and combo windows (ideas only, from public descriptions of gameplay ability systems); closest points of two segments (Ericson, *Real-Time Collision Detection*, 2005, 5.1.9); the separating axis test for turned boxes (Gottschalk, Lin and Manocha, *OBBTree*, SIGGRAPH 1996); golden-section search (Kiefer, 1953) | our own code | `hearth-ability` | done |
