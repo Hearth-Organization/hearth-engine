@@ -1,0 +1,10 @@
+[package]
+name = "hearth-charmaker"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Hearth's anime character maker: characters made from settings, saved as VRM 1.0"
+
+[dependencies]
+glam = "0.34"
+serde_json = "1"
