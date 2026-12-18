@@ -19,4 +19,5 @@ hearth-detail = { path = "../hearth-detail" }
 
 [dev-dependencies]
 naga = { version = "30", features = ["wgsl-in"] }
+serde_json = "1"
 hearth-detail = { path = "../hearth-detail" }

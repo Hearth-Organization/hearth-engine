@@ -40,11 +40,15 @@ pub struct Settings {
     /// The 3D picture drawn at this share of the window's size and stretched to fill it (a resolution scale: 0.67
     /// draws a 2880-pixel-wide window's picture at 1920). 1: the window's own size.
     pub render_scale: f32,
+    /// The temporal upscaler (the player's choice; Off leaves it to the game's own look): the 3D picture drawn at
+    /// 67 % (Quality), 58 % (Balanced) or 50 % (Performance, for the i3/Intel laptop and handhelds) and rebuilt to
+    /// full size over frames, sharper than `render_scale`'s plain stretch.
+    pub upscale: hearth_render::Upscale,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { width: 1280, height: 720, fullscreen: false, exclusive: false, refresh_mhz: 0, monitor: String::new(), vsync: true, capture_mouse: false, sound: true, render_scale: 1.0 }
+        Settings { width: 1280, height: 720, fullscreen: false, exclusive: false, refresh_mhz: 0, monitor: String::new(), vsync: true, capture_mouse: false, sound: true, render_scale: 1.0, upscale: hearth_render::Upscale::Off }
     }
 }
 
@@ -428,6 +432,10 @@ impl App {
     }
 
     fn draw(&mut self) {
+        // The player's upscaler setting over the game's own.
+        if self.settings.upscale != hearth_render::Upscale::Off {
+            self.scene.post.upscale = self.settings.upscale;
+        }
         let (Some(r), Some(window)) = (&mut self.renderer, &self.window) else { return };
         if self.game.ui.is_empty() {
             if let Err(e) = r.present(&self.scene) {
