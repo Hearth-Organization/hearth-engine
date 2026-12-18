@@ -19,6 +19,7 @@ pub mod levelgen_pane;
 pub mod package_pane;
 pub mod project_pane;
 pub mod pathing_pane;
+pub mod pcg_pane;
 pub mod particle_pane;
 pub mod anim_graph_pane;
 pub mod splash;
@@ -139,11 +140,16 @@ pub struct TerrainBrush {
     pub layer: Option<u8>,
     /// Planting a kind of plant (the terrain's `Plants`, by place in its list); Ctrl takes them away.
     pub plant: Option<usize>,
+    /// Cutting caves, cuttings and overhangs (voxels, `hearth_game::terrain_cuts`): drag digs a ball the brush's
+    /// size (Ctrl: adds rock), one ball every half a brush moved.
+    pub cave: bool,
+    /// Where the last ball was cut in this stroke.
+    pub last_cut: Option<Vec3>,
 }
 
 impl Default for TerrainBrush {
     fn default() -> TerrainBrush {
-        TerrainBrush { radius: 4.0, strength: 2.0, lower: false, at: None, stroking: false, layer: None, plant: None }
+        TerrainBrush { radius: 4.0, strength: 2.0, lower: false, at: None, stroking: false, layer: None, plant: None, cave: false, last_cut: None }
     }
 }
 
@@ -534,6 +540,55 @@ impl Editor {
         e.game.world.update_transforms();
         e.stable = e.snapshot();
         e
+    }
+
+    /// The world grid's commands (hearth_game::world_grid): split the level into streamed cells next to its file
+    /// (`<level>-grid`), bring them back to edit, or build the far proxies again. Splitting and gathering change
+    /// files on disk, so the level is saved straight after (undo can't put the files back).
+    pub fn world_grid(&mut self, c: Command) {
+        use hearth_game::world_grid;
+        if self.playing.is_some() {
+            self.note("World grid: stop playing first");
+            return;
+        }
+        let Some(path) = self.path.clone() else {
+            self.note("World grid: save the level first (its cells are kept next to it)");
+            return;
+        };
+        let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.folder.clone());
+        let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "level".into());
+        let folder = format!("{}-grid", name.replace(['/', '\\', '.'], "-"));
+        let said = match c {
+            Command::WorldGridSplit => world_grid::split(&mut self.game.world, &self.registry, &dir, &folder, &world_grid::GridSettings::default()).map(|r| {
+                let layers: Vec<String> = r.layers.iter().map(|(n, size, cells)| format!("{n}: {cells} cells of {size} m")).collect();
+                self.note_all(r.notes.clone());
+                format!("World grid: {} things cut into cells ({}), {} kept in the level, {} far proxies", r.moved, layers.join(", "), r.kept, r.proxies)
+            }),
+            Command::WorldGridGather => world_grid::gather(&mut self.game.world, &self.registry, &dir).map(|n| format!("World grid: {n} things are back in the level to edit; split again when you're done")),
+            _ => {
+                let grid = self.game.world.query::<world_grid::WorldGrid>().next().map(|(_, g)| g.folder.clone());
+                match grid {
+                    Some(f) => world_grid::build_proxies(&self.registry, &dir, &f).map(|(n, notes)| {
+                        self.note_all(notes);
+                        format!("World grid: {n} far proxies built")
+                    }),
+                    None => Err("this level has no world grid yet (split it first)".into()),
+                }
+            }
+        };
+        match said {
+            Ok(text) => {
+                self.note(text);
+                if c != Command::WorldGridProxies {
+                    self.selected = None;
+                    self.changed();
+                    if let Err(e) = self.save(&path) {
+                        self.note(format!("World grid: the level couldn't be saved: {e}"));
+                    }
+                }
+            }
+            Err(e) => self.note(format!("World grid: {e}")),
+        }
     }
 
     pub fn world(&self) -> &World {
@@ -1008,6 +1063,11 @@ impl Editor {
             // Cinematics' voice lines and sounds are named from the project's folder.
             let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
             self.game.world.insert_resource(hearth_game::cinematics::ProjectFolder(project));
+            // Streamed parts and the world grid's cells are read from the level's own folder, as the game does.
+            let dir = self.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_else(|| self.folder.clone());
+            if let Some(s) = self.game.world.resource_mut::<hearth_game::streaming::Streaming>() {
+                s.folder = dir;
+            }
             self.note("playing: physics runs. Stop puts everything back.");
             crash::doing("playing");
         }
@@ -1140,6 +1200,7 @@ impl Editor {
         self.scene.wireframe = self.wireframe;
         // Settings › Viewport and play › Graphics in the view: only ever lighter than the level asks.
         let g = &self.settings.values;
+        renderer.detail_on_gpu = g.view_detail_on_gpu;
         self.scene.ray_tracing &= g.view_ray_tracing;
         self.scene.shadow_cascades &= g.view_sharp_shadows;
         if !g.view_particles {
@@ -1896,6 +1957,8 @@ impl Editor {
             Command::FocusSelection => sel,
             Command::PlayHere => self.playing.is_none(),
             Command::ParticleEditor => self.selected.is_some_and(|e| self.game.world.has::<hearth_game::ParticleEmitter>(e)),
+            Command::WorldGridSplit => self.playing.is_none() && self.path.is_some() && self.game.world.query::<hearth_game::world_grid::WorldGrid>().next().is_none(),
+            Command::WorldGridGather | Command::WorldGridProxies => self.playing.is_none() && self.game.world.query::<hearth_game::world_grid::WorldGrid>().next().is_some(),
             _ => true,
         }
     }
@@ -1974,6 +2037,31 @@ impl Editor {
             }
             Command::AddEmpty => {
                 self.add_empty(renderer);
+            }
+            Command::WorldGridSplit | Command::WorldGridGather | Command::WorldGridProxies => self.world_grid(c),
+            Command::AddTree => {
+                let e = self.add_empty(renderer);
+                self.game.world.insert(e, hearth_game::trees::GrownTree::default());
+                self.rename(e, "Tree");
+                self.changed();
+            }
+            Command::AddScatter => {
+                let e = self.add_empty(renderer);
+                // The rail-side rules when there's a track to follow; otherwise trees on the ground.
+                let track = self.game.world.query::<hearth_game::rails::Track>().find_map(|(t, _)| self.game.world.get::<Name>(t).map(|n| n.0.clone()));
+                let graph = match track {
+                    Some(t) => hearth_game::pcg::PcgGraph::rail_side(&t),
+                    None => {
+                        let mut g = hearth_game::pcg::PcgGraph::default();
+                        let ground = g.add(hearth_game::pcg::PcgRule::OnGround { per_100m2: 1.0 }, &[]);
+                        let shaped = g.add(hearth_game::pcg::PcgRule::Shape { yaw: true, min_scale: 0.8, max_scale: 1.3, jitter: 0.5, on_ground: true }, &[ground]);
+                        g.add(hearth_game::pcg::PcgRule::Place { model: String::new(), shape: Some(BasicShape::Cone), color: [0.12, 0.35, 0.12, 1.0] }, &[shaped]);
+                        g
+                    }
+                };
+                self.game.world.insert(e, graph);
+                self.rename(e, "Scatter rules");
+                self.changed();
             }
             Command::AddWhiteBox => {
                 let e = self.add_empty(renderer);
@@ -2202,6 +2290,11 @@ impl Editor {
             Command::Redo => "Nothing to redo",
             Command::Unpack => "Choose a prefab first",
             Command::ParticleEditor => "Choose something with particles first (Add › Particles makes some)",
+            Command::WorldGridSplit if self.playing.is_some() => "Stop playing first",
+            Command::WorldGridSplit if self.path.is_none() => "Save the level first: its cells are kept next to it",
+            Command::WorldGridSplit => "This level is already split: bring the cells back in first",
+            Command::WorldGridGather | Command::WorldGridProxies if self.playing.is_some() => "Stop playing first",
+            Command::WorldGridGather | Command::WorldGridProxies => "This level has no world grid yet (split it first)",
             _ => "Can't be used right now",
         })
     }
@@ -2350,6 +2443,11 @@ impl Editor {
             self.item(ui, Command::LevelGenerator, "Level Generator", renderer);
             self.item(ui, Command::Lighting, "Lighting and look", renderer);
             self.item(ui, Command::Pathing, "Monster pathing", renderer);
+            ui.menu_button("World grid (huge worlds)", |ui| {
+                self.item(ui, Command::WorldGridSplit, "Split into streamed cells", renderer);
+                self.item(ui, Command::WorldGridGather, "Bring the cells back in to edit", renderer);
+                self.item(ui, Command::WorldGridProxies, "Build the far proxies again", renderer);
+            });
             ui.separator();
             self.item(ui, Command::SaveAs, "Export level…", renderer);
             if ui.button("Level settings").on_hover_text("The whole level's sky, light and finish (nothing picked)").clicked() {
@@ -2374,6 +2472,8 @@ impl Editor {
                     self.item(ui, c, n, renderer);
                 }
                 self.item(ui, Command::AddWhiteBox, "Grey box (block out rooms)", renderer);
+                self.item(ui, Command::AddScatter, "Scatter rules (PCG)", renderer);
+                self.item(ui, Command::AddTree, "Grown tree", renderer);
                 ui.menu_button("Stain", |ui| {
                     for (c, n) in [(Command::AddBlood, "Blood"), (Command::AddMould, "Mould"), (Command::AddWetSpot, "Wet spot")] {
                         self.item(ui, c, n, renderer);
@@ -2880,6 +2980,19 @@ impl Editor {
                             b.stroking = true;
                         }
                     }
+                } else if b.cave {
+                    // A ball dug (Ctrl: filled) every half a brush moved, so a drag carves a tunnel or a cave.
+                    let far_enough = b.last_cut.is_none_or(|p| p.distance(at) >= b.radius * 0.5);
+                    if far_enough {
+                        let fill = ui.input(|i| i.modifiers.ctrl) != b.lower;
+                        let local = (at - middle).to_array();
+                        let edit = if fill { hearth_game::terrain_cuts::CutEdit::Fill { at: local, radius: b.radius } } else { hearth_game::terrain_cuts::CutEdit::Dig { at: local, radius: b.radius } };
+                        if let Some(t) = self.game.world.get_mut::<hearth_game::Terrain>(e) {
+                            t.cut(edit, picture.as_deref());
+                        }
+                        b.last_cut = Some(at);
+                        b.stroking = true;
+                    }
                 } else if let Some(t) = self.game.world.get_mut::<hearth_game::Terrain>(e) {
                     match b.layer {
                         Some(l) => t.paint_layer(at.x - middle.x, at.y - middle.y, b.radius, l),
@@ -2893,6 +3006,7 @@ impl Editor {
         let ended = b.stroking && !response.dragged_by(egui::PointerButton::Primary);
         if ended {
             b.stroking = false;
+            b.last_cut = None;
         }
         self.brush = Some(b);
         if ended {
@@ -3392,7 +3506,18 @@ impl Editor {
                         b.layer = None;
                     }
                     ui.add(egui::Slider::new(&mut b.radius, 0.5..=64.0).logarithmic(true).text("Brush size (m)"));
-                    if b.layer.is_none() {
+                    ui.checkbox(&mut b.cave, "Caves and overhangs (dig into the ground)").on_hover_text("Cuts into the ground in 3D: tunnels, caves, cuttings, overhangs. Ctrl adds rock instead.");
+                    if b.cave {
+                        ui.checkbox(&mut b.lower, "Add rock instead of digging");
+                        ui.weak("Drag on the terrain to dig a tunnel or a cave the brush's size (Ctrl: the other way). Each stroke is one Undo.");
+                        if !t.cuts.is_empty() {
+                            ui.label(format!("{} cuts", t.cuts.len()));
+                            if ui.button("Fill every cut in").on_hover_text("The plain hills again").clicked() {
+                                t.clear_cuts();
+                                done = true;
+                            }
+                        }
+                    } else if b.layer.is_none() {
                         ui.add(egui::Slider::new(&mut b.strength, 0.1..=20.0).logarithmic(true).text("Strength (m a second)"));
                         ui.checkbox(&mut b.lower, "Dig down");
                         ui.weak("Drag on the terrain to raise it (Ctrl: the other way). Each stroke is one Undo.");
@@ -3401,6 +3526,12 @@ impl Editor {
                     }
                 }
             });
+        }
+        if w.has::<hearth_game::pcg::PcgGraph>(e) {
+            done |= pcg_pane::rules_box(ui, w, e);
+        }
+        if w.has::<hearth_game::trees::GrownTree>(e) {
+            done |= pcg_pane::tree_box(ui, w, e, &self.folder);
         }
         if w.has::<hearth_game::Terrain>(e) {
             egui::CollapsingHeader::new("Plants (trees, grass, bushes)").default_open(true).show(ui, |ui| {

@@ -13,6 +13,7 @@ pub mod clusters;
 pub mod probes;
 pub mod afr;
 mod decals;
+mod detail_gpu;
 pub mod gpu_times;
 pub mod compute;
 pub mod gpu_particles;
@@ -720,12 +721,6 @@ struct VtGpu {
     sent: u64,
 }
 
-struct GpuDetail {
-    detail: hearth_detail::Detail,
-    vertices: wgpu::Buffer,
-    skin: wgpu::Buffer,
-    bounds: (Vec3, Vec3),
-}
 
 /// One thing to draw this frame.
 /// The shared buffer of every thing's numbers (`GpuObject`s, each at a multiple of the card's uniform alignment) and
@@ -792,6 +787,7 @@ struct GpuMesh {
     /// The mesh's box (min, max), for fitting the sun's shadow to the scene.
     bounds: (Vec3, Vec3),
 }
+
 
 pub struct Renderer {
     spot_pipeline: wgpu::RenderPipeline,
@@ -876,7 +872,18 @@ pub struct Renderer {
     textures: HashMap<TextureId, wgpu::TextureView>,
     /// Textures replaced every frame (video), with their size.
     video_textures: HashMap<TextureId, (wgpu::Texture, u32, u32)>,
-    details: HashMap<DetailId, GpuDetail>,
+    details: HashMap<DetailId, detail_gpu::Pool>,
+    /// Detail models picked on the graphics card (a compute pass, one indirect draw each); off: the processor picks
+    /// them and makes their index lists each frame (the fallback for weak cards).
+    pub detail_on_gpu: bool,
+    /// How many pages (about 64 KB each) a streamed detail model keeps on the card: the quality setting (the laptop's
+    /// Low: 64; the strong PC: 1024).
+    pub detail_pool_pages: u32,
+    /// How many pages a streamed detail model reads at once.
+    pub detail_pages_at_once: usize,
+    detail_cut: detail_gpu::CutPass,
+    /// Each placed detail model's index lists this frame, by its place in the scene's list.
+    detail_lists: HashMap<usize, detail_gpu::Lists>,
     /// Triangles drawn in the last frame (all objects and the detail models' chosen pieces).
     pub last_triangles: u64,
     /// Things drawn in the last frame (about one draw call each, before shadows).
@@ -1445,6 +1452,7 @@ impl Renderer {
         let compute_layout = compute::layout(&device);
         let water_pass = water::WaterPass::new(&device, HDR, DEPTH);
         let cull_pass = instancing::CullPass::new(&device);
+        let detail_cut = detail_gpu::CutPass::new(&device);
         let one_place = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("one copy"), contents: bytemuck::cast_slice(&Mat4::IDENTITY.to_cols_array()), usage: wgpu::BufferUsages::VERTEX });
         let decal_pass = decals::DecalPass::new(&device, HDR);
         let ssr = ssr::SsrPass::new(&device, HDR, width, height);
@@ -1577,6 +1585,11 @@ impl Renderer {
             gpu_particle_pass,
             water_pass,
             cull_pass,
+            detail_cut,
+            detail_lists: HashMap::new(),
+            detail_on_gpu: true,
+            detail_pool_pages: 512,
+            detail_pages_at_once: 4,
             instance_sets: HashMap::new(),
             culled: HashMap::new(),
             near_culled: HashMap::new(),
@@ -1644,6 +1657,9 @@ impl Renderer {
             None => (None, None, None),
         };
         let mut fresh = Renderer::build(self.instance.clone(), surface, self.width, self.height).map_err(|e| format!("the graphics card was lost ({why}) and couldn't be started again: {e}"))?;
+        fresh.detail_on_gpu = self.detail_on_gpu;
+        fresh.detail_pool_pages = self.detail_pool_pages;
+        fresh.detail_pages_at_once = self.detail_pages_at_once;
         if let (Some((w, h)), Some(m)) = (size, mode) {
             fresh.resize_window(w, h);
             fresh.set_vsync(m != wgpu::PresentMode::AutoNoVsync);
@@ -1659,6 +1675,12 @@ impl Renderer {
         for (id, d) in &kept.details {
             fresh.forced_id = Some(*id);
             if let Err(e) = fresh.add_detail(d.clone()) {
+                problems.push(e);
+            }
+        }
+        for (id, path) in &kept.detail_files {
+            fresh.forced_id = Some(*id);
+            if let Err(e) = fresh.add_detail_file(path) {
                 problems.push(e);
             }
         }
@@ -1711,30 +1733,12 @@ impl Renderer {
 
     /// Puts a mesh on the graphics card.
     pub fn add_mesh(&mut self, mesh: &MeshData) -> Result<MeshId, String> {
-        if mesh.indices.is_empty() || !mesh.indices.len().is_multiple_of(3) {
-            return Err("a mesh needs whole triangles".into());
-        }
-        if let Some(bad) = mesh.indices.iter().find(|&&i| i as usize >= mesh.vertices.len()) {
-            return Err(format!("a triangle uses vertex {bad}, but the mesh has {}", mesh.vertices.len()));
-        }
+        check_mesh(mesh)?;
         let rays = if self.rt.is_some() { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
         let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | rays });
         let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("indices"), contents: bytemuck::cast_slice(&mesh.indices), usage: wgpu::BufferUsages::INDEX | rays });
         // Bones: four indices and four weights (0 to 255) a vertex; zeros for meshes that don't bend.
-        let mut skin_bytes = vec![0u8; mesh.vertices.len() * 8];
-        if !mesh.joints.is_empty() {
-            if mesh.joints.len() != mesh.vertices.len() || mesh.weights.len() != mesh.vertices.len() {
-                return Err("a skinned mesh needs bones and weights for every vertex".into());
-            }
-            for (k, (j, w)) in mesh.joints.iter().zip(&mesh.weights).enumerate() {
-                let total: f32 = w.iter().sum::<f32>().max(1e-6);
-                skin_bytes[k * 8..k * 8 + 4].copy_from_slice(j);
-                for c in 0..4 {
-                    skin_bytes[k * 8 + 4 + c] = ((w[c] / total).clamp(0.0, 1.0) * 255.0).round() as u8;
-                }
-            }
-        }
-        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skin"), contents: &skin_bytes, usage: wgpu::BufferUsages::VERTEX });
+        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skin"), contents: &skin_bytes(mesh), usage: wgpu::BufferUsages::VERTEX });
         let id = MeshId(self.next_id());
         let (lo, hi) = mesh.vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| {
             let p = Vec3::from(v.pos);
@@ -1749,16 +1753,52 @@ impl Renderer {
         Ok(id)
     }
 
+    /// A helper that puts meshes and textures on the graphics card from other threads (fast geometry streaming:
+    /// a streamed part's buffers and pictures, mipmaps and all, are made off the window's thread). What it makes is
+    /// handed back here with `add_ready_mesh` / `add_ready_texture`, which only file it under an id.
+    pub fn uploader(&self) -> Uploader {
+        Uploader { device: self.device.clone(), queue: self.queue.clone(), rays: self.rt.is_some(), generation: self.recoveries }
+    }
+
+    /// Which graphics device this is (it changes when a lost device is made again); an `Uploader` from an older
+    /// one is replaced.
+    pub fn generation(&self) -> u32 {
+        self.recoveries
+    }
+
+    /// Files a mesh an `Uploader` made. One made for a lost device is made again here from its kept data.
+    pub fn add_ready_mesh(&mut self, ready: ReadyMesh) -> Result<MeshId, String> {
+        if ready.generation != self.recoveries || ready.rays != self.rt.is_some() {
+            return self.add_mesh(&ready.data);
+        }
+        let id = MeshId(self.next_id());
+        if self.rt.is_some() {
+            let b = rt::RayTracing::add_mesh(&self.device, &self.queue, &ready.vertices, &ready.indices, ready.data.vertices.len() as u32, ready.data.indices.len() as u32, std::mem::size_of::<Vertex>() as u64);
+            self.rt_meshes.insert(id, b);
+        }
+        self.meshes.insert(id, GpuMesh { vertices: ready.vertices, indices: ready.indices, skin: ready.skin, count: ready.data.indices.len() as u32, bounds: ready.bounds });
+        self.kept.meshes.insert(id.0, ready.data);
+        Ok(id)
+    }
+
+    /// Files a texture an `Uploader` made (made again here when it was for a lost device).
+    pub fn add_ready_texture(&mut self, ready: ReadyTexture) -> Result<TextureId, String> {
+        if ready.generation != self.recoveries {
+            return self.add_texture_as(&ready.rgba, ready.width, ready.height, ready.data);
+        }
+        let id = TextureId(self.next_id());
+        self.textures.insert(id, ready.view);
+        self.kept.textures.insert(id.0, (ready.rgba, ready.width, ready.height, ready.data));
+        Ok(id)
+    }
+
     /// Puts a Nanite-style detail model (from hearth-detail) on the graphics card.
     pub fn add_detail(&mut self, detail: hearth_detail::Detail) -> Result<DetailId, String> {
         if detail.clusters.is_empty() {
             return Err("the detail model has no pieces".into());
         }
-        let vertices: Vec<Vertex> = detail.vertices.iter().map(|v| Vertex { pos: v.pos, normal: v.normal, uv: v.uv }).collect();
-        let (lo, hi) = vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(Vec3::from(v.pos)), hi.max(Vec3::from(v.pos))));
-        let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail vertices"), contents: bytemuck::cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX });
+        let pool = detail_gpu::Pool::new(&self.device, &self.queue, hearth_detail::pages::Paged::from_detail(&detail, hearth_detail::pages::PAGE_BYTES), 0, None)?;
         let id = DetailId(self.next_id());
-        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail skin"), contents: &vec![0u8; vertices.len() * 8], usage: wgpu::BufferUsages::VERTEX });
         // In the rays: the full detail's triangles (the pieces of level 0).
         if self.rt.is_some() {
             let full: Vec<u32> = detail.clusters.iter().filter(|c| c.level == 0).flat_map(|c| detail.indices[c.first_index as usize..(c.first_index + c.index_count) as usize].iter().copied()).collect();
@@ -1767,9 +1807,136 @@ impl Renderer {
                 self.rt_details.insert(id, b);
             }
         }
-        self.kept.details.insert(id.0, detail.clone());
-        self.details.insert(id, GpuDetail { detail, vertices: buffer, skin, bounds: (lo, hi) });
+        self.kept.details.insert(id.0, detail);
+        self.details.insert(id, pool);
         Ok(id)
+    }
+
+    /// A detail model from a `.hdetail` file. A paged one (`hearth-detail --pages`) streams: only its table and its
+    /// coarsest pieces are read now, the finer pages come in from the file on another thread as the camera wants
+    /// them, up to `detail_pool_pages` kept on the card. A whole one is read at once.
+    pub fn add_detail_file(&mut self, path: &std::path::Path) -> Result<DetailId, String> {
+        let mut head = [0u8; 4];
+        {
+            use std::io::Read;
+            let mut f = std::fs::File::open(path).map_err(|e| format!("can't open {}: {e}", path.display()))?;
+            f.read_exact(&mut head).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        if !hearth_detail::pages::is_paged(&head) {
+            let bytes = std::fs::read(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+            return self.add_detail(hearth_detail::format::read(&bytes)?);
+        }
+        let paged = detail_gpu::open(path)?;
+        let pool = detail_gpu::Pool::new(&self.device, &self.queue, paged, self.detail_pool_pages, Some(path.to_path_buf()))?;
+        let id = DetailId(self.next_id());
+        self.kept.detail_files.insert(id.0, path.to_path_buf());
+        self.details.insert(id, pool);
+        Ok(id)
+    }
+
+    /// Detail models still reading pages (or holding read ones until what they need is in).
+    pub fn detail_streaming(&self) -> bool {
+        self.details.values().any(|d| d.busy())
+    }
+
+    /// A detail model's pages on the card and in all.
+    pub fn detail_pages(&self, id: DetailId) -> Option<(usize, usize)> {
+        self.details.get(&id).map(|d| (d.paged.resident_pages(), d.paged.pages.len()))
+    }
+
+    /// What went wrong streaming detail pages (a page that couldn't be read), since last asked.
+    pub fn take_detail_notes(&mut self) -> Vec<String> {
+        self.details.values_mut().flat_map(|d| std::mem::take(&mut d.notes)).collect()
+    }
+
+    /// Triangles the graphics card drew for the scene's detail model at `index` in the last frame (read back from
+    /// its draw: slow, for tests and the profiler). None when it was picked by the processor.
+    pub fn detail_drawn(&self, index: usize) -> Result<Option<u32>, String> {
+        let Some(lists) = self.detail_lists.get(&index) else { return Ok(None) };
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("detail: read back"), size: 20, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("detail: read back") });
+        encoder.copy_buffer_to_buffer(&lists.args, 0, &readback, 0, 20);
+        self.queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("the graphics card stopped: {e}"))?;
+        rx.recv().map_err(|_| "the count never came back".to_string())?.map_err(|e| format!("the count couldn't be read: {e}"))?;
+        let view = slice.get_mapped_range().map_err(|e| format!("the count couldn't be read: {e}"))?;
+        let n = u32::from_le_bytes([view[0], view[1], view[2], view[3]]);
+        Ok(Some(n / 3))
+    }
+
+    /// Picks each placed detail model's pieces on the graphics card (before anything is drawn), after taking in the
+    /// pages read since last frame and asking for the ones the camera wants next.
+    fn cut_details(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) {
+        self.detail_lists.retain(|k, _| *k < scene.details.len());
+        let ppu = self.render_size[1] as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
+        for o in &scene.details {
+            if let Some(d) = self.details.get_mut(&o.detail) {
+                let camera = o.transform.inverse().transform_point3(scene.camera.eye);
+                d.seen_from = Some((camera.to_array(), ppu, o.max_pixels.max(0.05)));
+            }
+        }
+        let at_once = self.detail_pages_at_once.max(1);
+        for d in self.details.values_mut() {
+            d.stream(&self.queue, at_once);
+        }
+        if !self.detail_on_gpu || scene.details.is_empty() {
+            self.detail_lists.clear();
+            return;
+        }
+        let vp = scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32);
+        let planes = instancing::frustum_planes(vp).map(|p| p.to_array());
+        // the near sun shadow's box, at its sides only (what's behind its near plane still casts into it)
+        let near_planes = self.sun_near_view(scene).filter(|_| scene.shadows && scene.sun.is_some()).map(|m| {
+            let mut p = instancing::frustum_planes(m).map(|p| p.to_array());
+            p[4] = [0.0, 0.0, 0.0, 1.0];
+            p[5] = [0.0, 0.0, 0.0, 1.0];
+            p
+        });
+        let mut work: Vec<(wgpu::BindGroup, (u32, u32))> = Vec::new();
+        for (k, o) in scene.details.iter().enumerate() {
+            let Some(d) = self.details.get(&o.detail) else { continue };
+            let camera = o.transform.inverse().transform_point3(scene.camera.eye).to_array();
+            let max = o.max_pixels.max(0.05);
+            let n = d.paged.clusters.len() as u32;
+            let cap = d.capacity();
+            if self.detail_lists.get(&k).is_none_or(|l| l.capacity != cap || l.shadow.is_some() != near_planes.is_some()) {
+                self.detail_lists.insert(k, detail_gpu::Lists::new(&self.device, cap, near_planes.is_some()));
+            }
+            let Some(lists) = self.detail_lists.get_mut(&k) else { continue };
+            lists.triangles = d.paged.triangle_count(&d.cut(camera, ppu, max)) as u32;
+            let mut jobs = vec![(&lists.args, &lists.uniform, Some(planes), 0u32)];
+            if let (Some((a, u)), Some(np)) = (&lists.shadow, near_planes) {
+                jobs.push((a, u, Some(np), cap as u32));
+            }
+            for (args, uniform, pl, offset) in jobs {
+                let u = detail_gpu::params(&o.transform, pl, camera, ppu, max, n, offset);
+                self.queue.write_buffer(uniform, 0, bytemuck::bytes_of(&u));
+                self.queue.write_buffer(args, 0, bytemuck::cast_slice(&[0u32, 1, offset, 0, 0]));
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("detail: cut"),
+                    layout: &self.detail_cut.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: d.clusters().as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: d.indices().as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: lists.out.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: args.as_entire_binding() },
+                    ],
+                });
+                work.push((group, detail_gpu::groups(n)));
+            }
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hearth detail: cut"), timestamp_writes: None });
+        pass.set_pipeline(&self.detail_cut.pipeline);
+        for (g, (x, y)) in &work {
+            pass.set_bind_group(0, g, &[]);
+            pass.dispatch_workgroups(*x, *y, 1);
+        }
     }
 
     /// Triangles (points and three corners each) as a ray tracing structure, or None without ray tracing or with no
@@ -2512,17 +2679,22 @@ impl Renderer {
             let group = self.object_group_with(&own, &o.material, Some(&s.bones), None)?;
             items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: None });
         }
-        // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
+        // Detail models: the pieces for this camera (full detail near, far fewer triangles far away), picked on the
+        // graphics card (cut_details) or, as the fallback, here.
         let pixels_per_unit = self.render_size[1] as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
-        for o in &scene.details {
+        for (k, o) in scene.details.iter().enumerate() {
             let d = self.details.get(&o.detail).ok_or_else(|| format!("a thing in the scene uses detail model {:?}, which isn't on the graphics card", o.detail))?;
-            let camera = o.transform.inverse().transform_point3(scene.camera.eye);
-            let chosen = d.detail.cut_for_camera(camera.to_array(), pixels_per_unit, o.max_pixels.max(0.05));
-            let mut indices: Vec<u32> = Vec::new();
-            for c in chosen {
-                let c = &d.detail.clusters[c];
-                indices.extend_from_slice(&d.detail.indices[c.first_index as usize..(c.first_index + c.index_count) as usize]);
+            if let Some(lists) = self.detail_lists.get(&k).filter(|_| self.detail_on_gpu) {
+                if lists.triangles == 0 {
+                    continue;
+                }
+                let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material, None)?;
+                let shadow = lists.shadow.as_ref().map(|(a, _)| (self.one_place.clone(), a.clone()));
+                items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib: lists.out.clone(), count: lists.triangles * 3, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: Some((self.one_place.clone(), lists.args.clone())), near_culled: shadow, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
+                continue;
             }
+            let camera = o.transform.inverse().transform_point3(scene.camera.eye);
+            let indices = d.indices_of(&d.cut(camera.to_array(), pixels_per_unit, o.max_pixels.max(0.05)));
             if indices.is_empty() {
                 continue;
             }
@@ -3094,6 +3266,7 @@ impl Renderer {
         }
         self.ground_now = scene.ground;
         self.cull_instanced(scene, encoder);
+        self.cut_details(scene, encoder);
         let items = self.items(scene)?;
         if let Ok(mut c) = self.cpu_marks.lock() {
             let now = std::time::Instant::now();
@@ -3804,6 +3977,7 @@ fn spot_matrix(l: &PointLight) -> Mat4 {
 struct Kept {
     meshes: std::collections::BTreeMap<u32, MeshData>,
     details: std::collections::BTreeMap<u32, hearth_detail::Detail>,
+    detail_files: std::collections::BTreeMap<u32, std::path::PathBuf>,
     textures: std::collections::BTreeMap<u32, (Vec<u8>, u32, u32, Option<DataKind>)>,
     videos: std::collections::BTreeMap<u32, (u32, u32)>,
     computes: std::collections::BTreeMap<u32, (String, u32, u32)>,
@@ -3859,6 +4033,104 @@ impl WindowTarget {
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("present"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         Ok(WindowTarget { surface, config, view_format, pipeline, layout, sampler, modes: caps.present_modes.clone() })
+    }
+}
+
+/// Whole triangles, every corner a real vertex, and bones for every vertex when it has any.
+fn check_mesh(mesh: &MeshData) -> Result<(), String> {
+    if mesh.indices.is_empty() || !mesh.indices.len().is_multiple_of(3) {
+        return Err("a mesh needs whole triangles".into());
+    }
+    if let Some(bad) = mesh.indices.iter().find(|&&i| i as usize >= mesh.vertices.len()) {
+        return Err(format!("a triangle uses vertex {bad}, but the mesh has {}", mesh.vertices.len()));
+    }
+    if !mesh.joints.is_empty() && (mesh.joints.len() != mesh.vertices.len() || mesh.weights.len() != mesh.vertices.len()) {
+        return Err("a skinned mesh needs bones and weights for every vertex".into());
+    }
+    Ok(())
+}
+
+/// Bones as the vertex shader reads them: four indices and four weights (0 to 255) a vertex; zeros for meshes that
+/// don't bend.
+fn skin_bytes(mesh: &MeshData) -> Vec<u8> {
+    let mut bytes = vec![0u8; mesh.vertices.len() * 8];
+    if mesh.joints.len() == mesh.vertices.len() && mesh.weights.len() == mesh.vertices.len() {
+        for (k, (j, w)) in mesh.joints.iter().zip(&mesh.weights).enumerate() {
+            let total: f32 = w.iter().sum::<f32>().max(1e-6);
+            bytes[k * 8..k * 8 + 4].copy_from_slice(j);
+            for c in 0..4 {
+                bytes[k * 8 + 4 + c] = ((w[c] / total).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+    bytes
+}
+
+/// Makes meshes' buffers and textures (with their mipmaps) on the graphics card from any thread (Unreal 5.8's
+/// fast geometry streaming idea, our own build): the slow part of bringing a streamed piece of the world in happens
+/// off the window's thread, and the window only files the result (`Renderer::add_ready_mesh`, `add_ready_texture`).
+/// Cheap to clone; one per thread is fine.
+#[derive(Clone)]
+pub struct Uploader {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    rays: bool,
+    generation: u32,
+}
+
+/// A mesh on the graphics card, waiting to be filed under an id (`Renderer::add_ready_mesh`).
+pub struct ReadyMesh {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    skin: wgpu::Buffer,
+    bounds: (Vec3, Vec3),
+    data: MeshData,
+    rays: bool,
+    generation: u32,
+}
+
+impl ReadyMesh {
+    /// Its triangles.
+    pub fn triangles(&self) -> usize {
+        self.data.indices.len() / 3
+    }
+}
+
+/// A texture on the graphics card, waiting to be filed under an id (`Renderer::add_ready_texture`).
+pub struct ReadyTexture {
+    view: wgpu::TextureView,
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    data: Option<DataKind>,
+    generation: u32,
+}
+
+impl Uploader {
+    /// Which graphics device it makes things for (`Renderer::generation`).
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// A mesh's buffers (checked as `Renderer::add_mesh` checks it).
+    pub fn mesh(&self, mesh: &MeshData) -> Result<ReadyMesh, String> {
+        check_mesh(mesh)?;
+        let rays = if self.rays { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
+        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("streamed vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | rays });
+        let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("streamed indices"), contents: bytemuck::cast_slice(&mesh.indices), usage: wgpu::BufferUsages::INDEX | rays });
+        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("streamed skin"), contents: &skin_bytes(mesh), usage: wgpu::BufferUsages::VERTEX });
+        let bounds = mesh.vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(Vec3::from(v.pos)), hi.max(Vec3::from(v.pos))));
+        Ok(ReadyMesh { vertices, indices, skin, bounds, data: mesh.clone(), rays: self.rays, generation: self.generation })
+    }
+
+    /// A texture with its whole mip chain (`None`: colours, sRGB; or a kind of data).
+    pub fn texture(&self, rgba: &[u8], width: u32, height: u32, data: Option<DataKind>) -> Result<ReadyTexture, String> {
+        if width == 0 || height == 0 || rgba.len() != (width * height * 4) as usize {
+            return Err(format!("the texture's pixels don't match its size ({width} x {height})"));
+        }
+        let pixels: Vec<[u8; 4]> = rgba.as_chunks::<4>().0.to_vec();
+        let view = upload_texture(&self.device, &self.queue, &pixels, width, height, data);
+        Ok(ReadyTexture { view, rgba: rgba.to_vec(), width, height, data, generation: self.generation })
     }
 }
 

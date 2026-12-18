@@ -49,6 +49,13 @@ pub struct Terrain {
     pub ground_picture: String,
     pub rock_picture: String,
     pub picture_size: f32,
+    /// Tunnels, caves, cuttings and overhangs cut into the ground (`terrain_cuts`), in order. The ground there is
+    /// made of voxels instead of heights, inside `cut_box`.
+    pub cuts: Vec<crate::terrain_cuts::CutEdit>,
+    /// Metres between the voxels of the cut part (smaller is smoother and heavier).
+    pub cut_cell: f32,
+    /// The box the cut part fills (relative to the terrain's middle: low x y z, high x y z), made by `cut`.
+    pub cut_box: Option<[f32; 6]>,
 }
 
 /// A kind of ground painted on a terrain.
@@ -268,7 +275,7 @@ pub struct TerrainPicture {
 
 impl Default for Terrain {
     fn default() -> Terrain {
-        Terrain { size: 128.0, spacing: 1.0, height: 12.0, hill_size: 40.0, roughness: 0.5, seed: 1, color: [0.18, 0.26, 0.1, 1.0], slope_color: [0.3, 0.28, 0.25, 1.0], rock_slope: 35.0, heightmap: String::new(), raised: Vec::new(), layers: Vec::new(), painted: Vec::new(), ground_picture: String::new(), rock_picture: String::new(), picture_size: 2.0 }
+        Terrain { size: 128.0, spacing: 1.0, height: 12.0, hill_size: 40.0, roughness: 0.5, seed: 1, color: [0.18, 0.26, 0.1, 1.0], slope_color: [0.3, 0.28, 0.25, 1.0], rock_slope: 35.0, heightmap: String::new(), raised: Vec::new(), layers: Vec::new(), painted: Vec::new(), ground_picture: String::new(), rock_picture: String::new(), picture_size: 2.0, cuts: Vec::new(), cut_cell: 1.0, cut_box: None }
     }
 }
 
@@ -295,7 +302,7 @@ fn noise(seed: u32, p: Vec2) -> f32 {
 
 impl Terrain {
     /// Points a side of the grid, less one.
-    fn cells(&self) -> usize {
+    pub(crate) fn cells(&self) -> usize {
         ((self.size / self.spacing.max(0.05)).round() as usize).max(1)
     }
 
@@ -304,8 +311,17 @@ impl Terrain {
         self.ground_at(None, x, y)
     }
 
-    /// The ground's height at a place: the heightmap (or noise without one), plus what's painted.
+    /// The ground's height at a place: the heightmap (or noise without one), plus what's painted. Inside the part
+    /// cut into voxels (tunnels, caves) the height grid drops below it, and the voxels' own mesh is the ground.
     pub fn ground_at(&self, picture: Option<&HeightPicture>, x: f32, y: f32) -> f32 {
+        if let Some(floor) = self.cut_floor_at(x, y) {
+            return floor;
+        }
+        self.ground_raw(picture, x, y)
+    }
+
+    /// The ground's height from the heights alone (no cuts).
+    pub fn ground_raw(&self, picture: Option<&HeightPicture>, x: f32, y: f32) -> f32 {
         let base = match picture {
             Some(p) => p.at(x / self.size + 0.5, 0.5 - y / self.size) * self.height,
             None => self.noise_at(x, y),
@@ -797,6 +813,8 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
                 }
             }
         }
+        // The part cut into voxels: its own meshes (ground and rock) and its own solid mesh.
+        notes.extend(crate::terrain_cuts::build(world, renderer, e, &t, picture.as_deref(), at));
         // Solid ground: one grid of heights (physics bodies can't have parents, so it sits on its own, where the
         // terrain is). The same points as the drawn chunks.
         let solid = world.spawn_named("Terrain ground", Transform { translation: at.translation, rotation: at.rotation, scale: at.scale });

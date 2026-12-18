@@ -20,6 +20,8 @@ wgpu = "30"
 gilrs = "0.11"
 glam = { version = "0.34", features = ["serde"] }
 hearth-render = { path = "../hearth-render" }
+# Grown trees as Nanite-style detail models.
+hearth-detail = { path = "../hearth-detail" }
 hearth-world = { path = "../hearth-world" }
 hearth-physics = { path = "../hearth-physics" }
 hearth-audio = { path = "../hearth-audio" }

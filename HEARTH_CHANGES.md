@@ -35,6 +35,22 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - Shots are checked where the shooter saw their target, so hits that land on your screen land on the host.
 - `hearth-server`: run a game's host on a spare PC or server with no window (a password is required).
 
+## Worlds and geometry (Dec 18, 2026)
+
+- **World grid** for huge worlds (Iron Horizon's continent): Level › World grid › Split cuts the level into cells that
+  stream in around the camera, sized by how busy each part of the world is; data layers switch on and off while
+  playing; far away each cell is one merged model (far proxies), so the land still shows to the horizon. Bring the
+  cells back in to edit, split again after.
+- Streamed models and pictures go on the graphics card on their own thread, so loading never stalls the game.
+- Tunnels, cuttings, caves and overhangs in the terrain: dig them with the terrain brush (Caves and overhangs), or
+  cut a rail tunnel through a hill; trains run through, and the rock round them is solid.
+- Scatter rules (Add › Scatter rules): trees, fences, poles and buildings placed by rules on the ground and along
+  the rails; move or delete any of them by hand and that stays, whatever you change in the rules.
+- Grown trees and bushes (Add › Grown tree): they grow toward the light; prune branches, shape the crown, lean it,
+  and save it as a plant for the terrain brush.
+- Detail models (Nanite-style) are now picked by the graphics card each frame, and big ones stream in from their file
+  a page at a time as you come close (the laptop keeps fewer pages; weak cards fall back to the processor).
+
 ## Destruction (Dec 18, 2026)
 
 - Walls, crates and rocks break apart (`hearth-rust/hearth-fracture`): set up how in the editor's Destruction tab

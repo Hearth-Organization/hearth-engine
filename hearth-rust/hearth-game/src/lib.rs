@@ -48,6 +48,7 @@ pub mod lagcomp;
 pub mod server;
 pub mod particles;
 pub mod parts;
+pub mod pcg;
 
 /// Hearth Engine's version as people see it: the owner's number the .deb was built with (HEARTH_VERSION), else the
 /// crate's.
@@ -68,8 +69,11 @@ pub mod states;
 pub mod streaming;
 pub mod stains;
 pub mod terrain;
+pub mod terrain_cuts;
+pub mod trees;
 pub mod testing;
 pub mod whitebox;
+pub mod world_grid;
 pub mod generated;
 pub mod tweens;
 pub mod touch;
@@ -180,6 +184,7 @@ impl Game {
         update.add("canvases on things", canvas::show_system);
         update.add("cameras", cameras::system);
         update.add("key binds", console::binds_system);
+        update.add("world grid", world_grid::system);
         update.add("streaming", streaming::system);
         update.add("hosting", net::host_system);
         update.add("joined", net::join_system);
