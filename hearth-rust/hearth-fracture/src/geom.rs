@@ -110,6 +110,8 @@ pub fn from_indexed(points: &[Vec3], triangles: &[[u32; 3]]) -> Vec<Tri> {
 pub fn clip(tris: &[Tri], plane: &Plane) -> (Vec<Tri>, Vec<Tri>) {
     let mut kept = Vec::with_capacity(tris.len());
     let mut cut: Vec<(Vec3, Vec3)> = Vec::new();
+    // Edges of faces lying in the plane and kept: the surface is already closed there, so no cap goes over them.
+    let mut flat: Vec<(Vec3, Vec3)> = Vec::new();
     for t in tris {
         let s = [plane.side(t[0]), plane.side(t[1]), plane.side(t[2])];
         let s = s.map(|x| if x.abs() <= ON { 0.0 } else { x });
@@ -117,6 +119,9 @@ pub fn clip(tris: &[Tri], plane: &Plane) -> (Vec<Tri>, Vec<Tri>) {
             // Lying in the plane: kept only when it faces out (it's the outside there, not a cut).
             if s.iter().all(|&x| x == 0.0) && (t[1] - t[0]).cross(t[2] - t[0]).dot(plane.normal) < 0.0 {
                 continue;
+            }
+            if s.iter().all(|&x| x == 0.0) {
+                flat.extend([(t[0], t[1]), (t[1], t[2]), (t[2], t[0])]);
             }
             kept.push(*t);
             // An edge lying in the plane, with the rest of the triangle inside, borders the cap.
@@ -157,6 +162,10 @@ pub fn clip(tris: &[Tri], plane: &Plane) -> (Vec<Tri>, Vec<Tri>) {
                 cut.push((b.0, a.0));
             }
         }
+    }
+    if !flat.is_empty() {
+        let near = |a: Vec3, b: Vec3| (a - b).length_squared() < 1e-9;
+        cut.retain(|&(a, b)| !flat.iter().any(|&(c, d)| (near(a, c) && near(b, d)) || (near(a, d) && near(b, c))));
     }
     let cap = cap(&cut, plane);
     kept.extend(cap.iter().copied());
