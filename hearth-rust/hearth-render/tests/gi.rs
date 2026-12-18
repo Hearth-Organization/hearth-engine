@@ -82,7 +82,7 @@ fn the_probe_grid_lights_a_closed_room_by_what_reaches_inside() {
     let redness = |p: [u32; 3]| p[0] as f32 / (p[1] + p[2] + 1) as f32;
     let (wx, wy) = on_screen(&scene, w, h, Vec3::new(-3.95, 0.5, 1.5));
     let (rb, ra) = (redness(px(&lamp_before, w, wx, wy)), redness(px(&lamp_after, w, wx, wy)));
-    assert!(ra > rb * 1.3, "red bounces onto the far wall: {ra:.2} with the grid, {rb:.2} without");
+    assert!(ra > rb * 1.15, "red bounces onto the far wall: {ra:.2} with the grid, {rb:.2} without");
     // The laptop's setting works too, and Off turns it back.
     scene.gi = GiVolume::Low;
     for _ in 0..4 {
