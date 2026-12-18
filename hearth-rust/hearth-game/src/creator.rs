@@ -41,9 +41,62 @@ pub enum Tab {
     Save,
 }
 
+/// What mod packs add to the creator (Skyrim-style: drop a pack in `mods/`, it shows up in the lists).
+/// A pack: `mods/<pack>/creator/presets.json` (`{"body": {"Name": "spec"}, "face": {...}, "colors": {...}}`) and
+/// base characters in `mods/<pack>/creator/bases/*.vrm`.
+#[derive(Clone, Debug, Default)]
+pub struct Packs {
+    pub body: Vec<(String, String)>,
+    pub face: Vec<(String, String)>,
+    pub colors: Vec<(String, String)>,
+    pub bases: Vec<PathBuf>,
+    /// Packs that couldn't be read, and why.
+    pub problems: Vec<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct PackPresets {
+    #[serde(default)]
+    body: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    face: std::collections::BTreeMap<String, String>,
+    #[serde(default)]
+    colors: std::collections::BTreeMap<String, String>,
+}
+
+impl Packs {
+    /// Reads every pack in a mods folder (missing folder: no packs).
+    pub fn read(mods: &Path) -> Packs {
+        let mut out = Packs::default();
+        let mut packs: Vec<PathBuf> = std::fs::read_dir(mods).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        packs.sort();
+        for pack in packs {
+            let dir = pack.join("creator");
+            let name = pack.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let presets = dir.join("presets.json");
+            if presets.exists() {
+                match std::fs::read_to_string(&presets).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<PackPresets>(&t).map_err(|e| e.to_string())) {
+                    Ok(p) => {
+                        out.body.extend(p.body);
+                        out.face.extend(p.face);
+                        out.colors.extend(p.colors);
+                    }
+                    Err(e) => out.problems.push(format!("{name}: presets.json: {e}")),
+                }
+            }
+            let mut bases: Vec<PathBuf> = std::fs::read_dir(dir.join("bases")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vrm"))).collect();
+            bases.sort();
+            out.bases.extend(bases);
+        }
+        out
+    }
+}
+
 /// The creator: a world resource.
 pub struct Creator {
     pub base_path: PathBuf,
+    /// The base the creator was opened with.
+    pub first_base: PathBuf,
     base: ModelFile,
     pub name: String,
     pub body: shape::Body,
@@ -60,6 +113,8 @@ pub struct Creator {
     pub folder: PathBuf,
     /// What the last save or load said.
     pub said: String,
+    /// What mod packs add (presets, bases).
+    pub packs: Packs,
     dirty: bool,
     building: bool,
     built: Option<Built>,
@@ -83,6 +138,7 @@ impl Creator {
         let base = hearth_assets::load(base_path).map_err(|e| format!("the base character {}: {e}", base_path.display()))?;
         Ok(Creator {
             base_path: base_path.to_path_buf(),
+            first_base: base_path.to_path_buf(),
             base,
             name: "New character".into(),
             body: shape::Body::default(),
@@ -95,11 +151,27 @@ impl Creator {
             close_up: false,
             folder: PathBuf::from("characters"),
             said: String::new(),
+            packs: Packs::read(Path::new("mods")),
             dirty: true,
             building: false,
             built: None,
             seed: 0x9e37_79b9_7f4a_7c15,
         })
+    }
+
+    /// Builds on another base character (the choices stay).
+    pub fn switch_base(&mut self, path: &Path) -> Result<(), String> {
+        self.base = hearth_assets::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        self.base_path = path.to_path_buf();
+        self.dirty = true;
+        Ok(())
+    }
+
+    /// Every base on offer: the one opened with, then the packs'.
+    pub fn bases(&self, first: &Path) -> Vec<PathBuf> {
+        let mut out = vec![first.to_path_buf()];
+        out.extend(self.packs.bases.iter().filter(|p| p.as_path() != first).cloned());
+        out
     }
 
     /// The choices as a saved character.
@@ -131,6 +203,10 @@ impl Creator {
     pub fn load(&mut self, file: &Path) -> Result<(), String> {
         let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
         let c: Character = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let base = PathBuf::from(&c.base);
+        if !c.base.is_empty() && base != self.base_path && base.exists() {
+            self.switch_base(&base)?;
+        }
         self.take(&c);
         Ok(())
     }
@@ -398,6 +474,27 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
                 ui.label("Name");
                 ui.text_edit_singleline(&mut c.name);
             });
+            let bases = c.bases(&c.first_base.clone());
+            if bases.len() > 1 {
+                let now = c.base_path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                let mut pick = None;
+                ui.horizontal(|ui| {
+                    ui.label("Base");
+                    egui::ComboBox::from_id_salt("creator base").selected_text(now).show_ui(ui, |ui| {
+                        for b in &bases {
+                            let name = b.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                            if ui.selectable_label(*b == c.base_path, name).clicked() {
+                                pick = Some(b.clone());
+                            }
+                        }
+                    });
+                });
+                if let Some(b) = pick {
+                    if let Err(e) = c.switch_base(&b) {
+                        c.said = e;
+                    }
+                }
+            }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 for (t, name) in [(Tab::Body, "Body"), (Tab::Face, "Face"), (Tab::Hair, "Hair"), (Tab::Colors, "Colours"), (Tab::Save, "Save")] {
@@ -416,6 +513,12 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
                         for p in shape::PRESETS {
                             if ui.button(label(p)).clicked() {
                                 c.body = shape::Body::preset(p);
+                                changed = true;
+                            }
+                        }
+                        for (name, spec) in c.packs.body.clone() {
+                            if ui.button(egui::RichText::new(name).italics()).clicked() {
+                                c.body = shape::Body::from_spec(&spec);
                                 changed = true;
                             }
                         }
@@ -438,6 +541,12 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
                         for p in face::PRESETS {
                             if ui.button(label(p)).clicked() {
                                 c.face = face::Face::preset(p);
+                                changed = true;
+                            }
+                        }
+                        for (name, spec) in c.packs.face.clone() {
+                            if ui.button(egui::RichText::new(name).italics()).clicked() {
+                                c.face = face::Face::from_spec(&spec);
                                 changed = true;
                             }
                         }
@@ -468,6 +577,12 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
                         for p in colors::PRESETS {
                             if ui.button(label(p)).clicked() {
                                 c.colors = colors::Colors::preset(p);
+                                changed = true;
+                            }
+                        }
+                        for (name, spec) in c.packs.colors.clone() {
+                            if ui.button(egui::RichText::new(name).italics()).clicked() {
+                                c.colors = colors::Colors::from_spec(&spec);
                                 changed = true;
                             }
                         }
@@ -622,6 +737,23 @@ mod tests {
     fn body_choices_stay_adult() {
         let b = shape::Body::from_spec("height=0.5,head=1.6");
         assert!(b.height >= 0.85 && b.head <= 1.1);
+    }
+
+    #[test]
+    fn packs_add_presets_and_bases() {
+        let dir = std::env::temp_dir().join(format!("hearth-creator-packs-{}", std::process::id()));
+        let pack = dir.join("elves").join("creator");
+        std::fs::create_dir_all(pack.join("bases")).unwrap();
+        std::fs::write(pack.join("presets.json"), r#"{"body": {"Ranger": "slender,legs=1.1"}, "face": {"High elf": "elf,eye_tilt=0.2"}}"#).unwrap();
+        std::fs::write(pack.join("bases").join("elf.vrm"), b"not read here").unwrap();
+        std::fs::create_dir_all(dir.join("broken").join("creator")).unwrap();
+        std::fs::write(dir.join("broken").join("creator").join("presets.json"), "{oops").unwrap();
+        let p = Packs::read(&dir);
+        assert_eq!(p.body, vec![("Ranger".to_string(), "slender,legs=1.1".to_string())]);
+        assert_eq!(p.face.len(), 1);
+        assert_eq!(p.bases.len(), 1);
+        assert_eq!(p.problems.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
