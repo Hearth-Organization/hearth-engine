@@ -332,6 +332,11 @@ fn main() {
 
     // The character, standing in the middle, 5 ft 5 in tall, facing the camera.
     let file = hearth_assets::load(std::path::Path::new(&model)).expect("the character model");
+    // the creator's body sliders on the base (SHAPE=preset name)
+    let file = match std::env::var("SHAPE") {
+        Ok(p) => hearth_charmaker::shape::reshape(&file, &hearth_charmaker::shape::Body::preset(&p)),
+        Err(_) => file,
+    };
     let (up, notes) = hearth_game::models::upload(&mut r, file);
     for n in notes {
         println!("model: {n}");
@@ -355,7 +360,7 @@ fn main() {
         todo.extend(node.children.iter().map(|&c| (c, m)));
     }
     let tall = (hi.z - lo.z).max(0.01);
-    let scale = 1.65 / tall;
+    let scale = if model.ends_with(".vrm") { 1.0 } else { 1.65 / tall };
     let place = Mat4::from_translation(Vec3::new(0.0, 0.0, -lo.z * scale)) * Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_translation(Vec3::new(-(lo.x + hi.x) * 0.5, -(lo.y + hi.y) * 0.5, 0.0));
     let stand = if court { Vec3::new(1.0, 0.4, 0.0) } else { Vec3::ZERO };
     let place = Mat4::from_translation(stand) * Mat4::from_rotation_z(if model.ends_with(".vrm") { 0.3 } else { std::f32::consts::FRAC_PI_2 * -1.0 + 0.3 }) * place;
