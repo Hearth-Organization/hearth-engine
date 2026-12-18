@@ -22,6 +22,7 @@ pub mod canvas;
 pub mod military_hud;
 pub mod cinematics;
 pub mod cloth;
+pub mod combat;
 pub mod worn_cloth;
 pub mod hair;
 pub mod console;
@@ -140,6 +141,7 @@ impl Game {
         world.insert_resource(streaming::Streaming::default());
         world.insert_resource(scripting::Scripts::default());
         world.insert_resource(lua::LuaScripts::default());
+        world.insert_resource(combat::Combat::default());
         world.insert_resource(scripting::FrameTouches::default());
         world.insert_resource(net::NetEvents::default());
         let mut update = Schedule::default();
@@ -147,6 +149,7 @@ impl Game {
         update.add("motion matching", motion_matching::system);
         update.add("animation graphs", anim_graph::system);
         update.add("animation", Animator::system);
+        update.add("fighting", combat::system);
         update.add("ragdolls", ragdoll::system);
         update.add("cloth", cloth::system);
         update.add("hair", hair::system);
