@@ -8,6 +8,7 @@
 
 pub mod paint;
 pub mod anim_pane;
+pub mod retarget_pane;
 pub mod processor_pane;
 pub mod coop_pane;
 pub mod tests_pane;

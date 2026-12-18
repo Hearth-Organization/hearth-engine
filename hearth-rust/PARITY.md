@@ -298,6 +298,15 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   cameras; test `a_cinematic_renders_to_a_film_that_plays_back`); tracks for any number in any saved component
   (`ValueTrack`: a lamp dimming, a joint's motor; test `a_cinematic_dims_a_lamp_through_a_component_track`), keyed and
   shown in the editor's Cinematics window.
+- [x] Retargeting with chains (5.8's IK Retargeter, Dec 18): `hearth-game::retarget_chains`: a `ChainMap` (spine,
+  head, arms, legs or any added; saved; `check` says what doesn't fit) over `retarget`'s turn-for-turn match; IK
+  chains put hands and feet where the motion's went, scaled by the character's own limb length (differing
+  proportions), bending the limb to reach (`reach`); planted feet found in the motion (`contacts`) stay exactly where
+  they were put down. The chain editor (`hearth-editor::retarget_pane::chain_map_ui`: drop-downs of the joints that
+  exist, Reach and Planted feet switches, chains added and taken away). Tests
+  `chains_are_made_checked_and_said_when_they_dont_fit`,
+  `feet_land_where_the_motions_did_scaled_to_her_legs_and_planted_feet_never_slide`,
+  `the_chain_editor_shows_every_chain_and_says_what_doesnt_fit`.
 - [x] Tweens (ScriptedEntityTweener): `hearth-game::Tweens` (move, turn, size; six easings; once, loop, there and
   back; delays; saved in levels; test `tweens_states_and_popups`).
 
