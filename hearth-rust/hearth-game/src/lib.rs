@@ -65,6 +65,8 @@ pub mod tweens;
 pub mod touch;
 pub mod models;
 pub mod motion_matching;
+pub mod mocap;
+pub mod vmc;
 pub mod video;
 pub mod view;
 mod window;
@@ -145,6 +147,7 @@ impl Game {
         update.add("motion matching", motion_matching::system);
         update.add("animation graphs", anim_graph::system);
         update.add("animation", Animator::system);
+        update.add("live link", vmc::system);
         update.add("ragdolls", ragdoll::system);
         update.add("cloth", cloth::system);
         update.add("hair", hair::system);

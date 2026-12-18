@@ -15,6 +15,10 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - First Hearth Engine .deb: the engine SDK built on GitHub, `hearth-engine`, `hearth-engine-editor` and
   `hearth-engine-assets` commands, and a log of every run in `~/O3DE/HearthEngine/logs`.
 
+## Characters and animation, live (Rust engine, Dec 18)
+
+- Live motion: a character can be moved live by webcam motion-capture apps (XR Animator, VSeeFace and others that send VMC), and a tracker's body and face points become a pose, blinks and a smile.
+
 ## The HearthRust gem (Nov 28, 2026)
 
 Hearth Engine's Rust parts in the game, built by cargo as part of the engine (`Gems/HearthRust`, Rust in
