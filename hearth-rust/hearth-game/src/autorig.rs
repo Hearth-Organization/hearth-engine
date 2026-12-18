@@ -7,6 +7,9 @@
 //! feet up: where the legs join (the crotch), where the arms leave the body, the neck (the narrowest place above the
 //! shoulders), the hands and feet (the furthest points out and down). Each vertex is then bound to the nearest bones
 //! on its own side, more to the nearer.
+//!
+//! Known limit: a long skirt or coat hides where the legs meet, so the hips are placed at its hem (too low);
+//! rig the body before dressing it, or move the hips by hand afterwards.
 
 use glam::{Mat4, Vec3};
 use hearth_assets::{MeshAsset, ModelFile, NodeAsset, SkinAsset};

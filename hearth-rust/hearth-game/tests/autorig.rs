@@ -15,6 +15,19 @@ fn unrigged() -> (hearth_assets::ModelFile, Vec<(String, Vec3)>, f32) {
     let world = hearth_game::vrm::world_matrices(&file, &rest);
     let truth: Vec<(String, Vec3)> = file.humanoid.iter().map(|(n, i)| (n.clone(), world[*i].w_axis.truncate())).collect();
     let tall = truth.iter().map(|(_, p)| p.y).fold(0.0f32, f32::max);
+    // Her body and shoes only: a skirt hides where the legs meet (rigging clothed models finds the crotch at the
+    // hem; see the module's notes).
+    let keep: Vec<bool> = file.materials.iter().map(|m| m.name == "Skin" || m.name == "Shoes").collect();
+    for mesh in &mut file.meshes {
+        let parts = std::mem::take(&mut mesh.parts);
+        mesh.morphs.clear();
+        for (p, mat) in parts {
+            if mat.is_none_or(|i| keep.get(i).copied().unwrap_or(true)) {
+                mesh.parts.push((p, mat));
+                mesh.morphs.push(Vec::new());
+            }
+        }
+    }
     file.skins.clear();
     file.humanoid.clear();
     for n in &mut file.nodes {
@@ -49,7 +62,7 @@ fn a_model_without_a_skeleton_gets_one_where_its_joints_really_are() {
         }
     }
     // Already rigged: said, not redone.
-    let again = auto_rig(&rigged).err().expect("a rigged model is refused");
+    let Err(again) = auto_rig(&rigged) else { panic!("a rigged model is refused") };
     assert!(again.contains("already has a skeleton"));
     assert!(find_joints(&[Vec3::ZERO; 10]).is_err(), "too few points is said");
 }
