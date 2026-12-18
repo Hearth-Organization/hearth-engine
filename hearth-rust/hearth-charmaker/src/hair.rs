@@ -5,8 +5,8 @@
 //!
 //! Made hair replaces the base model's own hair and is weighted to the head, so it moves with it.
 
-use glam::{Quat, Vec3};
-use hearth_assets::{Image, MaterialAsset, ModelFile, ToonAsset};
+use glam::{Mat4, Quat, Vec3};
+use hearth_assets::{Image, MaterialAsset, ModelFile, SpringChain, SpringJoint, ToonAsset};
 use hearth_render::{MeshData, Vertex};
 
 /// A group of locks.
@@ -51,12 +51,15 @@ impl Group {
     }
 }
 
+/// The presets by name, in the creator's order.
+pub const PRESETS: &[&str] = &["long", "bob", "ponytail", "twintails", "short"];
+
 impl Style {
     /// The hairstyle presets.
     pub fn preset(name: &str) -> Style {
         // the scalp cover every style has (the crown, under the rest)
-        let crown = Group { fall: 0.5, flare: 0.03, ..Group::new((-180.0, 180.0), (16.0, 55.0), 44, 0.14, 0.085) };
-        let bangs = |len: f32| Group { lean: 1.0, fall: 0.75, flare: 0.02, curl: 0.05, ..Group::new((-60.0, 60.0), (12.0, 36.0), 13, len, 0.06) };
+        let crown = Group { fall: 0.5, flare: 0.03, ..Group::new((-180.0, 180.0), (16.0, 55.0), 26, 0.14, 0.11) };
+        let bangs = |len: f32| Group { lean: 1.0, fall: 0.75, flare: 0.02, curl: 0.05, ..Group::new((-62.0, 62.0), (10.0, 30.0), 11, len * 0.72, 0.065) };
         let sides = |len: f32| Group { fall: 0.9, flare: 0.03, ..Group::new((62.0, 112.0), (28.0, 70.0), 6, len, 0.065) };
         let sides_r = |len: f32| Group { fall: 0.9, flare: 0.03, ..Group::new((-112.0, -62.0), (28.0, 70.0), 6, len, 0.065) };
         let back = |len: f32| Group { lean: -0.4, fall: 0.9, flare: 0.05, ..Group::new((112.0, 248.0), (20.0, 80.0), 26, len, 0.085) };
@@ -71,14 +74,14 @@ impl Style {
             }
             "ponytail" => {
                 s.groups.extend([bangs(0.12), sides(0.2), sides_r(0.2)]);
-                s.groups.push(Group { gather: Some(Vec3::new(0.0, 0.06, -0.11)), fall: 0.95, flare: 0.06, curl: 0.3, ..Group::new((120.0, 240.0), (10.0, 80.0), 20, 0.48, 0.05) });
+                s.groups.push(Group { gather: Some(Vec3::new(0.0, 0.06, -0.11)), fall: 0.95, flare: 0.015, curl: 0.08, ..Group::new((120.0, 240.0), (10.0, 80.0), 16, 0.48, 0.06) });
                 s.root = [0.55, 0.12, 0.10];
                 s.tip = [0.85, 0.35, 0.25];
             }
             "twintails" => {
                 s.groups.extend([bangs(0.12), sides(0.14), sides_r(0.14)]);
-                s.groups.push(Group { gather: Some(Vec3::new(0.085, 0.07, -0.05)), fall: 0.95, flare: 0.08, curl: 0.4, ..Group::new((45.0, 175.0), (10.0, 75.0), 14, 0.5, 0.05) });
-                s.groups.push(Group { gather: Some(Vec3::new(-0.085, 0.07, -0.05)), fall: 0.95, flare: 0.08, curl: -0.4, ..Group::new((-175.0, -45.0), (10.0, 75.0), 14, 0.5, 0.05) });
+                s.groups.push(Group { gather: Some(Vec3::new(0.085, 0.07, -0.05)), fall: 0.95, flare: 0.015, curl: 0.08, ..Group::new((45.0, 175.0), (10.0, 75.0), 12, 0.5, 0.06) });
+                s.groups.push(Group { gather: Some(Vec3::new(-0.085, 0.07, -0.05)), fall: 0.95, flare: 0.015, curl: -0.08, ..Group::new((-175.0, -45.0), (10.0, 75.0), 12, 0.5, 0.06) });
                 s.root = [0.25, 0.55, 0.75];
                 s.tip = [0.55, 0.85, 0.95];
             }
@@ -177,6 +180,7 @@ fn grow(head: &Head, g: &Group, root: Vec3, normal: Vec3, len: f32, seed: u32, l
     let mut dir = tangent(root, away + Vec3::Z * g.lean * 0.5);
     let _ = normal;
     let mut p = root;
+    let mut tied = false;
     for i in 1..=steps {
         let t = i as f32 / steps as f32;
         let flat = Vec3::new(p.x - head.centre.x, 0.0, p.z - head.centre.z).normalize_or(Vec3::ZERO);
@@ -184,15 +188,21 @@ fn grow(head: &Head, g: &Group, root: Vec3, normal: Vec3, len: f32, seed: u32, l
             // to the tie first, then down from it
             Some(tie) => {
                 let tie = head.centre + tie;
-                if t < 0.3 && (p - tie).length() > 0.015 {
-                    (tie - p).normalize_or(dir) * 2.0
+                if !tied && (p - tie).length() > 0.02 && t < 0.55 {
+                    (tie - p).normalize_or(dir) * 3.0
                 } else {
-                    Vec3::NEG_Y + (p - tie).normalize_or(Vec3::ZERO) * g.flare
+                    tied = true;
+                    // below the tie: a bundle, each lock held near the tail's line (a little looser lower down)
+                    let to_line = Vec3::new(tie.x - p.x, 0.0, tie.z - p.z);
+                    let room = 0.018 + 0.03 * t;
+                    let hold = if to_line.length() > room { to_line.normalize_or(Vec3::ZERO) * 1.5 } else { Vec3::ZERO };
+                    Vec3::NEG_Y + hold + (p - tie).normalize_or(Vec3::ZERO) * g.flare
                 }
             }
             None => Vec3::NEG_Y + flat * g.flare,
         };
-        dir = dir.lerp(pull.normalize_or(Vec3::NEG_Y), (g.fall * 0.22).min(1.0)).normalize_or(dir);
+        let turn = if g.gather.is_some() { 0.6 } else { (g.fall * 0.22).min(1.0) };
+        dir = dir.lerp(pull.normalize_or(Vec3::NEG_Y), turn).normalize_or(dir);
         if g.curl != 0.0 {
             dir = Quat::from_axis_angle(Vec3::Y, g.curl * 0.2 * (1.0 + hash(seed, 9) * 0.5)) * dir;
         }
@@ -213,7 +223,8 @@ fn grow(head: &Head, g: &Group, root: Vec3, normal: Vec3, len: f32, seed: u32, l
 }
 
 /// A lock's ribbon: tapered, curved across (a crescent), facing out from the head.
-fn ribbon(head: &Head, path: &[Vec3], width: f32, out: &mut MeshData, head_joint: u8) {
+/// `bones`: the lock's own bones (root and middle) in the hair's skin, else it moves with the head (`head_joint`).
+fn ribbon(head: &Head, path: &[Vec3], width: f32, out: &mut MeshData, head_joint: u8, bones: Option<(u8, u8)>) {
     let n = path.len();
     let across = 5; // vertices across the lock
     let base = out.vertices.len() as u32;
@@ -223,16 +234,27 @@ fn ribbon(head: &Head, path: &[Vec3], width: f32, out: &mut MeshData, head_joint
         let outward = (p - head.centre).normalize_or(Vec3::Z);
         let side = along.cross(outward).normalize_or(Vec3::X);
         let face = side.cross(along).normalize_or(outward);
-        // wide at the root, fullest a quarter down, a point at the tip
-        let w = width * (0.75 + 0.25 * (t * 4.0).min(1.0)) * (1.0 - t).powf(0.75);
+        // full and round most of the way (an anime lock is a clump, not a spike), narrowing to a point at the end
+        let end = ((t - 0.62) / 0.38).clamp(0.0, 1.0);
+        let w = width * 1.3 * (0.8 + 0.2 * (t * 4.0).min(1.0)) * (1.0 - end * end * (3.0 - 2.0 * end)).powf(0.6).max(0.02);
         for k in 0..across {
             let s = k as f32 / (across - 1) as f32 * 2.0 - 1.0;
             // curved across: the edges sit back toward the head
             let q = p + side * s * w * 0.5 - face * (s * s) * w * 0.18;
             let nrm = (face * 0.85 + side * s * 0.5).normalize_or(face);
             out.vertices.push(Vertex { pos: q.into(), normal: nrm.into(), uv: [k as f32 / (across - 1) as f32, t] });
-            out.joints.push([head_joint, 0, 0, 0]);
-            out.weights.push([1.0, 0.0, 0.0, 0.0]);
+            match bones {
+                // the first half bends from the root bone into the middle one; the rest goes with the middle one
+                Some((b0, b1)) => {
+                    let m = (t * 2.0).min(1.0);
+                    out.joints.push([b0, b1, 0, 0]);
+                    out.weights.push([1.0 - m, m, 0.0, 0.0]);
+                }
+                None => {
+                    out.joints.push([head_joint, 0, 0, 0]);
+                    out.weights.push([1.0, 0.0, 0.0, 0.0]);
+                }
+            }
         }
     }
     for i in 0..n as u32 - 1 {
@@ -242,6 +264,39 @@ fn ribbon(head: &Head, path: &[Vec3], width: f32, out: &mut MeshData, head_joint
             let c = a + across as u32;
             let d = c + 1;
             out.indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+}
+
+/// The cap: the head's ellipsoid a hair's breadth out, over the top and the back and down the sides (clear of the
+/// face and ears), its picture's root colour.
+fn cap(head: &Head, out: &mut MeshData, head_joint: u8) {
+    let (rings, segs) = (14u32, 36u32);
+    let base = out.vertices.len() as u32;
+    let mut keep = Vec::new();
+    for i in 0..=rings {
+        let up = i as f32 / rings as f32 * 115.0;
+        for j in 0..=segs {
+            let around = j as f32 / segs as f32 * 360.0 - 180.0;
+            // how far down it may come here: high over the face, lower at the sides, lowest at the back
+            let a = around.abs();
+            let limit = if a < 55.0 { 34.0 } else if a < 115.0 { 34.0 + (a - 55.0) / 60.0 * 46.0 } else { 80.0 + (a - 115.0) / 65.0 * 35.0 };
+            let (p, n) = head.surface(around, up);
+            let p = head.centre + (p - head.centre) * 1.012;
+            out.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: [j as f32 / segs as f32, 0.04] });
+            out.joints.push([head_joint, 0, 0, 0]);
+            out.weights.push([1.0, 0.0, 0.0, 0.0]);
+            keep.push(up <= limit);
+        }
+    }
+    let row = segs + 1;
+    for i in 0..rings {
+        for j in 0..segs {
+            let a = i * row + j;
+            let (b, c, d) = (a + 1, a + row, a + row + 1);
+            if keep[a as usize] && keep[b as usize] && keep[c as usize] && keep[d as usize] {
+                out.indices.extend_from_slice(&[base + a, base + c, base + b, base + b, base + c, base + d]);
+            }
         }
     }
 }
@@ -267,9 +322,9 @@ fn picture(s: &Style) -> Image {
             // the shine ring: a bright band a fifth of the way down, shaped like a row of brush strokes
             let wave = 0.012 * (u * 3.0 * std::f32::consts::TAU).sin();
             let band = (1.0 - ((t - 0.2 - wave).abs() / 0.035).min(1.0)) * s.shine;
-            for k in 0..3 {
-                let v = c[k] * strand;
-                c[k] = v + (1.0 - v) * band * 0.75;
+            for ck in c.iter_mut().take(3) {
+                let v = *ck * strand;
+                *ck = v + (1.0 - v) * band * 0.75;
             }
             let i = ((y * w + x) * 4) as usize;
             rgba[i] = srgb(c[0]);
@@ -297,6 +352,14 @@ pub fn apply(file: &mut ModelFile, s: &Style) -> usize {
             mesh.morphs.retain(|_| *k.next().unwrap());
         }
     }
+    // the hair's own skin: the head first (as the base's skin binds it), then each swinging lock's bones
+    let head_bind = file.skins[skin_i].inverse_bind[head_joint as usize];
+    let head_world = head_bind.inverse();
+    let mut hair_joints: Vec<usize> = vec![head_node];
+    let mut hair_binds: Vec<Mat4> = vec![head_bind];
+    let mut chains: Vec<SpringChain> = Vec::new();
+    let colliders: Vec<usize> = (0..file.spring_colliders.len()).collect();
+    let hair_head: u8 = 0;
     // the locks
     let mut data = MeshData::default();
     let mut locks = 0;
@@ -312,10 +375,38 @@ pub fn apply(file: &mut ModelFile, s: &Style) -> usize {
             // later groups lie over earlier ones
             let gap = 0.004 + gi as f32 * 0.0025 + hash(seed, 4) * 0.003;
             let path = grow(&head, g, root, normal, len, seed, gap);
-            ribbon(&head, &path, g.width * (0.85 + hash(seed, 5) * 0.3), &mut data, head_joint);
+            // locks past the crown swing: three bones (root, middle, tip), while the skin has room (256 bones)
+            // (the bangs hold their shape, as anime bangs do: they'd hang into the eyes)
+            let bones = if gi > 0 && g.lean < 0.5 && len > 0.07 && hair_joints.len() + 3 <= 255 {
+                let at = [path[0], path[path.len() / 2], path[path.len() - 1]];
+                let mut parent_world = head_world;
+                let mut parent_node = head_node;
+                let mut ids = [0u8; 3];
+                for (k, &p) in at.iter().enumerate() {
+                    let local = parent_world.inverse().transform_point3(p);
+                    file.nodes.push(hearth_assets::NodeAsset { name: format!("Hair lock {locks} {k}"), translation: local, rotation: Quat::IDENTITY, scale: Vec3::ONE, mesh: None, skin: None, light: None, children: Vec::new() });
+                    let n = file.nodes.len() - 1;
+                    file.nodes[parent_node].children.push(n);
+                    let world = parent_world * Mat4::from_translation(local);
+                    ids[k] = hair_joints.len() as u8;
+                    hair_joints.push(n);
+                    hair_binds.push(world.inverse());
+                    parent_world = world;
+                    parent_node = n;
+                }
+                let n0 = hair_joints[ids[0] as usize];
+                let springy = |node: usize, stiffness: f32| SpringJoint { node, hit_radius: (g.width * 0.25).max(0.01), stiffness, gravity_power: 0.08, gravity_dir: Vec3::NEG_Y, drag: 0.45 };
+                chains.push(SpringChain { joints: vec![springy(n0, 1.8), springy(n0 + 1, 1.3), springy(n0 + 2, 1.0)], colliders: colliders.clone() });
+                Some((ids[0], ids[1]))
+            } else {
+                None
+            };
+            ribbon(&head, &path, g.width * (0.85 + hash(seed, 5) * 0.3), &mut data, hair_head, bones);
             locks += 1;
         }
     }
+    // the scalp cap under the locks: the head's top and back in the hair's colour, so no skin shows between them
+    cap(&head, &mut data, hair_head);
     // its picture and anime material
     file.images.push(picture(s));
     let tex = file.images.len() - 1;
@@ -338,10 +429,12 @@ pub fn apply(file: &mut ModelFile, s: &Style) -> usize {
         rotation: Quat::IDENTITY,
         scale: Vec3::ONE,
         mesh: Some(mesh),
-        skin: Some(skin_i),
+        skin: Some(file.skins.len()),
         light: None,
         children: Vec::new(),
     });
     file.roots.push(file.nodes.len() - 1);
+    file.skins.push(hearth_assets::SkinAsset { joints: hair_joints, inverse_bind: hair_binds });
+    file.springs.extend(chains);
     locks
 }
