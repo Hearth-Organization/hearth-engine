@@ -10,6 +10,12 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - One window: Voice Studio, Animation, Level Generator and every other Hearth tool open as tabs beside the 3D view (World), never as windows of their own unless you want one: drag a tab off the row (or right-click it › Open in its own window) and it becomes its own window; Put back in the tabs returns it. Play always goes back to World.
 - One window, many games: a row of game tabs on top. + opens another game in this window; each game runs in its own engine and shows inside its tab, so switching is instant. On computers under 12 GB the games you aren't looking at pause after half a minute, and when memory runs short the one used longest ago is saved and closed (its tab says so; a click reopens it).
 
+## Rendering past Unreal Engine 5.8's list (Dec 18, 2026, in progress)
+
+- **Temporal upscaler** (like Unreal's TSR): the 3D picture is drawn at 67 %, 58 % or 50 % of the window and
+  rebuilt to full size over a few frames, much sharper than stretching it. Settings: Off, Quality, Balanced,
+  Performance (the laptop's pick), and sharpening; in the editor's Finish and the game's screen settings.
+
 ## 1.0
 
 - First Hearth Engine .deb: the engine SDK built on GitHub, `hearth-engine`, `hearth-engine-editor` and

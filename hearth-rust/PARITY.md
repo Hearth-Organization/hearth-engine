@@ -242,6 +242,20 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   glass, water, the Backrooms' carpet, wallpaper and lights...; the editor's Add the default material library, never
   over the project's own files; test `the_default_material_library_goes_into_a_project_without_overwriting`).
 
+### Past 1-for-1: Unreal Engine 5.8's rendering (the owner, Dec 18, 2026: "All of them")
+
+Our own versions, from public papers and talks (credited in BORROWED.md), never Unreal's code. Each has an off
+switch and a cheap setting for the i3/Intel laptop.
+
+- [x] Temporal upscaler (TSR-style): `Post::upscale` Off / Quality (67 %) / Balanced (58 %) / Performance (50 %),
+  `Post::upscale_sharpen`; the 3D picture is drawn smaller a whole drawn pixel off each frame (a longer Halton
+  cycle), and `tsr.wgsl` rebuilds it at full size from the full-size history (Catmull-Rom fetch, variance clip,
+  each sample weighted by how close it lands, movement from the velocity picture, frames' worth kept in alpha);
+  depth of field and motion blur run before it on the small picture, bloom and grading after it at full size.
+  The player's choice in the game's screen settings (`Settings::upscale`), the editor's Finish › Upscaler. Render
+  tests `tests/upscale.rs` (`upscale-before-*.png`, `upscale-after-*.png`: closer to full size than a plain
+  stretch at every quality, no trail while moving). Not yet: texture mip bias at the smaller size.
+
 ## Physics (PhysX)
 
 - [x] Physics (PhysX Common, Core): `hearth-physics` (Rapier: bodies, balls, boxes, capsules, meshes, rays, pushes,

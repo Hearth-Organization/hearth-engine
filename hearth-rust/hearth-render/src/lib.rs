@@ -26,7 +26,7 @@ pub mod vt;
 pub use compute::{ComputeId, ComputeRun};
 pub use gpu_particles::{GpuCollide, GpuEmitter};
 pub use instancing::{Instanced, InstancesId};
-pub use post::{halton_jitter, Post};
+pub use post::{halton_jitter, halton_jitter_n, Post, Upscale};
 pub use water::Water;
 
 use std::collections::HashMap;
@@ -844,6 +844,9 @@ pub struct Renderer {
     next_mesh: u32,
     pub width: u32,
     pub height: u32,
+    /// The size the 3D picture is drawn at: `width` by `height`, or smaller with the upscaler on
+    /// (`Post::upscale`); the finished picture is always `width` by `height`.
+    render_size: [u32; 2],
     color: wgpu::Texture,
     depth: wgpu::Texture,
     post: post::PostChain,
@@ -967,8 +970,13 @@ fn uniform_entry() -> wgpu::BindGroupLayoutEntry {
 }
 
 fn targets(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::Texture) {
+    (color_target(device, width, height), depth_target(device, width, height))
+}
+
+/// The finished picture.
+fn color_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
     let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
-    let color = device.create_texture(&wgpu::TextureDescriptor {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("hearth colour"),
         size,
         mip_level_count: 1,
@@ -977,8 +985,13 @@ fn targets(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wg
         format: COLOR,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
-    });
-    let depth = device.create_texture(&wgpu::TextureDescriptor {
+    })
+}
+
+/// The 3D picture's depth (its size: `Renderer::render_size`).
+fn depth_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("hearth depth"),
         size,
         mip_level_count: 1,
@@ -988,8 +1001,7 @@ fn targets(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wg
         // Copied for the water (it sees what's under it).
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
-    });
-    (color, depth)
+    })
 }
 
 impl Renderer {
@@ -1444,6 +1456,7 @@ impl Renderer {
             next_mesh: 1,
             width,
             height,
+            render_size: [width, height],
             color,
             depth,
             post,
@@ -1799,13 +1812,31 @@ impl Renderer {
     /// Only the picture the scene is drawn into (an editor's view inside a panel).
     pub fn resize_picture(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 && (width, height) != (self.width, self.height) {
-            (self.color, self.depth) = targets(&self.device, width, height);
-            self.rt_shadow = rt_shadow_target(&self.device, width, height);
-            self.post.resize(&self.device, width, height);
-            self.ao.resize(&self.device, width, height);
-            self.ssr.resize(&self.device, width, height);
+            self.color = color_target(&self.device, width, height);
             (self.width, self.height) = (width, height);
+            // the 3D picture at its own size again (the next frame shrinks it if the upscaler is on)
+            self.set_render_size(width, height);
         }
+    }
+
+    /// The size the 3D picture is drawn at now (smaller than `width` by `height` with the upscaler on).
+    pub fn render_size(&self) -> (u32, u32) {
+        (self.render_size[0], self.render_size[1])
+    }
+
+    /// Draws the 3D picture at this size (the upscaler's smaller one, or the finished picture's): its depth,
+    /// shadows-by-rays, occlusion, reflections and the high-range picture are made again at it.
+    fn set_render_size(&mut self, w: u32, h: u32) {
+        let (w, h) = (w.max(1), h.max(1));
+        let fresh = [w, h] != self.render_size;
+        if fresh || self.depth.width() != w || self.depth.height() != h {
+            self.depth = depth_target(&self.device, w, h);
+            self.rt_shadow = rt_shadow_target(&self.device, w, h);
+            self.ao.resize(&self.device, w, h);
+            self.ssr.resize(&self.device, w, h);
+            self.render_size = [w, h];
+        }
+        self.post.resize(&self.device, w, h, self.width, self.height);
     }
 
     /// Only the window.
@@ -2095,7 +2126,7 @@ impl Renderer {
         };
         let e = scene.camera.eye;
         // Drawn a fraction of a pixel off each frame when TAA is on (post.rs `jitter`).
-        let vp = self.post.jitter(&scene.post, self.width, self.height) * scene.camera.view_proj(self.width as f32 / self.height as f32);
+        let vp = self.post.jitter(&scene.post, self.render_size[0], self.render_size[1]) * scene.camera.view_proj(self.width as f32 / self.height as f32);
         let light = if scene.shadows { self.sun_view(scene) } else { None };
         let near = if light.is_some() { self.sun_near_view(scene) } else { None };
         let mid = if light.is_some() { self.sun_mid_view(scene) } else { None };
@@ -2155,7 +2186,7 @@ impl Renderer {
                 let f = (scene.camera.target - scene.camera.eye).normalize_or(Vec3::Y);
                 [f.x, f.y, f.z, clusters::depth_range(&scene.camera).0]
             },
-            cluster_more: [clusters::depth_range(&scene.camera).1, self.width as f32, self.height as f32, if scene.lights.len() > MAX_LIGHTS { 1.0 } else { 0.0 }],
+            cluster_more: [clusters::depth_range(&scene.camera).1, self.render_size[0] as f32, self.render_size[1] as f32, if scene.lights.len() > MAX_LIGHTS { 1.0 } else { 0.0 }],
             mirror: [0.0; 4],
             probes: {
                 let mut out = [[0.0f32; 4]; probes::MAX_PROBES];
@@ -2318,7 +2349,7 @@ impl Renderer {
             items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: None });
         }
         // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
-        let pixels_per_unit = self.height as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
+        let pixels_per_unit = self.render_size[1] as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
         for o in &scene.details {
             let d = self.details.get(&o.detail).ok_or_else(|| format!("a thing in the scene uses detail model {:?}, which isn't on the graphics card", o.detail))?;
             let camera = o.transform.inverse().transform_point3(scene.camera.eye);
@@ -2639,7 +2670,7 @@ impl Renderer {
 
     fn update_virtual_texture(&mut self, cam: &Camera) {
         let Some(v) = self.vt.as_mut() else { return };
-        let ppr = self.height.max(1) as f32 / cam.fov.to_radians().max(0.01);
+        let ppr = self.render_size[1].max(1) as f32 / cam.fov.to_radians().max(0.01);
         v.cache.update(cam.eye, ppr);
         for _ in 0..vt::UPLOADS_PER_FRAME {
             let Some((slot, texels)) = v.cache.uploads.pop_front() else { break };
@@ -2678,6 +2709,11 @@ impl Renderer {
             let done = std::mem::take(&mut c.1);
             c.2 = done;
             c.0 = Some(std::time::Instant::now());
+        }
+        // The upscaler: the 3D picture drawn smaller (or at full size again when it's turned off).
+        let (rw, rh) = scene.post.upscale.render_size(self.width, self.height);
+        if [rw, rh] != self.render_size {
+            self.set_render_size(rw, rh);
         }
         self.choose_mid(scene);
         self.update_virtual_texture(&scene.camera);
@@ -2829,7 +2865,7 @@ impl Renderer {
         let depth_view = self.depth.create_view(&wgpu::TextureViewDescriptor::default());
         let surface_view = self.ssr.surface.create_view(&wgpu::TextureViewDescriptor::default());
         let tint_view = self.ssr.tint.create_view(&wgpu::TextureViewDescriptor::default());
-        let vsize = [self.width.max(1), self.height.max(1)];
+        let vsize = [self.render_size[0].max(1), self.render_size[1].max(1)];
         if self.velocity.as_ref().is_none_or(|v| v.1 != vsize) {
             let t = self.device.create_texture(&wgpu::TextureDescriptor { label: Some("velocity"), size: wgpu::Extent3d { width: vsize[0], height: vsize[1], depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: VELOCITY, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC, view_formats: &[] });
             self.velocity = Some((t, vsize));
@@ -2962,7 +2998,7 @@ impl Renderer {
         // reflected in it), only what's above the water, at half size; the water reads it where it reflects.
         let mirror_water = mirror_height(scene);
         if let Some(h) = mirror_water {
-            let size = [(self.width / 2).max(1), (self.height / 2).max(1)];
+            let size = [(self.render_size[0] / 2).max(1), (self.render_size[1] / 2).max(1)];
             if self.mirror.as_ref().is_none_or(|m| m.2 != size) {
                 let make = |label, format, usage| {
                     self.device.create_texture(&wgpu::TextureDescriptor { label: Some(label), size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] })
@@ -3012,9 +3048,9 @@ impl Renderer {
         };
         // Decals onto the solid things (they read the depth picture to find the surfaces).
         let plain = cam.view_proj(self.width as f32 / self.height.max(1) as f32);
-        let vp = self.post.jitter(&scene.post, self.width, self.height) * plain;
+        let vp = self.post.jitter(&scene.post, self.render_size[0], self.render_size[1]) * plain;
         let sun_dir = scene.sun.as_ref().map(|s| -s.direction.normalize_or_zero()).unwrap_or(Vec3::new(0.3, -0.4, 0.85).normalize());
-        self.decal_pass.draw(&self.device, &self.queue, encoder, [&color_view, &surface_view], &self.depth, &scene.decals, vp, [self.width, self.height], sun_dir, &textures, &self.sampler);
+        self.decal_pass.draw(&self.device, &self.queue, encoder, [&color_view, &surface_view], &self.depth, &scene.decals, vp, self.render_size, sun_dir, &textures, &self.sampler);
         // Light bouncing off what's near (walls lit red light the floor red), then reflections in shiny surfaces.
         if scene.post.bounce > 0.0 {
             self.ssr.run_bounce(&self.device, &self.queue, encoder, &self.depth, &self.post.hdr, vp, cam.eye, scene.post.bounce, scene.post.bounce_reach);
@@ -3049,7 +3085,7 @@ impl Renderer {
                 eye: cam.eye,
                 forward: (cam.target - cam.eye).normalize_or(Vec3::Y),
                 up: cam.up,
-                size: [self.width, self.height],
+                size: self.render_size,
                 time: scene.time,
                 origin: scene.origin,
                 wind: scene.wind,

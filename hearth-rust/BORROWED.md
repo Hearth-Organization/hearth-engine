@@ -23,3 +23,9 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+
+## Ideas from papers and talks (our own code; no engine's code copied)
+
+| What | From | Where |
+|------|------|-------|
+| Temporal upscaler: jittered history with a neighbourhood clamp; variance clipping; Catmull-Rom history in five taps; samples weighted by where they land | Karis, "High Quality Temporal Supersampling" (SIGGRAPH 2014); Salvi, "An Excursion in Temporal Supersampling" (GDC 2016); Jimenez, "Filmic SMAA" (SIGGRAPH 2016); public temporal-upscaler write-ups | `hearth-render/src/tsr.wgsl` |

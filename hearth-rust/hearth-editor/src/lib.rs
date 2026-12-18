@@ -3756,6 +3756,18 @@ impl Editor {
             done |= finished(&ui.add(egui::Slider::new(&mut p.ao_radius, 0.1..=3.0).text("AO reach (m)")));
             done |= ui.checkbox(&mut p.smooth_edges, "Smooth jagged edges").changed();
             done |= ui.checkbox(&mut p.temporal, "Smooth edges over time (TAA)").changed();
+            ui.horizontal(|ui| {
+                ui.label("Upscaler (draws smaller, rebuilds over frames)");
+                egui::ComboBox::from_id_salt("upscaler").selected_text(p.upscale.name()).show_ui(ui, |ui| {
+                    for u in hearth_render::Upscale::ALL {
+                        let pct = (u.scale() * 100.0).round();
+                        done |= ui.selectable_value(&mut p.upscale, u, if u == hearth_render::Upscale::Off { "Off (full size)".to_string() } else { format!("{} ({pct}% size)", u.name()) }).clicked();
+                    }
+                });
+            });
+            if p.upscale != hearth_render::Upscale::Off {
+                done |= finished(&ui.add(egui::Slider::new(&mut p.upscale_sharpen, 0.0..=1.0).text("Upscaler sharpening")));
+            }
             done |= finished(&ui.add(egui::Slider::new(&mut p.reflections, 0.0..=2.0).text("Reflections")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.bounce, 0.0..=3.0).text("Bounced light")));
             ui.separator();
