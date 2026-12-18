@@ -66,6 +66,55 @@ impl Default for MaterialAsset {
 pub struct MeshAsset {
     pub name: String,
     pub parts: Vec<(MeshData, Option<usize>)>,
+    /// Each part's face shapes (glTF morph targets, VRM's blend shapes): how far each vertex moves for each shape
+    /// at full strength. Empty when the part has none.
+    pub morphs: Vec<Vec<MorphTarget>>,
+}
+
+/// One face shape (a smile, a blink): each vertex's move and its normal's change at full strength.
+#[derive(Clone, Debug, Default)]
+pub struct MorphTarget {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+}
+
+/// A named expression (VRM's "happy", "blink", "aa"...): face shapes to mix in, as (mesh, shape, strength 0..1).
+#[derive(Clone, Debug, Default)]
+pub struct Expression {
+    pub name: String,
+    pub binds: Vec<(usize, usize, f32)>,
+}
+
+impl MeshAsset {
+    /// A part's vertices with its face shapes mixed in (`weights`: shape index and strength 0..1).
+    pub fn shaped(&self, part: usize, weights: &[(usize, f32)]) -> Vec<Vertex> {
+        let Some((data, _)) = self.parts.get(part) else { return Vec::new() };
+        let mut out = data.vertices.clone();
+        let Some(shapes) = self.morphs.get(part) else { return out };
+        for &(k, w) in weights {
+            let Some(t) = shapes.get(k) else { continue };
+            if w == 0.0 {
+                continue;
+            }
+            for (v, d) in out.iter_mut().zip(&t.positions) {
+                for a in 0..3 {
+                    v.pos[a] += d[a] * w;
+                }
+            }
+            for (v, d) in out.iter_mut().zip(&t.normals) {
+                for a in 0..3 {
+                    v.normal[a] += d[a] * w;
+                }
+            }
+        }
+        if shapes.iter().any(|t| !t.normals.is_empty()) {
+            for v in &mut out {
+                let n = Vec3::from(v.normal).normalize_or(Vec3::Z);
+                v.normal = n.into();
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,11 +208,35 @@ pub struct ModelFile {
     pub animations: Vec<AnimationAsset>,
     /// The nodes at the top of the scene.
     pub roots: Vec<usize>,
+    /// Named expressions (from a VRM: happy, angry, sad, surprised, blink, the mouth's aa/ih/ou/ee/oh...).
+    pub expressions: Vec<Expression>,
     /// What was skipped or fixed while reading (lines and points, missing normals...).
     pub notes: Vec<String>,
 }
 
 impl ModelFile {
+    /// The face shapes to mix into each mesh part for these expressions at these strengths (0..1): (mesh, part,
+    /// [(shape, strength)]) for every part that changes.
+    pub fn expression_weights(&self, wanted: &[(&str, f32)]) -> Vec<(usize, usize, Vec<(usize, f32)>)> {
+        let mut by_mesh: std::collections::BTreeMap<usize, Vec<(usize, f32)>> = Default::default();
+        for &(name, strength) in wanted {
+            let Some(e) = self.expressions.iter().find(|e| e.name.eq_ignore_ascii_case(name)) else { continue };
+            for &(mesh, shape, w) in &e.binds {
+                by_mesh.entry(mesh).or_default().push((shape, w * strength));
+            }
+        }
+        let mut out = Vec::new();
+        for (mesh, weights) in by_mesh {
+            let Some(m) = self.meshes.get(mesh) else { continue };
+            for part in 0..m.parts.len() {
+                if m.morphs.get(part).is_some_and(|s| !s.is_empty()) {
+                    out.push((mesh, part, weights.clone()));
+                }
+            }
+        }
+        out
+    }
+
     /// Turns glTF's Y-up into Hearth's Z-up (a model's front, glTF's +Z, faces Hearth's -Y: toward an unturned camera).
     pub const UP_FIX: Quat = Quat::from_xyzw(std::f32::consts::FRAC_1_SQRT_2, 0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2);
 
@@ -302,6 +375,59 @@ fn toon_of(m: &gltf::Material, vrm0: &[gltf::json::Value]) -> Option<ToonAsset> 
     None
 }
 
+/// A VRM's expressions: VRM 1.0's (VRMC_vrm: preset and custom, face shapes by node) or VRM 0.x's (blend shape
+/// groups, by mesh, strengths out of 100).
+fn expressions_of(doc: &gltf::Document) -> Vec<Expression> {
+    let mut out = Vec::new();
+    let Some(ext) = doc.as_json().extensions.as_ref().map(|e| &e.others) else { return out };
+    let mesh_of_node: Vec<Option<usize>> = doc.nodes().map(|n| n.mesh().map(|m| m.index())).collect();
+    if let Some(exprs) = ext.get("VRMC_vrm").and_then(|v| v.get("expressions")) {
+        for group in ["preset", "custom"] {
+            let Some(map) = exprs.get(group).and_then(|v| v.as_object()) else { continue };
+            for (name, e) in map {
+                let mut binds = Vec::new();
+                for b in e.get("morphTargetBinds").and_then(|v| v.as_array()).into_iter().flatten() {
+                    let node = b.get("node").and_then(|v| v.as_u64()).map(|v| v as usize);
+                    let index = b.get("index").and_then(|v| v.as_u64()).map(|v| v as usize);
+                    let weight = b.get("weight").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                    if let (Some(Some(mesh)), Some(index)) = (node.and_then(|n| mesh_of_node.get(n).copied()), index) {
+                        binds.push((mesh, index, weight));
+                    }
+                }
+                out.push(Expression { name: name.clone(), binds });
+            }
+        }
+    } else if let Some(groups) = ext.get("VRM").and_then(|v| v.get("blendShapeMaster")).and_then(|v| v.get("blendShapeGroups")).and_then(|v| v.as_array()) {
+        for g in groups {
+            let preset = g.get("presetName").and_then(|v| v.as_str()).unwrap_or("");
+            let name = if preset.is_empty() || preset == "unknown" { g.get("name").and_then(|v| v.as_str()).unwrap_or("") } else { preset };
+            // VRM 0.x's preset names: a, i, u, e, o for the mouth and joy/sorrow/fun for the moods
+            let name = match name {
+                "a" => "aa",
+                "i" => "ih",
+                "u" => "ou",
+                "e" => "ee",
+                "o" => "oh",
+                "joy" => "happy",
+                "sorrow" => "sad",
+                "fun" => "relaxed",
+                "blink_l" => "blinkLeft",
+                "blink_r" => "blinkRight",
+                n => n,
+            };
+            let binds = g
+                .get("binds")
+                .and_then(|v| v.as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|b| Some((b.get("mesh")?.as_u64()? as usize, b.get("index")?.as_u64()? as usize, b.get("weight").and_then(|v| v.as_f64()).unwrap_or(100.0) as f32 / 100.0)))
+                .collect();
+            out.push(Expression { name: name.to_string(), binds });
+        }
+    }
+    out
+}
+
 fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<gltf::image::Data>]) -> ModelFile {
     let mut out = ModelFile::default();
     for (i, img) in images.iter().enumerate() {
@@ -353,7 +479,7 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
     }
     for mesh in doc.meshes() {
         let name = mesh.name().unwrap_or("").to_string();
-        let mut asset = MeshAsset { name: name.clone(), parts: Vec::new() };
+        let mut asset = MeshAsset { name: name.clone(), parts: Vec::new(), morphs: Vec::new() };
         for (k, prim) in mesh.primitives().enumerate() {
             if prim.mode() != gltf::mesh::Mode::Triangles {
                 out.notes.push(format!("mesh \"{name}\" part {k}: only triangles are drawn ({:?} skipped)", prim.mode()));
@@ -408,10 +534,16 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
                 make_normals(&mut vertices, &indices);
                 out.notes.push(format!("mesh \"{name}\" part {k} came without normals; they were worked out"));
             }
+            let shapes: Vec<MorphTarget> = reader
+                .read_morph_targets()
+                .map(|(p, n, _)| MorphTarget { positions: p.map(|p| p.collect()).unwrap_or_default(), normals: n.map(|n| n.collect()).unwrap_or_default() })
+                .collect();
+            asset.morphs.push(shapes);
             asset.parts.push((MeshData { vertices, indices, joints, weights }, prim.material().index()));
         }
         out.meshes.push(asset);
     }
+    out.expressions = expressions_of(doc);
     for node in doc.nodes() {
         let (t, r, s) = node.transform().decomposed();
         let light = node.light().map(|l| {

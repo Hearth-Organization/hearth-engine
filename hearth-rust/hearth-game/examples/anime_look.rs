@@ -212,6 +212,9 @@ fn main() {
     let model = args.get(1).cloned().unwrap_or_default();
     let out = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "anime-out".into()));
     let shot = args.get(3).cloned().unwrap_or_else(|| "front".into());
+    // expressions to show (VRM: happy, angry, sad, surprised, relaxed, blink, aa...), "name" or "name:strength", comma-separated
+    let expr = args.get(4).cloned().unwrap_or_default();
+    let court = shot == "courtyard" || shot == "face";
     let (w, h) = (1280u32, 720u32);
     std::fs::create_dir_all(&out).unwrap();
     let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
@@ -230,7 +233,7 @@ fn main() {
     let mut put = |mesh, t: Mat4, m: Material| objs.push((Object { mesh, transform: t, material: m }, false));
 
     let mut seed = 0x9e3779b97f4a7c15u64;
-    if shot == "courtyard" {
+    if court {
         // A courtyard by a gate: a cream brick pillar and wall, a weathered wooden gate, a tree behind the wall,
         // a manor with a dome far off, trees in front of it.
         let cube = r.add_mesh(&shapes::cube()).unwrap();
@@ -354,7 +357,7 @@ fn main() {
     let tall = (hi.z - lo.z).max(0.01);
     let scale = 1.65 / tall;
     let place = Mat4::from_translation(Vec3::new(0.0, 0.0, -lo.z * scale)) * Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_translation(Vec3::new(-(lo.x + hi.x) * 0.5, -(lo.y + hi.y) * 0.5, 0.0));
-    let stand = if shot == "courtyard" { Vec3::new(1.0, 0.4, 0.0) } else { Vec3::ZERO };
+    let stand = if court { Vec3::new(1.0, 0.4, 0.0) } else { Vec3::ZERO };
     let place = Mat4::from_translation(stand) * Mat4::from_rotation_z(if model.ends_with(".vrm") { 0.3 } else { std::f32::consts::FRAC_PI_2 * -1.0 + 0.3 }) * place;
     println!("model: {} parts, {:.2} tall as made, scaled {:.3}", parts.len(), tall, scale);
     // A relaxed standing pose instead of the T-pose: the upper arms turned down (in the world, round the model's
@@ -382,16 +385,38 @@ fn main() {
     }
     // each drawn part's node, in the order flat_parts walks them
     let mut part_node = Vec::new();
+    let mut part_of = Vec::new();
     let mut walk: Vec<usize> = file.roots.clone();
     while let Some(n) = walk.pop() {
         if let Some(k) = file.nodes[n].mesh {
-            for _ in &file.meshes[k].parts {
+            for pi in 0..file.meshes[k].parts.len() {
                 part_node.push(n);
+                part_of.push((k, pi));
             }
         }
         walk.extend(file.nodes[n].children.iter().copied());
     }
     let upright = up.settings.upright().matrix();
+    // the expression: face shapes mixed into the parts that have them
+    let wanted: Vec<(String, f32)> = expr
+        .split(',')
+        .filter(|e| !e.is_empty())
+        .map(|e| match e.split_once(':') {
+            Some((n, w)) => (n.to_string(), w.parse().unwrap_or(1.0)),
+            None => (e.to_string(), 1.0),
+        })
+        .collect();
+    if !wanted.is_empty() {
+        let names: Vec<&str> = file.expressions.iter().map(|e| e.name.as_str()).collect();
+        println!("expressions in the model: {}", names.join(", "));
+        let w: Vec<(&str, f32)> = wanted.iter().map(|(n, s)| (n.as_str(), *s)).collect();
+        for (mesh, part, weights) in file.expression_weights(&w) {
+            if let Some(i) = part_of.iter().position(|&p| p == (mesh, part)) {
+                let verts = file.meshes[mesh].shaped(part, &weights);
+                r.update_mesh(parts[i].0.mesh, &verts).unwrap();
+            }
+        }
+    }
     let mut skinned = Vec::new();
     for (i, (m, t)) in parts.into_iter().enumerate() {
         let mut mat = m.material;
@@ -415,11 +440,12 @@ fn main() {
         "side" => (Vec3::new(-3.4, -2.2, 1.4), Vec3::new(0.0, 0.5, 1.0), Vec3::new(0.5, 0.4, -0.55), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
         "low" => (Vec3::new(0.6, -2.6, 0.35), Vec3::new(0.0, 0.0, 1.25), Vec3::new(-0.5, 0.6, -0.6), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
         "evening" => (Vec3::new(1.4, -3.6, 1.3), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.8, 0.5, -0.18), [1.0, 0.62, 0.32], 2.8, [0.22, 0.20, 0.55], [1.0, 0.60, 0.38]),
+        "face" => (Vec3::new(1.35, -0.55, 1.5), Vec3::new(0.97, 0.42, 1.45), Vec3::new(0.35, 0.45, -0.75), [1.0, 0.97, 0.9], 3.2, [0.03, 0.42, 0.78], [0.78, 0.95, 1.0]),
         "courtyard" => (Vec3::new(1.9, -2.2, 0.75), Vec3::new(0.4, 2.5, 1.95), Vec3::new(0.35, 0.45, -0.75), [1.0, 0.97, 0.9], 3.2, [0.03, 0.42, 0.78], [0.78, 0.95, 1.0]),
         _ => (Vec3::new(1.2, -3.8, 1.35), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.45, 0.55, -0.6), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
     };
     let base = Scene {
-        camera: Camera { eye, target, fov: if shot == "courtyard" { 48.0 } else { 42.0 }, far: 2000.0, ..Camera::default() },
+        camera: Camera { eye, target, fov: if shot == "courtyard" { 48.0 } else if shot == "face" { 30.0 } else { 42.0 }, far: 2000.0, ..Camera::default() },
         sun: Some(Sun { direction: sun_dir, color: sun_col, intensity: sun_k }),
         ambient: [0.25, 0.30, 0.40],
         sky: Some(Sky { zenith: zen, horizon: hor, ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.6, moon: 0.0, ..Sky::default() }),

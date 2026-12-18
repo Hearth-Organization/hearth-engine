@@ -151,7 +151,7 @@ fn convert(scene: &ufbx::Scene, base: Option<&Path>) -> ModelFile {
     let mut mesh_of: HashMap<u32, usize> = HashMap::new();
     let mut tri = Vec::new();
     for mesh in &scene.meshes {
-        let mut asset = MeshAsset { name: mesh.element.name.to_string(), parts: Vec::new() };
+        let mut asset = MeshAsset { name: mesh.element.name.to_string(), parts: Vec::new(), morphs: Vec::new() };
         let has_uv = mesh.vertex_uv.exists;
         let has_normal = mesh.vertex_normal.exists;
         let skin: Option<&ufbx::SkinDeformer> = mesh.skin_deformers.as_ref().first().map(|d| &**d);
