@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::geom::{area, bounds, clip, volume_and_centre, Plane, Tri};
 
+/// A cell while it is cut: its triangles, and its neighbours with how much face it shares with each.
+type Cell = (Vec<Tri>, Vec<(usize, f32)>);
+
 /// Small, fast and the same everywhere (xorshift64*).
 #[derive(Clone, Debug)]
 pub struct Rng(u64);
@@ -43,7 +46,7 @@ pub fn clustered_sites(lo: Vec3, hi: Vec3, count: usize, seed: u64, around: Vec3
     let mut out = Vec::with_capacity(count);
     for k in 0..count {
         // Half near the impact, the rest anywhere (so the far side still breaks into a few big pieces).
-        let p = if k % 2 == 0 {
+        let p = if k.is_multiple_of(2) {
             let dir = Vec3::new(r.unit() * 2.0 - 1.0, r.unit() * 2.0 - 1.0, r.unit() * 2.0 - 1.0).normalize_or_zero();
             let d = spread * r.unit() * r.unit();
             around + dir * d
@@ -74,7 +77,7 @@ pub fn fracture(mesh: &[Tri], sites: &[Vec3]) -> Vec<Piece> {
             s.push(*p);
         }
     }
-    let mut cells: Vec<(Vec<Tri>, Vec<(usize, f32)>)> = Vec::with_capacity(s.len());
+    let mut cells: Vec<Cell> = Vec::with_capacity(s.len());
     for (i, si) in s.iter().enumerate() {
         // Nearest sites first: their planes cut the most, so later ones are skipped sooner.
         let mut order: Vec<usize> = (0..s.len()).filter(|&j| j != i).collect();
