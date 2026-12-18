@@ -145,6 +145,13 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   (`Sky::moon`, `sky-moon.png`), or a colour gradient; set in the editor's Sky and light.
 - [x] Skinned meshes (animated characters drawn): `hearth-render` bends meshes by up to 128 bones on the graphics
   card, shadows included (`hearth-game` test `skinned-bent.png`).
+- [x] Face sculpting and expressions (5.8's face sculpt tools; anime RPG, Dec 18): `hearth-charmaker::sculpt`: a sculpt
+  layer over a mesh (offsets, undo and redo), brushes Grab, Inflate, Smooth, Flatten and Pinch with radius, strength,
+  soft edge and mirroring across the face; what's sculpted becomes a face shape (`capture`), mirrored for the other
+  side (`mirror_map`, `mirror`) and mixed by strength (`apply`). Tests
+  `brushes_shape_only_within_their_reach_mirror_and_undo`, `smoothing_evens_out_a_bump_and_flatten_presses_to_a_plane`,
+  `an_expression_is_captured_mirrored_and_mixed_by_strength`, `a_face_is_sculpted_and_given_a_smile_then_drawn`;
+  picture `face-sculpt.png`.
 - [x] Hair (AtomTressFX): `hearth-game::hair` (strands grown on a patch, falling, swinging, blowing in the wind,
   springing back towards how they grew, keeping their length, bumping off solid things; drawn as thin ribbons facing
   the camera; saved in levels; test `hair_falls_springs_back_blows_and_keeps_its_length`). Strands following a skinned head's bones: `Hair::bone` (test `hair_grows_on_a_skinned_heads_bone_and_follows_it`). TressFX's own shading: strands carry their direction and are drawn as `MaterialKind::Hair` (Kajiya-Kay: two shines along the strand, light wrapping round it and coming through it from behind).

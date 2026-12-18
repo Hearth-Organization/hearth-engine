@@ -20,6 +20,7 @@ The whole engine in Hearth's own look, built from the approved mockups:
 Hearth Engine's Rust parts in the game, built by cargo as part of the engine (`Gems/HearthRust`, Rust in
 `hearth-rust/hearth-ffi`):
 
+- Face sculpting (Rust engine, Dec 18): shape a character's face with brushes (grab, swell, smooth, flatten, pinch; both sides at once), undo stroke by stroke, and turn what you sculpt into expressions that mix by strength.
 - **Hearth Script** component: runs a `.hs` file on an entity (`position()`, `move_to(x, y, z)`, `time()`,
   `send(name, ...)` to the game), fires `start` and `tick(dt)`, reloads within a second of the file being saved
   (the last good version keeps running on a mistake). Script Canvas and Lua: `HearthScriptRequestBus.Fire` /

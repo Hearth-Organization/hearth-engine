@@ -11,6 +11,7 @@ use glam::{Vec3, Vec4};
 pub mod vrm;
 pub mod shape;
 pub mod face;
+pub mod sculpt;
 pub mod colors;
 pub mod hair;
 
