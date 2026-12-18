@@ -17,6 +17,7 @@ pub mod store_link;
 pub mod cameras;
 pub mod crash;
 pub mod animation;
+pub mod autorig;
 pub mod anim_graph;
 pub mod canvas;
 pub mod military_hud;
@@ -47,7 +48,9 @@ pub mod net;
 pub mod lagcomp;
 pub mod server;
 pub mod particles;
+pub mod fx;
 pub mod parts;
+pub mod pcg;
 
 /// Hearth Engine's version as people see it: the owner's number the .deb was built with (HEARTH_VERSION), else the
 /// crate's.
@@ -68,13 +71,18 @@ pub mod states;
 pub mod streaming;
 pub mod stains;
 pub mod terrain;
+pub mod terrain_cuts;
+pub mod trees;
 pub mod testing;
 pub mod whitebox;
+pub mod world_grid;
 pub mod generated;
 pub mod tweens;
 pub mod touch;
 pub mod models;
 pub mod motion_matching;
+pub mod mocap;
+pub mod vmc;
 pub mod video;
 pub mod view;
 mod window;
@@ -158,6 +166,7 @@ impl Game {
         update.add("motion matching", motion_matching::system);
         update.add("animation graphs", anim_graph::system);
         update.add("animation", Animator::system);
+        update.add("live link", vmc::system);
         update.add("control rigs", rig::system);
         update.add("fighting", combat::system);
         update.add("ragdolls", ragdoll::system);
@@ -166,6 +175,7 @@ impl Game {
         update.add("worn cloth", worn_cloth::system);
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
+        update.add("effects", fx::system);
         update.add("tweens", tweens::system);
         update.add("scripts", scripting::system);
         update.add("lua scripts", lua::system);
@@ -177,6 +187,7 @@ impl Game {
         update.add("canvases on things", canvas::show_system);
         update.add("cameras", cameras::system);
         update.add("key binds", console::binds_system);
+        update.add("world grid", world_grid::system);
         update.add("streaming", streaming::system);
         update.add("hosting", net::host_system);
         update.add("joined", net::join_system);

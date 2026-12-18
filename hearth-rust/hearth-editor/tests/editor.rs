@@ -1273,21 +1273,35 @@ fn the_material_canvas_makes_a_damp_wallpaper_type() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Layered materials: painted steel worn to rust, its slabs, what it works out to (pictures, a lit ball, how much
-/// each slab shows).
 #[test]
-fn layered_materials_show_their_slabs_and_what_they_work_out_to() {
+fn a_level_splits_into_a_world_grid_and_comes_back_from_the_level_menu() {
     let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-grid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
     let mut ed = Editor::new(&mut r);
     ed.settings = hearth_editor::settings::Settings::in_memory();
-    let dir = std::env::temp_dir().join(format!("hearth-layered-editor-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
     ed.folder = dir.clone();
-    ed.run(Command::LayeredMaterials, &mut r);
-    let pane = ed.layered.as_mut().expect("Layered materials opens");
-    assert!(matches!(pane.baked, Some(Ok(_))));
-    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
-    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-layered-materials.png"), &img, 1600, 1000).unwrap();
+    assert!(!ed.can(Command::WorldGridSplit), "an unsaved level can't be split");
+    assert!(ed.why_not(Command::WorldGridSplit).unwrap().contains("Save the level first"));
+    assert!(ed.why_not(Command::WorldGridGather).unwrap().contains("no world grid"));
+    for i in 0..30 {
+        let e = ed.add_primitive(BasicShape::Cube, &mut r);
+        ed.game.world.get_mut::<Transform>(e).unwrap().translation = Vec3::new(i as f32 * 40.0, 300.0, 0.0);
+    }
+    let shapes = ed.world().query::<Primitive>().count();
+    let level = dir.join("plains.json");
+    ed.save(&level).unwrap();
+    ed.run(Command::WorldGridSplit, &mut r);
+    assert!(dir.join("plains-grid/grid.json").exists(), "{:?}", ed.notes);
+    assert!(ed.world().query::<Primitive>().count() < shapes - 29, "the cubes went into cells");
+    assert!(ed.can(Command::WorldGridGather) && ed.can(Command::WorldGridProxies) && !ed.can(Command::WorldGridSplit));
+    assert!(std::fs::read_to_string(&level).unwrap().contains("WorldGrid"), "saved straight after");
+    ed.run(Command::WorldGridProxies, &mut r);
+    assert!(ed.notes.iter().any(|n| n.contains("far proxies built")), "{:?}", ed.notes);
+    ed.run(Command::WorldGridGather, &mut r);
+    assert_eq!(ed.world().query::<Primitive>().count(), shapes);
+    assert!(!dir.join("plains-grid").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1384,5 +1398,39 @@ fn abilities_and_combat_show_the_combo_and_try_it_on_a_dummy() {
     pane.picked = pane.names().iter().position(|n| n == "Heavy slash").unwrap();
     let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
     hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-abilities-heavy-slash.png"), &img, 1600, 1000).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The effect editor: sparks that leave smoke where they land, as stacks of modules, playing from the side.
+#[test]
+fn the_effect_editor_shows_the_stack_and_plays_it() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let thing = ed.add_primitive(BasicShape::Cube, &mut r);
+    ed.selected = Some(thing);
+    ed.run(Command::Effects, &mut r);
+    let pane = ed.fx_pane.as_mut().expect("the effect editor opens");
+    assert_eq!(pane.fx.emitters.len(), 2, "sparks and smoke");
+    assert!(!pane.preview.bits(0).is_empty(), "it's playing");
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-effects.png"), &img, 1600, 1000).unwrap();
+}
+
+/// Layered materials: painted steel worn to rust, its slabs, what it works out to (pictures, a lit ball, how much
+/// each slab shows).
+#[test]
+fn layered_materials_show_their_slabs_and_what_they_work_out_to() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let dir = std::env::temp_dir().join(format!("hearth-layered-editor-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ed.folder = dir.clone();
+    ed.run(Command::LayeredMaterials, &mut r);
+    let pane = ed.layered.as_mut().expect("Layered materials opens");
+    assert!(matches!(pane.baked, Some(Ok(_))));
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-layered-materials.png"), &img, 1600, 1000).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

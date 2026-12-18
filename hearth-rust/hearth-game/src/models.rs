@@ -182,28 +182,138 @@ impl Uploaded {
     }
 }
 
-/// Puts a model's meshes and textures on the graphics card.
-pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String>) {
-    let mut notes = file.notes.clone();
-    // Each picture goes up as what it's used for: colours as sRGB, normal maps and rough-and-metal maps as data.
-    let mut uploaded: HashMap<(usize, u8), Option<hearth_render::TextureId>> = HashMap::new();
-    let mut texture = |i: Option<usize>, kind: u8, notes: &mut Vec<String>| -> Option<hearth_render::TextureId> {
-        let i = i?;
-        *uploaded.entry((i, kind)).or_insert_with(|| {
-            let img = file.images.get(i)?;
-            let r = match kind {
-                1 => renderer.add_data_texture(&img.rgba, img.width, img.height, hearth_render::DataKind::Normal),
-                2 => renderer.add_data_texture(&img.rgba, img.width, img.height, hearth_render::DataKind::Linear),
-                _ => renderer.add_texture(&img.rgba, img.width, img.height),
-            };
-            match r {
-                Ok(t) => Some(t),
-                Err(e) => {
-                    notes.push(format!("image {i} wouldn't load: {e}"));
-                    None
+/// Which pictures a model's materials use, and as what (0 colour, 1 normal map, 2 rough-and-metal map).
+fn pictures_used(file: &ModelFile) -> Vec<(usize, u8)> {
+    let mut out: Vec<(usize, u8)> = Vec::new();
+    for m in &file.materials {
+        for (i, kind) in [(m.texture, 0u8), (m.normal_map, 1), (m.metal_rough_map, 2), (m.emissive_map, 0)] {
+            if let Some(i) = i.filter(|&i| i < file.images.len()) {
+                if !out.contains(&(i, kind)) {
+                    out.push((i, kind));
                 }
             }
-        })
+        }
+    }
+    out
+}
+
+fn data_kind(kind: u8) -> Option<hearth_render::DataKind> {
+    match kind {
+        1 => Some(hearth_render::DataKind::Normal),
+        2 => Some(hearth_render::DataKind::Linear),
+        _ => None,
+    }
+}
+
+/// A model's pieces once they're on the graphics card: its pictures and, for each mesh part, the mesh, its LODs
+/// and its size.
+type PartIds = Vec<Vec<Result<(hearth_render::MeshId, Vec<hearth_render::MeshId>, f32), String>>>;
+
+/// Puts a model's meshes and textures on the graphics card.
+pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String>) {
+    let mut pictures = HashMap::new();
+    for (i, kind) in pictures_used(&file) {
+        let img = &file.images[i];
+        let r = match data_kind(kind) {
+            Some(d) => renderer.add_data_texture(&img.rgba, img.width, img.height, d),
+            None => renderer.add_texture(&img.rgba, img.width, img.height),
+        };
+        pictures.insert((i, kind), r);
+    }
+    let mut parts: PartIds = Vec::new();
+    for m in &file.meshes {
+        let mut list = Vec::new();
+        for (data, _) in &m.parts {
+            let r: Result<(hearth_render::MeshId, Vec<hearth_render::MeshId>, f32), String> = renderer.add_mesh(data).map(|id| {
+                // Its LODs, made now (skinned meshes keep their bones' weights).
+                let made: Vec<hearth_render::MeshId> = hearth_assets::lod::lods(data).iter().filter_map(|l| renderer.add_mesh(l).ok()).collect();
+                (id, made, size_of_mesh(data))
+            });
+            list.push(r);
+        }
+        parts.push(list);
+    }
+    assemble(file, pictures, parts)
+}
+
+/// A model read and put on the graphics card on another thread (fast geometry streaming): its LODs made there too.
+/// `finish` files it on the window's thread, which is quick.
+pub struct Prepared {
+    file: ModelFile,
+    pictures: HashMap<(usize, u8), Result<hearth_render::ReadyTexture, String>>,
+    parts: Vec<Vec<Result<ReadyPart, String>>>,
+}
+
+/// A mesh part made ready off the window's thread: its full detail, its LODs and its size.
+type ReadyPart = (hearth_render::ReadyMesh, Vec<hearth_render::ReadyMesh>, f32);
+
+impl Prepared {
+    /// Triangles in its full-detail meshes.
+    pub fn triangles(&self) -> usize {
+        self.parts.iter().flatten().filter_map(|p| p.as_ref().ok()).map(|(m, _, _)| m.triangles()).sum()
+    }
+}
+
+/// Does the slow part of `upload` (LODs, buffers, pictures and their mipmaps) on whatever thread calls it.
+pub fn prepare(uploader: &hearth_render::Uploader, file: ModelFile) -> Prepared {
+    let mut pictures = HashMap::new();
+    for (i, kind) in pictures_used(&file) {
+        let img = &file.images[i];
+        pictures.insert((i, kind), uploader.texture(&img.rgba, img.width, img.height, data_kind(kind)));
+    }
+    let mut parts = Vec::new();
+    for m in &file.meshes {
+        let mut list = Vec::new();
+        for (data, _) in &m.parts {
+            let r: Result<ReadyPart, String> = uploader.mesh(data).map(|full| {
+                let lods: Vec<hearth_render::ReadyMesh> = hearth_assets::lod::lods(data).iter().filter_map(|l| uploader.mesh(l).ok()).collect();
+                (full, lods, size_of_mesh(data))
+            });
+            list.push(r);
+        }
+        parts.push(list);
+    }
+    Prepared { file, pictures, parts }
+}
+
+/// Files a prepared model under the renderer's ids (no reading, no mipmaps, no LODs made here).
+pub fn finish(renderer: &mut Renderer, prepared: Prepared) -> (Uploaded, Vec<String>) {
+    let Prepared { file, pictures, parts } = prepared;
+    let mut ids: HashMap<(usize, u8), Result<hearth_render::TextureId, String>> = HashMap::new();
+    for (k, r) in pictures {
+        ids.insert(k, r.and_then(|t| renderer.add_ready_texture(t)));
+    }
+    let mut meshes: PartIds = Vec::new();
+    for list in parts {
+        let mut out = Vec::new();
+        for p in list {
+            let r: Result<(hearth_render::MeshId, Vec<hearth_render::MeshId>, f32), String> = match p {
+                Ok((full, lods, size)) => renderer.add_ready_mesh(full).map(|id| (id, lods.into_iter().filter_map(|l| renderer.add_ready_mesh(l).ok()).collect(), size)),
+                Err(e) => Err(e),
+            };
+            out.push(r);
+        }
+        meshes.push(out);
+    }
+    assemble(file, ids, meshes)
+}
+
+/// The model's materials and parts from what went on the graphics card.
+fn assemble(file: ModelFile, pictures: HashMap<(usize, u8), Result<hearth_render::TextureId, String>>, ids: PartIds) -> (Uploaded, Vec<String>) {
+    let mut notes = file.notes.clone();
+    let mut told: Vec<usize> = Vec::new();
+    let mut texture = |i: Option<usize>, kind: u8, notes: &mut Vec<String>| -> Option<hearth_render::TextureId> {
+        let i = i?;
+        match pictures.get(&(i, kind))? {
+            Ok(t) => Some(*t),
+            Err(e) => {
+                if !told.contains(&i) {
+                    told.push(i);
+                    notes.push(format!("image {i} wouldn't load: {e}"));
+                }
+                None
+            }
+        }
     };
     let mut materials: Vec<Material> = Vec::new();
     for m in &file.materials {
@@ -226,19 +336,16 @@ pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String
             ..Material::default()
         });
     }
-    drop(texture);
     let mut parts = Vec::new();
     let mut lods = Vec::new();
-    for m in &file.meshes {
+    for (m, made) in file.meshes.iter().zip(ids) {
         let mut list = Vec::new();
         let mut list_lods = Vec::new();
-        for (k, (data, material)) in m.parts.iter().enumerate() {
-            match renderer.add_mesh(data) {
-                Ok(id) => {
+        for (k, ((_, material), r)) in m.parts.iter().zip(made).enumerate() {
+            match r {
+                Ok((id, part_lods, size)) => {
                     list.push(Model { mesh: id, material: material.and_then(|i| materials.get(i).copied()).unwrap_or_default() });
-                    // Its LODs, made now (skinned meshes keep their bones' weights).
-                    let made: Vec<hearth_render::MeshId> = hearth_assets::lod::lods(data).iter().filter_map(|l| renderer.add_mesh(l).ok()).collect();
-                    list_lods.push((made, size_of_mesh(data)));
+                    list_lods.push((part_lods, size));
                 }
                 Err(e) => notes.push(format!("mesh \"{}\" part {k} wouldn't load: {e}", m.name)),
             }
@@ -391,7 +498,7 @@ pub fn reimport(world: &mut World, folder: &Path, file: &str) -> Reimport {
         c.forget(&path);
         if let Some(Ok(m)) = read {
             let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-            c.read.insert(key, Ok(m));
+            c.read.insert(key, Ok(Background::Read(Box::new(m))));
         }
     }
     let copies: Vec<Entity> = world.query::<ModelRef>().filter(|(_, r)| r.file == file).map(|(e, _)| e).collect();
@@ -418,14 +525,42 @@ pub fn waiting_reimports(world: &mut World, folder: &Path) -> Vec<String> {
     notes
 }
 
+/// A basic shape's mesh (1 metre across, centred).
+pub fn basic_mesh(shape: BasicShape) -> hearth_render::MeshData {
+    match shape {
+        BasicShape::Cube => hearth_render::shapes::cube(),
+        BasicShape::Sphere => {
+            let mut s = hearth_render::shapes::sphere(24, 32);
+            for v in &mut s.vertices {
+                v.pos = v.pos.map(|c| c * 0.5);
+            }
+            s
+        }
+        BasicShape::Plane => hearth_render::shapes::plane(1.0),
+        BasicShape::Cylinder => hearth_render::shapes::cylinder(32),
+        BasicShape::Cone => hearth_render::shapes::cone(32),
+        BasicShape::Capsule => hearth_render::shapes::capsule(24, 16),
+        BasicShape::Torus => hearth_render::shapes::torus(40, 16, 0.25),
+        BasicShape::Wedge => hearth_render::shapes::wedge(),
+    }
+}
+
 /// Model files already on the graphics card, by file (a world resource: `Game::new` adds it).
 #[derive(Default)]
 pub struct ModelCache {
     loaded: HashMap<PathBuf, Uploaded>,
     /// Files being read in the background (preload), and finished ones waiting to go on the graphics card.
-    reading: HashMap<PathBuf, std::sync::mpsc::Receiver<Result<ModelFile, String>>>,
-    read: HashMap<PathBuf, Result<ModelFile, String>>,
+    reading: HashMap<PathBuf, std::sync::mpsc::Receiver<Result<Background, String>>>,
+    read: HashMap<PathBuf, Result<Background, String>>,
     basic: HashMap<BasicShape, hearth_render::MeshId>,
+    /// Puts preloaded models on the graphics card on their reading thread too (the window gives it one).
+    uploader: Option<hearth_render::Uploader>,
+}
+
+/// What a background read made: the file, or the file already on the graphics card.
+enum Background {
+    Read(Box<ModelFile>),
+    Prepared(Box<Prepared>),
 }
 
 impl ModelCache {
@@ -434,22 +569,7 @@ impl ModelCache {
         if let Some(&m) = self.basic.get(&shape) {
             return Ok(m);
         }
-        let data = match shape {
-            BasicShape::Cube => hearth_render::shapes::cube(),
-            BasicShape::Sphere => {
-                let mut s = hearth_render::shapes::sphere(24, 32);
-                for v in &mut s.vertices {
-                    v.pos = v.pos.map(|c| c * 0.5);
-                }
-                s
-            }
-            BasicShape::Plane => hearth_render::shapes::plane(1.0),
-            BasicShape::Cylinder => hearth_render::shapes::cylinder(32),
-            BasicShape::Cone => hearth_render::shapes::cone(32),
-            BasicShape::Capsule => hearth_render::shapes::capsule(24, 16),
-            BasicShape::Torus => hearth_render::shapes::torus(40, 16, 0.25),
-            BasicShape::Wedge => hearth_render::shapes::wedge(),
-        };
+        let data = basic_mesh(shape);
         let m = renderer.add_mesh(&data)?;
         self.basic.insert(shape, m);
         Ok(m)
@@ -465,11 +585,13 @@ impl ModelCache {
                 let r = rx.recv().map_err(|_| format!("reading {} stopped", path.display()))?;
                 self.read.insert(key.clone(), r);
             }
-            let file = match self.read.remove(&key) {
-                Some(r) => r?,
-                None => hearth_assets::load(path)?,
+            let (mut up, n) = match self.read.remove(&key) {
+                Some(r) => match r? {
+                    Background::Read(file) => upload(renderer, *file),
+                    Background::Prepared(p) => finish(renderer, *p),
+                },
+                None => upload(renderer, hearth_assets::load(path)?),
             };
-            let (mut up, n) = upload(renderer, file);
             notes = n;
             let (settings, problem) = ImportSettings::for_model(path);
             up.settings = settings;
@@ -518,10 +640,28 @@ impl ModelCache {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let p = path.to_path_buf();
-        std::thread::spawn(move || {
-            let _ = tx.send(hearth_assets::load(&p));
+        let uploader = self.uploader.clone();
+        let _ = std::thread::Builder::new().name("model streaming".into()).spawn(move || {
+            let r = hearth_assets::load(&p).map(|file| match &uploader {
+                Some(u) => Background::Prepared(Box::new(prepare(u, file))),
+                None => Background::Read(Box::new(file)),
+            });
+            let _ = tx.send(r);
         });
         self.reading.insert(key, rx);
+    }
+
+    /// Gives the cache the renderer's uploader (again after a lost graphics device came back), so preloaded models
+    /// go on the graphics card on their own thread. The window does this each frame; it's quick.
+    pub fn keep_uploader(&mut self, renderer: &Renderer) {
+        if self.uploader.as_ref().is_none_or(|u| u.generation() != renderer.generation()) {
+            self.uploader = Some(renderer.uploader());
+        }
+    }
+
+    /// Is a preloaded model put on the graphics card on its reading thread (the window gave an uploader)?
+    pub fn streams_to_the_card(&self) -> bool {
+        self.uploader.is_some()
     }
 
     /// Picks up background reads that have finished. Gives back how many are still reading.
@@ -579,6 +719,7 @@ pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec
     crate::view::RendererJobs::run(world, renderer);
     let mut notes = waiting_reimports(world, folder);
     notes.extend(crate::prefabs::build(world, folder));
+    notes.extend(crate::pcg::build(world));
     notes.extend(crate::foliage::resolve(world, renderer, folder));
     let mut cache = world.remove_resource::<ModelCache>().unwrap_or_default();
     let prims: Vec<(Entity, Primitive)> = world.query::<Primitive>().map(|(e, p)| (e, *p)).collect();
@@ -626,7 +767,9 @@ pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec
     }
     world.insert_resource(cache);
     notes.append(&mut crate::terrain::build(world, renderer, folder));
+    notes.append(&mut crate::trees::build(world, renderer));
     notes.append(&mut crate::whitebox::build(world, renderer));
+    notes.append(&mut crate::fx::build(world, renderer));
     notes.append(&mut crate::destruction::build(world, renderer));
     notes.append(&mut crate::materials::apply(world, renderer, folder));
     notes

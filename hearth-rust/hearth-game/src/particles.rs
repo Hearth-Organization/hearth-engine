@@ -68,6 +68,10 @@ pub struct ParticleEmitter {
     /// spray ends in the water.
     pub floor: Option<f32>,
     pub water: Option<f32>,
+    /// On the graphics card: drawn far to near (see-through smoke and steam blend right; sorted on the card).
+    pub sorted: bool,
+    /// On the graphics card: darker in the sun's shadow.
+    pub shadowed: bool,
 }
 
 /// A curve's value at `t` (0 to 1): straight between its points, flat past the ends; `t` itself when it has none.
@@ -114,6 +118,8 @@ impl Default for ParticleEmitter {
             soft: 0.3,
             floor: None,
             water: None,
+            sorted: false,
+            shadowed: false,
         }
     }
 }
@@ -423,6 +429,8 @@ pub fn gpu_emitter(e: Entity, em: &ParticleEmitter, m: Mat4, texture: Option<Tex
         soft: em.soft,
         texture,
         spin: 1.0,
+        sorted: em.sorted && !em.glow,
+        shadowed: em.shadowed && em.lit,
     }
 }
 

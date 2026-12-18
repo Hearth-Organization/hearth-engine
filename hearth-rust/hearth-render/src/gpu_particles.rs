@@ -78,6 +78,10 @@ pub struct GpuEmitter {
     pub texture: Option<crate::TextureId>,
     /// Turning, up to this many radians a second either way.
     pub spin: f32,
+    /// Drawn far to near (see-through smoke, steam and mist blend right; sorted on the card each frame).
+    pub sorted: bool,
+    /// Darker in the sun's shadow (a smoke plume crossing into the shade of a building).
+    pub shadowed: bool,
 }
 
 impl Default for GpuEmitter {
@@ -106,6 +110,8 @@ impl Default for GpuEmitter {
             soft: 0.3,
             texture: None,
             spin: 1.0,
+            sorted: false,
+            shadowed: false,
         }
     }
 }
@@ -125,7 +131,7 @@ impl GpuEmitter {
     }
     /// Smoke: darker, rises slowly, lingers.
     pub fn smoke() -> GpuEmitter {
-        GpuEmitter { rate: 60.0, max: 3000, speed: [1.0, 2.0], spread: 15.0, lifetime: [5.0, 10.0], size: [0.6, 6.0], color_start: [0.12, 0.12, 0.12, 0.55], color_end: [0.3, 0.3, 0.3, 0.0], gravity: -0.08, drag: 1.0, soft: 1.5, spin: 0.3, ..GpuEmitter::default() }
+        GpuEmitter { rate: 60.0, max: 3000, speed: [1.0, 2.0], spread: 15.0, lifetime: [5.0, 10.0], size: [0.6, 6.0], color_start: [0.12, 0.12, 0.12, 0.55], color_end: [0.3, 0.3, 0.3, 0.0], gravity: -0.08, drag: 1.0, soft: 1.5, spin: 0.3, sorted: true, shadowed: true, ..GpuEmitter::default() }
     }
     /// Sparks (brake shoes, a wheel slipping): glowing, fast, bouncing, gone in a moment.
     pub fn sparks() -> GpuEmitter {
@@ -164,6 +170,28 @@ struct Look {
     size: [f32; 4],
     color_start: [f32; 4],
     color_end: [f32; 4],
+    sun_view_proj: [[f32; 4]; 4],
+    shadow: [f32; 4],
+}
+
+/// The sort's view of a frame (gpu_particles_sort.wgsl's SortView).
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SortView {
+    eye_far: [f32; 4],
+    fwd_near: [f32; 4],
+    count: [u32; 4],
+}
+
+/// Depth slices the sort puts particles in.
+const SLICES: u64 = 1024;
+
+/// A sorted emitter's buffers: its view, the slices' counts and starts, the particles in order.
+struct Sorting {
+    view: wgpu::Buffer,
+    counts: wgpu::Buffer,
+    starts: wgpu::Buffer,
+    sorted: wgpu::Buffer,
 }
 
 /// One particle on the card: 48 bytes.
@@ -182,6 +210,7 @@ struct Live {
     last_time: Option<f32>,
     frame: u32,
     origin: Option<glam::DVec3>,
+    sort: Option<Sorting>,
 }
 
 /// What the frame gives the pass.
@@ -198,6 +227,8 @@ pub(crate) struct FrameView<'a> {
     pub sun_color: Vec3,
     pub ambient: Vec3,
     pub depth: &'a wgpu::Texture,
+    /// The sun's shadow map (one layer) and its view, for particles darkened in the shade.
+    pub sun_shadow: Option<(&'a wgpu::TextureView, Mat4)>,
 }
 
 pub(crate) struct GpuParticlePass {
@@ -207,6 +238,13 @@ pub(crate) struct GpuParticlePass {
     blend: wgpu::RenderPipeline,
     glow: wgpu::RenderPipeline,
     live: HashMap<u64, Live>,
+    sort_layout: wgpu::BindGroupLayout,
+    sort_count: wgpu::ComputePipeline,
+    sort_add: wgpu::ComputePipeline,
+    sort_place: wgpu::ComputePipeline,
+    /// Bound when there's no sun shadow (never read then).
+    no_shadow: wgpu::TextureView,
+    shadow_cmp: wgpu::Sampler,
 }
 
 /// How many are born this frame (the rate's share of the time passed, the fraction carried), plus a burst.
@@ -247,8 +285,38 @@ impl GpuParticlePass {
                 e(1, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 e(2, wgpu::ShaderStages::FRAGMENT, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 e(3, wgpu::ShaderStages::FRAGMENT, depth_tex),
+                e(4, vf, depth_tex),
+                e(5, vf, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison)),
             ],
         });
+        let storage = |read_only| wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Storage { read_only }, has_dynamic_offset: false, min_binding_size: None };
+        let sort_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("gpu particles: sort"),
+            entries: &[
+                e(0, wgpu::ShaderStages::COMPUTE, uni),
+                e(1, wgpu::ShaderStages::COMPUTE, storage(true)),
+                e(2, wgpu::ShaderStages::COMPUTE, storage(false)),
+                e(3, wgpu::ShaderStages::COMPUTE, storage(false)),
+                e(4, wgpu::ShaderStages::COMPUTE, storage(false)),
+            ],
+        });
+        let sort_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth gpu particles: sort"), source: wgpu::ShaderSource::Wgsl(include_str!("gpu_particles_sort.wgsl").into()) });
+        let sort_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gpu particles: sort"), bind_group_layouts: &[Some(&sort_layout)], immediate_size: 0 });
+        let sorter = |entry: &str| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("hearth gpu particles: sort"), layout: Some(&sort_pl), module: &sort_shader, entry_point: Some(entry), compilation_options: Default::default(), cache: None });
+        let (sort_count, sort_add, sort_place) = (sorter("count"), sorter("add_up"), sorter("place"));
+        let no_shadow = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("gpu particles: no shadow"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: depth,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let shadow_cmp = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("gpu particles: shadow"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, compare: Some(wgpu::CompareFunction::LessEqual), ..Default::default() });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth gpu particles"), source: wgpu::ShaderSource::Wgsl(include_str!("gpu_particles.wgsl").into()) });
         let sim_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("gpu particles: simulate"), bind_group_layouts: &[Some(&sim_layout)], immediate_size: 0 });
         let simulate = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor { label: Some("hearth gpu particles: simulate"), layout: Some(&sim_pl), module: &shader, entry_point: Some("simulate"), compilation_options: Default::default(), cache: None });
@@ -286,7 +354,7 @@ impl GpuParticlePass {
             color: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::One, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
             alpha: wgpu::BlendComponent { src_factor: wgpu::BlendFactor::Zero, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add },
         };
-        GpuParticlePass { blend: make("hearth gpu particles", over), glow: make("hearth glowing gpu particles", add), simulate, sim_layout, draw_layout, live: HashMap::new() }
+        GpuParticlePass { blend: make("hearth gpu particles", over), glow: make("hearth glowing gpu particles", add), simulate, sim_layout, draw_layout, live: HashMap::new(), sort_layout, sort_count, sort_add, sort_place, no_shadow, shadow_cmp }
     }
 
     /// Particles alive on the card now (all emitters' buffers' sizes; the most that can be alive).
@@ -303,16 +371,22 @@ impl GpuParticlePass {
         }
         let depth_view = f.depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() });
         let inv = f.view_proj.inverse();
+        // Sorted ones start each frame with an empty list (zeroed: dead).
+        for em in emitters.iter().filter(|e| e.sorted) {
+            if let Some(s) = self.live.get(&em.id).filter(|l| l.cap == em.max.clamp(1, MAX_PARTICLES)).and_then(|l| l.sort.as_ref()) {
+                encoder.clear_buffer(&s.sorted, 0, None);
+            }
+        }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hearth gpu particles"), timestamp_writes: None });
-        pass.set_pipeline(&self.simulate);
         for em in emitters {
+            pass.set_pipeline(&self.simulate);
             let cap = em.max.clamp(1, MAX_PARTICLES);
             let fresh = self.live.get(&em.id).map(|l| l.cap != cap).unwrap_or(true);
             if fresh {
                 let parts = device.create_buffer(&wgpu::BufferDescriptor { label: Some("gpu particles"), size: cap as u64 * PARTICLE_BYTES, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX, mapped_at_creation: false });
                 // all dead: zeroed (age 0 >= life 0)
                 let small = |label, size| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
-                self.live.insert(em.id, Live { parts, sim: small("gpu particles: simulate", std::mem::size_of::<Sim>() as u64), look: small("gpu particles: look", std::mem::size_of::<Look>() as u64), cap, head: 0, owed: 0.0, last_time: None, frame: 0, origin: None });
+                self.live.insert(em.id, Live { parts, sim: small("gpu particles: simulate", std::mem::size_of::<Sim>() as u64), look: small("gpu particles: look", std::mem::size_of::<Look>() as u64), cap, head: 0, owed: 0.0, last_time: None, frame: 0, origin: None, sort: None });
             }
             let Some(l) = self.live.get_mut(&em.id) else { continue };
             let dt = step(l.last_time, f.time);
@@ -351,6 +425,40 @@ impl GpuParticlePass {
             });
             pass.set_bind_group(0, &group, &[]);
             pass.dispatch_workgroups(cap.div_ceil(64), 1, 1);
+            if em.sorted {
+                let sort = l.sort.get_or_insert_with(|| {
+                    let buf = |label, size, usage| device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false });
+                    Sorting {
+                        view: buf("gpu particles: sort view", std::mem::size_of::<SortView>() as u64, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
+                        counts: buf("gpu particles: slice counts", SLICES * 4, wgpu::BufferUsages::STORAGE),
+                        starts: buf("gpu particles: slice starts", SLICES * 4, wgpu::BufferUsages::STORAGE),
+                        sorted: buf("gpu particles: sorted", cap as u64 * PARTICLE_BYTES, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST),
+                    }
+                });
+                // The depths sorted: round the emitter, as far as its particles can get.
+                let along = (em.position - f.eye).dot(f.forward);
+                let reach = em.speed[1].max(em.speed[0]) * em.lifetime[1].max(em.lifetime[0]) + em.radius + em.size[0].max(em.size[1]) + 5.0;
+                let v = SortView { eye_far: f.eye.extend(along + reach).to_array(), fwd_near: f.forward.extend((along - reach).max(0.0)).to_array(), count: [cap, 0, 0, 0] };
+                queue.write_buffer(&sort.view, 0, bytemuck::bytes_of(&v));
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("gpu particles: sort"),
+                    layout: &self.sort_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: sort.view.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: l.parts.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: sort.counts.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: sort.starts.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: sort.sorted.as_entire_binding() },
+                    ],
+                });
+                pass.set_bind_group(0, &group, &[]);
+                pass.set_pipeline(&self.sort_count);
+                pass.dispatch_workgroups(cap.div_ceil(64), 1, 1);
+                pass.set_pipeline(&self.sort_add);
+                pass.dispatch_workgroups(1, 1, 1);
+                pass.set_pipeline(&self.sort_place);
+                pass.dispatch_workgroups(cap.div_ceil(64), 1, 1);
+            }
         }
     }
 
@@ -380,8 +488,11 @@ impl GpuParticlePass {
                 size: [em.size[0], em.size[1], f.size[0] as f32, f.size[1] as f32],
                 color_start: em.color_start,
                 color_end: em.color_end,
+                sun_view_proj: f.sun_shadow.map(|(_, m)| m).unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
+                shadow: [if em.shadowed && f.sun_shadow.is_some() { 1.0 } else { 0.0 }, 0.002, 0.0, 0.0],
             };
             queue.write_buffer(&l.look, 0, bytemuck::bytes_of(&look));
+            let shadow_view = f.sun_shadow.map(|(v, _)| v).unwrap_or(&self.no_shadow);
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("gpu particles: draw"),
                 layout: &self.draw_layout,
@@ -390,9 +501,15 @@ impl GpuParticlePass {
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&depth_view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(shadow_view) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.shadow_cmp) },
                 ],
             });
-            groups.push((group, l, em.glow));
+            let parts = match (&l.sort, em.sorted) {
+                (Some(s), true) => &s.sorted,
+                _ => &l.parts,
+            };
+            groups.push((group, l, em.glow, parts));
         }
         if groups.is_empty() {
             return;
@@ -408,10 +525,10 @@ impl GpuParticlePass {
         });
         // Covering ones first, glowing ones over them.
         groups.sort_by_key(|g| g.2);
-        for (group, l, glow) in &groups {
+        for (group, l, glow, parts) in &groups {
             pass.set_pipeline(if *glow { &self.glow } else { &self.blend });
             pass.set_bind_group(0, group, &[]);
-            pass.set_vertex_buffer(0, l.parts.slice(..));
+            pass.set_vertex_buffer(0, parts.slice(..));
             pass.draw(0..6, 0..l.cap);
         }
     }
