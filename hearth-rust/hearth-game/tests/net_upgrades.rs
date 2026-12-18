@@ -152,7 +152,7 @@ fn a_dedicated_server_lets_a_player_in_without_a_window() {
     let (settings, stop) = ServerSettings::from_args(&args).unwrap();
     assert_eq!((settings.radius, stop), (50.0, None));
     assert!(ServerSettings::from_args(&["--port".to_string()]).unwrap_err().contains("needs a value"));
-    assert!(Server::start(&ServerSettings { password: String::new(), ..settings.clone() }).unwrap_err().contains("needs a password"));
+    assert!(Server::start(&ServerSettings { password: String::new(), ..settings.clone() }).err().expect("refused").contains("needs a password"));
     let mut server = Server::start(&settings).unwrap();
     let mut jw = World::new();
     jw.insert_resource(Input::game_defaults());
