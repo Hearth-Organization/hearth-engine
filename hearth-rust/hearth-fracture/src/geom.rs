@@ -235,7 +235,11 @@ pub fn ear_clip(poly: &[Vec2]) -> Vec<[usize; 3]> {
     // How bent a corner must be to count, for this polygon's size.
     let tol = 1e-6 * span * span;
     let turn = |a: Vec2, b: Vec2, c: Vec2| (b - a).perp_dot(c - b);
-    let inside = |p: Vec2, a: Vec2, b: Vec2, c: Vec2| (b - a).perp_dot(p - a) > tol && (c - b).perp_dot(p - b) > tol && (a - c).perp_dot(p - c) > tol;
+    // Inside or on its edges (a corner on an edge blocks the ear too: the L's notch), but not one of its own corners.
+    let same = |p: Vec2, q: Vec2| (p - q).length_squared() <= tol;
+    let inside = |p: Vec2, a: Vec2, b: Vec2, c: Vec2| {
+        !same(p, a) && !same(p, b) && !same(p, c) && (b - a).perp_dot(p - a) >= -tol && (c - b).perp_dot(p - b) >= -tol && (a - c).perp_dot(p - c) >= -tol
+    };
     let mut idx: Vec<usize> = (0..poly.len()).collect();
     while idx.len() > 3 {
         let m = idx.len();
@@ -375,8 +379,7 @@ mod tests {
         // An L-shaped prism (not convex) cut across: its cap is an L too.
         let l = [Vec2::new(0.0, 0.0), Vec2::new(2.0, 0.0), Vec2::new(2.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(1.0, 2.0), Vec2::new(0.0, 2.0)];
         let tris = ear_clip(&l);
-        // Four triangles, or three when the corner of the notch falls on a diagonal (then it's left out flat).
-        assert!(tris.len() == 3 || tris.len() == 4, "{tris:?}");
+        assert_eq!(tris.len(), 4, "{tris:?}");
         assert!(tris.iter().all(|t| (l[t[1]] - l[t[0]]).perp_dot(l[t[2]] - l[t[0]]) > 0.1), "no flat ones: {tris:?}");
         let a: f32 = tris.iter().map(|t| (l[t[1]] - l[t[0]]).perp_dot(l[t[2]] - l[t[0]]) * 0.5).sum();
         assert!((a - 3.0).abs() < 1e-5, "{a}");
