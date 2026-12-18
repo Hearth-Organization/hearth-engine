@@ -816,8 +816,9 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         var flat_sky = frame.ambient.rgb;
         if (frame.sky_zenith.w > 0.5) {
             flat_sky = sky(vec3<f32>(0.0, 0.0, 1.0)) * 0.55 + sky(normalize(vec3<f32>(1.0, 0.0, 0.2))) * 0.45;
+            flat_sky = mix(flat_sky, vec3<f32>(dot(flat_sky, vec3<f32>(0.333))), 0.55);
         }
-        let shadow_tint = vec3<f32>(0.78, 0.8, 1.12);
+        let shadow_tint = vec3<f32>(0.86, 0.86, 1.02);
         let sun = frame.sun_color.rgb * 1.05;
         c += albedo * flat_sky * shadow_tint * mix(1.0, open, 0.6) * 0.62;
         // the lit tone, and a brighter third tone facing the sun

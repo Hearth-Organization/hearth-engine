@@ -109,6 +109,11 @@ fn leaf_picture(n: usize) -> Vec<u8> {
 /// A tree's crown: leaf cards over a ball, every card's light worked out from the ball's shape (so the crown shades
 /// as one soft mass, as painted trees do), in one mesh.
 fn crown(seed: &mut u64, radius: f32, cards: usize) -> MeshData {
+    crown_leafy(seed, radius, cards, 1.0)
+}
+
+/// The same with smaller leaf clumps (`leaf` times the size), for crowns seen close.
+fn crown_leafy(seed: &mut u64, radius: f32, cards: usize, leaf: f32) -> MeshData {
     let mut m = MeshData::default();
     for _ in 0..cards {
         let z = rng(seed) * 2.0 - 1.0;
@@ -117,7 +122,7 @@ fn crown(seed: &mut u64, radius: f32, cards: usize) -> MeshData {
         let centre = dir * radius * (0.65 + rng(seed) * 0.35);
         let side = dir.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X).lerp(Vec3::new(rng(seed) - 0.5, rng(seed) - 0.5, 0.0), 0.3).normalize();
         let up = side.cross(dir).normalize();
-        let s = radius * (0.55 + rng(seed) * 0.25);
+        let s = radius * (0.55 + rng(seed) * 0.25) * leaf;
         let base = m.vertices.len() as u32;
         for (cu, cv) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             let p = centre + side * cu * s + up * cv * s;
@@ -127,6 +132,79 @@ fn crown(seed: &mut u64, radius: f32, cards: usize) -> MeshData {
         m.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
     m
+}
+
+/// Painted pale bricks with thin mortar (a gate pillar's wall), one picture a few rows high.
+fn brick_picture(n: usize, base: [f32; 3], mortar: [f32; 3], rows: usize) -> Vec<u8> {
+    let mut px = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = (x as f32 / n as f32, y as f32 / n as f32);
+            let row = (v * rows as f32).floor();
+            let shift = if row as i32 % 2 == 0 { 0.0 } else { 0.5 };
+            let bu = u * (rows as f32 / 2.0) + shift;
+            let fu = bu - bu.floor();
+            let fv = v * rows as f32 - row;
+            let line = fu < 0.025 || fu > 0.975 || fv < 0.05 || fv > 0.95;
+            let tint = 0.94 + 0.06 * hash(bu.floor() as i32, row as i32, 9);
+            let c = if line { mortar } else { [base[0] * tint, base[1] * tint, base[2] * tint] };
+            let i = (y * n + x) * 4;
+            for k in 0..3 {
+                px[i + k] = (c[k].clamp(0.0, 1.0) * 255.0) as u8;
+            }
+            px[i + 3] = 255;
+        }
+    }
+    px
+}
+
+/// Weathered grey boards standing side by side, with dark gaps.
+fn wood_picture(n: usize) -> Vec<u8> {
+    let mut px = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = (x as f32 / n as f32, y as f32 / n as f32);
+            let board = (u * 5.0).floor();
+            let fu = u * 5.0 - board;
+            let grain = noise(u * 5.0 * 3.0, v * 40.0, 40, 11 + board as u32);
+            let t = 0.9 + 0.1 * hash(board as i32, 0, 4) + (grain - 0.5) * 0.08;
+            let mut c = [0.50 * t, 0.52 * t, 0.53 * t];
+            if fu < 0.04 || fu > 0.96 {
+                c = [0.22, 0.23, 0.25];
+            }
+            let i = (y * n + x) * 4;
+            for k in 0..3 {
+                px[i + k] = (c[k].clamp(0.0, 1.0) * 255.0) as u8;
+            }
+            px[i + 3] = 255;
+        }
+    }
+    px
+}
+
+/// A manor's front: red-brown brick with cream-framed tall windows, two across and two up.
+fn facade_picture(n: usize) -> Vec<u8> {
+    let mut px = brick_picture(n, [0.62, 0.40, 0.34], [0.55, 0.36, 0.31], 24);
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = (x as f32 / n as f32, y as f32 / n as f32);
+            let (cu, cv) = ((u * 2.0).fract(), (v * 2.0).fract());
+            let inside = cu > 0.3 && cu < 0.7 && cv > 0.2 && cv < 0.85;
+            let frame = cu > 0.26 && cu < 0.74 && cv > 0.16 && cv < 0.89;
+            let c = if inside {
+                if (cu - 0.5).abs() < 0.015 || (cv - 0.5).abs() < 0.015 { [0.92, 0.9, 0.84] } else { [0.30, 0.36, 0.44] }
+            } else if frame {
+                [0.92, 0.9, 0.84]
+            } else {
+                continue;
+            };
+            let i = (y * n + x) * 4;
+            for k in 0..3 {
+                px[i + k] = (c[k] * 255.0) as u8;
+            }
+        }
+    }
+    px
 }
 
 fn main() {
@@ -151,6 +229,52 @@ fn main() {
     let mut objs: Vec<(Object, bool)> = Vec::new(); // (object, part of the character)
     let mut put = |mesh, t: Mat4, m: Material| objs.push((Object { mesh, transform: t, material: m }, false));
 
+    let mut seed = 0x9e3779b97f4a7c15u64;
+    if shot == "courtyard" {
+        // A courtyard by a gate: a cream brick pillar and wall, a weathered wooden gate, a tree behind the wall,
+        // a manor with a dome far off, trees in front of it.
+        let cube = r.add_mesh(&shapes::cube()).unwrap();
+        let brick = r.add_texture(&brick_picture(512, [0.95, 0.93, 0.86], [0.80, 0.79, 0.74], 8), 512, 512).unwrap();
+        let wood = r.add_texture(&wood_picture(512), 512, 512).unwrap();
+        let facade = r.add_texture(&facade_picture(512), 512, 512).unwrap();
+        let bricks = |c: [f32; 3]| Material { texture: Some(brick), uv_scale: 1.6, ..toon_bg(c) };
+        let boxed = |p: Vec3, size: Vec3, turn: f32| Mat4::from_scale_rotation_translation(size, Quat::from_rotation_z(turn), p);
+        put(ground, Mat4::IDENTITY, painted([0.30, 0.50, 0.20]));
+        // the pillar and its cap
+        put(cube, boxed(Vec3::new(-1.7, 3.4, 2.0), Vec3::new(1.2, 1.2, 4.0), 0.0), bricks([1.0, 1.0, 1.0]));
+        put(cube, boxed(Vec3::new(-1.7, 3.4, 4.1), Vec3::new(1.45, 1.45, 0.25), 0.0), bricks([1.0, 1.0, 1.0]));
+        // the wall running back to the right from it
+        let wall_turn = 1.05f32;
+        let dir = Vec3::new(wall_turn.cos(), wall_turn.sin(), 0.0);
+        put(cube, boxed(Vec3::new(-1.7, 3.4, 0.0) + dir * 6.0 + Vec3::Z * 1.6, Vec3::new(12.0, 0.5, 3.2), wall_turn), bricks([1.0, 1.0, 1.0]));
+        put(cube, boxed(Vec3::new(-1.7, 3.4, 0.0) + dir * 6.0 + Vec3::Z * 3.25, Vec3::new(12.0, 0.65, 0.12), wall_turn), bricks([0.95, 0.95, 0.95]));
+        // the gate, left of the pillar
+        put(cube, boxed(Vec3::new(-4.2, 3.7, 1.7), Vec3::new(3.6, 0.14, 3.4), -0.12), Material { texture: Some(wood), uv_scale: 3.0, ..toon_bg([1.0, 1.0, 1.0]) });
+        put(cube, boxed(Vec3::new(-4.2, 3.62, 1.2), Vec3::new(3.6, 0.1, 0.16), -0.12), toon_bg([0.28, 0.29, 0.31]));
+        put(cube, boxed(Vec3::new(-4.2, 3.62, 2.6), Vec3::new(3.6, 0.1, 0.16), -0.12), toon_bg([0.28, 0.29, 0.31]));
+        // a tree behind the wall
+        put(cyl, Mat4::from_scale_rotation_translation(Vec3::new(0.3, 0.3, 4.0), Quat::IDENTITY, Vec3::new(-0.6, 6.6, 2.0)), toon_bg([0.30, 0.20, 0.13]));
+        for (off, rad) in [(Vec3::new(0.0, 0.0, 0.0), 2.4), (Vec3::new(1.5, 0.6, -0.8), 1.8), (Vec3::new(-1.2, 0.8, -0.6), 1.7), (Vec3::new(0.4, -0.4, 1.4), 1.6)] {
+            let mesh = r.add_mesh(&crown_leafy(&mut seed, rad, 320, 0.45)).unwrap();
+            put(mesh, Mat4::from_translation(Vec3::new(-0.6, 6.6, 5.2) + off), leaves([0.38, 0.72, 0.42]));
+        }
+        // the manor far off on the right, its roof, a dome behind and a spire
+        let manor = Vec3::new(16.0, 34.0, 0.0);
+        put(cube, boxed(manor + Vec3::new(0.0, 0.0, 5.0), Vec3::new(26.0, 8.0, 10.0), -0.08), Material { texture: Some(facade), uv_scale: 5.0, ..toon_bg([1.0, 1.0, 1.0]) });
+        put(cube, boxed(manor + Vec3::new(0.0, 0.0, 10.8), Vec3::new(26.4, 8.4, 1.6), -0.08), toon_bg([0.42, 0.50, 0.58]));
+        for k in 0..6 {
+            put(cone, Mat4::from_scale_rotation_translation(Vec3::new(1.0, 1.0, 1.2), Quat::IDENTITY, manor + Vec3::new(-11.0 + k as f32 * 4.4, -4.0, 12.0)), toon_bg([0.42, 0.50, 0.58]));
+        }
+        put(sphere, Mat4::from_scale_rotation_translation(Vec3::new(12.0, 12.0, 9.0), Quat::IDENTITY, Vec3::new(4.0, 52.0, 4.0)), toon_bg([0.36, 0.52, 0.56]));
+        put(cone, Mat4::from_scale_rotation_translation(Vec3::new(0.9, 0.9, 9.0), Quat::IDENTITY, manor + Vec3::new(9.0, 2.0, 15.0)), toon_bg([0.62, 0.64, 0.66]));
+        put(cyl, Mat4::from_scale_rotation_translation(Vec3::new(1.6, 1.6, 6.0), Quat::IDENTITY, manor + Vec3::new(9.0, 2.0, 11.0)), toon_bg([0.80, 0.78, 0.72]));
+        for k in 0..7 {
+            let p = Vec3::new(5.0 + k as f32 * 3.4, 22.0 + rng(&mut seed) * 4.0, 2.2 + rng(&mut seed) * 1.5);
+            let rad = 2.4 + rng(&mut seed);
+            let mesh = r.add_mesh(&crown(&mut seed, rad, 60)).unwrap();
+            put(mesh, Mat4::from_translation(p), leaves([0.28, 0.62, 0.48]));
+        }
+    } else {
     // The ground and rolling hills behind, painted.
     put(ground, Mat4::IDENTITY, painted([0.30, 0.50, 0.20]));
     let mut seed = 0x9e3779b97f4a7c15u64;
@@ -201,6 +325,8 @@ fn main() {
         }
     }
 
+    }
+
     // The character, standing in the middle, 5 ft 5 in tall, facing the camera.
     let file = hearth_assets::load(std::path::Path::new(&model)).expect("the character model");
     let (up, notes) = hearth_game::models::upload(&mut r, file);
@@ -228,7 +354,8 @@ fn main() {
     let tall = (hi.z - lo.z).max(0.01);
     let scale = 1.65 / tall;
     let place = Mat4::from_translation(Vec3::new(0.0, 0.0, -lo.z * scale)) * Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_translation(Vec3::new(-(lo.x + hi.x) * 0.5, -(lo.y + hi.y) * 0.5, 0.0));
-    let place = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2 * -1.0 + 0.3) * place;
+    let stand = if shot == "courtyard" { Vec3::new(1.0, 0.4, 0.0) } else { Vec3::ZERO };
+    let place = Mat4::from_translation(stand) * Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2 * -1.0 + 0.3) * place;
     println!("model: {} parts, {:.2} tall as made, scaled {:.3}", parts.len(), tall, scale);
     for (m, t) in parts {
         let mut mat = m.material;
@@ -242,10 +369,11 @@ fn main() {
         "side" => (Vec3::new(-3.4, -2.2, 1.4), Vec3::new(0.0, 0.5, 1.0), Vec3::new(0.5, 0.4, -0.55), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
         "low" => (Vec3::new(0.6, -2.6, 0.35), Vec3::new(0.0, 0.0, 1.25), Vec3::new(-0.5, 0.6, -0.6), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
         "evening" => (Vec3::new(1.4, -3.6, 1.3), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.8, 0.5, -0.18), [1.0, 0.62, 0.32], 2.8, [0.22, 0.20, 0.55], [1.0, 0.60, 0.38]),
+        "courtyard" => (Vec3::new(1.9, -2.2, 0.75), Vec3::new(0.4, 2.5, 1.95), Vec3::new(0.35, 0.45, -0.75), [1.0, 0.97, 0.9], 3.2, [0.03, 0.42, 0.78], [0.78, 0.95, 1.0]),
         _ => (Vec3::new(1.2, -3.8, 1.35), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.45, 0.55, -0.6), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
     };
     let base = Scene {
-        camera: Camera { eye, target, fov: 42.0, far: 2000.0, ..Camera::default() },
+        camera: Camera { eye, target, fov: if shot == "courtyard" { 48.0 } else { 42.0 }, far: 2000.0, ..Camera::default() },
         sun: Some(Sun { direction: sun_dir, color: sun_col, intensity: sun_k }),
         ambient: [0.25, 0.30, 0.40],
         sky: Some(Sky { zenith: zen, horizon: hor, ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.6, moon: 0.0, ..Sky::default() }),
