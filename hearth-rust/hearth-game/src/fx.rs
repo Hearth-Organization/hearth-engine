@@ -503,7 +503,7 @@ pub fn build(w: &mut World, renderer: &mut Renderer) -> Vec<String> {
                             drawn.sets.insert((e, k), set);
                             if !places.is_empty() {
                                 let c = st.bits(k).first().map(|b| b.color).unwrap_or([0.6, 0.6, 0.6, 1.0]);
-                                instanced.push(hearth_render::Instanced { mesh, material: Material { color: c, roughness: 0.7, ..Material::default() }, set, max_distance: 0.0, min_distance: 0.0 });
+                                instanced.push(hearth_render::Instanced { mesh, material: Material { color: c, roughness: 0.7, ..Material::default() }, set, max_distance: 0.0, min_distance: 0.0, crowd: None });
                             }
                         }
                         Err(err) => notes.push(format!("an effect's meshes couldn't be placed: {err}")),
