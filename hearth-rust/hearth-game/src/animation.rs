@@ -498,6 +498,11 @@ pub fn pose(w: &mut World, nodes: &ModelNodes, clip: &AnimationAsset, time: f32)
     apply(w, nodes, &sample_pose(clip, time));
 }
 
+/// Puts a pose (a mix of clips, say) on a model's nodes.
+pub fn pose_mixed(w: &mut World, nodes: &ModelNodes, pose: &Pose) {
+    apply(w, nodes, pose);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
