@@ -53,7 +53,7 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                     "body" => c.body = hearth_charmaker::shape::Body::from_spec(v),
                     "face" => c.face = hearth_charmaker::face::Face::from_spec(v),
                     "hair" => c.hair = v.to_string(),
-                    "colors" => c.colors = v.to_string(),
+                    "colors" => c.colors = hearth_charmaker::colors::Colors::from_spec(v),
                     "tab" => {
                         c.tab = match v {
                             "face" => creator::Tab::Face,
@@ -98,7 +98,7 @@ fn set(c: &mut creator::Creator, spec: &str) {
             "body" => c.body = hearth_charmaker::shape::Body::from_spec(v),
             "face" => c.face = hearth_charmaker::face::Face::from_spec(v),
             "hair" => c.hair = v.to_string(),
-            "colors" => c.colors = v.to_string(),
+            "colors" => c.colors = hearth_charmaker::colors::Colors::from_spec(v),
             "tab" => {
                 c.tab = match v {
                     "face" => creator::Tab::Face,

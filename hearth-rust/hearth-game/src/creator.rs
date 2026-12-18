@@ -49,7 +49,7 @@ pub struct Creator {
     pub body: shape::Body,
     pub face: face::Face,
     pub hair: String,
-    pub colors: String,
+    pub colors: colors::Colors,
     pub tab: Tab,
     /// The turntable's angle (radians) and whether it turns by itself.
     pub spin: f32,
@@ -88,7 +88,7 @@ impl Creator {
             body: shape::Body::default(),
             face: face::Face::default(),
             hair: String::new(),
-            colors: String::new(),
+            colors: colors::Colors::default(),
             tab: Tab::Body,
             spin: 0.0,
             spinning: false,
@@ -104,7 +104,7 @@ impl Creator {
 
     /// The choices as a saved character.
     pub fn character(&self) -> Character {
-        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.clone() }
+        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec() }
     }
 
     /// Takes a saved character's choices (its base must be this creator's base).
@@ -113,7 +113,7 @@ impl Creator {
         self.body = shape::Body::from_spec(&c.body);
         self.face = face::Face::from_spec(&c.face);
         self.hair = c.hair.clone();
-        self.colors = c.colors.clone();
+        self.colors = colors::Colors::from_spec(&c.colors);
         self.dirty = true;
     }
 
@@ -170,7 +170,7 @@ impl Creator {
         let pick = |list: &[&str], r: f32| list.get((r * list.len() as f32) as usize).map(|s| s.to_string()).unwrap_or_default();
         let (rh, rc) = (next(), next());
         self.hair = if rh < 0.3 { String::new() } else { pick(hair::PRESETS, (rh - 0.3) / 0.7) };
-        self.colors = if rc < 0.25 { String::new() } else { pick(colors::PRESETS, (rc - 0.25) / 0.75) };
+        self.colors = if rc < 0.25 { colors::Colors::default() } else { colors::Colors::preset(&pick(colors::PRESETS, (rc - 0.25) / 0.75)) };
         self.dirty = true;
     }
 
@@ -179,7 +179,7 @@ impl Creator {
         self.body = shape::Body::default();
         self.face = face::Face::default();
         self.hair.clear();
-        self.colors.clear();
+        self.colors = colors::Colors::default();
         self.dirty = true;
     }
 
@@ -225,7 +225,8 @@ pub fn open(world: &mut World, base: &Path) -> Result<(), String> {
         env.shadows = true;
         env.post = hearth_render::Post { ink: 2.2, flat_tone: true, bloom: 0.08, bloom_threshold: 0.8, light_wash: 0.0, saturation: 1.12, contrast: 1.08, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..hearth_render::Post::default() };
     }
-    let sun = world.spawn_named("Creator sun", Transform { rotation: Quat::from_rotation_z(0.5) * Quat::from_rotation_x(-0.75), ..Transform::default() });
+    // a sun shines along its own -z: tipped forward, it lights her front from above and a little to her right
+    let sun = world.spawn_named("Creator sun", Transform { rotation: Quat::from_rotation_z(0.45) * Quat::from_rotation_x(0.8), ..Transform::default() });
     world.insert(sun, crate::SunLight { intensity: 3.0, ..crate::SunLight::default() });
     let cam = world.spawn_named("Creator camera", Transform::default());
     world.insert(cam, crate::View { fov: 30.0, near: 0.05, far: 200.0 });
@@ -306,15 +307,13 @@ pub fn system(world: &mut World) {
 }
 
 /// The base with every choice applied, put on the graphics card and stood in a relaxed pose.
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &str) -> Built {
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors) -> Built {
     let mut file = base;
     face::apply(&mut file, fc);
     if !hr.is_empty() {
         hair::apply(&mut file, &hair::Style::preset(hr));
     }
-    if !cl.is_empty() {
-        colors::apply(&mut file, &colors::Colors::preset(cl));
-    }
+    colors::apply(&mut file, cl);
     let file = shape::reshape(&file, body);
     let (up, _notes) = crate::models::upload(r, file);
     let file = &up.file;
@@ -460,8 +459,37 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
                     changed |= choices(ui, &mut c.hair, "Her own", hair::PRESETS);
                 }
                 Tab::Colors => {
-                    ui.label(egui::RichText::new("Colours (hair, eyes, skin, outfit)").strong());
-                    changed |= choices(ui, &mut c.colors, "As made", colors::PRESETS);
+                    ui.label(egui::RichText::new("Presets").strong());
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.button("As made").clicked() {
+                            c.colors = colors::Colors::default();
+                            changed = true;
+                        }
+                        for p in colors::PRESETS {
+                            if ui.button(label(p)).clicked() {
+                                c.colors = colors::Colors::preset(p);
+                                changed = true;
+                            }
+                        }
+                    });
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Each part").strong().color(accent));
+                    for (k, v) in c.colors.slots() {
+                        ui.horizontal(|ui| {
+                            let mut on = v.is_some();
+                            if ui.checkbox(&mut on, label(k)).changed() {
+                                *v = if on { Some([0.8, 0.8, 0.8]) } else { None };
+                                changed = true;
+                            }
+                            if let Some(rgb) = v.as_mut() {
+                                if egui::color_picker::color_edit_button_rgb(ui, rgb).changed() {
+                                    changed = true;
+                                }
+                            } else {
+                                ui.label(egui::RichText::new("as made").weak());
+                            }
+                        });
+                    }
                 }
                 Tab::Save => {
                     if ui.button("Save this character").clicked() {
@@ -581,7 +609,7 @@ mod tests {
         body.bust = 1.1;
         let mut f = face::Face::default();
         f.ear_point = 1.0;
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: "silver".into() };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec() };
         let text = serde_json::to_string(&c).unwrap();
         let back: Character = serde_json::from_str(&text).unwrap();
         assert_eq!(back, c);
