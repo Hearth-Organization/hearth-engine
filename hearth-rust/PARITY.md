@@ -412,6 +412,10 @@ switch and a cheap setting for the i3/Intel laptop.
   cameras; test `a_cinematic_renders_to_a_film_that_plays_back`); tracks for any number in any saved component
   (`ValueTrack`: a lamp dimming, a joint's motor; test `a_cinematic_dims_a_lamp_through_a_component_track`), keyed and
   shown in the editor's Cinematics window.
+  A skeletal animation track (Sequencer's, Dec 18): `Cinematic::animations` (`AnimTrack`: clips placed on the
+  timeline per character, each with its start in the clip, speed, looping, and a blend from the clip before;
+  `AnimTrack::weights`, `apply_animations`; a missing clip or character is said); saved in levels. Test
+  `a_cinematic_plays_clips_on_a_character_and_blends_from_one_to_the_next`; picture `cine-skeletal-track.png`.
 - [x] Retargeting with chains (5.8's IK Retargeter, Dec 18): `hearth-game::retarget_chains`: a `ChainMap` (spine,
   head, arms, legs or any added; saved; `check` says what doesn't fit) over `retarget`'s turn-for-turn match; IK
   chains put hands and feet where the motion's went, scaled by the character's own limb length (differing
