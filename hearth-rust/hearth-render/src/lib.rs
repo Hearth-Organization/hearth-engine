@@ -17,6 +17,7 @@ pub mod gpu_times;
 pub mod compute;
 pub mod gpu_particles;
 pub mod instancing;
+pub mod crowd;
 mod particles;
 mod post;
 pub mod rt;
@@ -26,6 +27,7 @@ pub mod vt;
 pub use compute::{ComputeId, ComputeRun};
 pub use gpu_particles::{GpuCollide, GpuEmitter};
 pub use instancing::{Instanced, InstancesId};
+pub use crowd::{BakedAnimId, BakedClip, BakedFrames, CrowdDraw};
 pub use post::{halton_jitter, Post};
 pub use water::Water;
 
@@ -702,7 +704,7 @@ struct ObjectPool {
 
 /// A material's pictures and the ground's: what a binding depends on (besides the shared buffer).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct GroupKey([Option<TextureId>; 8]);
+struct GroupKey([Option<TextureId>; 8], Option<BakedAnimId>);
 
 struct Item {
     vb: wgpu::Buffer,
@@ -840,6 +842,10 @@ pub struct Renderer {
     flat: wgpu::TextureView,
     /// Bone matrices for things that don't bend.
     no_bones: wgpu::Buffer,
+    /// Stands in for a crowd's baked animation where there's none (binding 11).
+    no_anim: wgpu::TextureView,
+    /// Crowds' baked animations (`add_baked_animation`).
+    baked: HashMap<BakedAnimId, wgpu::TextureView>,
     sampler: wgpu::Sampler,
     next_mesh: u32,
     pub width: u32,
@@ -1131,6 +1137,8 @@ impl Renderer {
                 texture_entry(9, wgpu::TextureSampleType::Float { filterable: true }),
                 // an occlusion picture of its own
                 texture_entry(10, wgpu::TextureSampleType::Float { filterable: true }),
+                // a crowd's baked animation (crowd.rs): every clip's bones, read where the corners are
+                wgpu::BindGroupLayoutEntry { binding: 11, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hearth pbr"), bind_group_layouts: &[Some(&frame_layout), Some(&object_layout)], immediate_size: 0 });
@@ -1383,6 +1391,7 @@ impl Renderer {
         let probe_none = device
             .create_texture(&wgpu::TextureDescriptor { label: Some("no probes"), size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: HDR, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] })
             .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let no_anim = crowd::upload(&device, &queue, &BakedFrames::default());
         Ok(Renderer {
             spot_pipeline,
             spot_map,
@@ -1440,6 +1449,8 @@ impl Renderer {
             white,
             flat,
             no_bones,
+            no_anim,
+            baked: HashMap::new(),
             sampler,
             next_mesh: 1,
             width,
@@ -1563,6 +1574,12 @@ impl Renderer {
         for (id, places) in &kept.instances {
             fresh.forced_id = Some(*id);
             if let Err(e) = fresh.add_instances(places) {
+                problems.push(e);
+            }
+        }
+        for (id, frames) in &kept.baked {
+            fresh.forced_id = Some(*id);
+            if let Err(e) = fresh.add_baked_animation(frames) {
                 problems.push(e);
             }
         }
@@ -2201,13 +2218,17 @@ impl Renderer {
         }
     }
 
-    fn group_key(&self, m: &Material) -> GroupKey {
-        GroupKey([m.texture, m.normal_map, m.metal_rough_map, m.emissive_map, m.height_map, m.occlusion_map, self.ground_now.map(|g| g.color), self.ground_now.and_then(|g| g.height)])
+    fn group_key(&self, m: &Material, anim: Option<BakedAnimId>) -> GroupKey {
+        GroupKey([m.texture, m.normal_map, m.metal_rough_map, m.emissive_map, m.height_map, m.occlusion_map, self.ground_now.map(|g| g.color), self.ground_now.and_then(|g| g.height)], anim)
     }
 
     /// A thing's binding: its pictures, and `buffer` (its numbers at the offset it's drawn with; bones for a skinned
     /// one).
-    fn object_group_with(&self, buffer: &wgpu::Buffer, m: &Material, bones: Option<&[Mat4]>) -> Result<wgpu::BindGroup, String> {
+    fn object_group_with(&self, buffer: &wgpu::Buffer, m: &Material, bones: Option<&[Mat4]>, anim: Option<BakedAnimId>) -> Result<wgpu::BindGroup, String> {
+        let anim_view = match anim {
+            Some(a) => self.baked.get(&a).ok_or_else(|| format!("a crowd uses baked animation {a:?}, which isn't on the graphics card"))?,
+            None => &self.no_anim,
+        };
         let get = |t: Option<TextureId>, missing: &'static str| -> Result<&wgpu::TextureView, String> {
             match t {
                 Some(t) => self.textures.get(&t).ok_or_else(|| format!("a material uses texture {t:?}, which isn't on the graphics card")),
@@ -2246,6 +2267,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(ground_color) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(ground_height) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(occlusion) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(anim_view) },
             ],
         }))
     }
@@ -2272,15 +2294,26 @@ impl Renderer {
         pool.data.clear();
         let buffer = pool.buffer.clone().expect("made above");
         // one thing's numbers into the shared buffer and its binding (kept for its pictures): (binding, offset)
-        let place = |pool: &mut ObjectPool, transform: &Mat4, prev: &Mat4, m: &Material| -> Result<(wgpu::BindGroup, u32), String> {
+        let place = |pool: &mut ObjectPool, transform: &Mat4, prev: &Mat4, m: &Material, crowd: Option<CrowdDraw>| -> Result<(wgpu::BindGroup, u32), String> {
             let offset = pool.data.len() as u64;
-            pool.data.extend_from_slice(bytemuck::bytes_of(&self.object_data(transform, prev, m, None)));
+            let mut data = self.object_data(transform, prev, m, None);
+            // a crowd's copies: their baked clips (2) or their impostor pictures (3)
+            data.params[3] = match crowd {
+                Some(CrowdDraw::Baked(_)) => 2.0,
+                Some(CrowdDraw::Impostor) => 3.0,
+                None => data.params[3],
+            };
+            pool.data.extend_from_slice(bytemuck::bytes_of(&data));
             pool.data.resize((offset + pool.stride) as usize, 0);
-            let key = self.group_key(m);
+            let anim = match crowd {
+                Some(CrowdDraw::Baked(a)) => Some(a),
+                _ => None,
+            };
+            let key = self.group_key(m, anim);
             let group = match pool.groups.get(&key) {
                 Some(g) => g.clone(),
                 None => {
-                    let g = self.object_group_with(&buffer, m, None)?;
+                    let g = self.object_group_with(&buffer, m, None, anim)?;
                     pool.groups.insert(key, g.clone());
                     g
                 }
@@ -2306,7 +2339,7 @@ impl Renderer {
             let n = seen.entry(o.mesh).or_insert(0);
             let prev = self.prev_places.get(&(o.mesh, *n)).copied().unwrap_or(o.transform);
             *n += 1;
-            let (group, offset) = place(&mut pool, &o.transform, &prev, &o.material)?;
+            let (group, offset) = place(&mut pool, &o.transform, &prev, &o.material, None)?;
             items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, mesh.bounds) });
         }
         for s in &scene.skinned {
@@ -2314,7 +2347,7 @@ impl Renderer {
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
             // skinned: a buffer of its own (its bones change every frame)
             let own = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skinned object"), contents: bytemuck::bytes_of(&self.object_data(&o.transform, &o.transform, &o.material, Some(&s.bones))), usage: wgpu::BufferUsages::UNIFORM });
-            let group = self.object_group_with(&own, &o.material, Some(&s.bones))?;
+            let group = self.object_group_with(&own, &o.material, Some(&s.bones), None)?;
             items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: None });
         }
         // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
@@ -2332,7 +2365,7 @@ impl Renderer {
                 continue;
             }
             let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
-            let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material)?;
+            let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material, None)?;
             items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
         }
         // Many copies of a mesh: the ones in view, culled and counted on the card (cull_instanced).
@@ -2343,7 +2376,7 @@ impl Renderer {
             if set.count == 0 {
                 continue;
             }
-            let (group, offset) = place(&mut pool, &Mat4::IDENTITY, &Mat4::IDENTITY, &inst.material)?;
+            let (group, offset) = place(&mut pool, &Mat4::IDENTITY, &Mat4::IDENTITY, &inst.material, inst.crowd)?;
             items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: inst.material.double_sided, far_copies: inst.min_distance > 0.0, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())), near_culled: self.near_culled.get(&k).map(|n| (n.dst.clone(), n.args.clone())), shader: inst.material.shader, ball: None });
         }
         if !pool.data.is_empty() {
@@ -2485,6 +2518,21 @@ impl Renderer {
         }
         self.kept.instances.insert(id.0, places.to_vec());
         Ok(())
+    }
+
+    /// A crowd's clips, baked (`crowd::BakedFrames`): its copies play them on the card, each from its own start
+    /// and at its own speed (`Instanced::crowd`, `crowd::crowd_place`), with no bones sent per copy.
+    pub fn add_baked_animation(&mut self, frames: &BakedFrames) -> Result<BakedAnimId, String> {
+        frames.check(self.device.limits().max_texture_dimension_2d)?;
+        let id = BakedAnimId(self.next_id());
+        self.baked.insert(id, crowd::upload(&self.device, &self.queue, frames));
+        self.kept.baked.insert(id.0, frames.clone());
+        Ok(id)
+    }
+
+    pub fn remove_baked_animation(&mut self, id: BakedAnimId) {
+        self.baked.remove(&id);
+        self.kept.baked.remove(&id.0);
     }
 
     pub fn remove_instances(&mut self, id: InstancesId) {
@@ -3363,6 +3411,7 @@ struct Kept {
     videos: std::collections::BTreeMap<u32, (u32, u32)>,
     computes: std::collections::BTreeMap<u32, (String, u32, u32)>,
     instances: std::collections::BTreeMap<u32, Vec<Mat4>>,
+    baked: std::collections::BTreeMap<u32, BakedFrames>,
     material_shaders: std::collections::BTreeMap<u32, String>,
 }
 

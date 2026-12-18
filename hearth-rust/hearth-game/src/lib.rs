@@ -22,6 +22,7 @@ pub mod canvas;
 pub mod military_hud;
 pub mod cinematics;
 pub mod cloth;
+pub mod crowd;
 pub mod hair;
 pub mod console;
 pub mod debug;

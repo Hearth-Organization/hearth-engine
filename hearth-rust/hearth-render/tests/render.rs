@@ -1454,7 +1454,7 @@ fn many_copies_draw_like_separate_things_and_only_the_near_ones_when_asked() {
     scene.objects = places.iter().map(|m| Object { mesh: cube, transform: *m, material: green }).collect();
     let separate = r.render(&scene).unwrap();
     scene.objects.clear();
-    scene.instanced = vec![Instanced { mesh: cube, material: green, set, max_distance: 0.0, min_distance: 0.0 }];
+    scene.instanced = vec![Instanced { mesh: cube, material: green, set, max_distance: 0.0, min_distance: 0.0, crowd: None }];
     let copies = r.render(&scene).unwrap();
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
     save_png(&dir.join("instanced-field.png"), &copies, w, h).unwrap();
@@ -1468,7 +1468,7 @@ fn many_copies_draw_like_separate_things_and_only_the_near_ones_when_asked() {
     assert!(greenish(&near) * 3 < greenish(&copies) * 2, "far ones left out: {} vs {}", greenish(&near), greenish(&copies));
     // And a far, simple mesh for the rest: the field is whole again.
     let far = r.add_mesh(&shapes::cube()).unwrap();
-    scene.instanced.push(Instanced { mesh: far, material: green, set, max_distance: 0.0, min_distance: 15.0 });
+    scene.instanced.push(Instanced { mesh: far, material: green, set, max_distance: 0.0, min_distance: 15.0, crowd: None });
     let both = r.render(&scene).unwrap();
     assert!(greenish(&both).abs_diff(greenish(&copies)) * 20 < greenish(&copies), "near and far together make the whole field");
     // Moved, removed.

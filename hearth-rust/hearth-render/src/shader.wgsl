@@ -308,7 +308,8 @@ fn hearth_surface(s: Surface) -> Surface {
 // i0..i3: where this copy is (instancing; one copy at the object's own place for everything else).
 struct VIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) joints: vec4<u32>, @location(4) weights: vec4<f32>, @location(5) i0: vec4<f32>, @location(6) i1: vec4<f32>, @location(7) i2: vec4<f32>, @location(8) i3: vec4<f32> };
 fn copy_place(v: VIn) -> mat4x4<f32> {
-    return mat4x4<f32>(v.i0, v.i1, v.i2, v.i3);
+    // A crowd copy keeps its animation (or its impostor picture) in the spare corners: read as zero here.
+    return mat4x4<f32>(vec4<f32>(v.i0.xyz, 0.0), vec4<f32>(v.i1.xyz, 0.0), vec4<f32>(v.i2.xyz, 0.0), v.i3);
 }
 struct Bones { m: array<mat4x4<f32>, 256> };
 @group(1) @binding(6) var<uniform> bones: Bones;
@@ -319,6 +320,62 @@ fn bone_matrix(j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> {
         return mat4x4<f32>(vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
     }
     return bones.m[min(j.x, 255u)] * w.x + bones.m[min(j.y, 255u)] * w.y + bones.m[min(j.z, 255u)] * w.z + bones.m[min(j.w, 255u)] * w.w;
+}
+
+// Animated crowds (crowd.rs): every frame of every clip baked into a picture, a row a frame, three texels a bone
+// (the rows of its 3x4 matrix). Each copy says which clip, how fast and from when in its place's spare corners:
+// i0.w the clip's first row, i1.w its frames (+ speed / 4), i2.w its start (s). Two frames are mixed for smoothness.
+@group(1) @binding(11) var anim_tex: texture_2d<f32>;
+const BAKE_FPS: f32 = 30.0;
+fn baked_bone(bone: u32, row: i32) -> mat4x4<f32> {
+    let x = i32(min(bone, 2729u)) * 3;
+    let r0 = textureLoad(anim_tex, vec2<i32>(x, row), 0);
+    let r1 = textureLoad(anim_tex, vec2<i32>(x + 1, row), 0);
+    let r2 = textureLoad(anim_tex, vec2<i32>(x + 2, row), 0);
+    return mat4x4<f32>(vec4<f32>(r0.x, r1.x, r2.x, 0.0), vec4<f32>(r0.y, r1.y, r2.y, 0.0), vec4<f32>(r0.z, r1.z, r2.z, 0.0), vec4<f32>(r0.w, r1.w, r2.w, 1.0));
+}
+fn baked_skin(v: VIn, time: f32) -> mat4x4<f32> {
+    let first = i32(v.i0.w + 0.5);
+    let frames = max(floor(v.i1.w + 0.001), 1.0);
+    let speed = clamp(v.i1.w - floor(v.i1.w + 0.001), 0.0, 1.0) * 4.0;
+    let f = (time * speed + v.i2.w) * BAKE_FPS;
+    let fm = f - floor(f / frames) * frames;
+    let a = i32(floor(fm)) % i32(frames);
+    let b = (a + 1) % i32(frames);
+    let k = fm - floor(fm);
+    var j = v.joints;
+    var w = v.weights;
+    var m = mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    for (var n = 0; n < 4; n = n + 1) {
+        if (w[n] > 0.0) {
+            let one = baked_bone(j[n], first + a) * (1.0 - k) + baked_bone(j[n], first + b) * k;
+            m = m + one * w[n];
+        }
+    }
+    return m;
+}
+// The bones for this vertex: its own (a character), its copy's baked clip (a crowd), or none (an impostor too).
+fn skin_matrix(v: VIn) -> mat4x4<f32> {
+    if (object.params.w > 2.5) {
+        return mat4x4<f32>(vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+    }
+    if (object.params.w > 1.5) {
+        return baked_skin(v, frame.wind.w);
+    }
+    return bone_matrix(v.joints, v.weights);
+}
+// An impostor (a far crowd copy, a flat card): its picture is one cell of the atlas (i0.w the cell, i1.w across,
+// i2.w down).
+fn impostor_uv(v: VIn) -> vec2<f32> {
+    if (object.params.w < 2.5) {
+        return v.uv;
+    }
+    let cols = max(v.i1.w, 1.0);
+    let rows = max(v.i2.w, 1.0);
+    let cell = floor(v.i0.w + 0.5);
+    let cx = cell - floor(cell / cols) * cols;
+    let cy = floor(cell / cols);
+    return (vec2<f32>(cx, cy) + clamp(v.uv, vec2<f32>(0.0), vec2<f32>(1.0))) / vec2<f32>(cols, rows);
 }
 
 struct VOut {
@@ -334,7 +391,7 @@ struct VOut {
 @vertex
 fn vs_main(v: VIn) -> VOut {
     var o: VOut;
-    let b = bone_matrix(v.joints, v.weights);
+    let b = skin_matrix(v);
     let place = copy_place(v);
     var w = place * object.model * b * vec4<f32>(v.pos, 1.0);
     // Grass, crops and trees sway in the wind: more the higher up (from the copy's foot), each copy in its own time.
@@ -355,7 +412,7 @@ fn vs_main(v: VIn) -> VOut {
     o.world = w.xyz;
     o.clip = frame.view_proj * w;
     o.normal = wn;
-    o.uv = v.uv;
+    o.uv = impostor_uv(v);
     o.now_clip = frame.plain_view_proj * w;
     let was = place * object.prev_model * b * vec4<f32>(v.pos, 1.0);
     o.was_clip = frame.prev_view_proj * vec4<f32>(was.xyz + (w.xyz - (place * object.model * b * vec4<f32>(v.pos, 1.0)).xyz), 1.0);
@@ -397,8 +454,8 @@ struct ShadowOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32>
 @vertex
 fn vs_shadow(v: VIn) -> ShadowOut {
     var o: ShadowOut;
-    o.pos = frame.light_view_proj * copy_place(v) * object.model * bone_matrix(v.joints, v.weights) * vec4<f32>(v.pos, 1.0);
-    o.uv = v.uv;
+    o.pos = frame.light_view_proj * copy_place(v) * object.model * skin_matrix(v) * vec4<f32>(v.pos, 1.0);
+    o.uv = impostor_uv(v);
     return o;
 }
 

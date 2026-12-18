@@ -23,3 +23,4 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+| 18 | Animated crowds: clips baked into a picture of bones, played per copy on the card; impostor cards far away | The idea from GPU Gems 3 ch. 2 "Animated Crowd Rendering" (NVIDIA, 2007) and the published UE 5.8 Collections overview; no code taken | `hearth-render::crowd`, `hearth-game::crowd` | done |
