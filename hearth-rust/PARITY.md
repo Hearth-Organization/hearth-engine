@@ -293,6 +293,16 @@ switch and a cheap setting for the i3/Intel laptop.
   brighter than the air under a roof: `fog-volumetric-before.png`, `fog-volumetric-after.png`; a lamp glowing in
   the mist and a fog box: `fog-lamp-before.png`, `fog-lamp-after.png`). Not yet: lamp shadows in the air, smoothing
   the grid over frames.
+- [x] Sun shadows for big worlds (a clipmap, the idea behind virtual shadow maps' clipmap levels): `Scene::sun_clipmap`
+  / `Environment::sun_clipmap` Off / Low (4 rings of 1024 px from 10 m: the laptop) / High (6 of 2048 from 8 m,
+  256 m) / Max (8 rings, 1 km); `hearth-render::clipmap`: rings round the camera each twice as wide, moved in whole
+  pixels, the first drawn every frame and wider ones every 2, 4, 8... frames (at once when the camera nears a ring's
+  edge or the sun moves), the view each was drawn with kept until it's drawn again; points use the sharpest ring
+  holding them, blended into the next near its edge; the whole-place map past the last ring; the near and middle
+  cascades step aside. The editor's Sky and light › Sun shadows far off. Unit tests (rings double and hold the camera,
+  wide rings drawn less often, whole-pixel moves) and render test `tests/clipmap.rs` (a field of poles 1.2 km of
+  ground: `sun-clipmap-before.png`, `sun-clipmap-after-low.png`, `sun-clipmap-after-high.png`). Not yet: virtual
+  pages (only drawing the parts of each ring that changed).
 
 ## Physics (PhysX)
 

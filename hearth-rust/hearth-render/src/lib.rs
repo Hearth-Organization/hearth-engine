@@ -21,6 +21,7 @@ pub mod many_lights;
 pub mod gi;
 pub mod accum;
 pub mod fog;
+pub mod clipmap;
 mod particles;
 mod post;
 pub mod rt;
@@ -34,6 +35,7 @@ pub use many_lights::LampShadows;
 pub use gi::GiVolume;
 pub use accum::MovieLens;
 pub use fog::{FogQuality, FogVolume, VolumetricFog};
+pub use clipmap::SunClipmap;
 pub use post::{halton_jitter, halton_jitter_n, Post, Upscale};
 pub use water::Water;
 
@@ -471,6 +473,9 @@ pub struct Scene {
     pub volumetric: VolumetricFog,
     /// Boxes of mist (a pit, steam over a yard), seen with `volumetric` on (the first MAX_FOG_VOLUMES).
     pub fog_volumes: Vec<FogVolume>,
+    /// The sun's shadow as rings of maps round the camera (clipmap.rs), sharp close up and reaching far in big worlds;
+    /// Off: the whole-place map with the near (and middle) cascades.
+    pub sun_clipmap: SunClipmap,
 }
 
 /// The ground under everything (a terrain): its colour and its heights over an area of the world.
@@ -573,7 +578,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new(), lamp_shadows: LampShadows::Off, gi: GiVolume::Off, volumetric: VolumetricFog::default(), fog_volumes: Vec::new() }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new(), lamp_shadows: LampShadows::Off, gi: GiVolume::Off, volumetric: VolumetricFog::default(), fog_volumes: Vec::new(), sun_clipmap: SunClipmap::Off }
     }
 }
 
@@ -647,6 +652,9 @@ struct GpuFrame {
     gi_more: [f32; 4],
     /// Volumetric fog: on, slices, the grid's near and far ends (metres).
     froxel: [f32; 4],
+    /// The sun's clipmap rings' views, and how many, the first one's reach, the maps' size, their depth (metres).
+    clip_view_proj: [[[f32; 4]; 4]; clipmap::MAX_LEVELS],
+    clip_info: [f32; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -667,6 +675,8 @@ const SHADOW_VIEWS: usize = SPOT_SHADOWS + POINT_SHADOWS * 6;
 const SUN_NEAR_SLOT: usize = SHADOW_VIEWS;
 /// The middle sun shadow's view (a game's wider ring round the camera, `mid_shadow_radius`), after that.
 const SUN_MID_SLOT: usize = SHADOW_VIEWS + 1;
+/// The sun's clipmap rings' views, after those.
+const CLIP_SLOT: usize = SHADOW_VIEWS + 2;
 /// How far round the camera the near sun shadow reaches (metres).
 pub const NEAR_SHADOW_RADIUS: f32 = 24.0;
 
@@ -801,6 +811,12 @@ pub struct Renderer {
     gi_frames: Vec<wgpu::Buffer>,
     /// Volumetric fog's grid and passes (a tiny one while off).
     fog_pass: fog::FogPass,
+    /// The sun's clipmap: the rings' maps (one tiny layer while off), their setting, bookkeeping and this frame's views.
+    clip_map: wgpu::Texture,
+    clip_array: wgpu::TextureView,
+    clip_setting: SunClipmap,
+    clip: clipmap::Clipmap,
+    clip_views: Vec<Mat4>,
     spot_map: wgpu::Texture,
     spot_views: Vec<wgpu::Buffer>,
     spot_groups: Vec<wgpu::BindGroup>,
@@ -1165,6 +1181,8 @@ impl Renderer {
                 storage_entry(16),
                 // volumetric fog, added up from the camera (read with the probes' sampler)
                 wgpu::BindGroupLayoutEntry { binding: 17, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }, count: None },
+                // the sun's clipmap rings
+                wgpu::BindGroupLayoutEntry { binding: 18, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
             ],
         });
         let shadow_frame_layout = uniform_layout(&device, "shadow frame", wgpu::ShaderStages::VERTEX_FRAGMENT);
@@ -1323,7 +1341,7 @@ impl Renderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let spot_views: Vec<wgpu::Buffer> = (0..SHADOW_VIEWS + 2)
+        let spot_views: Vec<wgpu::Buffer> = (0..CLIP_SLOT + clipmap::MAX_LEVELS)
             .map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("spot view"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }))
             .collect();
         let spot_groups: Vec<wgpu::BindGroup> = spot_views
@@ -1341,6 +1359,7 @@ impl Renderer {
         let (atlas_map, atlas_array) = atlas_target(&device, LampShadows::Off);
         let gi_gpu = gi::GiGpu::new(&device, GiVolume::Off, HDR, DEPTH);
         let fog_pass = fog::FogPass::new(&device, FogQuality::Off);
+        let (clip_map, clip_array) = clip_target(&device, SunClipmap::Off);
         let gi_frames: Vec<wgpu::Buffer> = (0..gi::MOST_PER_FRAME * 6).map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("gi probe frame"), size: std::mem::size_of::<GpuFrame>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })).collect();
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hearth sky"),
@@ -1475,6 +1494,11 @@ impl Renderer {
             gi_gpu,
             gi_frames,
             fog_pass,
+            clip_map,
+            clip_array,
+            clip_setting: SunClipmap::Off,
+            clip: clipmap::Clipmap::default(),
+            clip_views: Vec::new(),
             spot_map,
             spot_views,
             spot_groups,
@@ -2122,7 +2146,8 @@ impl Renderer {
     }
 
     fn sun_box_view(&self, scene: &Scene, r: f32) -> Option<Mat4> {
-        if !scene.shadow_cascades || !scene.shadows {
+        // the clipmap's rings take the near and middle cascades' place
+        if !scene.shadow_cascades || !scene.shadows || (scene.sun_clipmap != SunClipmap::Off && scene.sun.is_some()) {
             return None;
         }
         let sun = scene.sun?;
@@ -2293,6 +2318,18 @@ impl Renderer {
             gi_more: {
                 let d = self.gi_grid.dims();
                 [d[0] as f32, d[1] as f32, d[2] as f32, if self.gi_setting != GiVolume::Off && self.gi_grid.ready() > 0 { 1.0 } else { 0.0 }]
+            },
+            clip_view_proj: {
+                let mut m = [[[0.0f32; 4]; 4]; clipmap::MAX_LEVELS];
+                for (k, v) in self.clip_views.iter().take(clipmap::MAX_LEVELS).enumerate() {
+                    m[k] = v.to_cols_array_2d();
+                }
+                m
+            },
+            clip_info: if self.clip_setting != SunClipmap::Off && !self.clip_views.is_empty() {
+                [self.clip_views.len() as f32, self.clip_setting.first(), self.clip_setting.size() as f32, clipmap::DEPTH]
+            } else {
+                [0.0; 4]
             },
             froxel: if scene.volumetric.quality != FogQuality::Off && self.fog_pass.quality() == scene.volumetric.quality {
                 [1.0, scene.volumetric.quality.dims()[2] as f32, fog::FOG_NEAR, scene.volumetric.distance.max(fog::FOG_NEAR * 4.0)]
@@ -2800,6 +2837,26 @@ impl Renderer {
         }
     }
 
+    /// Plans this frame's sun clipmap rings (the maps made for the scene's setting); the rings to draw again.
+    fn plan_clipmap(&mut self, scene: &Scene) -> Vec<(usize, Mat4)> {
+        let setting = match (scene.shadows, scene.sun) {
+            (true, Some(_)) => scene.sun_clipmap,
+            _ => SunClipmap::Off,
+        };
+        if setting != self.clip_setting {
+            (self.clip_map, self.clip_array) = clip_target(&self.device, setting);
+            self.clip_setting = setting;
+        }
+        let Some(sun) = scene.sun.filter(|_| setting != SunClipmap::Off) else {
+            self.clip_views.clear();
+            return Vec::new();
+        };
+        let cam = scene.camera;
+        let (views, draw) = self.clip.plan(setting, sun.direction, cam.eye, cam.target - cam.eye);
+        self.clip_views = views;
+        draw
+    }
+
     /// Lamps casting shadows from the many-lamp atlas in the last frame.
     pub fn atlas_lamps(&self) -> usize {
         self.atlas_first.len()
@@ -2833,6 +2890,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 15, resource: self.atlas_views.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 16, resource: self.gi_gpu.probes.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&self.fog_pass.integrated_view) },
+                wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&self.clip_array) },
             ],
         })
     }
@@ -2951,6 +3009,7 @@ impl Renderer {
         self.make_fine_meshes(scene);
         let atlas_draw = self.plan_lamp_shadows(scene);
         self.follow_gi(scene);
+        let clip_draw = self.plan_clipmap(scene);
         if scene.volumetric.quality != self.fog_pass.quality() {
             self.fog_pass = fog::FogPass::new(&self.device, scene.volumetric.quality);
         }
@@ -3053,6 +3112,10 @@ impl Renderer {
         }
         if let Some((mid, true)) = self.mid_now.filter(|_| self.sun_view(scene).is_some()) {
             self.shadow_view(encoder, &self.shadow_map, 2, SUN_MID_SLOT, mid, &items);
+        }
+        // The sun's clipmap: this frame's rings.
+        for (k, m) in &clip_draw {
+            self.shadow_view(encoder, &self.clip_map, *k, CLIP_SLOT + k, *m, &items);
         }
         // Each shadowed spot light's view of the scene, then each shadowed lamp's six.
         if scene.shadows {
@@ -3624,6 +3687,23 @@ fn rt_shadow_target(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     })
+}
+
+/// The sun clipmap's maps for a setting (one tiny layer while off, so there's always something bound).
+fn clip_target(device: &wgpu::Device, s: SunClipmap) -> (wgpu::Texture, wgpu::TextureView) {
+    let (size, layers) = if s == SunClipmap::Off { (1, 1) } else { (s.size(), s.levels() as u32) };
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("hearth sun clipmap"),
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let v = t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    (t, v)
 }
 
 /// The many-lamp shadow atlas for a setting (one tiny layer while off, so there's always something bound).

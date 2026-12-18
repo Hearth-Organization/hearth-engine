@@ -3742,6 +3742,15 @@ impl Editor {
             done |= finished(&ui.add(egui::Slider::new(&mut env.exposure, 0.1..=4.0).logarithmic(true).text("Exposure")));
             done |= ui.checkbox(&mut env.shadows, "Sun shadows").changed();
             ui.horizontal(|ui| {
+                ui.label("Sun shadows far off (clipmap)");
+                egui::ComboBox::from_id_salt("sun clipmap").selected_text(env.sun_clipmap.name()).show_ui(ui, |ui| {
+                    for c in hearth_render::SunClipmap::ALL {
+                        let what = if c == hearth_render::SunClipmap::Off { "Off (whole place and near cascades)".to_string() } else { format!("{} ({} rings of {} px, {} m round)", c.name(), c.levels(), c.size(), c.first() * (1u32 << (c.levels() - 1)) as f32) };
+                        done |= ui.selectable_value(&mut env.sun_clipmap, c, what).clicked();
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
                 ui.label("Shadows for many lamps");
                 egui::ComboBox::from_id_salt("lamp shadows").selected_text(env.lamp_shadows.name()).show_ui(ui, |ui| {
                     for s in hearth_render::LampShadows::ALL {

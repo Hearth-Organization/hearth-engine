@@ -45,6 +45,8 @@ struct Frame {
     gi: vec4<f32>,           // the light probe grid: its lowest cell, spacing (metres)
     gi_more: vec4<f32>,      // its probes across, along, up; on
     froxel: vec4<f32>,       // volumetric fog: on, slices, the grid's near and far ends
+    clip_view_proj: array<mat4x4<f32>, 8>, // the sun's clipmap rings
+    clip_info: vec4<f32>,    // how many rings, the first one's reach, the maps' size, their depth (metres)
 };
 struct Object {
     model: mat4x4<f32>,
@@ -126,6 +128,53 @@ struct AtlasView { view_proj: mat4x4<f32>, info: vec4<f32> };  // info: layer, d
 // Volumetric fog (fog.rs), added up from the camera: the light it scatters toward the camera (rgb) and how much of
 // what's behind still shows (a), per screen tile and depth slice.
 @group(0) @binding(17) var fog_volume: texture_3d<f32>;
+// The sun's clipmap (clipmap.rs): rings of shadow maps round the camera, each twice as wide as the one before.
+@group(0) @binding(18) var clip_shadows: texture_depth_2d_array;
+
+// How lit a point is in ring `k` (3 x 3 samples), or -1 when it's outside the ring.
+fn clip_ring_lit(k: u32, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let r = frame.clip_info.y * f32(1u << k);
+    let texel = 2.0 * r / frame.clip_info.z;
+    let q = frame.clip_view_proj[k] * vec4<f32>(world + n * texel * 1.5, 1.0);
+    let p = q.xyz / q.w;
+    if (abs(p.x) > 0.98 || abs(p.y) > 0.98 || p.z < 0.0 || p.z > 1.0) {
+        return -1.0;
+    }
+    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    let t = 1.0 / frame.clip_info.z;
+    let bias = texel * 1.5 / frame.clip_info.w;
+    var lit = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            lit += textureSampleCompareLevel(clip_shadows, shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * t, i32(k), p.z - bias);
+        }
+    }
+    return lit / 9.0;
+}
+
+// How lit a point is by the sun through the clipmap: the sharpest ring that holds it, blended into the next near its
+// edge; -1 past the last ring.
+fn clip_lit(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let rings = u32(frame.clip_info.x);
+    for (var k = 0u; k < rings; k++) {
+        let here = clip_ring_lit(k, world, n);
+        if (here < 0.0) {
+            continue;
+        }
+        // near the ring's edge: fade into the next, wider one
+        let q = frame.clip_view_proj[k] * vec4<f32>(world, 1.0);
+        let edge = max(abs(q.x / q.w), abs(q.y / q.w));
+        let fade = smoothstep(0.8, 0.95, edge);
+        if (fade > 0.0 && k + 1u < rings) {
+            let next = clip_ring_lit(k + 1u, world, n);
+            if (next >= 0.0) {
+                return mix(here, next, fade);
+            }
+        }
+        return here;
+    }
+    return -1.0;
+}
 
 // The volumetric fog in front of a point `dist` metres away along `dir` from the camera.
 fn froxel_fog(dir: vec3<f32>, dist: f32) -> vec4<f32> {
@@ -689,6 +738,12 @@ fn sun_visible(world: vec3<f32>, n: vec3<f32>, px: vec2<f32>) -> f32 {
     }
     if (frame.shadow.x < 0.5) {
         return 1.0;
+    }
+    if (frame.clip_info.x > 0.5) {
+        let c = clip_lit(world, n);
+        if (c >= 0.0) {
+            return c;
+        }
     }
     let lifted = vec4<f32>(world + n * 0.02, 1.0);
     var p = frame.light_view_proj * lifted;

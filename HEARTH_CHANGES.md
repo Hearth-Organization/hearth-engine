@@ -30,6 +30,9 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - **Volumetric fog**: the fog is lit by the sun through its shadows (beams through windows and trees), lamps glow
   in the mist, and fog boxes put mist just where you want it (a pit, steam over a yard). Off, Low (the laptop),
   Medium, High in the editor's Fog.
+- **Sun shadows that reach far** (like Unreal's virtual shadow maps' rings): rings of shadow maps round the camera,
+  each twice as wide, so shadows stay sharp close up and still show hundreds of metres off in big worlds (Iron
+  Horizon). Off, Low (the laptop), High, Max in the editor's Sky and light.
 
 ## 1.0
 

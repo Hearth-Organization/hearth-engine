@@ -228,6 +228,9 @@ pub struct Environment {
     /// Volumetric fog (the height fog and fog boxes lit by the sun and lamps): Off, Low (the laptop), Medium, High.
     #[serde(default)]
     pub volumetric: hearth_render::VolumetricFog,
+    /// The sun's shadow as rings of maps round the camera, for big worlds: Off, Low (the laptop), High, Max.
+    #[serde(default)]
+    pub sun_clipmap: hearth_render::SunClipmap,
 }
 
 fn on() -> bool {
@@ -236,7 +239,7 @@ fn on() -> bool {
 
 impl Default for Environment {
     fn default() -> Environment {
-        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3], weather: hearth_render::Weather::default(), lamp_shadows: hearth_render::LampShadows::Off, gi: hearth_render::GiVolume::Off, volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Off, distance: 120.0, forward: 0.5, brightness: 1.0, lamps: true } }
+        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3], weather: hearth_render::Weather::default(), lamp_shadows: hearth_render::LampShadows::Off, gi: hearth_render::GiVolume::Off, volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Off, distance: 120.0, forward: 0.5, brightness: 1.0, lamps: true }, sun_clipmap: hearth_render::SunClipmap::Off }
     }
 }
 
@@ -263,6 +266,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.lamp_shadows = env.lamp_shadows;
     scene.gi = env.gi;
     scene.volumetric = env.volumetric;
+    scene.sun_clipmap = env.sun_clipmap;
     scene.fog_volumes = w
         .query::<FogBox>()
         .map(|(e, f)| hearth_render::FogVolume { center: world_matrix(w, e).transform_point3(Vec3::ZERO).to_array(), half_size: f.half_size, density: f.density, color: f.color, soft: f.soft })
