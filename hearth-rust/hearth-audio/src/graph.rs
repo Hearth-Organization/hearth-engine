@@ -203,9 +203,9 @@ impl SoundGraph {
             order.push(k);
             true
         }
-        for k in 0..n {
+        for (k, p) in self.nodes.iter().enumerate() {
             if !visit(k, &needs, &mut state, &mut order) {
-                return Err(format!("{} {} is wired back into itself (a loop): sounds can only flow one way", self.nodes[k].node.title(), k + 1));
+                return Err(format!("{} {} is wired back into itself (a loop): sounds can only flow one way", p.node.title(), k + 1));
             }
         }
         Ok(order)
