@@ -751,8 +751,6 @@ struct GpuMesh {
     bounds: (Vec3, Vec3),
 }
 
-/// When the current part of the drawing began, this frame's parts so far and the last frame's (name, milliseconds).
-type CpuMarks = (Option<std::time::Instant>, Vec<(&'static str, f32)>, Vec<(&'static str, f32)>);
 
 pub struct Renderer {
     spot_pipeline: wgpu::RenderPipeline,
