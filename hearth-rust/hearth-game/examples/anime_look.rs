@@ -414,11 +414,40 @@ fn main() {
         walk.extend(file.nodes[n].children.iter().copied());
     }
     // the hair and cloth swing (VRM spring bones), settled for a moment so they hang
+    // the still pose: a natural stance from a motion (MOTION, at MOTION_START seconds) through the retargeter and the
+    // model's own constraints (sleeves follow the arms); without one, the arms turned down
+    let still_rest: Vec<Quat> = file.nodes.iter().map(|n| n.rotation).collect();
+    let mut still_moved = None;
+    let still_motion = std::env::var("MOTION").ok().and_then(|p| {
+        if p.to_ascii_lowercase().ends_with(".bvh") {
+            hearth_game::retarget::Bvh::parse(&std::fs::read_to_string(&p).ok()?).ok().map(hearth_game::retarget::Motion::from_bvh)
+        } else {
+            hearth_game::retarget::Motion::from_clip(&hearth_assets::load(std::path::Path::new(&p)).ok()?, 0)
+        }
+    });
+    if let Some(m) = &still_motion {
+        if let Ok(mut fit) = hearth_game::retarget::Retarget::new(m, file, &still_rest, hearth_game::retarget::names_for(m)) {
+            fit.turn(std::env::var("MOTION_TURN").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0).to_radians());
+            let t: f32 = std::env::var("MOTION_START").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5);
+            let mut p = still_rest.clone();
+            still_moved = fit.pose(m, t, &still_rest, &mut p);
+            hearth_game::retarget::relax_hands(file, &still_rest, &mut p);
+            // the head level and looking ahead (a portrait), the body as recorded
+            for (b, n) in &file.humanoid {
+                if b == "head" || b == "neck" {
+                    p[*n] = still_rest[*n];
+                }
+            }
+            locals = p;
+        }
+    }
+    hearth_game::vrm::apply_constraints(file, &still_rest, &mut locals, still_moved);
+    world = hearth_game::vrm::world_matrices_moved(file, &locals, still_moved);
     let mut springs = hearth_game::vrm::Springs::new(file, &locals);
     if !springs.is_empty() {
         println!("model: {} swinging joints", springs.len());
         for _ in 0..90 {
-            world = springs.step(file, &mut locals.clone(), 1.0 / 30.0);
+            world = springs.step_moved(file, &mut locals.clone(), still_moved, 1.0 / 30.0);
         }
     }
     // anime face shadows on the face's skin
@@ -509,7 +538,7 @@ fn main() {
     let mut anime = base.clone();
     anime.objects = objs.iter().map(|(o, _)| o.clone()).collect();
     anime.skinned = skinned.clone();
-    anime.post = Post { ink: 2.2, flat_tone: true, bloom: 0.14, bloom_threshold: 0.7, light_wash: 0.6, light_wash_from: 20.0, saturation: 1.0, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..Post::default() };
+    anime.post = Post { ink: 2.2, flat_tone: true, bloom: 0.08, bloom_threshold: 0.8, light_wash: 0.3, light_wash_from: 20.0, saturation: 1.12, contrast: 1.08, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..Post::default() };
     if shot.starts_with("clip") {
         // Six seconds: she turns side to side so her hair and skirt swing, blinks, talks, then smiles.
         let fps = 30u32;
