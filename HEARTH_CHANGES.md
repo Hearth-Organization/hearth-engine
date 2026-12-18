@@ -21,6 +21,8 @@ The whole engine in Hearth's own look, built from the approved mockups:
   cut a rail tunnel through a hill; trains run through, and the rock round them is solid.
 - Scatter rules (Add › Scatter rules): trees, fences, poles and buildings placed by rules on the ground and along
   the rails; move or delete any of them by hand and that stays, whatever you change in the rules.
+- Grown trees and bushes (Add › Grown tree): they grow toward the light; prune branches, shape the crown, lean it,
+  and save it as a plant for the terrain brush.
 - Detail models (Nanite-style) are now picked by the graphics card each frame, and big ones stream in from their file
   a page at a time as you come close (the laptop keeps fewer pages; weak cards fall back to the processor).
 

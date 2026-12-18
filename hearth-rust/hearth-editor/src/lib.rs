@@ -2021,6 +2021,12 @@ impl Editor {
                 self.add_empty(renderer);
             }
             Command::WorldGridSplit | Command::WorldGridGather | Command::WorldGridProxies => self.world_grid(c),
+            Command::AddTree => {
+                let e = self.add_empty(renderer);
+                self.game.world.insert(e, hearth_game::trees::GrownTree::default());
+                self.rename(e, "Tree");
+                self.changed();
+            }
             Command::AddScatter => {
                 let e = self.add_empty(renderer);
                 // The rail-side rules when there's a track to follow; otherwise trees on the ground.
@@ -2437,6 +2443,7 @@ impl Editor {
                 }
                 self.item(ui, Command::AddWhiteBox, "Grey box (block out rooms)", renderer);
                 self.item(ui, Command::AddScatter, "Scatter rules (PCG)", renderer);
+                self.item(ui, Command::AddTree, "Grown tree", renderer);
                 ui.menu_button("Stain", |ui| {
                     for (c, n) in [(Command::AddBlood, "Blood"), (Command::AddMould, "Mould"), (Command::AddWetSpot, "Wet spot")] {
                         self.item(ui, c, n, renderer);
@@ -3492,6 +3499,9 @@ impl Editor {
         }
         if w.has::<hearth_game::pcg::PcgGraph>(e) {
             done |= pcg_pane::rules_box(ui, w, e);
+        }
+        if w.has::<hearth_game::trees::GrownTree>(e) {
+            done |= pcg_pane::tree_box(ui, w, e, &self.folder);
         }
         if w.has::<hearth_game::Terrain>(e) {
             egui::CollapsingHeader::new("Plants (trees, grass, bushes)").default_open(true).show(ui, |ui| {

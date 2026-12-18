@@ -202,3 +202,78 @@ pub fn rules_box(ui: &mut egui::Ui, w: &mut World, e: Entity) -> bool {
     });
     done
 }
+
+/// A grown tree's box in the inspector: its shape, the light, pruning, and saving it as a plant model.
+pub fn tree_box(ui: &mut egui::Ui, w: &mut World, e: Entity, folder: &std::path::Path) -> bool {
+    use hearth_game::trees::{CrownShape, GrownTree};
+    let mut done = false;
+    let Some(t) = w.get_mut::<GrownTree>(e) else { return false };
+    egui::CollapsingHeader::new("Grown tree").default_open(true).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            for (name, preset) in [("Tree", GrownTree::default()), ("Bush", GrownTree::bush()), ("Fir", GrownTree::fir())] {
+                if ui.button(name).on_hover_text("Start again from this kind (keeps the seed)").clicked() {
+                    let seed = t.seed;
+                    *t = GrownTree { seed, ..preset };
+                    done = true;
+                }
+            }
+        });
+        done |= ui.add(egui::DragValue::new(&mut t.seed).prefix("Seed ")).changed();
+        ui.horizontal(|ui| {
+            for (s, name) in [(CrownShape::Round, "Round"), (CrownShape::Cone, "Cone"), (CrownShape::Column, "Column")] {
+                done |= ui.radio_value(&mut t.shape, s, name).changed();
+            }
+        });
+        done |= ui.add(egui::Slider::new(&mut t.trunk, 0.0..=20.0).text("Trunk (m)")).changed();
+        done |= ui.add(egui::Slider::new(&mut t.crown_height, 0.5..=40.0).text("Crown height (m)")).changed();
+        done |= ui.add(egui::Slider::new(&mut t.crown_radius, 0.3..=20.0).text("Crown width (m)")).changed();
+        done |= ui.add(egui::Slider::new(&mut t.reach_for_light, 0.0..=1.0).text("Reaches for the light")).changed();
+        ui.horizontal(|ui| {
+            ui.label("Light from");
+            for (k, l) in ["x", "y", "up"].iter().enumerate() {
+                done |= ui.add(egui::DragValue::new(&mut t.light[k]).speed(0.05).range(-1.0..=1.0).prefix(format!("{l} "))).changed();
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label("Lean (m)");
+            done |= ui.add(egui::DragValue::new(&mut t.lean[0]).speed(0.05).prefix("x ")).changed();
+            done |= ui.add(egui::DragValue::new(&mut t.lean[1]).speed(0.05).prefix("y ")).changed();
+        });
+        done |= ui.add(egui::Slider::new(&mut t.points, 50..=4000).logarithmic(true).text("Fullness (quality)")).changed();
+        done |= ui.add(egui::Slider::new(&mut t.shade_drop, 0.2..=1.0).text("Keep shaded twigs")).changed();
+        done |= ui.add(egui::Slider::new(&mut t.prune_below, 0.0..=20.0).text("Prune branches below (m)")).changed();
+        ui.horizontal(|ui| {
+            ui.label(format!("{} branches pruned by number", t.pruned.len()));
+            let mut n: u32 = 0;
+            let r = ui.add(egui::DragValue::new(&mut n).prefix("Prune branch "));
+            if r.changed() && n > 0 && !t.pruned.contains(&n) {
+                t.pruned.push(n);
+                done = true;
+            }
+            if !t.pruned.is_empty() && ui.button("Grow them back").clicked() {
+                t.pruned.clear();
+                done = true;
+            }
+        });
+        ui.horizontal(|ui| {
+            done |= ui.color_edit_button_rgba_unmultiplied(&mut t.bark).changed();
+            ui.label("Bark");
+            done |= ui.color_edit_button_rgba_unmultiplied(&mut t.leaf).changed();
+            ui.label("Leaves");
+        });
+        done |= ui.checkbox(&mut t.detail, "Nanite-style detail (full up close, fewer triangles far away)").changed();
+        let said = egui::Id::new(("tree saved", e));
+        if ui.button("Save as a plant model").on_hover_text("A .glb in the project's trees folder, for the terrain's plants").clicked() {
+            let path = folder.join("trees").join(format!("tree-{}.glb", t.seed));
+            let text = match hearth_game::trees::save_model(t, &path) {
+                Ok(()) => format!("Saved {} (pick it as a plant's model)", path.display()),
+                Err(err) => format!("The tree couldn't be saved: {err}"),
+            };
+            ui.ctx().data_mut(|d| d.insert_temp(said, text));
+        }
+        if let Some(text) = ui.ctx().data(|d| d.get_temp::<String>(said)) {
+            ui.weak(text);
+        }
+    });
+    done
+}

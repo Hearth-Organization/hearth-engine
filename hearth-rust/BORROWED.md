@@ -31,3 +31,6 @@ notices kept next to the code (ideas only from closed engines).
 | A world cut into a streamed grid with data layers and merged far proxies (HLOD) | Unreal Engine's public World Partition and HLOD documentation | `hearth-game::world_grid` |
 | Meshes and textures made ready off the main thread so streaming never stalls a frame | Unreal Engine 5.8's Fast Geometry Streaming (public release notes) | `hearth-render::Uploader`, `hearth-game::models::prepare` |
 | Pieces picked and culled on the graphics card into one indirect draw; pieces streamed a group at a time in pages | Brian Karis, "Nanite: A Deep Dive" (SIGGRAPH 2021 Advances in Real-Time Rendering) | `hearth-render::detail_gpu`, `hearth_detail::pages` |
+| Rule graphs that scatter things over ground and along splines, hand edits kept | Unreal Engine's public PCG framework documentation | `hearth-game::pcg` |
+| Voxel cuts in a height terrain for tunnels, caves and overhangs | Unreal Engine 5.8's mesh terrain (public release notes); surface nets (S. Gibson, "Constrained Elastic Surface Nets", 1998) | `hearth-game::terrain_cuts` |
+| Trees grown toward points of light, thickness by the pipe model | A. Runions, B. Lane, P. Prusinkiewicz, "Modeling Trees with a Space Colonization Algorithm" (2007); K. Shinozaki et al., the pipe model (1964) | `hearth-game::trees` |

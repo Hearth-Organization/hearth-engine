@@ -36,6 +36,7 @@ pub fn registry() -> Registry {
     r.add::<crate::world_grid::DataLayer>("DataLayer");
     r.add::<crate::world_grid::AlwaysLoaded>("AlwaysLoaded");
     r.add::<crate::pcg::PcgGraph>("PcgGraph");
+    r.add::<crate::trees::GrownTree>("GrownTree");
     r.add::<crate::WhiteBox>("WhiteBox");
     r.add::<crate::materials::UseMaterial>("UseMaterial");
     r.add::<crate::Stain>("Stain");

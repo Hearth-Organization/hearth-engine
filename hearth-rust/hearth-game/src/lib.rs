@@ -60,6 +60,7 @@ pub mod streaming;
 pub mod stains;
 pub mod terrain;
 pub mod terrain_cuts;
+pub mod trees;
 pub mod testing;
 pub mod whitebox;
 pub mod world_grid;

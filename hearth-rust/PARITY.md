@@ -275,6 +275,14 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   Add a rule, Rail-side preset, Forget the hand edits). Tests
   `scatter_rules_place_rail_side_trees_fences_and_poles_the_same_every_time_and_keep_hand_edits`,
   `scatter_rules_picture_before_and_after` (pictures `pcg-before.png`, `pcg-after.png`).
+- [x] Procedural vegetation (Unreal 5.8's procedural vegetation; Dec 18): `hearth-game::trees`. `GrownTree` grows
+  trees and bushes by space colonization (points of light in the crown's shape, shifted toward the light; branches
+  grow toward them and the light), thickness by the pipe model, shaded twigs drop off; pruned by hand (branch numbers
+  that stay put for a seed) or below a height, sculpted by crown shape (round, cone, column), size and lean; drawn as
+  bark and leaf cards (leaves sway), as Nanite-style detail models when asked, and saved as a .glb for the terrain's
+  plants (`save_model`). Presets tree, bush, fir. Quality: `points`. Editor: Add › Grown tree and its box in the
+  inspector. Tests `trees_grow_toward_the_light_thicken_by_what_they_carry_and_can_be_pruned_and_shaped`,
+  `a_grown_tree_picture_before_and_after_light_pruning_and_lean` (pictures `trees-before.png`, `trees-after.png`).
 - [x] Video playback (VideoPlaybackFramework): `hearth-video` (H.264 films, raw or in .mp4, played at their own
   speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
   and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test
