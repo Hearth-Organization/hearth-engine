@@ -58,8 +58,9 @@ fn the_probe_grid_lights_a_closed_room_by_what_reaches_inside() {
     assert_eq!(r.gi_probes_ready(), 0);
     // After: the grid sees the room is closed.
     scene.gi = GiVolume::High;
+    // the near probes come round again and again, each time with the light the grid holds (fewer bounces lost)
     let mut after = Vec::new();
-    for _ in 0..30 {
+    for _ in 0..90 {
         after = r.render(&scene).unwrap();
     }
     save_png(&dir.join("gi-after.png"), &after, w, h).unwrap();
@@ -74,7 +75,7 @@ fn the_probe_grid_lights_a_closed_room_by_what_reaches_inside() {
     save_png(&dir.join("gi-lamp-before.png"), &lamp_before, w, h).unwrap();
     scene.gi = GiVolume::High;
     let mut lamp_after = Vec::new();
-    for _ in 0..40 {
+    for _ in 0..90 {
         lamp_after = r.render(&scene).unwrap();
     }
     save_png(&dir.join("gi-lamp-after.png"), &lamp_after, w, h).unwrap();
