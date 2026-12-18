@@ -460,8 +460,7 @@ pub fn build(w: &mut World, renderer: &mut Renderer) -> Vec<String> {
                             }
                         }
                         _ => {
-                            let mut m = MeshData::default();
-                            m.vertices = verts;
+                            let mut m = MeshData { vertices: verts, ..MeshData::default() };
                             for q in 0..(corners / 2).saturating_sub(1) as u32 {
                                 let (a, b, c, d) = (q * 2, q * 2 + 1, q * 2 + 2, q * 2 + 3);
                                 m.indices.extend([a, b, c, b, d, c]);
