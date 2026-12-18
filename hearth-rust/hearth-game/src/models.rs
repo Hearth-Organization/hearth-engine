@@ -769,6 +769,7 @@ pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec
     notes.append(&mut crate::terrain::build(world, renderer, folder));
     notes.append(&mut crate::trees::build(world, renderer));
     notes.append(&mut crate::whitebox::build(world, renderer));
+    notes.append(&mut crate::fx::build(world, renderer));
     notes.append(&mut crate::destruction::build(world, renderer));
     notes.append(&mut crate::materials::apply(world, renderer, folder));
     notes

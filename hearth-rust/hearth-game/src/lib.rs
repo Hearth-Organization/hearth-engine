@@ -47,6 +47,7 @@ pub mod net;
 pub mod lagcomp;
 pub mod server;
 pub mod particles;
+pub mod fx;
 pub mod parts;
 pub mod pcg;
 
@@ -173,6 +174,7 @@ impl Game {
         update.add("worn cloth", worn_cloth::system);
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
+        update.add("effects", fx::system);
         update.add("tweens", tweens::system);
         update.add("scripts", scripting::system);
         update.add("lua scripts", lua::system);

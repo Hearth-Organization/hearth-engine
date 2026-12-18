@@ -162,12 +162,16 @@ struct Look {
     size: vec4<f32>,         // size at birth, at death, screen width, height
     color_start: vec4<f32>,
     color_end: vec4<f32>,
+    sun_view_proj: mat4x4<f32>,
+    shadow: vec4<f32>,       // in the sun's shadow (1/0), bias
 };
 
 @group(0) @binding(0) var<uniform> look: Look;
 @group(0) @binding(1) var tex: texture_2d<f32>;
 @group(0) @binding(2) var samp: sampler;
 @group(0) @binding(3) var scene_depth: texture_depth_2d;
+@group(0) @binding(4) var sun_shadow: texture_depth_2d;
+@group(0) @binding(5) var shadow_cmp: sampler_comparison;
 
 struct Inst { @location(0) a: vec4<f32>, @location(1) b: vec4<f32>, @location(2) c: vec4<f32> };
 struct Out {
@@ -175,6 +179,7 @@ struct Out {
     @location(0) corner: vec2<f32>,
     @location(1) color: vec4<f32>,
     @location(2) world: vec3<f32>,
+    @location(3) shade: f32,
 };
 
 @vertex
@@ -197,6 +202,16 @@ fn vs_draw(@builtin(vertex_index) vi: u32, p: Inst) -> Out {
     o.corner = c;
     o.color = mix(look.color_start, look.color_end, t);
     o.world = world;
+    // In the sun's shadow (one look at the shadow map for the particle's middle: a puff is soft anyway).
+    o.shade = 1.0;
+    if (look.shadow.x > 0.5) {
+        let q = look.sun_view_proj * vec4<f32>(p.a.xyz, 1.0);
+        let n = q.xyz / q.w;
+        let uv = vec2<f32>(n.x * 0.5 + 0.5, 0.5 - n.y * 0.5);
+        if (uv.x >= 0.0 && uv.x <= 1.0 && uv.y >= 0.0 && uv.y <= 1.0 && n.z <= 1.0) {
+            o.shade = textureSampleCompareLevel(sun_shadow, shadow_cmp, uv, n.z - look.shadow.y);
+        }
+    }
     return o;
 }
 
@@ -223,7 +238,7 @@ fn fs_draw(i: Out) -> @location(0) vec4<f32> {
         // a puff is round: its own little sphere's light from the sun, plus the sky's
         let fwd = normalize(cross(look.up.xyz, look.right.xyz));
         let n = normalize(look.right.xyz * i.corner.x + look.up.xyz * i.corner.y - fwd * sqrt(max(0.0, 1.0 - d2)));
-        let sun = max(dot(n, look.sun_dir.xyz), 0.0) * 0.65 + 0.35;
+        let sun = (max(dot(n, look.sun_dir.xyz), 0.0) * 0.65 + 0.35) * (0.15 + 0.85 * i.shade);
         rgb = rgb * (look.ambient.rgb + look.sun_color.rgb * sun);
     }
     let alpha = clamp(a, 0.0, 1.0);

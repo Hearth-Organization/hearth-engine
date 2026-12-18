@@ -3628,6 +3628,9 @@ impl Renderer {
         }
         // Particles on the graphics card: moved (they bump into what the depth picture shows), then drawn.
         if !scene.gpu_particles.is_empty() || self.gpu_particle_pass.capacity() > 0 {
+            // The far sun shadow (layer 0) and the view it was drawn from, for particles darkened in the shade.
+            let sun_layer = self.shadow_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: 0, array_layer_count: Some(1), ..Default::default() });
+            let sun_shadow = self.sun_far_kept.filter(|_| scene.shadows && scene.sun.is_some()).map(|(m, _)| (&sun_layer, m));
             let fv = gpu_particles::FrameView {
                 view_proj: vp,
                 eye: cam.eye,
@@ -3641,6 +3644,7 @@ impl Renderer {
                 sun_color: scene.sun.as_ref().map(|s| Vec3::from(s.color) * s.intensity).unwrap_or(Vec3::ZERO),
                 ambient: Vec3::from(scene.ambient),
                 depth: &self.depth,
+                sun_shadow,
             };
             self.gpu_particle_pass.simulate(&self.device, &self.queue, encoder, &scene.gpu_particles, &fv);
             self.gpu_particle_pass.draw(&self.device, &self.queue, encoder, &color_view, &scene.gpu_particles, &fv, &textures, &self.sampler);

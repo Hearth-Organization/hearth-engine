@@ -48,6 +48,7 @@ pub mod firstrun;
 pub mod profiler_pane;
 pub mod lighting_pane;
 pub mod physics_pane;
+pub mod fx_pane;
 pub mod sound_graph_pane;
 pub mod fracture_pane;
 pub mod ability_pane;
@@ -333,6 +334,8 @@ pub struct Editor {
     pub sound: Option<Result<hearth_audio::Audio<kira::backend::cpal::CpalBackend>, String>>,
     /// Physics settings, when open.
     pub physics_pane: Option<physics_pane::PhysicsPane>,
+    /// The effect editor (emitters as stacks of modules).
+    pub fx_pane: Option<fx_pane::FxPane>,
     /// Sound graphs (procedural sounds from wired nodes).
     pub sound_graph: Option<sound_graph_pane::SoundGraphPane>,
     /// Destruction, open on the picked thing.
@@ -495,6 +498,7 @@ impl Editor {
             profiler: None,
             lighting: None,
             physics_pane: None,
+            fx_pane: None,
             sound_graph: None,
             fracture_pane: None,
             ability_pane: None,
@@ -1602,6 +1606,7 @@ impl Editor {
         self.profiler_window(ui, renderer);
         self.lighting_box(ui);
         self.physics_box(ui);
+        self.fx_box(ui);
         self.sound_graph_box(ui);
         self.fracture_box(ui);
         self.ability_box(ui);
@@ -2181,6 +2186,7 @@ impl Editor {
                 let (settings, problem) = hearth_physics::Settings::load(&project);
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
+            Command::Effects => self.open_fx(),
             Command::SoundGraphs => {
                 let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
                 self.sound_graph = Some(sound_graph_pane::SoundGraphPane::new(&project));
@@ -2424,6 +2430,7 @@ impl Editor {
             self.item(ui, Command::ConsoleAndLogs, "Console and logs…", renderer);
             self.item(ui, Command::Lighting, "Lighting and look…", renderer);
             self.item(ui, Command::PhysicsSettings, "Physics…", renderer);
+            self.item(ui, Command::Effects, "Effects (emitters made of modules)…", renderer);
             self.item(ui, Command::Destruction, "Destruction (how the picked thing breaks)…", renderer);
             self.item(ui, Command::Abilities, "Abilities and combat…", renderer);
             self.item(ui, Command::AudioMixing, "Audio and mixing…", renderer);
@@ -3622,6 +3629,10 @@ impl Editor {
                     }
                     done = true;
                 }
+                if p.gpu {
+                    done |= ui.checkbox(&mut p.sorted, "Drawn far to near (smoke, steam)").on_hover_text("Sorted on the graphics card each frame, so see-through ones blend right").changed();
+                    done |= ui.checkbox(&mut p.shadowed, "Darker in the sun's shadow").changed();
+                }
                 let most = if p.gpu { 20_000.0 } else { 1000.0 };
                 done |= finished(&ui.add(egui::Slider::new(&mut p.rate, 0.0..=most).logarithmic(true).text("A second")));
                 done |= finished(&ui.add(egui::Slider::new(&mut p.speed[1], 0.0..=20.0).text("Speed")));
@@ -3674,6 +3685,21 @@ impl Editor {
                 }
             });
         }
+        let mut open_fx = false;
+        if let Some(fx) = w.get_mut::<hearth_game::fx::Fx>(e) {
+            egui::CollapsingHeader::new("Effect").default_open(true).show(ui, |ui| {
+                if ui.button("Open the effect editor").on_hover_text("Its emitters as stacks of modules, playing").clicked() {
+                    open_fx = true;
+                }
+                done |= ui.checkbox(&mut fx.on, "On").changed();
+                let names: Vec<&str> = fx.emitters.iter().map(|em| em.name.as_str()).collect();
+                ui.weak(format!("Emitters: {}", names.join(", ")));
+            });
+        }
+        if open_fx {
+            self.open_fx();
+        }
+        let w = &mut self.game.world;
         let mut open_destruction = false;
         if let Some(d) = w.get_mut::<hearth_game::destruction::Destructible>(e) {
             egui::CollapsingHeader::new("Breaks").default_open(true).show(ui, |ui| {
