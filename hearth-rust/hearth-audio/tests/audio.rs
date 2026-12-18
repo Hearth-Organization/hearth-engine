@@ -222,8 +222,8 @@ fn events_pick_a_different_sound_each_time_and_banks_load_them() {
     let mixer = Mixer::default();
     assert_eq!(audio.play_event("door creak", Vec3::new(2.0, 0.0, 1.0), &mixer).unwrap(), "creak");
     assert_eq!(audio.one_shots(), 1);
-    assert!(audio.play_event("door slam", Vec3::ZERO, &mixer).err().expect("refused").contains("slam"));
-    assert!(audio.play_event("nothing", Vec3::ZERO, &mixer).err().expect("refused").contains("no sound event"));
+    assert!(audio.play_event("door slam", Vec3::ZERO, &mixer).unwrap_err().contains("slam"));
+    assert!(audio.play_event("nothing", Vec3::ZERO, &mixer).unwrap_err().contains("no sound event"));
     // From game code: asked for, then played by the window.
     let mut w = World::new();
     hearth_audio::events::play_later(&mut w, "door creak", Vec3::ZERO);
