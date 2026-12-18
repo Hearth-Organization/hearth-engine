@@ -627,7 +627,7 @@ pub const FINE_DISTANCE: f32 = 25.0;
 /// A finer mesh is made only for meshes up to this many triangles (it has 16 times as many).
 pub const FINE_MAX_TRIANGLES: usize = 8192;
 /// Bones a skinned mesh can have.
-pub const MAX_BONES: usize = 128;
+pub const MAX_BONES: usize = 256;
 /// Spot lights that cast shadows at once (the first ones in the scene's list).
 pub const SPOT_SHADOWS: usize = 4;
 pub const SPOT_SHADOW_SIZE: u32 = 1024;

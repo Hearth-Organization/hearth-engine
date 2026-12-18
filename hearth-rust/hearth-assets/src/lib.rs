@@ -267,6 +267,8 @@ pub struct ModelFile {
     /// Bones steered by others (VRM node constraints).
     pub constraints: Vec<NodeConstraint>,
     pub spring_colliders: Vec<SpringCollider>,
+    /// A VRM 0.x model faces away from where VRM 1.0 and glTF models face: turn it half around to stand it the same way.
+    pub faces_back: bool,
     /// What was skipped or fixed while reading (lines and points, missing normals...).
     pub notes: Vec<String>,
 }
@@ -488,7 +490,7 @@ fn expressions_of(doc: &gltf::Document) -> Vec<Expression> {
 /// VRM 1.0's spring bones (VRMC_springBone): chains and colliders, collider groups flattened into each chain.
 fn springs_of(doc: &gltf::Document) -> (Vec<SpringChain>, Vec<SpringCollider>) {
     let (mut chains, mut colliders) = (Vec::new(), Vec::new());
-    let Some(sb) = doc.as_json().extensions.as_ref().and_then(|e| e.others.get("VRMC_springBone")) else { return (chains, colliders) };
+    let Some(sb) = doc.as_json().extensions.as_ref().and_then(|e| e.others.get("VRMC_springBone")) else { return springs_of_vrm0(doc) };
     let v3 = |v: Option<&gltf::json::Value>, d: Vec3| -> Vec3 {
         v.and_then(|a| a.as_array()).and_then(|a| Some(Vec3::new(a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32, a.get(2)?.as_f64()? as f32))).unwrap_or(d)
     };
@@ -528,6 +530,57 @@ fn springs_of(doc: &gltf::Document) -> (Vec<SpringChain>, Vec<SpringCollider>) {
             .collect();
         let colliders = s.get("colliderGroups").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|g| groups.get(g.as_u64()? as usize)).flatten().copied().collect();
         chains.push(SpringChain { joints, colliders });
+    }
+    (chains, colliders)
+}
+
+/// VRM 0.x's swing (secondaryAnimation): groups of root bones whose whole branches swing with one setting, and
+/// collider groups of spheres on a node. Its numbers are Unity's (left-handed), so z turns around.
+fn springs_of_vrm0(doc: &gltf::Document) -> (Vec<SpringChain>, Vec<SpringCollider>) {
+    let (mut chains, mut colliders) = (Vec::new(), Vec::new());
+    let Some(sa) = doc.as_json().extensions.as_ref().and_then(|e| e.others.get("VRM")).and_then(|v| v.get("secondaryAnimation")) else { return (chains, colliders) };
+    let num = |v: Option<&gltf::json::Value>, d: f32| v.and_then(|x| x.as_f64()).map(|x| x as f32).unwrap_or(d);
+    let v3 = |v: Option<&gltf::json::Value>, d: Vec3| -> Vec3 {
+        match v {
+            Some(o) => Vec3::new(num(o.get("x"), d.x), num(o.get("y"), d.y), -num(o.get("z"), -d.z)),
+            None => d,
+        }
+    };
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for g in sa.get("colliderGroups").and_then(|v| v.as_array()).into_iter().flatten() {
+        let node = g.get("node").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let mut ids = Vec::new();
+        for c in g.get("colliders").and_then(|v| v.as_array()).into_iter().flatten() {
+            ids.push(colliders.len());
+            colliders.push(SpringCollider { node, offset: v3(c.get("offset"), Vec3::ZERO), radius: num(c.get("radius"), 0.0), tail: None });
+        }
+        groups.push(ids);
+    }
+    let children: Vec<Vec<usize>> = doc.nodes().map(|n| n.children().map(|c| c.index()).collect()).collect();
+    for g in sa.get("boneGroups").and_then(|v| v.as_array()).into_iter().flatten() {
+        let joint = |node: usize| SpringJoint {
+            node,
+            hit_radius: num(g.get("hitRadius"), 0.02),
+            stiffness: num(g.get("stiffiness").or_else(|| g.get("stiffness")), 1.0),
+            gravity_power: num(g.get("gravityPower"), 0.0),
+            gravity_dir: v3(g.get("gravityDir"), Vec3::NEG_Y),
+            drag: num(g.get("dragForce"), 0.4),
+        };
+        let hits: Vec<usize> = g.get("colliderGroups").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|i| groups.get(i.as_u64()? as usize)).flatten().copied().collect();
+        // each root's branches: one chain down the first child, a new chain at every other child
+        let mut starts: Vec<usize> = g.get("bones").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|b| b.as_u64().map(|b| b as usize)).filter(|&b| b < children.len()).collect();
+        while let Some(start) = starts.pop() {
+            let mut joints = vec![joint(start)];
+            let mut at = start;
+            while let Some(&first) = children[at].first() {
+                starts.extend(children[at].iter().skip(1).copied());
+                joints.push(joint(first));
+                at = first;
+            }
+            if joints.len() > 1 {
+                chains.push(SpringChain { joints, colliders: hits.clone() });
+            }
+        }
     }
     (chains, colliders)
 }
@@ -666,8 +719,8 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
             let mut weights: Vec<[f32; 4]> = Vec::new();
             if let (Some(j), Some(w)) = (reader.read_joints(0), reader.read_weights(0)) {
                 let j: Vec<[u16; 4]> = j.into_u16().collect();
-                if j.iter().flatten().any(|&b| b as usize >= 128) {
-                    out.notes.push(format!("mesh \"{name}\" part {k} has more than 128 bones; it's drawn without bending"));
+                if j.iter().flatten().any(|&b| b as usize >= 256) {
+                    out.notes.push(format!("mesh \"{name}\" part {k} has more than 256 bones; it's drawn without bending"));
                 } else {
                     joints = j.iter().map(|b| b.map(|x| x as u8)).collect();
                     weights = w.into_f32().collect();
@@ -693,6 +746,7 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
     out.expressions = expressions_of(doc);
     (out.springs, out.spring_colliders) = springs_of(doc);
     out.humanoid = humanoid_of(doc);
+    out.faces_back = doc.as_json().extensions.as_ref().is_some_and(|e| e.others.contains_key("VRM") && !e.others.contains_key("VRMC_vrm"));
     out.constraints = constraints_of(doc);
     for node in doc.nodes() {
         let (t, r, s) = node.transform().decomposed();

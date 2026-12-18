@@ -17,7 +17,7 @@ struct VIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @locat
 fn copy_place(v: VIn) -> mat4x4<f32> {
     return mat4x4<f32>(v.i0, v.i1, v.i2, v.i3);
 }
-struct Bones { m: array<mat4x4<f32>, 128> };
+struct Bones { m: array<mat4x4<f32>, 256> };
 @group(1) @binding(6) var<uniform> bones: Bones;
 
 // Where a vertex's bones have moved it (or as it is, for things that don't bend).
@@ -25,7 +25,7 @@ fn bone_matrix(j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> {
     if (object.params.w < 0.5) {
         return mat4x4<f32>(vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
     }
-    return bones.m[min(j.x, 127u)] * w.x + bones.m[min(j.y, 127u)] * w.y + bones.m[min(j.z, 127u)] * w.z + bones.m[min(j.w, 127u)] * w.w;
+    return bones.m[min(j.x, 255u)] * w.x + bones.m[min(j.y, 255u)] * w.y + bones.m[min(j.z, 255u)] * w.z + bones.m[min(j.w, 255u)] * w.w;
 }
 
 
