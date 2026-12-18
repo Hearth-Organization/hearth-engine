@@ -390,10 +390,8 @@ pub struct ImpostorAtlas {
 #[allow(clippy::too_many_arguments)]
 pub fn bake_impostors(r: &mut Renderer, parts: &[(MeshId, Material, Mat4)], anim: BakedAnimId, frames: &BakedFrames, clip: usize, views: u32, poses: u32, px: u32, height: f32) -> Result<ImpostorAtlas, String> {
     let (views, poses, px) = (views.max(1), poses.max(1), px.clamp(8, 512));
-    let c = frames.clips.get(clip).ok_or("the impostors' clip isn't baked")?.clone();
+    let c = frames.clips.get(clip).ok_or("the impostors' clip isn't baked")?;
     let size = height * 1.15;
-    let (w, h) = (r.width, r.height);
-    let side = w.min(h);
     let fov = 30.0f32;
     let distance = size * 0.5 / (fov.to_radians() * 0.5).tan();
     let mut scene = Scene { ambient: [0.55; 3], shadows: false, ray_tracing: false, clear: [0.0, 0.0, 0.0, 1.0], ..Scene::default() };
@@ -408,55 +406,74 @@ pub fn bake_impostors(r: &mut Renderer, parts: &[(MeshId, Material, Mat4)], anim
     }
     let (aw, ah) = (views * px, poses * px);
     let mut atlas = vec![0u8; (aw * ah * 4) as usize];
-    let result = (|| -> Result<(), String> {
-        for p in 0..poses {
-            let start = p as f32 / poses as f32 * (c.frames as f32 / BAKE_FPS);
-            for ((_, set), (_, _, at)) in sets.iter().zip(parts) {
-                r.update_instances(*set, &[crowd_place(*at, &c, 0.0, start)])?;
-            }
-            scene.instanced = sets.iter().zip(parts).map(|((mesh, set), (_, material, _))| Instanced { mesh: *mesh, material: *material, set: *set, max_distance: 0.0, min_distance: 0.0, crowd: Some(CrowdDraw::Baked(anim)) }).collect();
-            for v in 0..views {
-                let a = v as f32 / views as f32 * std::f32::consts::TAU;
-                scene.camera.eye = Vec3::new(a.sin() * distance, -a.cos() * distance, size * 0.5);
-                let img = r.render(&scene)?;
-                // The middle square, shrunk to the cell (each cell pixel the average of its square of pixels).
-                let (x0, y0) = ((w - side) / 2, (h - side) / 2);
-                for cy in 0..px {
-                    for cx in 0..px {
-                        let (sx0, sx1) = (x0 + cx * side / px, x0 + ((cx + 1) * side / px).max(cx * side / px + 1));
-                        let (sy0, sy1) = (y0 + cy * side / px, y0 + ((cy + 1) * side / px).max(cy * side / px + 1));
-                        let (mut sum, mut solid, mut n) = ([0u32; 3], 0u32, 0u32);
-                        for sy in sy0..sy1.min(h) {
-                            for sx in sx0..sx1.min(w) {
-                                let k = ((sy * w + sx) * 4) as usize;
-                                n += 1;
-                                let bg = (0..3).all(|ch| img[k + ch].abs_diff(empty[k + ch]) <= 2);
-                                if !bg {
-                                    solid += 1;
-                                    for (ch, s) in sum.iter_mut().enumerate() {
-                                        *s += img[k + ch] as u32;
-                                    }
-                                }
-                            }
-                        }
-                        let o = (((p * px + cy) * aw + v * px + cx) * 4) as usize;
-                        if solid > 0 && solid * 2 >= n {
-                            for (ch, s) in sum.iter().enumerate() {
-                                atlas[o + ch] = (s / solid) as u8;
-                            }
-                            atlas[o + 3] = 255;
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
-    })();
+    let shot = Shot { views, poses, px, distance, size, clip: c, anim };
+    let result = draw_cells(r, &mut scene, &sets, parts, &shot, &empty, &mut atlas);
     for (_, set) in sets {
         r.remove_instances(set);
     }
     result?;
     Ok(ImpostorAtlas { rgba: atlas, width: aw, height: ah, cols: views, rows: poses, size })
+}
+
+/// What `bake_impostors` draws: how many sides and poses, each cell's pixels, from how far, the card's size.
+struct Shot<'a> {
+    views: u32,
+    poses: u32,
+    px: u32,
+    distance: f32,
+    size: f32,
+    clip: &'a hearth_render::BakedClip,
+    anim: BakedAnimId,
+}
+
+/// Draws every side at every pose and shrinks each picture's middle square into its cell of `atlas`.
+fn draw_cells(r: &mut Renderer, scene: &mut Scene, sets: &[(MeshId, InstancesId)], parts: &[(MeshId, Material, Mat4)], shot: &Shot, empty: &[u8], atlas: &mut [u8]) -> Result<(), String> {
+    let Shot { views, poses, px, distance, size, clip: c, anim } = *shot;
+    let (w, h) = (r.width, r.height);
+    let side = w.min(h);
+    let aw = views * px;
+    for p in 0..poses {
+        let start = p as f32 / poses as f32 * (c.frames as f32 / BAKE_FPS);
+        for ((_, set), (_, _, at)) in sets.iter().zip(parts) {
+            r.update_instances(*set, &[crowd_place(*at, c, 0.0, start)])?;
+        }
+        scene.instanced = sets.iter().zip(parts).map(|((mesh, set), (_, material, _))| Instanced { mesh: *mesh, material: *material, set: *set, max_distance: 0.0, min_distance: 0.0, crowd: Some(CrowdDraw::Baked(anim)) }).collect();
+        for v in 0..views {
+            let a = v as f32 / views as f32 * std::f32::consts::TAU;
+            scene.camera.eye = Vec3::new(a.sin() * distance, -a.cos() * distance, size * 0.5);
+            let img = r.render(&scene)?;
+            // The middle square, shrunk to the cell (each cell pixel the average of its square of pixels).
+            let (x0, y0) = ((w - side) / 2, (h - side) / 2);
+            for cy in 0..px {
+                for cx in 0..px {
+                    let (sx0, sx1) = (x0 + cx * side / px, x0 + ((cx + 1) * side / px).max(cx * side / px + 1));
+                    let (sy0, sy1) = (y0 + cy * side / px, y0 + ((cy + 1) * side / px).max(cy * side / px + 1));
+                    let (mut sum, mut solid, mut n) = ([0u32; 3], 0u32, 0u32);
+                    for sy in sy0..sy1.min(h) {
+                        for sx in sx0..sx1.min(w) {
+                            let k = ((sy * w + sx) * 4) as usize;
+                            n += 1;
+                            let bg = (0..3).all(|ch| img[k + ch].abs_diff(empty[k + ch]) <= 2);
+                            if !bg {
+                                solid += 1;
+                                for (ch, s) in sum.iter_mut().enumerate() {
+                                    *s += img[k + ch] as u32;
+                                }
+                            }
+                        }
+                    }
+                    let o = (((p * px + cy) * aw + v * px + cx) * 4) as usize;
+                    if solid > 0 && solid * 2 >= n {
+                        for (ch, s) in sum.iter().enumerate() {
+                            atlas[o + ch] = (s / solid) as u8;
+                        }
+                        atlas[o + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A card `size` wide and tall standing on the ground, facing -y, its picture the right way up (both sides).
@@ -638,7 +655,7 @@ mod tests {
         let mut crowd = Crowd::scatter(&grid, 0, 7, &frames(), "walk", "idle", CrowdLod::for_quality(CrowdQuality::Low)).unwrap();
         // 60 people on the left of the wall, heading for the right.
         for k in 0..60 {
-            let (x, y) = (2.0 + (k % 10) as f32 * 1.0, 3.0 + (k / 10) as f32 * 1.0);
+            let (x, y) = (2.0 + (k % 10) as f32, 3.0 + (k / 10) as f32);
             crowd.agents.push(CrowdAgent { pos: Vec2::new(x, y), vel: Vec2::ZERO, heading: 0.0, clip: crowd.idle, speed: 1.0, start: 0.0, tier: Tier::Hidden, full: None });
         }
         let goal = hearth_rts::Cell { x: 25, y: 5 };
@@ -684,6 +701,6 @@ mod tests {
         a.speed = 0.0;
         a.start = 0.5;
         assert_eq!(impostor_cell(&a, Vec3::new(0.0, -10.0, 2.0), 0.0, 8, 4, 1.0).0 / 8, 2);
-        assert!((heading_of(Vec2::new(0.0, -1.0))).abs() < 1e-6, "walking toward -y faces the front way");
+        assert!(heading_of(Vec2::new(0.0, -1.0)).abs() < 1e-6, "walking toward -y faces the front way");
     }
 }

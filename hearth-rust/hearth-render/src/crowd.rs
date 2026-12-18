@@ -78,11 +78,7 @@ impl BakedFrames {
 
     /// Rows (frames of every clip together).
     pub fn rows(&self) -> u32 {
-        if self.bones == 0 {
-            0
-        } else {
-            (self.matrices.len() / self.bones) as u32
-        }
+        self.matrices.len().checked_div(self.bones).unwrap_or(0) as u32
     }
 
     /// Whether it fits a picture this card can hold (`max` texels a side), in plain words if not.
@@ -93,7 +89,7 @@ impl BakedFrames {
         if self.rows() > max {
             return Err(format!("{} baked frames is more than fit ({max}); bake fewer clips or at a lower rate", self.rows()));
         }
-        if self.bones > 0 && self.matrices.len() % self.bones != 0 {
+        if self.bones > 0 && !self.matrices.len().is_multiple_of(self.bones) {
             return Err("the baked frames don't line up with the skeleton's bones".into());
         }
         Ok(())
