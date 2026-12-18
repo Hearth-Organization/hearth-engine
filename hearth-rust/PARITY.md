@@ -282,6 +282,17 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   hand reaching a point, bending towards a pole), the ragdoll link (`hearth-game::ragdoll`); tests in
   `hearth-game/tests/animation.rs`; longer IK chains (`ChainIk`, FABRIK: spines, tails, cables) and look-at
   (`LookAt`, turning a head at most so far), saved in levels (test `chains_reach_and_heads_look_within_their_limit`);
+  a full-body IK solver and a small Control Rig (Dec 18): `hearth-game::rig::ControlRig` (saved in levels), steps run
+  on the pose after the animation each frame: `Reach` gathers where hands, feet and hips should be, `FullBody`
+  solves them together (`solve_full_body`: the hips shift as freely as allowed while the legs keep their feet,
+  the upper body leans toward a hand out of reach, each limb reaches exactly with knees forward and elbows back),
+  `LookAt`, `Offset` by game values, and `Physics` (Control Rig Physics: a tail, ponytail or charm swinging and
+  springing back inside the rig); places from game values (`values`), bones or fixed points; a missing bone is
+  said in `notes`; the rig starts from the animation every frame. Tests
+  `the_whole_body_leans_to_reach_further_than_an_arm_can_and_keeps_its_feet`,
+  `the_hips_drop_to_crouch_when_the_feet_go_down_and_the_knees_bend_forward`,
+  `a_tail_swings_behind_when_the_body_moves_and_springs_back`, `rig_steps_read_values_and_say_what_is_missing`,
+  `a_girl_reaches_down_for_a_point_with_her_whole_body_and_looks_at_it`; picture `rig-reach.png`.
   animation graphs (`hearth-game::AnimGraph`: states with a clip each, rules tested on values the game sets, "*"
   from any state, only at a clip's end, blended with the crossfade; console `anim_value`; saved in levels; tests
   `the_graph_follows_its_rules_and_tells_the_animator`, `a_broken_graph_says_what_is_wrong`) and the editor's
