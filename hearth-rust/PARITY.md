@@ -327,6 +327,18 @@ switch and a cheap setting for the i3/Intel laptop.
   `layers::Names`, shown in the editor; tests `projects_name_their_own_collision_layers`,
   `a_projects_layer_names_come_from_its_folder`).
 - [x] Physics debug view (PhysX Debug): `DebugDraw::draw_physics`, console `physics_view 1` (test `physics-view.png`).
+- [x] Destruction (beyond the current engine; the ideas of Chaos destruction and its Dataflow set-up, our own
+  build): `hearth-fracture` (Voronoi fracture of closed meshes with capped cuts, L-shaped and slanted sections
+  filled; geometry collections whose bonds are as strong as the face two pieces share; damage that breaks bonds;
+  clusters that fall as one body while anchored ones stand; crumbs joined to neighbours; `.hfracture` files; a graph
+  of steps: own mesh or box, sites spread or round a hit, fracture, strength, anchor, join small pieces; tests in the
+  crate), Rapier pieces (`ShapeKind::Hulls`: convex hulls as one body, `StartVelocity`, `Physics::is_sleeping`),
+  `hearth-game::destruction` (`Destructible` saved in levels; baked in the editor or broken round the hit while
+  playing; `Damage` / `blast`; chunks split when their bonds part and are thrown from the blast; debris rests, then
+  shrinks away, never more than `DestructionSettings::most_debris`; tests `hearth-game/tests/destruction.rs`, picture
+  `destruction-wall.png`), and the editor's Destruction tab (steps as dragged nodes with wires, the pieces drawn
+  pulled apart, Bake; the Breaks section and part; test `destruction_breaks_the_picked_wall_and_bakes_its_pieces`,
+  picture `screen-destruction.png`).
 
 ## Sound
 

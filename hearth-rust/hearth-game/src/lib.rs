@@ -22,6 +22,7 @@ pub mod canvas;
 pub mod military_hud;
 pub mod cinematics;
 pub mod cloth;
+pub mod destruction;
 pub mod combat;
 pub mod worn_cloth;
 pub mod hair;
@@ -141,6 +142,8 @@ impl Game {
         world.insert_resource(streaming::Streaming::default());
         world.insert_resource(scripting::Scripts::default());
         world.insert_resource(lua::LuaScripts::default());
+        world.insert_resource(destruction::Damage::default());
+        world.insert_resource(destruction::DestructionSettings::default());
         world.insert_resource(combat::Combat::default());
         world.insert_resource(scripting::FrameTouches::default());
         world.insert_resource(net::NetEvents::default());
@@ -159,6 +162,7 @@ impl Game {
         update.add("tweens", tweens::system);
         update.add("scripts", scripting::system);
         update.add("lua scripts", lua::system);
+        update.add("destruction", destruction::system);
         update.add("barrier", barrier::system);
         update.add("cinematics", cinematics::system);
         update.add("debug fly", debug_overlay::fly_system);

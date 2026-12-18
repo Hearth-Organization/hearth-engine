@@ -5,6 +5,7 @@
 //! Also: collision layers (what bumps into what, as O3DE's collision layers and groups), joints between bodies
 //! (hinged doors, welds, ropes, springs, sliders; they can break), heightfield ground (`ShapeKind::Heights`), and
 //! queries: rays with where and which way they hit, shapes swept through the world, and what overlaps a shape.
+//! Broken pieces (`ShapeKind::Hulls`, convex hulls together as one body) start with a `StartVelocity`.
 
 use std::collections::{HashMap, HashSet};
 
@@ -123,6 +124,9 @@ pub enum ShapeKind {
     /// row by row from the -y edge, spread evenly over `size` metres and centred on the entity. Much lighter than
     /// the same ground as a mesh.
     Heights { columns: u32, rows: u32, heights: Vec<f32>, size: glam::Vec2 },
+    /// Convex pieces (each the hull of its corners), together one body: a broken piece of a wall, a chunk of
+    /// rock (`hearth-fracture`). Light for physics: no meshes.
+    Hulls { hulls: Vec<Vec<Vec3>> },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -199,6 +203,21 @@ fn shared(kind: &ShapeKind, s: Vec3) -> Result<(SharedShape, Option<rapier3d::ma
             let turn = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
             (SharedShape::heightfield(grid, RVec::new(size.x * s.x, s.z, size.y * s.y)), Some(pose_r(Vec3::ZERO, turn)))
         }
+        ShapeKind::Hulls { hulls } => {
+            let mut parts = Vec::with_capacity(hulls.len());
+            for h in hulls {
+                let points: Vec<RVec> = h.iter().map(|v| to_r(*v * s)).collect();
+                match SharedShape::convex_hull(&points) {
+                    Some(c) => parts.push((pose_r(Vec3::ZERO, Quat::IDENTITY), c)),
+                    None => return Err("a hull is broken: it's flat or has fewer than four corners".into()),
+                }
+            }
+            match parts.len() {
+                0 => return Err("a hulls shape needs at least one hull".into()),
+                1 => (parts.remove(0).1, None),
+                _ => (SharedShape::compound(parts), None),
+            }
+        }
     })
 }
 
@@ -208,6 +227,14 @@ fn upright(kind: &ShapeKind) -> Quat {
         ShapeKind::Cylinder { .. } | ShapeKind::Cone { .. } => Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
         _ => Quat::IDENTITY,
     }
+}
+
+/// How fast a dynamic body is going when physics first takes it (metres a second, and turning in radians a
+/// second about each axis). Not saved; read once.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StartVelocity {
+    pub linear: Vec3,
+    pub angular: Vec3,
 }
 
 /// What a ray or a sweep hit.
@@ -437,11 +464,15 @@ impl Physics {
     fn add(&mut self, w: &World, e: Entity) -> Result<(), String> {
         let (Some(body), Some(shape)) = (w.get::<Body>(e), w.get::<Shape>(e)) else { return Ok(()) };
         let t = w.get::<Transform>(e).copied().unwrap_or_default();
-        let builder = match body {
+        let mut builder = match body {
             Body::Dynamic => RigidBodyBuilder::dynamic(),
             Body::Fixed => RigidBodyBuilder::fixed(),
             Body::Moved => RigidBodyBuilder::kinematic_position_based(),
         };
+        // Thrown from the start (a broken piece flying off).
+        if let (Body::Dynamic, Some(v)) = (body, w.get::<StartVelocity>(e)) {
+            builder = builder.linvel(to_r(v.linear)).angvel(to_r(v.angular));
+        }
         let handle = self.world.insert_body(builder.translation(to_r(t.translation)).ccd_enabled(*body == Body::Dynamic).build());
         if let Some(b) = self.world.bodies.get_mut(handle) {
             let q = t.rotation;
@@ -847,6 +878,11 @@ impl Physics {
         if let Some(b) = self.bodies.get(&e).and_then(|h| self.world.bodies.get_mut(*h)) {
             b.apply_impulse(to_r(impulse), true);
         }
+    }
+
+    /// Whether a body has gone to sleep (come to rest; physics stops moving it until something wakes it).
+    pub fn is_sleeping(&self, e: Entity) -> Option<bool> {
+        self.bodies.get(&e).and_then(|h| self.world.bodies.get(*h)).map(|b| b.is_sleeping())
     }
 
     pub fn velocity(&self, e: Entity) -> Option<Vec3> {

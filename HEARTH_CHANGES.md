@@ -12,6 +12,13 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - Capes, skirts and coats on characters (Rust engine): hung from the bones, swinging as they walk and run, never through the body; a cloth quality setting (Off, Low, High).
 - One window, many games: a row of game tabs on top. + opens another game in this window; each game runs in its own engine and shows inside its tab, so switching is instant. On computers under 12 GB the games you aren't looking at pause after half a minute, and when memory runs short the one used longest ago is saved and closed (its tab says so; a click reopens it).
 
+## Destruction (Dec 18, 2026)
+
+- Walls, crates and rocks break apart (`hearth-rust/hearth-fracture`): set up how in the editor's Destruction tab
+  (steps you wire together, the pieces shown pulled apart, Bake), or let them break round wherever they're hit.
+- The pieces fall with real physics, what's built into the ground keeps standing, and small debris tidies itself
+  away once it has come to rest, so a long fight stays light on the laptop.
+
 ## Rendering past Unreal Engine 5.8's list (Dec 18, 2026, in progress)
 
 - **Temporal upscaler** (like Unreal's TSR): the 3D picture is drawn at 67 %, 58 % or 50 % of the window and
