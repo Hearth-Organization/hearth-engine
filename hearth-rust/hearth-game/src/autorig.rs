@@ -85,6 +85,9 @@ pub fn find_joints(points: &[Vec3]) -> Result<Joints, String> {
             break;
         }
     }
+    // Thighs that touch (full anime or muscular builds) fill the middle below the real crotch: never lower than
+    // people are built (the legs at least 47% of the height).
+    let crotch = crotch.max(0.47);
     let torso_half = |t: f32| {
         // the middle run of the slice: from the centre out to the first gap wider than a twentieth of the height
         let mut d: Vec<f32> = slice(t).iter().map(|p| (p.x - cx).abs()).collect();
