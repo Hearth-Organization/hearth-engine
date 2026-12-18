@@ -159,7 +159,7 @@ impl Pool {
         let slots = slots.max(resident).max(pinned + 8).min(paged.pages.len() as u32).max(1);
         let v_bytes = slots as u64 * max_v as u64 * 32;
         let i_bytes = slots as u64 * max_i as u64 * 4;
-        let limit = device.limits().max_storage_buffer_binding_size as u64;
+        let limit = device.limits().max_storage_buffer_binding_size;
         if i_bytes > limit {
             return Err(format!("the detail model's page pool ({} MB of triangles) is bigger than this card allows; use a smaller pool", i_bytes >> 20));
         }
