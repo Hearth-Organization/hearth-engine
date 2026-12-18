@@ -338,7 +338,7 @@ fn far_proxies_look_like_the_town_with_far_fewer_triangles_and_draws() {
         let mut scene = Scene::default();
         extract(&g.world, &mut scene);
         let img = r.render(&scene).unwrap();
-        (img, r.last_triangles, r.last_draw_calls)
+        (img, r.last_triangles, r.last_draws)
     };
     // Before: every ball and box drawn.
     let (full, full_tris, full_draws) = shot(&mut g, &mut r);
