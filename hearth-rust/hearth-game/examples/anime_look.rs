@@ -335,7 +335,7 @@ fn main() {
     // the creator: face sculpting (FACE=preset), colours (COLORS=preset), then body sliders (SHAPE=preset)
     let mut file = file;
     if let Ok(p) = std::env::var("FACE") {
-        println!("face sculpted: {}", hearth_charmaker::face::apply(&mut file, &hearth_charmaker::face::Face::preset(&p)));
+        println!("face sculpted: {}", hearth_charmaker::face::apply(&mut file, &hearth_charmaker::face::Face::from_spec(&p)));
     }
     if let Ok(p) = std::env::var("HAIR") {
         println!("hair: {} locks", hearth_charmaker::hair::apply(&mut file, &hearth_charmaker::hair::Style::preset(&p)));
@@ -344,7 +344,7 @@ fn main() {
         hearth_charmaker::colors::apply(&mut file, &hearth_charmaker::colors::Colors::preset(&p));
     }
     let file = match std::env::var("SHAPE") {
-        Ok(p) => hearth_charmaker::shape::reshape(&file, &hearth_charmaker::shape::Body::preset(&p)),
+        Ok(p) => hearth_charmaker::shape::reshape(&file, &hearth_charmaker::shape::Body::from_spec(&p)),
         Err(_) => file,
     };
     let (up, notes) = hearth_game::models::upload(&mut r, file);
