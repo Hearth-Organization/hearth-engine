@@ -178,7 +178,10 @@ pub struct MoreObjects(pub Vec<hearth_render::Object>);
 /// Things that need the graphics card, done at the start of the next frame (uploading a rebuilt model): a world
 /// resource. Systems and interface layers only get the world, so they put work here.
 #[derive(Default)]
-pub struct RendererJobs(pub Vec<Box<dyn FnOnce(&mut hearth_world::World, &mut hearth_render::Renderer)>>);
+pub struct RendererJobs(pub Vec<RendererJob>);
+
+/// One piece of work that needs the renderer.
+pub type RendererJob = Box<dyn FnOnce(&mut hearth_world::World, &mut hearth_render::Renderer)>;
 
 impl RendererJobs {
     /// Runs and clears the jobs waiting in the world.
