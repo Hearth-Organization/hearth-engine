@@ -96,9 +96,10 @@ mod tests {
         let mut map = ChainMap { chains: vec![Chain { name: "Left leg".into(), source: vec!["LeftUpLeg".into(), "LeftLeg".into()], target: vec!["leftUpperLeg".into()], ik: true, contacts: true }] };
         let ctx = egui::Context::default();
         let mut changed = true;
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             changed = chain_map_ui(ui, &mut map, &["LeftUpLeg".into(), "LeftLeg".into()], &["leftUpperLeg".into(), "leftLowerLeg".into()], &["Left leg: 2 of the motion's joints for 1 of the character's bones".into()]);
         });
+        out.textures_delta.clear();
         assert!(!changed, "nothing changes by itself");
         // The shorter side shows an empty pick and isn't padded by itself.
         assert_eq!(map.chains[0].target.len(), 1);
