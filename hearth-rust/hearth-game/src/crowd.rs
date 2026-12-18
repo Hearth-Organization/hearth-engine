@@ -441,7 +441,7 @@ fn draw_cells(r: &mut Renderer, scene: &mut Scene, sets: &[(MeshId, InstancesId)
         for v in 0..views {
             let a = v as f32 / views as f32 * std::f32::consts::TAU;
             scene.camera.eye = Vec3::new(a.sin() * distance, -a.cos() * distance, size * 0.5);
-            let img = r.render(&scene)?;
+            let img = r.render(scene)?;
             // The middle square, shrunk to the cell (each cell pixel the average of its square of pixels).
             let (x0, y0) = ((w - side) / 2, (h - side) / 2);
             for cy in 0..px {
