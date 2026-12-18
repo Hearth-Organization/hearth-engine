@@ -269,7 +269,7 @@ pub fn transplant(base: &mut ModelFile, donor: &ModelFile) -> Result<usize, Stri
             let Some(src) = donor.spring_colliders.get(c) else { continue };
             let Some(&node) = base_by_name.get(&donor.nodes[src.node].name) else { continue };
             let id = *collider_of.entry(c).or_insert_with(|| {
-                let mut copy = src.clone();
+                let mut copy = *src;
                 copy.node = node;
                 base.spring_colliders.push(copy);
                 base.spring_colliders.len() - 1
