@@ -71,7 +71,23 @@ pub fn apply(file: &mut ModelFile, c: &Colors) {
     }
     for (tex, target, how) in jobs {
         let Some(img) = file.images.get_mut(tex) else { continue };
-        repaint(&mut img.rgba, target, how);
+        let Some(avg) = repaint(&mut img.rgba, target, how) else { continue };
+        // the anime shadow colour follows: a toon material's shade is moved the way its picture was
+        let tl = target.map(|v| to_lin((v.clamp(0.0, 1.0) * 255.0) as u8));
+        for m in file.materials.iter_mut().filter(|m| m.texture == Some(tex)) {
+            let Some(toon) = m.toon.as_mut() else { continue };
+            let sl = toon.shade.map(|v| to_lin((v.clamp(0.0, 1.0) * 255.0) as u8));
+            let moved: [f32; 3] = match how {
+                How::Ratio => [0, 1, 2].map(|k| sl[k] * tl[k] / avg[k].max(1.0e-4)),
+                // the shade keeps how much darker it was than the picture, in the new colour
+                How::Tint => {
+                    let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+                    let r = (luma(sl) / luma(avg).max(1.0e-4)).clamp(0.25, 0.9);
+                    tl.map(|t| t * r)
+                }
+            };
+            toon.shade = moved.map(|v| to_srgb(v) as f32 / 255.0);
+        }
     }
 }
 
@@ -86,7 +102,8 @@ fn to_srgb(l: f32) -> u8 {
     (s * 255.0 + 0.5) as u8
 }
 
-fn repaint(px: &mut [u8], target_srgb: [f32; 3], how: How) {
+/// Repaints a picture; gives the picture's average colour before (linear), if it had any painted pixels.
+fn repaint(px: &mut [u8], target_srgb: [f32; 3], how: How) -> Option<[f32; 3]> {
     let target = target_srgb.map(|v| to_lin((v.clamp(0.0, 1.0) * 255.0) as u8));
     let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     // the picture's average colour where it's painted
@@ -100,7 +117,7 @@ fn repaint(px: &mut [u8], target_srgb: [f32; 3], how: How) {
         }
     }
     if n < 1.0 {
-        return;
+        return None;
     }
     let avg = sum.map(|s| s / n);
     let avg_l = luma(avg).max(1.0e-4);
@@ -125,4 +142,5 @@ fn repaint(px: &mut [u8], target_srgb: [f32; 3], how: How) {
             p[k] = to_srgb(out[k]);
         }
     }
+    Some(avg)
 }

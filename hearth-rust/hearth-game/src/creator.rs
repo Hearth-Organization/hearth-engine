@@ -282,7 +282,7 @@ pub fn system(world: &mut World) {
     }
     // the camera: the whole body, or the face close up (she faces -y, the camera looks along +y)
     // (aimed a little left of her, so she stands in the middle of the space beside the panel)
-    let (eye, target) = if close { (Vec3::new(-0.12, -1.25, 1.45), Vec3::new(-0.12, 0.0, 1.42)) } else { (Vec3::new(-0.42, -4.6, 1.05), Vec3::new(-0.42, 0.0, 0.86)) };
+    let (eye, target) = if close { (Vec3::new(-0.12, -1.25, 1.45), Vec3::new(-0.12, 0.0, 1.42)) } else { (Vec3::new(-0.34, -3.7, 1.0), Vec3::new(-0.34, 0.0, 0.84)) };
     let d = (target - eye).normalize();
     let rotation = Quat::from_rotation_z((-d.x).atan2(d.y)) * Quat::from_rotation_x(d.z.asin());
     let cams: Vec<hearth_world::Entity> = world.query::<CreatorCamera>().map(|(e, _)| e).collect();
