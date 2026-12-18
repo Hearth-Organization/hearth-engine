@@ -337,6 +337,9 @@ fn main() {
     if let Ok(p) = std::env::var("FACE") {
         println!("face sculpted: {}", hearth_charmaker::face::apply(&mut file, &hearth_charmaker::face::Face::preset(&p)));
     }
+    if let Ok(p) = std::env::var("HAIR") {
+        println!("hair: {} locks", hearth_charmaker::hair::apply(&mut file, &hearth_charmaker::hair::Style::preset(&p)));
+    }
     if let Ok(p) = std::env::var("COLORS") {
         hearth_charmaker::colors::apply(&mut file, &hearth_charmaker::colors::Colors::preset(&p));
     }

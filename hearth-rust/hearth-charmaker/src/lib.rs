@@ -12,6 +12,7 @@ pub mod vrm;
 pub mod shape;
 pub mod face;
 pub mod colors;
+pub mod hair;
 
 /// What the character looks like. All sizes in metres; the "factor" settings scale around 1.0.
 #[derive(Clone, Debug)]

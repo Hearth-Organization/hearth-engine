@@ -9,3 +9,4 @@ description = "Hearth's anime character maker: characters made from settings, sa
 glam = "0.34"
 serde_json = "1"
 hearth-assets = { path = "../hearth-assets" }
+hearth-render = { path = "../hearth-render" }
