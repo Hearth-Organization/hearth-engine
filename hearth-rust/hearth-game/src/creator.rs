@@ -6,7 +6,9 @@
 //! Set up with `creator::open(world, base)`, then add `creator::system` to the update schedule and `creator::layer`
 //! to the interface. The model is drawn through `MoreSkinned` and rebuilt through `RendererJobs`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3};
 use hearth_assets::ModelFile;
@@ -26,7 +28,8 @@ pub struct Character {
     /// Body sliders changed from the default ("height=1.050,bust=1.100").
     pub body: String,
     pub face: String,
-    /// A hair preset, or empty for the base's own hair.
+    /// Hair: empty for the base's own, `file:<path>` for a hair part (another VRoid character's hair), or a hair
+    /// maker preset.
     pub hair: String,
     /// A colour preset, or empty for the base's own colours.
     pub colors: String,
@@ -54,6 +57,8 @@ pub struct Packs {
     pub face: Vec<(String, String)>,
     pub colors: Vec<(String, String)>,
     pub bases: Vec<PathBuf>,
+    /// Hand-made hair to put on any base: VRoid characters whose hair is taken (`creator/hair/*.vrm`).
+    pub hair: Vec<PathBuf>,
     /// Packs that couldn't be read, and why.
     pub problems: Vec<String>,
 }
@@ -91,6 +96,9 @@ impl Packs {
             let mut bases: Vec<PathBuf> = std::fs::read_dir(dir.join("bases")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vrm"))).collect();
             bases.sort();
             out.bases.extend(bases);
+            let mut hair: Vec<PathBuf> = std::fs::read_dir(dir.join("hair")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vrm"))).collect();
+            hair.sort();
+            out.hair.extend(hair);
         }
         out
     }
@@ -123,6 +131,8 @@ pub struct Creator {
     pub packs: Packs,
     /// A card waiting to be made from the next picture (after a save).
     portrait: Option<PathBuf>,
+    /// Hair donors loaded (kept so changing other sliders doesn't load them again).
+    donors: HashMap<PathBuf, Arc<ModelFile>>,
     /// Frames drawn since the model was last rebuilt (a card waits for the new model to be on screen).
     shown: u32,
     /// Cards' portraits shown in the Save tab, kept with when the file last changed.
@@ -171,6 +181,7 @@ impl Creator {
             said: String::new(),
             packs: Packs::read(Path::new("mods")),
             portrait: None,
+            donors: HashMap::new(),
             shown: 0,
             thumbs: Default::default(),
             dirty: true,
@@ -308,7 +319,9 @@ impl Creator {
         self.face = f;
         let pick = |list: &[&str], r: f32| list.get((r * list.len() as f32) as usize).map(|s| s.to_string()).unwrap_or_default();
         let (rh, rc) = (next(), next());
-        self.hair = if rh < 0.3 { String::new() } else { pick(hair::PRESETS, (rh - 0.3) / 0.7) };
+        let parts: Vec<String> = self.packs.hair.iter().map(|p| format!("file:{}", p.display())).collect();
+        let parts_ref: Vec<&str> = parts.iter().map(String::as_str).collect();
+        self.hair = if rh < 0.2 || parts_ref.is_empty() { String::new() } else { pick(&parts_ref, (rh - 0.2) / 0.8) };
         self.colors = if rc < 0.25 { colors::Colors::default() } else { colors::Colors::preset(&pick(colors::PRESETS, (rc - 0.25) / 0.75)) };
         self.dirty = true;
     }
@@ -474,6 +487,19 @@ pub fn system(world: &mut World) {
         c.building = true;
         let (base, body, fc, hr, cl) = (c.base.clone(), c.body.clone(), c.face.clone(), c.hair.clone(), c.colors.clone());
         let hidden = c.hidden.clone();
+        let donor: Option<Arc<ModelFile>> = c.hair.strip_prefix("file:").map(PathBuf::from).and_then(|p| {
+            // only the hair in use stays loaded (each donor is a whole character with its pictures)
+            c.donors.retain(|k, _| *k == p);
+            if !c.donors.contains_key(&p) {
+                match hearth_assets::load(&p) {
+                    Ok(m) => {
+                        c.donors.insert(p.clone(), Arc::new(m));
+                    }
+                    Err(e) => c.said = format!("Couldn't load the hair {}: {e}", p.display()),
+                }
+            }
+            c.donors.get(&p).cloned()
+        });
         let old: Vec<MeshId> = c.built.as_ref().map(|b| b.parts.iter().map(|p| p.0).chain(b.still.iter().map(|p| p.0)).collect()).unwrap_or_default();
         // the old model's pictures go too (each rebuild uploads its own)
         let mut old_pictures: Vec<hearth_render::TextureId> = c
@@ -485,7 +511,7 @@ pub fn system(world: &mut World) {
         old_pictures.dedup();
         if let Some(jobs) = world.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
-                let built = build(r, base, &body, &fc, &hr, &cl, &hidden);
+                let built = build(r, base, &body, &fc, &hr, &cl, &hidden, donor.as_deref());
                 for m in old {
                     r.remove_mesh(m);
                 }
@@ -564,11 +590,20 @@ pub fn system(world: &mut World) {
 }
 
 /// The base with every choice applied, put on the graphics card and stood in a relaxed pose.
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, hidden: &std::collections::BTreeSet<String>) -> Built {
+#[allow(clippy::too_many_arguments)]
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>) -> Built {
     let mut file = base;
     face::apply(&mut file, fc);
-    if !hr.is_empty() {
-        hair::apply(&mut file, &hair::Style::preset(hr));
+    match donor {
+        Some(d) => {
+            if let Err(e) = hearth_charmaker::hair_parts::transplant(&mut file, d) {
+                eprintln!("creator: hair part: {e}");
+            }
+        }
+        None if !hr.is_empty() && !hr.starts_with("file:") => {
+            hair::apply(&mut file, &hair::Style::preset(hr));
+        }
+        None => {}
     }
     colors::apply(&mut file, cl);
     let file = shape::reshape(&file, body);
@@ -751,7 +786,25 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
                 }
                 Tab::Hair => {
                     ui.label(egui::RichText::new("Hairstyle").strong());
-                    changed |= choices(ui, &mut c.hair, "Her own", hair::PRESETS);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(egui::Button::new("Her own").selected(c.hair.is_empty())).clicked() {
+                            c.hair.clear();
+                            changed = true;
+                        }
+                        for p in c.packs.hair.clone() {
+                            let key = format!("file:{}", p.display());
+                            let name = p.file_stem().map(|s| s.to_string_lossy().replace("AvatarSample_", "Style ")).unwrap_or_default();
+                            if ui.add(egui::Button::new(name).selected(c.hair == key)).clicked() {
+                                c.hair = key;
+                                changed = true;
+                            }
+                        }
+                    });
+                    if c.packs.hair.is_empty() {
+                        ui.label(egui::RichText::new("Add hair packs in mods/<pack>/creator/hair/").weak());
+                    }
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Colour the hair in Colours.").weak());
                 }
                 Tab::Colors => {
                     ui.label(egui::RichText::new("Presets").strong());
@@ -923,22 +976,6 @@ fn slider(ui: &mut egui::Ui, name: &str, v: &mut f32, lo: f32, hi: f32) -> bool 
     (r.changed() && !r.dragged()) || r.drag_stopped()
 }
 
-fn choices(ui: &mut egui::Ui, now: &mut String, none: &str, list: &[&str]) -> bool {
-    let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        if ui.add(egui::Button::new(none).selected(now.is_empty())).clicked() {
-            now.clear();
-            changed = true;
-        }
-        for p in list {
-            if ui.add(egui::Button::new(label(p)).selected(now == p)).clicked() {
-                *now = p.to_string();
-                changed = true;
-            }
-        }
-    });
-    changed
-}
 
 #[cfg(test)]
 mod tests {

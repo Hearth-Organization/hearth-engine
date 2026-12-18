@@ -101,7 +101,10 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
             game.update.run(&mut game.world, 1.0 / 30.0);
             rgba = shooter.shoot(&mut game, &mut r, 1).expect("the screenshot");
         }
-        let file = out.join(format!("{i:02}-{}.png", spec.replace([':', '+', ',', '='], "_")));
+        let file = out.join(format!("{i:02}-{}.png", {
+            let name: String = spec.chars().map(|ch| if ch.is_ascii_alphanumeric() || ch == '-' { ch } else { '_' }).collect();
+            name.chars().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect::<String>()
+        }));
         image::save_buffer(&file, &rgba, w, h, image::ColorType::Rgba8).expect("saving the shot");
         println!("saved {}", file.display());
     }
