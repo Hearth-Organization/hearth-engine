@@ -490,7 +490,7 @@ pub fn reimport(world: &mut World, folder: &Path, file: &str) -> Reimport {
         c.forget(&path);
         if let Some(Ok(m)) = read {
             let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-            c.read.insert(key, Ok(m));
+            c.read.insert(key, Ok(Background::Read(m)));
         }
     }
     let copies: Vec<Entity> = world.query::<ModelRef>().filter(|(_, r)| r.file == file).map(|(e, _)| e).collect();
