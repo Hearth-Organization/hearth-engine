@@ -296,7 +296,7 @@ pub fn open(world: &mut World, base: &Path) -> Result<(), String> {
     }
     if let Some(env) = world.resource_mut::<crate::Environment>() {
         env.ambient = [0.32, 0.34, 0.42];
-        env.sky = Some(hearth_render::Sky { zenith: [0.16, 0.18, 0.28], horizon: [0.42, 0.40, 0.52], ground: [0.12, 0.12, 0.16], physical: false, stars: 0.0, clouds: 0.0, moon: 0.0, ..hearth_render::Sky::default() });
+        env.sky = Some(hearth_render::Sky { zenith: [0.16, 0.18, 0.28], horizon: [0.42, 0.40, 0.52], ground: [0.12, 0.12, 0.16], physical: false, stars: 0.0, clouds: 0.0, moon: 0.0 });
         env.fog = None;
         env.shadows = true;
         env.post = hearth_render::Post { ink: 2.2, flat_tone: true, bloom: 0.08, bloom_threshold: 0.8, light_wash: 0.0, saturation: 1.12, contrast: 1.08, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..hearth_render::Post::default() };
@@ -719,11 +719,8 @@ mod tests {
 
     #[test]
     fn a_character_saves_and_loads_the_same() {
-        let mut body = shape::Body::default();
-        body.height = 1.05;
-        body.bust = 1.1;
-        let mut f = face::Face::default();
-        f.ear_point = 1.0;
+        let body = shape::Body { height: 1.05, bust: 1.1, ..shape::Body::default() };
+        let f = face::Face { ear_point: 1.0, ..face::Face::default() };
         let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec() };
         let text = serde_json::to_string(&c).unwrap();
         let back: Character = serde_json::from_str(&text).unwrap();

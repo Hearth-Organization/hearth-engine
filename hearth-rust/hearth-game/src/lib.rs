@@ -22,6 +22,8 @@ pub mod canvas;
 pub mod military_hud;
 pub mod cinematics;
 pub mod cloth;
+pub mod combat;
+pub mod worn_cloth;
 pub mod hair;
 pub mod console;
 pub mod debug;
@@ -84,7 +86,7 @@ pub use walker::{FirstPerson, Walker};
 pub use models::{load_model, resolve, spawn_model, BasicShape, Built, FromModel, ImportSettings, ModelCache, ModelNodes, ModelRef, Primitive, Skinned};
 pub use input::{AxisSource, Control, Input, PadAxis, PadButton};
 pub use cameras::{Cameras, Follow, Orbit, Shake};
-pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, MoreInstanced, MoreObjects, MoreSkinned, MoreWater, ReflectionProbe, RendererJobs, SunLight, View};
+pub use view::{extract, Detailed, Environment, Fly, FogBox, Hidden, Lamp, Model, MoreInstanced, MoreObjects, MoreSkinned, MoreWater, ReflectionProbe, RendererJobs, SunLight, View};
 pub use window::{run, Mode, Monitor, Screen, Settings};
 
 use glam::Vec3;
@@ -140,6 +142,7 @@ impl Game {
         world.insert_resource(streaming::Streaming::default());
         world.insert_resource(scripting::Scripts::default());
         world.insert_resource(lua::LuaScripts::default());
+        world.insert_resource(combat::Combat::default());
         world.insert_resource(scripting::FrameTouches::default());
         world.insert_resource(net::NetEvents::default());
         let mut update = Schedule::default();
@@ -147,9 +150,11 @@ impl Game {
         update.add("motion matching", motion_matching::system);
         update.add("animation graphs", anim_graph::system);
         update.add("animation", Animator::system);
+        update.add("fighting", combat::system);
         update.add("ragdolls", ragdoll::system);
         update.add("cloth", cloth::system);
         update.add("hair", hair::system);
+        update.add("worn cloth", worn_cloth::system);
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
         update.add("tweens", tweens::system);
