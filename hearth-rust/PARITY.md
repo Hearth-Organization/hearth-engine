@@ -375,6 +375,16 @@ switch and a cheap setting for the i3/Intel laptop.
   below).
 - [x] Microphone (Microphone): `hearth-audio::microphone` (the default input device as mono samples, how loud it is
   now, the last ten seconds kept; no microphone is a plain reason; test `the_microphone_is_heard_or_its_absence...`).
+- [x] Sound graphs (beyond the current engine; the MetaSounds idea, our own build): `hearth-audio::graph` (nodes:
+  parameters the game sets while it plays, oscillators, white and pink noise, envelopes, swept state-variable
+  filters, gain, mixing, echoes, drive, value ranges; checked for loops and missing wires in plain words; played
+  through Kira by `Audio::play_graph` with a handle that sets parameters and stops it, no allocation while playing;
+  rendered offline and saved as `.wav`; `.hsound` files; templates: engine hum by rpm, laser shot, wind by strength,
+  footstep), and the editor's Sound graphs tab (files and templates, the node graph to drag and wire, the picked
+  node's settings and wires, the parameters to try, the waveform, how much work it is, Play and Stop, Save and Save
+  as .wav). Tests in `graph`, `tests/audio.rs` (`sound_graphs_play_through_kira_and_are_drawn`, picture
+  `sound-graph-templates.png`) and the editor's `sound_graphs_show_the_nodes_and_the_waveform` (pictures
+  `screen-sound-graph-engine.png`, `screen-sound-graph-laser.png`).
 
 ## Animation and cinematics
 
@@ -419,6 +429,10 @@ switch and a cheap setting for the i3/Intel laptop.
   cameras; test `a_cinematic_renders_to_a_film_that_plays_back`); tracks for any number in any saved component
   (`ValueTrack`: a lamp dimming, a joint's motor; test `a_cinematic_dims_a_lamp_through_a_component_track`), keyed and
   shown in the editor's Cinematics window.
+  A skeletal animation track (Sequencer's, Dec 18): `Cinematic::animations` (`AnimTrack`: clips placed on the
+  timeline per character, each with its start in the clip, speed, looping, and a blend from the clip before;
+  `AnimTrack::weights`, `apply_animations`; a missing clip or character is said); saved in levels. Test
+  `a_cinematic_plays_clips_on_a_character_and_blends_from_one_to_the_next`; picture `cine-skeletal-track.png`.
 - [x] Retargeting with chains (5.8's IK Retargeter, Dec 18): `hearth-game::retarget_chains`: a `ChainMap` (spine,
   head, arms, legs or any added; saved; `check` says what doesn't fit) over `retarget`'s turn-for-turn match; IK
   chains put hands and feet where the motion's went, scaled by the character's own limb length (differing
