@@ -23,3 +23,4 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+| 18 | MetaHuman DNA files (face rigs: joints, controls, blend-shape channels) | OpenRigLogic's DNA layout (MIT), our own reader; notice in `hearth-assets/OPENRIGLOGIC-LICENSE.txt` | `hearth-assets::dna` | done (descriptor and definition) |
