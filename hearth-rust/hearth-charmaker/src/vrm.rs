@@ -13,7 +13,7 @@ struct Buffer {
 
 impl Buffer {
     fn align(&mut self) {
-        while self.bytes.len() % 4 != 0 {
+        while !self.bytes.len().is_multiple_of(4) {
             self.bytes.push(0);
         }
     }
@@ -152,7 +152,7 @@ pub fn save(ch: &Character, author: &str) -> Vec<u8> {
         }},
     });
     let mut text = serde_json::to_vec(&doc).unwrap();
-    while text.len() % 4 != 0 {
+    while !text.len().is_multiple_of(4) {
         text.push(b' ');
     }
     let total = 12 + 8 + text.len() + 8 + buf.bytes.len();

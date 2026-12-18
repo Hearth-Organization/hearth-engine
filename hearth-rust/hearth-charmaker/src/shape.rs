@@ -264,7 +264,7 @@ pub fn reshape(base: &ModelFile, body: &Body) -> ModelFile {
                 }
                 if total > 0.0 {
                     out /= total;
-                    m = m * (1.0 / total);
+                    m *= 1.0 / total;
                     v.pos = out.into();
                     let nn = m.inverse().transpose() * Vec3::from(v.normal);
                     v.normal = nn.normalize_or(Vec3::Y).into();

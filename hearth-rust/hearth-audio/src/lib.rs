@@ -5,11 +5,13 @@
 //!   wall cuts the high sounds and the loudness, so a monster behind a door sounds behind a door.
 //! - **Echoes that fit the room**: rays out from the listener measure the space; a big empty hall echoes long,
 //!   a small room barely, outdoors not at all.
+//! - **Sound graphs** (`graph`): sounds made while they play from wired nodes, with parameters the game sets.
 //! - **Mixing** (`mixer`): every sound goes through a bus with its own loudness; ducking turns music down while
 //!   someone talks; music fades from song to song.
 
 pub mod acoustics;
 pub mod events;
+pub mod graph;
 pub mod microphone;
 pub mod mixer;
 
@@ -233,6 +235,17 @@ impl<B: Backend> Audio<B> {
         }
         let at = self.ear;
         self.play_event(name, at, mixer)
+    }
+
+    /// Plays a sound graph through a bus (heard where the listener is); the handle sets its parameters and stops it
+    /// (one that plays until stopped stops when the handle is dropped).
+    pub fn play_graph(&mut self, graph: &graph::SoundGraph, bus: &str, mixer: &Mixer) -> Result<graph::GraphHandle, String> {
+        if let Some(p) = graph.problem() {
+            return Err(p);
+        }
+        let bus_name = if bus.is_empty() { mixer::EFFECTS } else { bus };
+        let level = mixer.level(bus_name, &|_| false);
+        self.bus(bus_name, level)?.play(graph::GraphSoundData(graph.clone())).map_err(|e| format!("the sound graph wouldn't play: {e:?}"))
     }
 
     /// Plays the events the game asked for (`events::play_later`) and empties the queue. Gives what went wrong.

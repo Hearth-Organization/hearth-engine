@@ -4,6 +4,7 @@
 //!
 //! glTF is Y-up and Hearth is Z-up: [`ModelFile::UP_FIX`] turns one into the other (hearth-game does this).
 
+pub mod dna;
 pub mod fbx;
 pub mod lod;
 
