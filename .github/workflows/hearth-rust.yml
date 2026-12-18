@@ -94,3 +94,15 @@ jobs:
           gh release create hearth-render-pictures target/renders/*.png --draft \
             --title "Atom in Rust: test pictures (${GITHUB_SHA::8})" \
             --notes "What hearth-render drew in run ${{ github.run_id }} on ${{ github.sha }} (Mesa's software driver)."
+
+      - name: Share a branch's pictures as its own draft release (a run started by hand on a branch)
+        if: always() && github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/hearth/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls target/renders/*.png >/dev/null 2>&1 || exit 0
+          tag="pictures-${GITHUB_REF_NAME//\//-}"
+          gh release delete "$tag" --yes >/dev/null 2>&1 || true
+          gh release create "$tag" target/renders/*.png --draft --target "$GITHUB_SHA" \
+            --title "Pictures from $GITHUB_REF_NAME (${GITHUB_SHA::8})" \
+            --notes "What the tests drew in run ${{ github.run_id }} on ${{ github.sha }} (Mesa's software driver)."

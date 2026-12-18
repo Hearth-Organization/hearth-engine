@@ -23,3 +23,4 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+| 20 | Interest management (relevancy), component RPCs and lag compensation by rewinding hit shapes (ideas only, from public write-ups such as Valve's "Source Multiplayer Networking" and Bernier's "Latency Compensating Methods in Client/Server In-game Protocol Design and Optimization", GDC 2001) | our own code | `hearth-game::net`, `lagcomp`, `server` | done |
