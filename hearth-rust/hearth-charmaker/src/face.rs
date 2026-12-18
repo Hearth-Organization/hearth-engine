@@ -58,6 +58,49 @@ impl Face {
             _ => f,
         }
     }
+
+    /// A preset and any slider changes: "sharp,eye_tilt=0.2,ear_point=1".
+    pub fn from_spec(spec: &str) -> Face {
+        let mut parts = spec.split(',').map(str::trim).filter(|p| !p.is_empty());
+        let mut f = match parts.clone().next() {
+            Some(first) if !first.contains('=') => {
+                parts.next();
+                Face::preset(first)
+            }
+            _ => Face::default(),
+        };
+        for p in parts {
+            let Some((k, v)) = p.split_once('=') else { continue };
+            let Ok(v) = v.trim().parse::<f32>() else { continue };
+            let slot = match k.trim() {
+                "eye_size" => &mut f.eye_size,
+                "eye_width" => &mut f.eye_width,
+                "eye_spacing" => &mut f.eye_spacing,
+                "eye_height" => &mut f.eye_height,
+                "brow_height" => &mut f.brow_height,
+                "mouth_size" => &mut f.mouth_size,
+                "mouth_height" => &mut f.mouth_height,
+                "jaw_width" => &mut f.jaw_width,
+                "chin_length" => &mut f.chin_length,
+                "face_width" => &mut f.face_width,
+                "eye_tilt" => &mut f.eye_tilt,
+                "brow_tilt" => &mut f.brow_tilt,
+                "brow_spacing" => &mut f.brow_spacing,
+                "nose_height" => &mut f.nose_height,
+                "nose_size" => &mut f.nose_size,
+                "nose_length" => &mut f.nose_length,
+                "mouth_width" => &mut f.mouth_width,
+                "cheeks" => &mut f.cheeks,
+                "chin_width" => &mut f.chin_width,
+                "chin_forward" => &mut f.chin_forward,
+                "ear_size" => &mut f.ear_size,
+                "ear_point" => &mut f.ear_point,
+                _ => continue,
+            };
+            *slot = v.clamp(-2.0, 2.5);
+        }
+        f
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
