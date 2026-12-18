@@ -60,12 +60,22 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                             "hair" => creator::Tab::Hair,
                             "colors" => creator::Tab::Colors,
                             "save" => creator::Tab::Save,
+                    "outfit" => creator::Tab::Outfit,
                             _ => creator::Tab::Body,
                         }
                     }
                     "close" => c.close_up = true,
                     "far" => c.close_up = false,
                     "random" => c.randomize(),
+                    "off" => {
+                        let pieces = c.optional_pieces();
+                        for (l, m) in pieces {
+                            if l.to_ascii_lowercase().starts_with(&v.to_ascii_lowercase()) {
+                                c.hidden.insert(m);
+                            }
+                        }
+                    }
+                    "on" => c.hidden.clear(),
                     "save" => {
                         let _ = c.save();
                     }
@@ -112,6 +122,7 @@ fn set(c: &mut creator::Creator, spec: &str) {
                     "hair" => creator::Tab::Hair,
                     "colors" => creator::Tab::Colors,
                     "save" => creator::Tab::Save,
+                    "outfit" => creator::Tab::Outfit,
                     _ => creator::Tab::Body,
                 }
             }

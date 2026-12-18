@@ -30,6 +30,9 @@ pub struct Character {
     pub hair: String,
     /// A colour preset, or empty for the base's own colours.
     pub colors: String,
+    /// Shoes and accessories taken off (their material names; clothing never comes off).
+    #[serde(default)]
+    pub hidden: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +41,7 @@ pub enum Tab {
     Face,
     Hair,
     Colors,
+    Outfit,
     Save,
 }
 
@@ -103,6 +107,8 @@ pub struct Creator {
     pub face: face::Face,
     pub hair: String,
     pub colors: colors::Colors,
+    /// Shoes and accessories taken off (material names).
+    pub hidden: std::collections::BTreeSet<String>,
     pub tab: Tab,
     /// The turntable's angle (radians) and whether it turns by itself.
     pub spin: f32,
@@ -142,7 +148,12 @@ pub struct CreatorCamera;
 impl Creator {
     pub fn new(base_path: &Path) -> Result<Creator, String> {
         let base = hearth_assets::load(base_path).map_err(|e| format!("the base character {}: {e}", base_path.display()))?;
-        Ok(Creator {
+        Ok(Creator::new_from(base, base_path))
+    }
+
+    /// A creator on a base already loaded.
+    pub fn new_from(base: ModelFile, base_path: &Path) -> Creator {
+        Creator {
             base_path: base_path.to_path_buf(),
             first_base: base_path.to_path_buf(),
             base,
@@ -151,6 +162,7 @@ impl Creator {
             face: face::Face::default(),
             hair: String::new(),
             colors: colors::Colors::default(),
+            hidden: Default::default(),
             tab: Tab::Body,
             spin: 0.0,
             spinning: false,
@@ -165,13 +177,44 @@ impl Creator {
             building: false,
             built: None,
             seed: 0x9e37_79b9_7f4a_7c15,
-        })
+        }
+    }
+
+    /// The outfit pieces that may come off, as (label, material name): only shoes and accessories. Clothing never
+    /// comes off (bases name their layers differently, and what's under a layer is often next to nothing):
+    /// characters stay clothed.
+    pub fn optional_pieces(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut counts: std::collections::HashMap<&str, u32> = Default::default();
+        for m in &self.base.materials {
+            let l = m.name.to_ascii_lowercase();
+            let kind = if l.contains("shoes") || l.contains("boots") {
+                "Shoes"
+            } else if l.contains("accessory") || l.contains("_acc_") {
+                "Accessory"
+            } else {
+                continue;
+            };
+            let k = counts.entry(kind).or_insert(0);
+            *k += 1;
+            out.push((format!("{kind} {}", k), m.name.clone()));
+        }
+        // one piece of a kind needs no number
+        for (label, _) in out.iter_mut() {
+            let kind = label.rsplit_once(' ').map(|(a, _)| a.to_string()).unwrap_or_default();
+            if counts.get(kind.as_str()) == Some(&1) {
+                *label = kind;
+            }
+        }
+        out
     }
 
     /// Builds on another base character (the choices stay).
     pub fn switch_base(&mut self, path: &Path) -> Result<(), String> {
         self.base = hearth_assets::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
         self.base_path = path.to_path_buf();
+        let can: Vec<String> = self.optional_pieces().into_iter().map(|(_, m)| m).collect();
+        self.hidden.retain(|h| can.contains(h));
         self.dirty = true;
         Ok(())
     }
@@ -185,7 +228,7 @@ impl Creator {
 
     /// The choices as a saved character.
     pub fn character(&self) -> Character {
-        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec() }
+        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), hidden: self.hidden.iter().cloned().collect() }
     }
 
     /// Takes a saved character's choices (its base must be this creator's base).
@@ -195,6 +238,9 @@ impl Creator {
         self.face = face::Face::from_spec(&c.face);
         self.hair = c.hair.clone();
         self.colors = colors::Colors::from_spec(&c.colors);
+        // only pieces this base lets come off
+        let can: Vec<String> = self.optional_pieces().into_iter().map(|(_, m)| m).collect();
+        self.hidden = c.hidden.iter().filter(|h| can.contains(h)).cloned().collect();
         self.dirty = true;
     }
 
@@ -273,6 +319,7 @@ impl Creator {
         self.face = face::Face::default();
         self.hair.clear();
         self.colors = colors::Colors::default();
+        self.hidden.clear();
         self.dirty = true;
     }
 
@@ -426,6 +473,7 @@ pub fn system(world: &mut World) {
         c.dirty = false;
         c.building = true;
         let (base, body, fc, hr, cl) = (c.base.clone(), c.body.clone(), c.face.clone(), c.hair.clone(), c.colors.clone());
+        let hidden = c.hidden.clone();
         let old: Vec<MeshId> = c.built.as_ref().map(|b| b.parts.iter().map(|p| p.0).chain(b.still.iter().map(|p| p.0)).collect()).unwrap_or_default();
         // the old model's pictures go too (each rebuild uploads its own)
         let mut old_pictures: Vec<hearth_render::TextureId> = c
@@ -437,7 +485,7 @@ pub fn system(world: &mut World) {
         old_pictures.dedup();
         if let Some(jobs) = world.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
-                let built = build(r, base, &body, &fc, &hr, &cl);
+                let built = build(r, base, &body, &fc, &hr, &cl, &hidden);
                 for m in old {
                     r.remove_mesh(m);
                 }
@@ -516,7 +564,7 @@ pub fn system(world: &mut World) {
 }
 
 /// The base with every choice applied, put on the graphics card and stood in a relaxed pose.
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors) -> Built {
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, hidden: &std::collections::BTreeSet<String>) -> Built {
     let mut file = base;
     face::apply(&mut file, fc);
     if !hr.is_empty() {
@@ -568,6 +616,11 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
     let mut still = Vec::new();
     for (i, (m, _)) in flat.into_iter().enumerate() {
         let Some(&(node, k, pi)) = part_of.get(i) else { continue };
+        let part_name = file.meshes[k].parts[pi].1.and_then(|x| file.materials.get(x)).map(|x| x.name.clone()).unwrap_or_default();
+        if hidden.contains(&part_name) {
+            r.remove_mesh(m.mesh);
+            continue;
+        }
         let mut mat = m.material;
         mat.kind = MaterialKind::Toon;
         mat.roughness = mat.roughness.max(0.35);
@@ -630,7 +683,7 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                for (t, name) in [(Tab::Body, "Body"), (Tab::Face, "Face"), (Tab::Hair, "Hair"), (Tab::Colors, "Colours"), (Tab::Save, "Save")] {
+                for (t, name) in [(Tab::Body, "Body"), (Tab::Face, "Face"), (Tab::Hair, "Hair"), (Tab::Colors, "Colours"), (Tab::Outfit, "Outfit"), (Tab::Save, "Save")] {
                     let on = c.tab == t;
                     let text = egui::RichText::new(name).size(15.0).color(if on { accent } else { ink });
                     if ui.add(egui::Button::new(text).selected(on)).clicked() {
@@ -738,6 +791,26 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
                             }
                         });
                     }
+                }
+                Tab::Outfit => {
+                    ui.label(egui::RichText::new("Shoes and accessories").strong());
+                    let pieces = c.optional_pieces();
+                    if pieces.is_empty() {
+                        ui.label("This base has no pieces that come off.");
+                    }
+                    for (label_text, mat) in pieces {
+                        let mut on = !c.hidden.contains(&mat);
+                        if ui.checkbox(&mut on, label_text).changed() {
+                            if on {
+                                c.hidden.remove(&mat);
+                            } else {
+                                c.hidden.insert(mat);
+                            }
+                            changed = true;
+                        }
+                    }
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Clothing always stays on. Colour each piece in Colours.").weak());
                 }
                 Tab::Save => {
                     if ui.button("Save this character").clicked() {
@@ -875,7 +948,7 @@ mod tests {
     fn a_character_saves_and_loads_the_same() {
         let body = shape::Body { height: 1.05, bust: 1.1, ..shape::Body::default() };
         let f = face::Face { ear_point: 1.0, ..face::Face::default() };
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec() };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec(), hidden: Vec::new() };
         let text = serde_json::to_string(&c).unwrap();
         let back: Character = serde_json::from_str(&text).unwrap();
         assert_eq!(back, c);
@@ -909,12 +982,26 @@ mod tests {
 
     #[test]
     fn a_card_carries_its_character() {
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into() };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into(), hidden: vec!["Shoes".into()] };
         let px = vec![200u8; 4 * 4 * 4];
         let bytes = card_bytes(&px, 4, 4, &c).unwrap();
         assert!(image::load_from_memory(&bytes).is_ok());
         assert_eq!(read_card(&bytes).unwrap(), c);
         assert!(read_card(&card_bytes(&px, 4, 4, &Character::default()).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn clothing_never_comes_off() {
+        let mut base = ModelFile::default();
+        for n in ["N00_002_03_Tops_01_CLOTH_01", "N00_010_01_Onepiece_00_CLOTH_01", "N00_008_01_Shoes_01_CLOTH", "N00_000_00_Body_00_SKIN"] {
+            base.materials.push(hearth_assets::MaterialAsset { name: n.into(), ..Default::default() });
+        }
+        let mut c = Creator::new_from(base, Path::new("x.vrm"));
+        let pieces: Vec<String> = c.optional_pieces().into_iter().map(|(_, m)| m).collect();
+        assert_eq!(pieces, vec!["N00_008_01_Shoes_01_CLOTH".to_string()]);
+        // a card asking for clothing off is ignored
+        c.take(&Character { hidden: vec!["N00_002_03_Tops_01_CLOTH_01".into()], ..Default::default() });
+        assert!(c.hidden.is_empty());
     }
 
     #[test]
