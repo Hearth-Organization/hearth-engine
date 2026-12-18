@@ -267,8 +267,6 @@ pub struct ModelFile {
     /// Bones steered by others (VRM node constraints).
     pub constraints: Vec<NodeConstraint>,
     pub spring_colliders: Vec<SpringCollider>,
-    /// A VRM 0.x model faces away from where VRM 1.0 and glTF models face: turn it half around to stand it the same way.
-    pub faces_back: bool,
     /// What was skipped or fixed while reading (lines and points, missing normals...).
     pub notes: Vec<String>,
 }
@@ -746,7 +744,6 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
     out.expressions = expressions_of(doc);
     (out.springs, out.spring_colliders) = springs_of(doc);
     out.humanoid = humanoid_of(doc);
-    out.faces_back = doc.as_json().extensions.as_ref().is_some_and(|e| e.others.contains_key("VRM") && !e.others.contains_key("VRMC_vrm"));
     out.constraints = constraints_of(doc);
     for node in doc.nodes() {
         let (t, r, s) = node.transform().decomposed();
@@ -818,7 +815,63 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
             (0..out.nodes.len()).filter(|&i| !child[i]).collect()
         }
     };
+    // VRM 0.x faces the other way from VRM 1.0: turned around here, so everything after sees one standard
+    if doc.as_json().extensions.as_ref().is_some_and(|e| e.others.contains_key("VRM") && !e.others.contains_key("VRMC_vrm")) {
+        turn_around(&mut out);
+        out.notes.push("VRM 0.x: turned around to face like VRM 1.0".into());
+    }
     out
+}
+
+/// Turns a whole model half around the up axis, keeping every bone's own space consistent: each node, vertex, bind
+/// matrix, key and swing setting is mirrored through the half turn (x and z change sign), so the model reads as the
+/// same model, standing the other way.
+fn turn_around(out: &mut ModelFile) {
+    let flip = |v: [f32; 3]| [-v[0], v[1], -v[2]];
+    let half = glam::Mat4::from_scale(Vec3::new(-1.0, 1.0, -1.0));
+    for n in &mut out.nodes {
+        n.translation = Vec3::new(-n.translation.x, n.translation.y, -n.translation.z);
+        n.rotation = Quat::from_xyzw(-n.rotation.x, n.rotation.y, -n.rotation.z, n.rotation.w);
+    }
+    for m in &mut out.meshes {
+        for (part, _) in &mut m.parts {
+            for v in &mut part.vertices {
+                v.pos = flip(v.pos);
+                v.normal = flip(v.normal);
+            }
+        }
+        for shapes in &mut m.morphs {
+            for t in shapes {
+                t.positions.iter_mut().for_each(|p| *p = flip(*p));
+                t.normals.iter_mut().for_each(|p| *p = flip(*p));
+            }
+        }
+    }
+    for s in &mut out.skins {
+        for ib in &mut s.inverse_bind {
+            *ib = half * *ib * half;
+        }
+    }
+    for a in &mut out.animations {
+        for c in &mut a.channels {
+            match c.property {
+                Property::Translation | Property::Rotation => c.values.iter_mut().for_each(|v| {
+                    v[0] = -v[0];
+                    v[2] = -v[2];
+                }),
+                Property::Scale => {}
+            }
+        }
+    }
+    for c in &mut out.spring_colliders {
+        c.offset = Vec3::new(-c.offset.x, c.offset.y, -c.offset.z);
+        c.tail = c.tail.map(|t| Vec3::new(-t.x, t.y, -t.z));
+    }
+    for chain in &mut out.springs {
+        for j in &mut chain.joints {
+            j.gravity_dir = Vec3::new(-j.gravity_dir.x, j.gravity_dir.y, -j.gravity_dir.z);
+        }
+    }
 }
 
 fn b64(data: &[u8]) -> String {

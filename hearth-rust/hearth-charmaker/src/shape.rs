@@ -63,7 +63,6 @@ impl Body {
             "athletic" => Body { height: 1.04, shoulders: 1.12, arm_thickness: 1.12, thighs: 1.1, calves: 1.1, waist: 0.95, muscle: 1.15, ..b },
             "curvy" => Body { hips: 1.18, thighs: 1.15, waist: 0.9, chest: 1.08, weight: 1.05, ..b },
             "heavy" => Body { weight: 1.3, waist: 1.25, chest: 1.1, hips: 1.12, thighs: 1.15, arm_thickness: 1.2, ..b },
-            "young" => Body { height: 0.82, head: 1.15, legs: 0.9, torso: 0.95, shoulders: 0.88, hips: 0.9, ..b },
             _ => b,
         }
     }

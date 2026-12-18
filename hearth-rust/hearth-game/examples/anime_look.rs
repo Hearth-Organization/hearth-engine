@@ -373,7 +373,7 @@ fn main() {
     let scale = if model.ends_with(".vrm") { 1.0 } else { 1.65 / tall };
     let place = Mat4::from_translation(Vec3::new(0.0, 0.0, -lo.z * scale)) * Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_translation(Vec3::new(-(lo.x + hi.x) * 0.5, -(lo.y + hi.y) * 0.5, 0.0));
     let stand = if court { Vec3::new(1.0, 0.4, 0.0) } else { Vec3::ZERO };
-    let place = Mat4::from_translation(stand) * Mat4::from_rotation_z(if model.ends_with(".vrm") { 0.3 } else { std::f32::consts::FRAC_PI_2 * -1.0 + 0.3 } + if up.file.faces_back { std::f32::consts::PI } else { 0.0 } + std::env::var("TURN").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0).to_radians()) * place;
+    let place = Mat4::from_translation(stand) * Mat4::from_rotation_z(if model.ends_with(".vrm") { 0.3 } else { std::f32::consts::FRAC_PI_2 * -1.0 + 0.3 } + std::env::var("TURN").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0).to_radians()) * place;
     println!("model: {} parts, {:.2} tall as made, scaled {:.3}", parts.len(), tall, scale);
     // A relaxed standing pose instead of the T-pose: the upper arms turned down (in the world, round the model's
     // front-to-back axis), by bone name (VRoid's and Mixamo's).
@@ -464,7 +464,7 @@ fn main() {
     let set_face = |r: &mut Renderer, model_mesh: hearth_render::MeshId, k: usize, pi: usize, weights: &[(usize, f32)], face: bool| {
         let mut verts = file.meshes[k].shaped(pi, weights);
         if face {
-            hearth_game::vrm::face_normals(&mut verts, if file.faces_back { Vec3::NEG_Z } else { Vec3::Z });
+            hearth_game::vrm::face_normals(&mut verts, Vec3::Z);
         }
         r.update_mesh(model_mesh, &verts).unwrap();
     };
