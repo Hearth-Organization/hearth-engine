@@ -47,6 +47,7 @@ pub mod profiler_pane;
 pub mod lighting_pane;
 pub mod physics_pane;
 pub mod fracture_pane;
+pub mod ability_pane;
 pub mod mixer_pane;
 pub mod level_dialogs;
 pub mod script_console;
@@ -326,6 +327,8 @@ pub struct Editor {
     pub physics_pane: Option<physics_pane::PhysicsPane>,
     /// Destruction, open on the picked thing.
     pub fracture_pane: Option<fracture_pane::FracturePane>,
+    /// Abilities and combat, open on the project's abilities file.
+    pub ability_pane: Option<ability_pane::AbilityPane>,
     /// Every collision shape drawn in the view (Physics › Show colliders in the viewport).
     pub show_colliders: bool,
     /// Lighting and look, when open.
@@ -483,6 +486,7 @@ impl Editor {
             lighting: None,
             physics_pane: None,
             fracture_pane: None,
+            ability_pane: None,
             mixer_pane: None,
             level_dialog: None,
             script_console: None,
@@ -1533,6 +1537,7 @@ impl Editor {
         self.lighting_box(ui);
         self.physics_box(ui);
         self.fracture_box(ui);
+        self.ability_box(ui);
         self.mixer_box(ui);
         self.script_console_box(ui);
         self.add_component_box(ui);
@@ -2083,6 +2088,10 @@ impl Editor {
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
             Command::Destruction => self.open_destruction(),
+            Command::Abilities => {
+                let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                self.ability_pane = Some(ability_pane::AbilityPane::open(&project));
+            }
             Command::AddComponent => self.add_component = Some(add_component::AddComponent::default()),
             Command::ScriptConsole => self.script_console = Some(script_console::ScriptConsole::default()),
             Command::AudioMixing => self.mixer_pane = Some(mixer_pane::MixerPane::default()),
@@ -2313,6 +2322,7 @@ impl Editor {
             self.item(ui, Command::Lighting, "Lighting and look…", renderer);
             self.item(ui, Command::PhysicsSettings, "Physics…", renderer);
             self.item(ui, Command::Destruction, "Destruction (how the picked thing breaks)…", renderer);
+            self.item(ui, Command::Abilities, "Abilities and combat…", renderer);
             self.item(ui, Command::AudioMixing, "Audio and mixing…", renderer);
             self.item(ui, Command::ScriptConsole, "Script console…", renderer);
             self.item(ui, Command::RemoteConsole, "Remote console (a running game)…", renderer);
@@ -3543,6 +3553,44 @@ impl Editor {
             self.open_destruction();
         }
         let w = &mut self.game.world;
+        if let Some(c) = w.get_mut::<hearth_game::combat::Combatant>(e) {
+            egui::CollapsingHeader::new("Fighter").default_open(true).show(ui, |ui| {
+                if ui.button("Open Abilities and combat").on_hover_text("Its abilities, effects and combo, and a fight to try them on").clicked() {
+                    let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                    self.ability_pane = Some(ability_pane::AbilityPane::open(&project));
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Team");
+                    done |= finished(&ui.add(egui::DragValue::new(&mut c.team).range(0..=64)));
+                    ui.weak("(0: hurts and is hurt by everyone)");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Combo");
+                    done |= ui.text_edit_singleline(&mut c.combo).lost_focus();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Abilities");
+                    let mut text = c.abilities.join(", ");
+                    if ui.text_edit_singleline(&mut text).lost_focus() {
+                        c.abilities = text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                        done = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Weapon held in");
+                    done |= ui.text_edit_singleline(&mut c.weapon_on).lost_focus();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Player's buttons");
+                    let mut text = c.controls.join(", ");
+                    if ui.text_edit_singleline(&mut text).lost_focus() {
+                        c.controls = text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                        done = true;
+                    }
+                });
+                ui.weak(format!("{} hurt boxes, {} weapon hit boxes", c.hurtboxes.len(), c.weapon.len()));
+            });
+        }
         if let Some(b) = w.get_mut::<Body>(e) {
             egui::CollapsingHeader::new("Physics").default_open(true).show(ui, |ui| {
                 egui::ComboBox::from_id_salt("body").selected_text(body_name(*b)).show_ui(ui, |ui| {

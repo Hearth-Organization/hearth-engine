@@ -37,6 +37,7 @@ hearth-texture = { path = "../hearth-texture" }
 hearth-pack = { path = "../hearth-pack" }
 hearth-nav = { path = "../hearth-nav" }
 hearth-fracture = { path = "../hearth-fracture" }
+hearth-ability = { path = "../hearth-ability" }
 # kira (MIT OR Apache-2.0): the sound device, for trying sound events in the Audio controls window.
 kira = { version = "0.12", default-features = false, features = ["cpal"] }
 # image (MIT OR Apache-2.0): thumbnails of pictures in the Files tab.

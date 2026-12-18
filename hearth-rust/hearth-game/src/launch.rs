@@ -114,6 +114,10 @@ pub fn prepare(game: &mut Game, renderer: &mut Renderer, level: &Path) -> Result
     }
     // The project's folder (cinematics' voice lines and sounds are named from it).
     let root = level.ancestors().find(|a| a.join("project.json").is_file()).or(level.parent()).map(Path::to_path_buf).unwrap_or_default();
+    // Its abilities file (fighting).
+    if let Some(c) = game.world.resource_mut::<crate::combat::Combat>() {
+        c.file = root.join("abilities.json");
+    }
     game.world.insert_resource(crate::cinematics::ProjectFolder(root));
     // The project's physics (gravity, steps a second, what collides with what).
     if let Some(project) = level.ancestors().find(|a| a.join("project.json").is_file()) {
