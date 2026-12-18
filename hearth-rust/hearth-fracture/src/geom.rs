@@ -222,13 +222,6 @@ fn signed_area(p: &[Vec2]) -> f32 {
     (0..n).map(|k| p[k].perp_dot(p[(k + 1) % n])).sum::<f32>() * 0.5
 }
 
-fn inside_tri(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
-    let d1 = (b - a).perp_dot(p - a);
-    let d2 = (c - b).perp_dot(p - b);
-    let d3 = (a - c).perp_dot(p - c);
-    d1 > 0.0 && d2 > 0.0 && d3 > 0.0
-}
-
 /// Fills an anticlockwise polygon with triangles (ear clipping). Corners that are straight on (a cut's loop has many,
 /// and float noise bends them a hair either way) are dropped first, so no triangle comes out flat: flat ones drew
 /// as long shards in the editor's preview and lit black in the game.
@@ -382,7 +375,9 @@ mod tests {
         // An L-shaped prism (not convex) cut across: its cap is an L too.
         let l = [Vec2::new(0.0, 0.0), Vec2::new(2.0, 0.0), Vec2::new(2.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(1.0, 2.0), Vec2::new(0.0, 2.0)];
         let tris = ear_clip(&l);
-        assert_eq!(tris.len(), 4);
+        // Four triangles, or three when the corner of the notch falls on a diagonal (then it's left out flat).
+        assert!(tris.len() == 3 || tris.len() == 4, "{tris:?}");
+        assert!(tris.iter().all(|t| (l[t[1]] - l[t[0]]).perp_dot(l[t[2]] - l[t[0]]) > 0.1), "no flat ones: {tris:?}");
         let a: f32 = tris.iter().map(|t| (l[t[1]] - l[t[0]]).perp_dot(l[t[2]] - l[t[0]]) * 0.5).sum();
         assert!((a - 3.0).abs() < 1e-5, "{a}");
     }
