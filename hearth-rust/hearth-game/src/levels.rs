@@ -24,20 +24,32 @@ pub fn registry() -> Registry {
     r.add::<crate::ragdoll::Ragdoll>("Ragdoll");
     r.add::<crate::Walker>("Walker");
     r.add::<crate::ParticleEmitter>("Particles");
+    r.add::<crate::fx::Fx>("Fx");
     r.add::<crate::rails::Track>("Track");
     r.add::<crate::foliage::Plants>("Plants");
     r.add::<crate::rails::RailVehicle>("Rail vehicle");
     r.add::<crate::Terrain>("Terrain");
+    r.add::<crate::FogBox>("FogBox");
     r.add::<crate::cloth::Cloth>("Cloth");
     r.add::<crate::hair::Hair>("Hair");
+    r.add::<crate::vmc::LiveLink>("LiveLink");
+    r.add::<crate::rig::ControlRig>("ControlRig");
+    r.add::<crate::worn_cloth::WornCloth>("WornCloth");
     r.add::<crate::video::VideoScreen>("VideoScreen");
     r.add::<crate::streaming::StreamedLevel>("StreamedLevel");
+    r.add::<crate::world_grid::WorldGrid>("WorldGrid");
+    r.add::<crate::world_grid::DataLayer>("DataLayer");
+    r.add::<crate::world_grid::AlwaysLoaded>("AlwaysLoaded");
+    r.add::<crate::pcg::PcgGraph>("PcgGraph");
+    r.add::<crate::trees::GrownTree>("GrownTree");
     r.add::<crate::WhiteBox>("WhiteBox");
+    r.add::<crate::destruction::Destructible>("Destructible");
     r.add::<crate::materials::UseMaterial>("UseMaterial");
     r.add::<crate::Stain>("Stain");
     r.add::<crate::Prefab>("Prefab");
     r.add::<crate::Tweens>("Tweens");
     r.add::<crate::scripting::Script>("Script");
+    r.add::<crate::combat::Combatant>("Combatant");
     r.add::<crate::Cinematic>("Cinematic");
     r.add::<crate::FirstPerson>("FirstPerson");
     r.add::<View>("View");
@@ -57,6 +69,7 @@ pub fn registry() -> Registry {
     r.add::<hearth_audio::Emitter>("Sound");
     r.add::<hearth_audio::Listener>("Listener");
     r.add::<crate::net::ControlledBy>("ControlledBy");
+    r.add::<crate::net::Relevance>("Relevance");
     r.add::<crate::animation::TwoBoneIk>("TwoBoneIk");
     r.add::<crate::animation::ChainIk>("ChainIk");
     r.add::<crate::animation::LookAt>("LookAt");
@@ -79,7 +92,8 @@ pub fn layer_names(folder: &Path) -> (hearth_physics::layers::Names, Option<Stri
 
 /// The world as a level (models' insides left out: they come from their files).
 pub fn save(world: &World, registry: &Registry) -> Value {
-    let mut level = registry.save_where(world, |e| !world.has::<FromModel>(e));
+    // What the world grid streamed in comes from its cells' files, so it isn't saved here either.
+    let mut level = registry.save_where(world, |e| !world.has::<FromModel>(e) && !crate::world_grid::made_by_grid(world, e) && !crate::pcg::made_by_pcg(world, e));
     // A huge world moved its origin: the positions are from there (saved with them, so they load where they were).
     let o = world.origin();
     if o != glam::DVec3::ZERO {

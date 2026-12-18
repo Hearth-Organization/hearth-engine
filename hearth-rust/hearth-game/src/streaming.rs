@@ -54,13 +54,16 @@ pub struct Streaming {
     /// The components a streamed level can hold (the level registry by default).
     pub registry: hearth_world::scene::Registry,
     parts: HashMap<Entity, State>,
+    /// Model files of parts that came in, read (and put on the graphics card) in the background before the window
+    /// is asked to place them, so it never waits for a file.
+    waiting: Vec<PathBuf>,
     /// What went wrong (a missing file), newest last.
     pub notes: Vec<String>,
 }
 
 impl Default for Streaming {
     fn default() -> Streaming {
-        Streaming { folder: PathBuf::from("."), at_once: 2, registry: crate::levels::registry(), parts: HashMap::new(), notes: Vec::new() }
+        Streaming { folder: PathBuf::from("."), at_once: 2, registry: crate::levels::registry(), parts: HashMap::new(), waiting: Vec::new(), notes: Vec::new() }
     }
 }
 
@@ -71,6 +74,11 @@ impl Streaming {
             Some(State::In(list)) => list,
             _ => &[],
         }
+    }
+
+    /// Model files of parts that came in still being read in the background.
+    pub fn waiting_models(&self) -> usize {
+        self.waiting.len()
     }
 
     /// The part is being read now.
@@ -132,6 +140,8 @@ pub fn system(w: &mut World) {
     }
     // Read: what's done comes in.
     let mut arrived = false;
+    let was_waiting = !s.waiting.is_empty();
+    let mut models: Vec<PathBuf> = Vec::new();
     let reading: Vec<Entity> = s.parts.iter().filter(|(_, st)| matches!(st, State::Reading(_))).map(|(e, _)| *e).collect();
     for a in reading {
         let Some(State::Reading(rx)) = s.parts.get(&a) else { continue };
@@ -143,6 +153,10 @@ pub fn system(w: &mut World) {
                 let list: Vec<Entity> = ids.into_values().collect();
                 for &e in &list {
                     w.insert(e, StreamedFrom(a));
+                    if let Some(r) = w.get::<crate::ModelRef>(e) {
+                        let p = std::path::Path::new(&r.file);
+                        models.push(if p.is_absolute() { p.to_path_buf() } else { s.folder.join(p) });
+                    }
                     // The part's top things are placed from the anchor.
                     if !w.has::<Parent>(e) {
                         if let Some(t) = w.get_mut::<Transform>(e) {
@@ -168,7 +182,19 @@ pub fn system(w: &mut World) {
         let path = s.folder.join(&l.file);
         s.parts.insert(a, State::Reading(read(path)));
     }
-    if arrived {
+    // The models of what came in are read on other threads first (and put on the graphics card there when the
+    // window gave the cache an uploader); the window places them once all are ready.
+    match w.resource_mut::<crate::ModelCache>() {
+        Some(cache) => {
+            for p in &models {
+                cache.preload(p);
+            }
+            s.waiting.extend(models);
+            s.waiting.retain(|p| !cache.ready(p));
+        }
+        None => s.waiting.clear(),
+    }
+    if (arrived || was_waiting) && s.waiting.is_empty() {
         let folder = s.folder.clone();
         w.insert_resource(Pending(Some(folder)));
     }

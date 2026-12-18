@@ -11,6 +11,7 @@ use glam::{Vec3, Vec4};
 pub mod vrm;
 pub mod shape;
 pub mod face;
+pub mod sculpt;
 pub mod colors;
 pub mod hair;
 
@@ -390,6 +391,32 @@ fn surface_nets(parts: &[Part], s: &Settings) -> (Vec<Vec3>, Vec<u32>) {
             }
         }
     }
+    nets(&field, [nx, ny, nz], lo, step, &|p| body_dist(parts, p), 2)
+}
+
+/// Which of a part's vertices its triangles use. A merged VRoid mesh gives every part the whole mesh's vertex list,
+/// so measuring a part (an eye, the face's skin) must look only at the vertices it draws.
+pub fn drawn(data: &hearth_render::MeshData) -> Vec<bool> {
+    let mut used = vec![false; data.vertices.len()];
+    for &i in &data.indices {
+        if let Some(u) = used.get_mut(i as usize) {
+            *u = true;
+        }
+    }
+    used
+}
+
+/// The surface where a field of distances is zero, as a mesh (naive surface nets: one vertex per cell the surface
+/// crosses, at the mean of its crossings, then pulled `refine` steps along `dist`'s slope onto the surface; a quad
+/// for every grid edge it crosses, facing the positive side). `field` holds `dims` points, x fastest, from `lo`,
+/// `step` apart; negative is inside. Used for characters' bodies and for terrain's tunnels, caves and overhangs.
+pub fn nets(field: &[f32], dims: [usize; 3], lo: Vec3, step: f32, dist: &dyn Fn(Vec3) -> f32, refine: u32) -> (Vec<Vec3>, Vec<u32>) {
+    let [nx, ny, nz] = dims;
+    if nx < 2 || ny < 2 || nz < 2 || field.len() != nx * ny * nz {
+        return (Vec::new(), Vec::new());
+    }
+    let idx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+    let pos = |x: usize, y: usize, z: usize| lo + Vec3::new(x as f32, y as f32, z as f32) * step;
     let mut cell_vertex = vec![u32::MAX; nx * ny * nz];
     let mut positions = Vec::new();
     let corners = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1)];
@@ -415,13 +442,13 @@ fn surface_nets(parts: &[Part], s: &Settings) -> (Vec<Vec3>, Vec<u32>) {
                 }
                 let mut p = pos(x, y, z) + sum / count * step;
                 // onto the surface: a couple of steps along the slope
-                for _ in 0..2 {
-                    let d = body_dist(parts, p);
+                for _ in 0..refine {
+                    let d = dist(p);
                     let e = step * 0.25;
                     let g = Vec3::new(
-                        body_dist(parts, p + Vec3::X * e) - body_dist(parts, p - Vec3::X * e),
-                        body_dist(parts, p + Vec3::Y * e) - body_dist(parts, p - Vec3::Y * e),
-                        body_dist(parts, p + Vec3::Z * e) - body_dist(parts, p - Vec3::Z * e),
+                        dist(p + Vec3::X * e) - dist(p - Vec3::X * e),
+                        dist(p + Vec3::Y * e) - dist(p - Vec3::Y * e),
+                        dist(p + Vec3::Z * e) - dist(p - Vec3::Z * e),
                     ) / (2.0 * e);
                     let gl = g.length_squared();
                     if gl > 1.0e-8 {
@@ -466,16 +493,4 @@ fn surface_nets(parts: &[Part], s: &Settings) -> (Vec<Vec3>, Vec<u32>) {
         }
     }
     (positions, indices)
-}
-
-/// Which of a part's vertices its triangles use. A merged VRoid mesh gives every part the whole mesh's vertex list,
-/// so measuring a part (an eye, the face's skin) must look only at the vertices it draws.
-pub fn drawn(data: &hearth_render::MeshData) -> Vec<bool> {
-    let mut used = vec![false; data.vertices.len()];
-    for &i in &data.indices {
-        if let Some(u) = used.get_mut(i as usize) {
-            *u = true;
-        }
-    }
-    used
 }

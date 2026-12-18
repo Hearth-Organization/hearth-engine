@@ -39,6 +39,24 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   thread when the camera comes near and added from their anchor, nearest and most important first, a few at a
   time, taken away when far; their models loaded on the window's next frame; test
   `parts_of_the_world_come_in_near_the_camera_and_go_far_from_it`).
+- [x] World grid streaming and far proxies (Unreal 5.8's World Partition, HLOD and Fast Geometry Streaming; Iron
+  Horizon's continent, Dec 18): `hearth-game::world_grid`. `split` cuts a level into square cells sized by themselves
+  (per data layer, the smallest power-of-two size where things share a cell with `per_cell` others, so a town decides
+  it and the empty country round it doesn't), each cell its own level streamed by `StreamedLevel` in whole-world
+  double-precision places (works with the floating origin); data layers (`DataLayer`) stream on their own and switch
+  on and off while playing (`set_layer`); `AlwaysLoaded`, cameras, the sun, terrain, rails and trains stay in the
+  level; `gather` brings it all back to edit. Far proxies (HLOD): each cell's things merged into one simplified
+  model, a part per colour (pictures averaged in), small things left out, drawn past the loaded cells out to
+  `proxies_within` and hidden the moment the cell is in. Quality: `WorldGrid::range` (the laptop's Low: 0.6) and
+  `far_proxies` off. Background upload: `hearth-render::Uploader` makes meshes' buffers and textures (mipmaps and
+  all) on the reading thread, `ModelCache` makes LODs there too, and streaming places a part's models only once
+  they're ready, so the window never waits for a file or an upload. Editor: Level › World grid (Split, Bring back,
+  Build the far proxies). Tests `a_big_level_is_cut_into_cells_sized_by_how_busy_it_is_and_comes_back_whole`,
+  `a_far_proxy_is_one_simple_model_a_part_per_colour_without_the_small_things`,
+  `the_grid_streams_cells_near_the_camera_far_proxies_beyond_and_layers_switch`,
+  `models_go_on_the_graphics_card_off_the_window_thread_and_draw_the_same`,
+  `far_proxies_look_like_the_town_with_far_fewer_triangles_and_draws` (pictures `world-grid-before-everything.png`,
+  `world-grid-after-far-proxies.png`), `a_level_splits_into_a_world_grid_and_comes_back_from_the_level_menu`.
 - [x] Archives and compression (Archive, Compression): `hearth-vfs` reads a game's files out of .pak archives (zip,
   as O3DE's) at run time: every pak next to the game mounted in name order, later paks win, loose files win over paks,
   models load from them (`hearth-assets::load`), `hearth-pack pak FOLDER OUT.pak` makes one (already-compressed files
@@ -101,6 +119,18 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   textures with mips, windows), with every part below it done (Particles' own item waits only for a look).
 - [x] Nanite-style detail (Meshlets): `hearth-detail` + `hearth-render::add_detail` (render test: 14716 → 4980 → 2246
   triangles by distance).
+- [x] The GPU-driven half of Nanite and cluster streaming (Unreal 5.8 parity, Dec 18): each detail model's pieces sit
+  in a pool of page slots on the card with a table of its pieces; a compute pass (`detail_cut.wgsl`, one workgroup a
+  piece) picks the pieces for the camera by the same rule as the processor, culls them to the view (and to the near
+  sun shadow's box for its own list) and writes their triangles into an index list drawn with one indirect draw.
+  Paged `.hdetail` files (`hearth-detail --pages`, `hearth_detail::pages`): pieces packed a group at a time into
+  pages of about 64 KB, coarsest first; only the table and the coarsest pages are read at first, the rest stream in
+  from the file on another thread as the camera wants them (`Renderer::add_detail_file`), the page used longest ago
+  that nothing needs let go when the pool is full, and every mix of pages in memory draws without cracks. Quality:
+  `Renderer::detail_pool_pages` (pages kept on the card), `detail_on_gpu` off is the processor fallback for weak
+  cards. Tests `pages_stream_in_coarse_first_and_every_mix_of_pages_draws_without_cracks`,
+  `detail_pieces_are_picked_on_the_graphics_card_like_the_processor_and_stream_from_a_paged_file` (pictures
+  `detail-gpu-cut.png`, `detail-cpu-cut.png`, `detail-streamed-start.png`, `detail-streamed-settled.png`).
 - [x] Ray tracing (the owner wants it on in every level): `hearth-render::rt` switches itself on on graphics cards
   with ray tracing (sun shadows traced through the real triangles; the shader checked on the build machines by
   `the_ray_tracing_shader_is_valid...`), shadow maps elsewhere; the editor says which and has a switch. The build machines'
@@ -143,14 +173,37 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   sun is; sun disc; stars at night; it lights the scene; tests `sky-noon.png`, `sky-sunset.png`, `sky-night.png`),
   drifting clouds lit by the sun and sky (`Sky::clouds`, `sky-clouds.png`), the moon opposite the sun
   (`Sky::moon`, `sky-moon.png`), or a colour gradient; set in the editor's Sky and light.
+- [x] Mesh to rigged character (5.8, Dec 18): `hearth-game::autorig::auto_rig` puts the humanoid skeleton (VRM
+  names) into any standing model without one (Tripo3D, Hearth Forge), found from the body's shape in slices (crotch,
+  arms, neck, hands, feet), and paints its skin weights (nearest bones on its own side); the result walks in crowds,
+  wears cloth and takes retargeted motion. MetaHuman DNA files: `hearth-assets::dna` reads a rig's descriptor and
+  definition (joints, hierarchy, neutral pose, face controls, blend-shape channels, meshes) following OpenRigLogic's
+  layout (MIT, notice in `hearth-assets/OPENRIGLOGIC-LICENSE.txt`), and writes them. Tests
+  `a_model_without_a_skeleton_gets_one_where_its_joints_really_are`, `the_rigged_model_bends_with_its_new_bones_and_is_drawn`,
+  `a_dna_rig_reads_back_as_it_was_written`, `a_damaged_or_wrong_file_is_said_in_plain_words`; picture
+  `autorig-posed.png`.
 - [x] Skinned meshes (animated characters drawn): `hearth-render` bends meshes by up to 128 bones on the graphics
   card, shadows included (`hearth-game` test `skinned-bent.png`).
+- [x] Face sculpting and expressions (5.8's face sculpt tools; anime RPG, Dec 18): `hearth-charmaker::sculpt`: a sculpt
+  layer over a mesh (offsets, undo and redo), brushes Grab, Inflate, Smooth, Flatten and Pinch with radius, strength,
+  soft edge and mirroring across the face; what's sculpted becomes a face shape (`capture`), mirrored for the other
+  side (`mirror_map`, `mirror`) and mixed by strength (`apply`). Tests
+  `brushes_shape_only_within_their_reach_mirror_and_undo`, `smoothing_evens_out_a_bump_and_flatten_presses_to_a_plane`,
+  `an_expression_is_captured_mirrored_and_mixed_by_strength`, `a_face_is_sculpted_and_given_a_smile_then_drawn`;
+  picture `face-sculpt.png`.
 - [x] Hair (AtomTressFX): `hearth-game::hair` (strands grown on a patch, falling, swinging, blowing in the wind,
   springing back towards how they grew, keeping their length, bumping off solid things; drawn as thin ribbons facing
   the camera; saved in levels; test `hair_falls_springs_back_blows_and_keeps_its_length`). Strands following a skinned head's bones: `Hair::bone` (test `hair_grows_on_a_skinned_heads_bone_and_follows_it`). TressFX's own shading: strands carry their direction and are drawn as `MaterialKind::Hair` (Kajiya-Kay: two shines along the strand, light wrapping round it and coming through it from behind).
 - [x] Cloth (NvCloth): `hearth-game::cloth` (a grid of linked points: pinned by an edge, corners or not at all;
   gravity, wind and force regions; kept out of balls, capsules, cylinders and boxes; both sides drawn, its mesh moved
   each frame with `Renderer::update_mesh`; in levels, the editor and games; tests in `hearth-game/tests/cloth.rs`).
+- [x] Cloth worn on characters (Chaos Cloth on skeletal meshes; anime RPG capes and skirts, Dec 18):
+  `hearth-game::worn_cloth::WornCloth` (Cape, Skirt, Coat; sized from a humanoid's skeleton by `for_humanoid`): its
+  top pinned to bones, the rest falling and swinging, pushed out of capsules on the body, legs and arms, and kept
+  within a reach of where it would hang stiff (NvCloth-style motion constraints, more toward the hem) so it never
+  tangles or flies off; `ClothQuality` Off (stiff on the bones), Low (laptop) and High; saved in levels, drawn in
+  games and the editor. Tests `a_skirt_and_a_cape_swing_with_the_body_and_never_go_inside_it`,
+  `a_caped_girl_in_a_skirt_and_one_in_a_coat_are_drawn`; picture `worn-cloth.png`.
 - [x] Particles (OpenParticleSystem): `hearth-game::ParticleEmitter` (sparks, dust, smoke, rain presets; rate,
   bursts, cones, gravity, drag, size and colour over life) drawn by `hearth-render` (see-through sorted, or glowing;
   test `particles.png`), in levels and the editor; pictures on particles from files (`picture`), bumping into things
@@ -164,8 +217,15 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   ground and water planes, bouncing off what's on screen through the depth picture), lit by the sun and sky, soft
   where they meet surfaces; spray, mist, steam, smoke and sparks presets; `ParticleEmitter::gpu` with radius,
   wind, soft, floor, water in the editor (tests `gpu_particles_rise_fall_and_stop_on_the_ground_and_the_water`,
-  `gpu_particles_bounce_off_what_is_on_screen`). Not yet: sorting see-through GPU particles far to near, shadows
-  on them. There's no mockup of the particle editor, so it's laid out as the approved screens are (the
+  `gpu_particles_bounce_off_what_is_on_screen`). See-through GPU particles are sorted far to near on the GPU
+  (a counting sort by distance in 1024 slices, `gpu_particles_sort.wgsl`) and lit ones are darkened in the sun's
+  shadow (`sorted`, `shadowed`; the smoke preset has both; off on the i3 laptop's cheapest setting by leaving them
+  unticked; test `gpu_smoke_is_sorted_and_darkened_in_the_shade`). Effects made of modules (Niagara's idea, our own
+  build, Dec 18): `hearth-game::fx::Fx`, emitters as stacks of spawn, birth and update modules, events (death, floor
+  hit, birth) that start another emitter there, drawn as sorted sprites, a ribbon (trails, sword arcs) or meshes
+  (instanced copies that cast shadows); in levels, the editor's Effects tab (the stack, Add under each, a preview
+  playing beside it) and the inspector; tests `effects_play_on_entities_and_are_drawn` (`fx-effects.png`),
+  `the_effect_editor_shows_the_stack_and_plays_it` (`screen-effects.png`). There's no mockup of the particle editor, so it's laid out as the approved screens are (the
   flame, the emitter's name, how many a second and where they're worked out, Close; Start from Sparks, Dust, Smoke
   or Rain).
 - [x] Water (Iron Horizon, Dec 5): `hearth-render::Water` surfaces: the bottom seen through them, bent by the waves
@@ -198,6 +258,20 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   thing goes through the same copy-aware shaders. `rails::bend_along` lays a mesh (track, road, fence, wire) end to
   end along a curve (tests `many_copies_draw_like_separate_things_and_only_the_near_ones_when_asked`,
   `a_rail_piece_bends_along_a_curve_end_to_end`). `Material::sway` bends grass, crops and branches in the scene's wind. Plants (`foliage::Plants` on a terrain: kinds of model, where each grows, near and far models, sway) are painted with the terrain brush in the editor (Plant <kind>, Ctrl takes away) and drawn as copies (tests `the_brush_plants_evenly_on_the_ground_and_clears_where_it_rubs`, `plants_painted_on_a_terrain_are_drawn_as_copies_near_and_far`).
+- [x] Animated crowds (Mass crowds, 5.8's Collections-style switch; anime RPG towns, Noclip hordes, Dec 18):
+  `hearth-render::crowd` bakes a character's clips into a picture of bone matrices (`BakedFrames`,
+  `Renderer::add_baked_animation`) and plays them on the card per copy of an instanced set (`Instanced::crowd`,
+  `crowd_place`: each copy its own clip, speed and start, two frames mixed; impostor cards with `impostor_place`).
+  `hearth-game::crowd`: people walking the `hearth-rts` flow fields (stepping apart, sliding along walls, walk or
+  stand with feet matched to speed), each drawn by distance as a full character (the nearest few, picked up at the
+  same moment of the same clip and handed back when they walk off: `CrowdView::sync_full`), a baked copy, an impostor
+  (the character drawn from 8 or 16 sides by its walk's poses, `bake_impostors`) or not at all; `CrowdQuality` Off,
+  Low (i3 laptop: 4 full within 6 m, copies to 25 m, impostors to 80 m) and High; `humanoid_walk_and_idle` makes a
+  walk for any VRM character. Tests `crowd_copies_play_their_baked_clips_on_the_card`,
+  `a_crowd_of_copies_each_in_its_own_time_and_far_impostor_cards`,
+  `baked_bones_are_the_bones_the_character_itself_is_drawn_with`,
+  `a_crowd_of_anime_characters_walks_drawn_full_baked_and_as_impostors_by_distance`; pictures `crowd-lod.png`,
+  `crowd-baked.png`, `crowd-impostor-atlas.png`.
 - [x] The ground up close (Iron Horizon, Dec 5): `Material::height_map` traces the view into a height map (parallax
   occlusion: ballast and cobbles stand up and hide what's behind them, fading out by 20 m), and
   `Material::ground_blend` with `Scene::ground` makes a rock's or trunk's foot take the terrain's colour (test
@@ -227,6 +301,32 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   per terrain (`Terrain::ground_picture`, `blend_at`): painted kinds fade into each other across a square, rock
   fades in over a few degrees, roughness blended too; made again after each stroke, the old one let go (test in
   the same). Pictures on each kind (`TerrainLayer::picture`, `ground_picture`, `rock_picture`: streamed as the virtual texture, sharp up close however big; test `each_kind_of_ground_wears_its_own_picture...`), distant detail (each chunk with every 2nd and 4th point far off, skirted; test in `terrain_...`), vegetation (`hearth-game::foliage`: plants painted on, drawn as copies, far models).
+- [x] Mesh terrain: tunnels, cuttings, caves and overhangs (Unreal 5.8 parity; Iron Horizon's rail tunnels, Dec 18):
+  `hearth-game::terrain_cuts`. `Terrain::cuts` (Dig, Fill, Tunnel) make the ground inside their box a field of
+  voxels, meshed with the character maker's surface nets (now shared: `hearth_charmaker::nets`), drawn as ground and
+  rock and solid for physics (a mesh body); the height grid drops under the box there. `rail_tunnel` cuts a bore
+  9 m across with a flat floor at the rails. Editor: Terrain › Paint the ground › Caves and overhangs (drag digs,
+  Ctrl adds rock; each stroke one Undo; Fill every cut in). Quality: `cut_cell` (voxel size). Tests
+  `a_rail_tunnel_runs_through_a_hill_open_from_portal_to_portal_and_solid_round_it`,
+  `a_tunnel_is_drawn_into_the_hillside` (pictures `terrain-tunnel-before.png`, `terrain-tunnel-after.png`).
+- [x] Rule-based scatter (Unreal 5.8's PCG; Iron Horizon's rail-side, Dec 18): `hearth-game::pcg`. A graph of rules
+  on an entity (`PcgGraph`): sources (on the ground, along a track, in a box), filters (slope, height, distance
+  from a track, noise clumps, spacing), changes (turn, size, nudge, onto the ground), merge and without, and place (a
+  model file or a shape). The same seed always gives the same things with ids that stay put; hand edits to placed
+  things (moved, deleted) are kept on top and survive any rule change; placed things aren't saved (made from the
+  rules). `PcgGraph::rail_side` (trees off the line, a fence and poles along it). Quality: `density`. Editor: Add ›
+  Scatter rules (PCG) and the rules' graph in the inspector (each rule a box with its settings and what feeds it,
+  Add a rule, Rail-side preset, Forget the hand edits). Tests
+  `scatter_rules_place_rail_side_trees_fences_and_poles_the_same_every_time_and_keep_hand_edits`,
+  `scatter_rules_picture_before_and_after` (pictures `pcg-before.png`, `pcg-after.png`).
+- [x] Procedural vegetation (Unreal 5.8's procedural vegetation; Dec 18): `hearth-game::trees`. `GrownTree` grows
+  trees and bushes by space colonization (points of light in the crown's shape, shifted toward the light; branches
+  grow toward them and the light), thickness by the pipe model, shaded twigs drop off; pruned by hand (branch numbers
+  that stay put for a seed) or below a height, sculpted by crown shape (round, cone, column), size and lean; drawn as
+  bark and leaf cards (leaves sway), as Nanite-style detail models when asked, and saved as a .glb for the terrain's
+  plants (`save_model`). Presets tree, bush, fir. Quality: `points`. Editor: Add › Grown tree and its box in the
+  inspector. Tests `trees_grow_toward_the_light_thicken_by_what_they_carry_and_can_be_pruned_and_shaped`,
+  `a_grown_tree_picture_before_and_after_light_pruning_and_lean` (pictures `trees-before.png`, `trees-after.png`).
 - [x] Video playback (VideoPlaybackFramework): `hearth-video` (H.264 films, raw or in .mp4, played at their own
   speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
   and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test
@@ -241,6 +341,68 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   texture (`shapes::dev_grid`), the default material library (`materials::library`: concrete, brick, wood, metals,
   glass, water, the Backrooms' carpet, wallpaper and lights...; the editor's Add the default material library, never
   over the project's own files; test `the_default_material_library_goes_into_a_project_without_overwriting`).
+
+### Past 1-for-1: Unreal Engine 5.8's rendering (the owner, Dec 18, 2026: "All of them")
+
+Our own versions, from public papers and talks (credited in BORROWED.md), never Unreal's code. Each has an off
+switch and a cheap setting for the i3/Intel laptop.
+
+- [x] Temporal upscaler (TSR-style): `Post::upscale` Off / Quality (67 %) / Balanced (58 %) / Performance (50 %),
+  `Post::upscale_sharpen`; the 3D picture is drawn smaller a whole drawn pixel off each frame (a longer Halton
+  cycle), and `tsr.wgsl` rebuilds it at full size from the full-size history (Catmull-Rom fetch, variance clip,
+  each sample weighted by how close it lands, movement from the velocity picture, frames' worth kept in alpha);
+  depth of field and motion blur run before it on the small picture, bloom and grading after it at full size.
+  The player's choice in the game's screen settings (`Settings::upscale`), the editor's Finish › Upscaler. Render
+  tests `tests/upscale.rs` (`upscale-before-*.png`, `upscale-after-*.png`: closer to full size than a plain
+  stretch at every quality, no trail while moving). Not yet: texture mip bias at the smaller size.
+- [x] Many shadowed lamps (MegaLights-style): `Scene::lamp_shadows` / `Environment::lamp_shadows` Off / Low (24
+  views of 128 px, 3 drawn a frame: the laptop) / Medium (64, 8) / High (128, 16) / Max (256, 32);
+  `hearth-render::many_lights`: past the first 4 spots and 2 lamps, the lamps that matter most to the camera (bright,
+  near, in view) share an atlas of shadow views (a spot or panel one, a ball or tube six), keep their views while
+  chosen, new or moved lamps drawn first and the rest again in turn; a view not drawn yet shines unshadowed. All
+  4096 clustered lamps can take part. The editor's Sky and light › Shadows for many lamps. Unit tests (choice,
+  budget, moved lamps) and render test `tests/many_lights.rs` (a ceiling of 100 panels: `many-lamps-before.png`,
+  `many-lamps-after-low.png`, `many-lamps-after-high.png`). Not yet: ray-traced lamp shadows past the nearest three.
+- [~] World-space light from all round (Lumen Lite-style): `Scene::gi` / `Environment::gi` Off / Low (12 x 12 x 6
+  probes 3 m apart, 1 a frame, 8 px views: the laptop) / Medium (16 x 16 x 8, 2 m, 3) / High (24 x 24 x 12, 1.5 m,
+  8); `hearth-render::gi`: a probe grid round the camera that moves in whole cells (only the slots falling off one
+  side are forgotten), each probe six tiny views drawn with the scene's own lighting (the grid's included: more
+  bounces each time) and averaged on the card into an ambient cube; points lit by the eight probes round them
+  (those behind the surface count little); near probes come round every few frames, far ones now and then; on top
+  of the sky, the reflection probes and screen-space bounce. The editor's Sky and light › Light from all round.
+  Unit tests (the grid following the camera, the order) and render test `tests/gi.rs` (a closed room under a bright
+  sky: `gi-before.png`, `gi-after.png`; red bounced across the room: `gi-lamp-before.png`, `gi-lamp-after.png`).
+  Not yet: the ray-traced update on RT cards (rays instead of the six views), probes moved out of walls.
+- [x] Accumulation depth of field and both shapes from one movie render (Movie Render Queue-style): `Cinematic::lens`
+  (`hearth-render::MovieLens`: focal length, f-number, focus distance, pictures per frame, shutter) averages several
+  pictures per frame in linear light (`hearth-render::accum`): the camera moved across the lens's opening looking at
+  the focus point (true lens blur), and moments across the shutter (motion blur). `Cinematic::vertical` (on by
+  default, the owner's rule): each frame drawn once as an open-gate square, the landscape film its middle rows and
+  the vertical (9:16) film its middle columns (`render_movie_shapes`; the editor writes `name.h264` and
+  `name-vertical.h264`). The editor's Cinematics › Movie lens. Unit tests (the focus plane stays still, linear
+  averaging, the crops) and render test `tests/accum.rs` (`movie-dof-before.png`, `movie-dof-after.png`,
+  `movie-landscape.png`, `movie-vertical.png`); the editor's film test checks the vertical film.
+- [x] Volumetric fog (froxels) with fog volumes and light scattering: `Scene::volumetric` / `Environment::volumetric`
+  (`hearth-render::fog`: Off / Low 80 x 45 x 32, the first 8 lamps: the laptop / Medium 120 x 68 x 48 / High 160 x 90 x
+  64, every lamp of the first 64; reach, beams toward the light (Henyey-Greenstein), brightness, lamps on or off),
+  `Scene::fog_volumes` from `FogBox` components (saved in levels): a compute pass fills a grid in front of the camera
+  with the height fog and the boxes, lit by the sun through its shadow map, the lamps and the light from all round;
+  a second adds it up from the camera; every surface and the sky look it up (it takes the height fog's and god rays'
+  place while on; reflection probes, the probe grid and the water mirror keep the plain height fog). The editor's
+  Fog › Volumetric fog. Unit tests (the slices, the shaders valid) and render test `tests/fog.rs` (sunlit air
+  brighter than the air under a roof: `fog-volumetric-before.png`, `fog-volumetric-after.png`; a lamp glowing in
+  the mist and a fog box: `fog-lamp-before.png`, `fog-lamp-after.png`). Not yet: lamp shadows in the air, smoothing
+  the grid over frames.
+- [x] Sun shadows for big worlds (a clipmap, the idea behind virtual shadow maps' clipmap levels): `Scene::sun_clipmap`
+  / `Environment::sun_clipmap` Off / Low (4 rings of 1024 px from 10 m: the laptop) / High (6 of 2048 from 8 m,
+  256 m) / Max (8 rings, 1 km); `hearth-render::clipmap`: rings round the camera each twice as wide, moved in whole
+  pixels, the first drawn every frame and wider ones every 2, 4, 8... frames (at once when the camera nears a ring's
+  edge or the sun moves), the view each was drawn with kept until it's drawn again; points use the sharpest ring
+  holding them, blended into the next near its edge; the whole-place map past the last ring; the near and middle
+  cascades step aside. The editor's Sky and light › Sun shadows far off. Unit tests (rings double and hold the camera,
+  wide rings drawn less often, whole-pixel moves) and render test `tests/clipmap.rs` (a field of poles 1.2 km of
+  ground: `sun-clipmap-before.png`, `sun-clipmap-after-low.png`, `sun-clipmap-after-high.png`). Not yet: virtual
+  pages (only drawing the parts of each ring that changed).
 
 ## Physics (PhysX)
 
@@ -258,6 +420,18 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   `layers::Names`, shown in the editor; tests `projects_name_their_own_collision_layers`,
   `a_projects_layer_names_come_from_its_folder`).
 - [x] Physics debug view (PhysX Debug): `DebugDraw::draw_physics`, console `physics_view 1` (test `physics-view.png`).
+- [x] Destruction (beyond the current engine; the ideas of Chaos destruction and its Dataflow set-up, our own
+  build): `hearth-fracture` (Voronoi fracture of closed meshes with capped cuts, L-shaped and slanted sections
+  filled; geometry collections whose bonds are as strong as the face two pieces share; damage that breaks bonds;
+  clusters that fall as one body while anchored ones stand; crumbs joined to neighbours; `.hfracture` files; a graph
+  of steps: own mesh or box, sites spread or round a hit, fracture, strength, anchor, join small pieces; tests in the
+  crate), Rapier pieces (`ShapeKind::Hulls`: convex hulls as one body, `StartVelocity`, `Physics::is_sleeping`),
+  `hearth-game::destruction` (`Destructible` saved in levels; baked in the editor or broken round the hit while
+  playing; `Damage` / `blast`; chunks split when their bonds part and are thrown from the blast; debris rests, then
+  shrinks away, never more than `DestructionSettings::most_debris`; tests `hearth-game/tests/destruction.rs`, picture
+  `destruction-wall.png`), and the editor's Destruction tab (steps as dragged nodes with wires, the pieces drawn
+  pulled apart, Bake; the Breaks section and part; test `destruction_breaks_the_picked_wall_and_bakes_its_pieces`,
+  picture `screen-destruction.png`).
 
 ## Sound
 
@@ -273,6 +447,16 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   below).
 - [x] Microphone (Microphone): `hearth-audio::microphone` (the default input device as mono samples, how loud it is
   now, the last ten seconds kept; no microphone is a plain reason; test `the_microphone_is_heard_or_its_absence...`).
+- [x] Sound graphs (beyond the current engine; the MetaSounds idea, our own build): `hearth-audio::graph` (nodes:
+  parameters the game sets while it plays, oscillators, white and pink noise, envelopes, swept state-variable
+  filters, gain, mixing, echoes, drive, value ranges; checked for loops and missing wires in plain words; played
+  through Kira by `Audio::play_graph` with a handle that sets parameters and stops it, no allocation while playing;
+  rendered offline and saved as `.wav`; `.hsound` files; templates: engine hum by rpm, laser shot, wind by strength,
+  footstep), and the editor's Sound graphs tab (files and templates, the node graph to drag and wire, the picked
+  node's settings and wires, the parameters to try, the waveform, how much work it is, Play and Stop, Save and Save
+  as .wav). Tests in `graph`, `tests/audio.rs` (`sound_graphs_play_through_kira_and_are_drawn`, picture
+  `sound-graph-templates.png`) and the editor's `sound_graphs_show_the_nodes_and_the_waveform` (pictures
+  `screen-sound-graph-engine.png`, `screen-sound-graph-laser.png`).
 
 ## Animation and cinematics
 
@@ -282,6 +466,17 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   hand reaching a point, bending towards a pole), the ragdoll link (`hearth-game::ragdoll`); tests in
   `hearth-game/tests/animation.rs`; longer IK chains (`ChainIk`, FABRIK: spines, tails, cables) and look-at
   (`LookAt`, turning a head at most so far), saved in levels (test `chains_reach_and_heads_look_within_their_limit`);
+  a full-body IK solver and a small Control Rig (Dec 18): `hearth-game::rig::ControlRig` (saved in levels), steps run
+  on the pose after the animation each frame: `Reach` gathers where hands, feet and hips should be, `FullBody`
+  solves them together (`solve_full_body`: the hips shift as freely as allowed while the legs keep their feet,
+  the upper body leans toward a hand out of reach, each limb reaches exactly with knees forward and elbows back),
+  `LookAt`, `Offset` by game values, and `Physics` (Control Rig Physics: a tail, ponytail or charm swinging and
+  springing back inside the rig); places from game values (`values`), bones or fixed points; a missing bone is
+  said in `notes`; the rig starts from the animation every frame. Tests
+  `the_whole_body_leans_to_reach_further_than_an_arm_can_and_keeps_its_feet`,
+  `the_hips_drop_to_crouch_when_the_feet_go_down_and_the_knees_bend_forward`,
+  `a_tail_swings_behind_when_the_body_moves_and_springs_back`, `rig_steps_read_values_and_say_what_is_missing`,
+  `a_girl_reaches_down_for_a_point_with_her_whole_body_and_looks_at_it`; picture `rig-reach.png`.
   animation graphs (`hearth-game::AnimGraph`: states with a clip each, rules tested on values the game sets, "*"
   from any state, only at a clip's end, blended with the crossfade; console `anim_value`; saved in levels; tests
   `the_graph_follows_its_rules_and_tells_the_animator`, `a_broken_graph_says_what_is_wrong`) and the editor's
@@ -289,15 +484,45 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   `states_are_made_renamed_and_taken_away_with_their_rules`), blend trees inside a state (clips along a value, in
   the window too). Its approved look: the Animation screen (Animation editor, below; Change the rules opens the
   graph, which has no mockup of its own).
+- [x] Webcam motion capture and live motion (Live Link, 5.8's webcam mocap; Dec 18): `hearth-game::vmc` speaks the
+  VMC protocol (OSC over UDP, port 39539) that webcam capture apps (XR Animator's full-body webcam capture, VSeeFace,
+  Webcam Motion Capture) send: `VmcReceiver` (never blocks), `VmcSender` (streams a pose out), and `LiveLink` on a
+  character (saved in levels) turning its bones as they arrive, with a plain status (listening, nothing heard yet,
+  live, a port in use). `hearth-game::mocap` solves a body tracker's landmarks (MediaPipe Pose's numbering,
+  `from_mediapipe`) into bone turns (`solve_body`: the body's facing, each limb aimed) and face landmarks into face
+  shapes (`solve_face`: blinks, the mouth open, a smile). The tracker itself runs as a separate app. Tests
+  `osc_messages_and_bundles_read_back_as_they_were_sent`, `a_pose_sent_over_the_network_arrives_as_it_was`,
+  `landmarks_pose_the_body_and_the_face`, `a_pose_streamed_in_over_vmc_turns_her_bones`; picture `mocap-pose.png`.
 - [x] Motion matching (MotionMatching): `hearth-game::motion_matching` (every moment of every clip described by the
   root's speed and where it's heading; a few times a second the best match for how the game wants the body to move
   is blended to; test `the_moment_that_matches_how_the_player_moves_is_played`).
+  Stronger (Dec 18): each moment described by the root's trajectory 0.2, 0.4 and 0.8 s on and which way it faces
+  then, its speed, and the feet's places and speeds (`features`), each kind scaled by its spread and weight
+  (`FeatureWeights`); what the game wants becomes a trajectory along a critically damped spring from a steered body
+  (`predict`, `MotionMatching::facing` for strafing), searched in a k-d tree (`KdTree`, the same answer as trying
+  every moment); the playing moment is kept unless another is better by `switch_bias`; `predicted` for the debug
+  view. Tests `the_kd_tree_finds_the_same_nearest_as_trying_every_one`,
+  `the_trajectory_eases_toward_what_is_wanted_and_turns_to_face_it`, `the_pose_keeps_a_stride_going_when_the_trajectories_tie`,
+  `turning_and_strafing_are_picked_by_where_the_body_will_go_and_face`.
 - [x] Cinematics (Maestro): `hearth-anim` timeline and `hearth-game::cinematics` (saved in levels: camera cuts,
   things moved and turned between eased keys, console lines at moments; the game sees through the shot's camera).
   Rendering a movie (`cinematics::render_movie`, the editor's Render a movie: an H.264 film through the shots'
   cameras; test `a_cinematic_renders_to_a_film_that_plays_back`); tracks for any number in any saved component
   (`ValueTrack`: a lamp dimming, a joint's motor; test `a_cinematic_dims_a_lamp_through_a_component_track`), keyed and
   shown in the editor's Cinematics window.
+  A skeletal animation track (Sequencer's, Dec 18): `Cinematic::animations` (`AnimTrack`: clips placed on the
+  timeline per character, each with its start in the clip, speed, looping, and a blend from the clip before;
+  `AnimTrack::weights`, `apply_animations`; a missing clip or character is said); saved in levels. Test
+  `a_cinematic_plays_clips_on_a_character_and_blends_from_one_to_the_next`; picture `cine-skeletal-track.png`.
+- [x] Retargeting with chains (5.8's IK Retargeter, Dec 18): `hearth-game::retarget_chains`: a `ChainMap` (spine,
+  head, arms, legs or any added; saved; `check` says what doesn't fit) over `retarget`'s turn-for-turn match; IK
+  chains put hands and feet where the motion's went, scaled by the character's own limb length (differing
+  proportions), bending the limb to reach (`reach`); planted feet found in the motion (`contacts`) stay exactly where
+  they were put down. The chain editor (`hearth-editor::retarget_pane::chain_map_ui`: drop-downs of the joints that
+  exist, Reach and Planted feet switches, chains added and taken away). Tests
+  `chains_are_made_checked_and_said_when_they_dont_fit`,
+  `feet_land_where_the_motions_did_scaled_to_her_legs_and_planted_feet_never_slide`,
+  `the_chain_editor_shows_every_chain_and_says_what_doesnt_fit`.
 - [x] Tweens (ScriptedEntityTweener): `hearth-game::Tweens` (move, turn, size; six easings; once, loop, there and
   back; delays; saved in levels; test `tweens_states_and_popups`).
 
@@ -371,7 +596,37 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   their input at once, eased back only when it drifts from the host; test
   `the_joining_players_own_thing_moves_at_once_and_is_only_corrected_when_it_drifts`). The co-op lobby is the editor's Co-op window.
   Encryption of the link itself: X25519 keys, HKDF-SHA256 with the password, ChaCha20-Poly1305 (protocol 3; test in `tests/net.rs`).
+- [x] Networking upgrades (beyond the current engine; our own build of the ideas of relevancy, RPCs, lag
+  compensation and dedicated servers, protocol 4): relevance (`Host::radius`, a thing's own `Relevance` with its own
+  reach or kept to its owner; nearest first, far things updated every few updates, things out of reach leave a
+  player's game and come back; the Co-op window's "Each player gets"), calls on a component both ways (`Join::rpc`,
+  `Host::rpc`, the host's `RpcRules`: on the caller's own things or from anyone, refusals in plain words), lag-
+  compensated shots (`hearth-game::lagcomp`: the last second of where shared things with body shapes were, a shot
+  checked where its player saw them, up to `Host::max_rewind`; `Join::shoot`, `NetEvent::Shot`, `Host::rewound_ray`),
+  and a dedicated server (`hearth-game::server`, the `hearth-server` command: no window, software graphics when there
+  are any, a password needed). Tests `tests/net_upgrades.rs` and `lagcomp`'s own.
 - [x] Genre kits (Hearth's): `hearth-rts`, `hearth-kits`, `hearth-levelgen` (tests in each crate).
+
+## Gameplay, physics, tools and audio (beyond the current engine: the UE 5.8 audit, Dec 18, 2026)
+
+Our own builds of ideas the audit (`hearth-workspace` `hearth/research/2026-12-18-engine-vs-ue58`) found missing;
+never Unreal code. Each has a cheap path for the i3 laptop.
+
+- [x] Gameplay abilities and combat (the Gameplay Ability System's ideas): `hearth-ability`. Dotted, counted tags
+  with queries; attributes with base and current values, limits and caps from other attributes (health under max
+  health); instant, lasting and periodic effects with modifiers (add, multiply, set), stacking, cleansing and tags;
+  abilities with costs, cooldowns, needed and blocking tags, cancelling, effects on the user, at the end and on
+  what's hit, scaled by an attribute; armor; hit and hurt boxes (spheres, capsules, turned boxes), swept swings,
+  one hit per swing on the best hurt box (head shots), shots along a line; combos driven by the clips' windows
+  (`hit`, `combo`, any other) with an input buffer, following the animation's clock (hit stops); every refusal in
+  plain words; the abilities file (`abilities.json`, atomic with a backup, never over a broken file). In the game:
+  `hearth-game::combat` (`Combatant` saved in levels, weapons held in a named part, the player's buttons, a move
+  plays its clip, the file reloads when saved); Hearth Script (`use_ability`, `press`, `apply_effect`, `attribute`,
+  `has_tag`, …; `when hit(…)`, `when died(…)`, …) and Lua (`Ability.*`, `OnEvent`). Editor: Level › Abilities and
+  combat (abilities, effects, combos on a timeline, attributes, problems, Try it on a dummy) and the Fighter section
+  and part. Tests: `hearth-ability` (units, `tests/fight.rs`: the sword combo, a dodge, burning, the rifle),
+  `hearth-game/tests/combat.rs`, editor `abilities_and_combat_show_the_combo_and_try_it_on_a_dummy`; pictures
+  `ability-combo.png`, `screen-abilities-combo.png`, `screen-abilities-heavy-slash.png`.
 
 ## The editor (O3DE's editor and tools)
 
@@ -751,6 +1006,14 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
 ## "add it and finish the Engine, Also add the ability for more AI control specificly you so you can write new parts
 ## into the engine without needing a full rebuild")
 
+- [x] Any AI drives the engine over the Model Context Protocol (the audit's "5.8 MCP plugin", our own build):
+  `hearth-link::mcp` and the `hearth-mcp` command (MCP over stdio, versions 2025-06-18, 2025-03-26 and 2024-11-05):
+  13 editor tools through Hearth Link (level, open, save, Play, Stop, tools, selection, find, select, place, move,
+  console, a picture of the view as an image) and one tool for each of the helper's 47 operations through its request
+  files, so the game's token and Settings › Claude's switches apply to every AI; nothing listens on the network and
+  tokens never come back in answers. The Claude panel's "Copy the set-up for any AI app (MCP)". Tests in
+  `hearth-link` (the protocol, a stand-in helper, every helper operation a tool) and the editor's
+  `the_claude_panel_offers_the_mcp_set_up` (picture `screen-claude-mcp.png`).
 - [x] Controller rumble: `Input::rumble(strong, weak, seconds)` from the game (both motors, at most ten seconds),
   played by the game window on every controller that can rumble (gilrs force feedback), never when the player
   turned it off (`Input::rumble_off`); test `rumbles_are_kept_for_the_window_within_limits_and_never_when_turned_off`

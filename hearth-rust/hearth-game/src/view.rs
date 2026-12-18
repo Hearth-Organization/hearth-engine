@@ -92,6 +92,28 @@ pub struct ReflectionProbe {
     pub version: u32,
 }
 
+/// A box of mist here (a pit, a doorway's haze, steam over a yard), seen with volumetric fog on
+/// (`Environment::volumetric`); its middle is the entity's place. Saved in levels.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FogBox {
+    /// Half its size each way (metres).
+    pub half_size: [f32; 3],
+    /// How thick it is inside (0.05 light, 0.3 thick).
+    pub density: f32,
+    /// Its colour (linear).
+    pub color: [f32; 3],
+    /// How far in from its sides it fades in (metres).
+    pub soft: f32,
+}
+
+impl Default for FogBox {
+    fn default() -> FogBox {
+        let v = hearth_render::FogVolume::default();
+        FogBox { half_size: v.half_size, density: v.density, color: v.color, soft: v.soft }
+    }
+}
+
 impl Default for ReflectionProbe {
     fn default() -> ReflectionProbe {
         ReflectionProbe { radius: 8.0, version: 0 }
@@ -178,7 +200,10 @@ pub struct MoreObjects(pub Vec<hearth_render::Object>);
 /// Things that need the graphics card, done at the start of the next frame (uploading a rebuilt model): a world
 /// resource. Systems and interface layers only get the world, so they put work here.
 #[derive(Default)]
-pub struct RendererJobs(pub Vec<Box<dyn FnOnce(&mut hearth_world::World, &mut hearth_render::Renderer)>>);
+pub struct RendererJobs(pub Vec<RendererJob>);
+
+/// One piece of work that needs the renderer.
+pub type RendererJob = Box<dyn FnOnce(&mut hearth_world::World, &mut hearth_render::Renderer)>;
 
 impl RendererJobs {
     /// Runs and clears the jobs waiting in the world.
@@ -220,6 +245,19 @@ pub struct Environment {
     /// Rain, puddles, snow and dirt on every material out in it (each 0 to 1; a sheltered material keeps out).
     #[serde(default)]
     pub weather: hearth_render::Weather,
+    /// Shadows for many lamps (past the first 4 spots and 2 lamps): Off, Low (the laptop), Medium, High, Max.
+    #[serde(default)]
+    pub lamp_shadows: hearth_render::LampShadows,
+    /// Light from all round worked out in the world (a grid of light probes round the camera): Off, Low (the
+    /// laptop), Medium, High.
+    #[serde(default)]
+    pub gi: hearth_render::GiVolume,
+    /// Volumetric fog (the height fog and fog boxes lit by the sun and lamps): Off, Low (the laptop), Medium, High.
+    #[serde(default)]
+    pub volumetric: hearth_render::VolumetricFog,
+    /// The sun's shadow as rings of maps round the camera, for big worlds: Off, Low (the laptop), High, Max.
+    #[serde(default)]
+    pub sun_clipmap: hearth_render::SunClipmap,
 }
 
 fn on() -> bool {
@@ -228,7 +266,7 @@ fn on() -> bool {
 
 impl Default for Environment {
     fn default() -> Environment {
-        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3], weather: hearth_render::Weather::default() }
+        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3], weather: hearth_render::Weather::default(), lamp_shadows: hearth_render::LampShadows::Off, gi: hearth_render::GiVolume::Off, volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Off, distance: 120.0, forward: 0.5, brightness: 1.0, lamps: true }, sun_clipmap: hearth_render::SunClipmap::Off }
     }
 }
 
@@ -252,6 +290,14 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.fog = env.fog;
     scene.wind = Vec3::from(env.wind);
     scene.weather = env.weather;
+    scene.lamp_shadows = env.lamp_shadows;
+    scene.gi = env.gi;
+    scene.volumetric = env.volumetric;
+    scene.sun_clipmap = env.sun_clipmap;
+    scene.fog_volumes = w
+        .query::<FogBox>()
+        .map(|(e, f)| hearth_render::FogVolume { center: world_matrix(w, e).transform_point3(Vec3::ZERO).to_array(), half_size: f.half_size, density: f.density, color: f.color, soft: f.soft })
+        .collect();
     scene.origin = w.origin();
     scene.time = w.resource::<hearth_world::Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     // A cinematic's shot, else the camera picked, else the first camera; blended and shaken (cameras.rs).
@@ -286,9 +332,13 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.lights.sort_by(|a, b| ((a.position - eye).length() - a.range).total_cmp(&((b.position - eye).length() - b.range)));
     scene.probes = w.query::<ReflectionProbe>().map(|(e, p)| hearth_render::probes::Probe { position: world_matrix(w, e).transform_point3(Vec3::ZERO), radius: p.radius.max(0.5), version: p.version }).collect();
     scene.particles = crate::particles::batches(w);
+    scene.particles.extend(crate::fx::batches(w));
     scene.gpu_particles = crate::particles::gpu_emitters(w);
     scene.instanced = crate::foliage::instanced(w);
     if let Some(more) = w.resource::<MoreInstanced>() {
+        scene.instanced.extend(more.0.iter().copied());
+    }
+    if let Some(more) = w.resource::<crate::fx::FxInstanced>() {
         scene.instanced.extend(more.0.iter().copied());
     }
     if let Some(more) = w.resource::<MoreWater>() {

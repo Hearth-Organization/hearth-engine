@@ -13,10 +13,17 @@ pub mod clusters;
 pub mod probes;
 pub mod afr;
 mod decals;
+mod detail_gpu;
 pub mod gpu_times;
 pub mod compute;
 pub mod gpu_particles;
 pub mod instancing;
+pub mod crowd;
+pub mod many_lights;
+pub mod gi;
+pub mod accum;
+pub mod fog;
+pub mod clipmap;
 mod particles;
 mod post;
 pub mod rt;
@@ -26,7 +33,13 @@ pub mod vt;
 pub use compute::{ComputeId, ComputeRun};
 pub use gpu_particles::{GpuCollide, GpuEmitter};
 pub use instancing::{Instanced, InstancesId};
-pub use post::{halton_jitter, Post};
+pub use crowd::{BakedAnimId, BakedClip, BakedFrames, CrowdDraw};
+pub use many_lights::LampShadows;
+pub use gi::GiVolume;
+pub use accum::MovieLens;
+pub use fog::{FogQuality, FogVolume, VolumetricFog};
+pub use clipmap::SunClipmap;
+pub use post::{halton_jitter, halton_jitter_n, Post, Upscale};
 pub use water::Water;
 
 use std::collections::HashMap;
@@ -451,6 +464,21 @@ pub struct Scene {
     pub origin: glam::DVec3,
     /// Reflection and light probes (probes.rs): what's round them reflected and lighting what's inside their reach.
     pub probes: Vec<probes::Probe>,
+    /// Shadows for many lamps (many_lights.rs): past the first 4 spots and 2 lamps, the lamps that matter most
+    /// share an atlas of small shadow views, a few drawn again a frame. Off: only those first few.
+    pub lamp_shadows: LampShadows,
+    /// Light from all round worked out in the world (gi.rs): a grid of light probes round the camera, a few
+    /// photographed again a frame (indoors lit by the room, not the sky; colour off walls; off screen too).
+    pub gi: GiVolume,
+    /// Volumetric fog (fog.rs): the height fog and the fog volumes worked out in a grid in front of the camera, lit
+    /// by the sun through its shadow and by the lamps (beams, glowing lamps in the mist). Off: height fog and god
+    /// rays as before.
+    pub volumetric: VolumetricFog,
+    /// Boxes of mist (a pit, steam over a yard), seen with `volumetric` on (the first MAX_FOG_VOLUMES).
+    pub fog_volumes: Vec<FogVolume>,
+    /// The sun's shadow as rings of maps round the camera (clipmap.rs), sharp close up and reaching far in big worlds;
+    /// Off: the whole-place map with the near (and middle) cascades.
+    pub sun_clipmap: SunClipmap,
 }
 
 /// The ground under everything (a terrain): its colour and its heights over an area of the world.
@@ -553,7 +581,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new() }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new(), lamp_shadows: LampShadows::Off, gi: GiVolume::Off, volumetric: VolumetricFog::default(), fog_volumes: Vec::new(), sun_clipmap: SunClipmap::Off }
     }
 }
 
@@ -622,6 +650,14 @@ struct GpuFrame {
     vt_more: [f32; 4],
     sun_mid_view_proj: [[f32; 4]; 4],
     cascade_mid: [f32; 4],
+    /// The light probe grid (gi.rs): its lowest cell and spacing; its size and whether it's on.
+    gi: [f32; 4],
+    gi_more: [f32; 4],
+    /// Volumetric fog: on, slices, the grid's near and far ends (metres).
+    froxel: [f32; 4],
+    /// The sun's clipmap rings' views, and how many, the first one's reach, the maps' size, their depth (metres).
+    clip_view_proj: [[[f32; 4]; 4]; clipmap::MAX_LEVELS],
+    clip_info: [f32; 4],
 }
 
 pub const SHADOW_SIZE: u32 = 2048;
@@ -642,6 +678,8 @@ const SHADOW_VIEWS: usize = SPOT_SHADOWS + POINT_SHADOWS * 6;
 const SUN_NEAR_SLOT: usize = SHADOW_VIEWS;
 /// The middle sun shadow's view (a game's wider ring round the camera, `mid_shadow_radius`), after that.
 const SUN_MID_SLOT: usize = SHADOW_VIEWS + 1;
+/// The sun's clipmap rings' views, after those.
+const CLIP_SLOT: usize = SHADOW_VIEWS + 2;
 /// How far round the camera the near sun shadow reaches (metres).
 pub const NEAR_SHADOW_RADIUS: f32 = 24.0;
 
@@ -683,12 +721,6 @@ struct VtGpu {
     sent: u64,
 }
 
-struct GpuDetail {
-    detail: hearth_detail::Detail,
-    vertices: wgpu::Buffer,
-    skin: wgpu::Buffer,
-    bounds: (Vec3, Vec3),
-}
 
 /// One thing to draw this frame.
 /// The shared buffer of every thing's numbers (`GpuObject`s, each at a multiple of the card's uniform alignment) and
@@ -705,7 +737,7 @@ struct ObjectPool {
 
 /// A material's pictures and the ground's: what a binding depends on (besides the shared buffer).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct GroupKey([Option<TextureId>; 8]);
+struct GroupKey([Option<TextureId>; 8], Option<BakedAnimId>);
 
 struct Item {
     vb: wgpu::Buffer,
@@ -756,8 +788,33 @@ struct GpuMesh {
     bounds: (Vec3, Vec3),
 }
 
+
 pub struct Renderer {
     spot_pipeline: wgpu::RenderPipeline,
+    /// Many lamps' shadows (many_lights.rs): the atlas (one layer per view; one tiny layer while off) at its
+    /// setting, the views the shader reads, a buffer and binding per view drawn in a frame, the bookkeeping, and this
+    /// frame's first view per lamp (by its place in the scene's list).
+    atlas_map: wgpu::Texture,
+    atlas_array: wgpu::TextureView,
+    atlas_setting: LampShadows,
+    atlas_views: wgpu::Buffer,
+    atlas_view_bufs: Vec<wgpu::Buffer>,
+    atlas_groups: Vec<wgpu::BindGroup>,
+    atlas: many_lights::Atlas,
+    atlas_first: HashMap<usize, u32>,
+    /// The light probe grid (gi.rs): its setting, bookkeeping, what's on the card, and a frame buffer per view drawn.
+    gi_setting: GiVolume,
+    gi_grid: gi::GiGrid,
+    gi_gpu: gi::GiGpu,
+    gi_frames: Vec<wgpu::Buffer>,
+    /// Volumetric fog's grid and passes (a tiny one while off).
+    fog_pass: fog::FogPass,
+    /// The sun's clipmap: the rings' maps (one tiny layer while off), their setting, bookkeeping and this frame's views.
+    clip_map: wgpu::Texture,
+    clip_array: wgpu::TextureView,
+    clip_setting: SunClipmap,
+    clip: clipmap::Clipmap,
+    clip_views: Vec<Mat4>,
     spot_map: wgpu::Texture,
     spot_views: Vec<wgpu::Buffer>,
     spot_groups: Vec<wgpu::BindGroup>,
@@ -815,7 +872,18 @@ pub struct Renderer {
     textures: HashMap<TextureId, wgpu::TextureView>,
     /// Textures replaced every frame (video), with their size.
     video_textures: HashMap<TextureId, (wgpu::Texture, u32, u32)>,
-    details: HashMap<DetailId, GpuDetail>,
+    details: HashMap<DetailId, detail_gpu::Pool>,
+    /// Detail models picked on the graphics card (a compute pass, one indirect draw each); off: the processor picks
+    /// them and makes their index lists each frame (the fallback for weak cards).
+    pub detail_on_gpu: bool,
+    /// How many pages (about 64 KB each) a streamed detail model keeps on the card: the quality setting (the laptop's
+    /// Low: 64; the strong PC: 1024).
+    pub detail_pool_pages: u32,
+    /// How many pages a streamed detail model reads at once.
+    pub detail_pages_at_once: usize,
+    detail_cut: detail_gpu::CutPass,
+    /// Each placed detail model's index lists this frame, by its place in the scene's list.
+    detail_lists: HashMap<usize, detail_gpu::Lists>,
     /// Triangles drawn in the last frame (all objects and the detail models' chosen pieces).
     pub last_triangles: u64,
     /// Things drawn in the last frame (about one draw call each, before shadows).
@@ -843,10 +911,17 @@ pub struct Renderer {
     flat: wgpu::TextureView,
     /// Bone matrices for things that don't bend.
     no_bones: wgpu::Buffer,
+    /// Stands in for a crowd's baked animation where there's none (binding 11).
+    no_anim: wgpu::TextureView,
+    /// Crowds' baked animations (`add_baked_animation`).
+    baked: HashMap<BakedAnimId, wgpu::TextureView>,
     sampler: wgpu::Sampler,
     next_mesh: u32,
     pub width: u32,
     pub height: u32,
+    /// The size the 3D picture is drawn at: `width` by `height`, or smaller with the upscaler on
+    /// (`Post::upscale`); the finished picture is always `width` by `height`.
+    render_size: [u32; 2],
     color: wgpu::Texture,
     depth: wgpu::Texture,
     post: post::PostChain,
@@ -970,8 +1045,13 @@ fn uniform_entry() -> wgpu::BindGroupLayoutEntry {
 }
 
 fn targets(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::Texture) {
+    (color_target(device, width, height), depth_target(device, width, height))
+}
+
+/// The finished picture.
+fn color_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
     let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
-    let color = device.create_texture(&wgpu::TextureDescriptor {
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("hearth colour"),
         size,
         mip_level_count: 1,
@@ -980,8 +1060,13 @@ fn targets(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wg
         format: COLOR,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
-    });
-    let depth = device.create_texture(&wgpu::TextureDescriptor {
+    })
+}
+
+/// The 3D picture's depth (its size: `Renderer::render_size`).
+fn depth_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture {
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
+    device.create_texture(&wgpu::TextureDescriptor {
         label: Some("hearth depth"),
         size,
         mip_level_count: 1,
@@ -991,8 +1076,7 @@ fn targets(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wg
         // Copied for the water (it sees what's under it).
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
-    });
-    (color, depth)
+    })
 }
 
 impl Renderer {
@@ -1103,6 +1187,15 @@ impl Renderer {
                 // virtual texturing: the page cache and the page table (every size a level)
                 texture_entry(12, wgpu::TextureSampleType::Float { filterable: true }),
                 texture_entry(13, wgpu::TextureSampleType::Float { filterable: true }),
+                // many lamps' shadows: the atlas and its views
+                wgpu::BindGroupLayoutEntry { binding: 14, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
+                storage_entry(15),
+                // the light probe grid
+                storage_entry(16),
+                // volumetric fog, added up from the camera (read with the probes' sampler)
+                wgpu::BindGroupLayoutEntry { binding: 17, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D3, multisampled: false }, count: None },
+                // the sun's clipmap rings
+                wgpu::BindGroupLayoutEntry { binding: 18, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
             ],
         });
         let shadow_frame_layout = uniform_layout(&device, "shadow frame", wgpu::ShaderStages::VERTEX_FRAGMENT);
@@ -1134,6 +1227,8 @@ impl Renderer {
                 texture_entry(9, wgpu::TextureSampleType::Float { filterable: true }),
                 // an occlusion picture of its own
                 texture_entry(10, wgpu::TextureSampleType::Float { filterable: true }),
+                // a crowd's baked animation (crowd.rs): every clip's bones, read where the corners are
+                wgpu::BindGroupLayoutEntry { binding: 11, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hearth pbr"), bind_group_layouts: &[Some(&frame_layout), Some(&object_layout)], immediate_size: 0 });
@@ -1261,13 +1356,26 @@ impl Renderer {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
-        let spot_views: Vec<wgpu::Buffer> = (0..SHADOW_VIEWS + 2)
+        let spot_views: Vec<wgpu::Buffer> = (0..CLIP_SLOT + clipmap::MAX_LEVELS)
             .map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("spot view"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }))
             .collect();
         let spot_groups: Vec<wgpu::BindGroup> = spot_views
             .iter()
             .map(|b| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("spot view"), layout: &spot_view_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: b.as_entire_binding() }] }))
             .collect();
+        let atlas_view_bufs: Vec<wgpu::Buffer> = (0..many_lights::MOST_PER_FRAME)
+            .map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("lamp atlas view"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }))
+            .collect();
+        let atlas_groups: Vec<wgpu::BindGroup> = atlas_view_bufs
+            .iter()
+            .map(|b| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lamp atlas view"), layout: &spot_view_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: b.as_entire_binding() }] }))
+            .collect();
+        let atlas_views = storage_buffer(&device, "lamp atlas views", (LampShadows::Max.layers() as usize * std::mem::size_of::<many_lights::AtlasView>()) as u64);
+        let (atlas_map, atlas_array) = atlas_target(&device, LampShadows::Off);
+        let gi_gpu = gi::GiGpu::new(&device, GiVolume::Off, HDR, DEPTH);
+        let fog_pass = fog::FogPass::new(&device, FogQuality::Off);
+        let (clip_map, clip_array) = clip_target(&device, SunClipmap::Off);
+        let gi_frames: Vec<wgpu::Buffer> = (0..gi::MOST_PER_FRAME * 6).map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("gi probe frame"), size: std::mem::size_of::<GpuFrame>() as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false })).collect();
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hearth sky"),
             layout: Some(&sky_layout),
@@ -1344,6 +1452,7 @@ impl Renderer {
         let compute_layout = compute::layout(&device);
         let water_pass = water::WaterPass::new(&device, HDR, DEPTH);
         let cull_pass = instancing::CullPass::new(&device);
+        let detail_cut = detail_gpu::CutPass::new(&device);
         let one_place = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("one copy"), contents: bytemuck::cast_slice(&Mat4::IDENTITY.to_cols_array()), usage: wgpu::BufferUsages::VERTEX });
         let decal_pass = decals::DecalPass::new(&device, HDR);
         let ssr = ssr::SsrPass::new(&device, HDR, width, height);
@@ -1386,8 +1495,27 @@ impl Renderer {
         let probe_none = device
             .create_texture(&wgpu::TextureDescriptor { label: Some("no probes"), size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 6 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: HDR, usage: wgpu::TextureUsages::TEXTURE_BINDING, view_formats: &[] })
             .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+        let no_anim = crowd::upload(&device, &queue, &BakedFrames::default());
         Ok(Renderer {
             spot_pipeline,
+            atlas_map,
+            atlas_array,
+            atlas_setting: LampShadows::Off,
+            atlas_views,
+            atlas_view_bufs,
+            atlas_groups,
+            atlas: many_lights::Atlas::default(),
+            atlas_first: HashMap::new(),
+            gi_setting: GiVolume::Off,
+            gi_grid: gi::GiGrid::new(GiVolume::Off),
+            gi_gpu,
+            gi_frames,
+            fog_pass,
+            clip_map,
+            clip_array,
+            clip_setting: SunClipmap::Off,
+            clip: clipmap::Clipmap::default(),
+            clip_views: Vec::new(),
             spot_map,
             spot_views,
             spot_groups,
@@ -1443,10 +1571,13 @@ impl Renderer {
             white,
             flat,
             no_bones,
+            no_anim,
+            baked: HashMap::new(),
             sampler,
             next_mesh: 1,
             width,
             height,
+            render_size: [width, height],
             color,
             depth,
             post,
@@ -1454,6 +1585,11 @@ impl Renderer {
             gpu_particle_pass,
             water_pass,
             cull_pass,
+            detail_cut,
+            detail_lists: HashMap::new(),
+            detail_on_gpu: true,
+            detail_pool_pages: 512,
+            detail_pages_at_once: 4,
             instance_sets: HashMap::new(),
             culled: HashMap::new(),
             near_culled: HashMap::new(),
@@ -1521,6 +1657,9 @@ impl Renderer {
             None => (None, None, None),
         };
         let mut fresh = Renderer::build(self.instance.clone(), surface, self.width, self.height).map_err(|e| format!("the graphics card was lost ({why}) and couldn't be started again: {e}"))?;
+        fresh.detail_on_gpu = self.detail_on_gpu;
+        fresh.detail_pool_pages = self.detail_pool_pages;
+        fresh.detail_pages_at_once = self.detail_pages_at_once;
         if let (Some((w, h)), Some(m)) = (size, mode) {
             fresh.resize_window(w, h);
             fresh.set_vsync(m != wgpu::PresentMode::AutoNoVsync);
@@ -1536,6 +1675,12 @@ impl Renderer {
         for (id, d) in &kept.details {
             fresh.forced_id = Some(*id);
             if let Err(e) = fresh.add_detail(d.clone()) {
+                problems.push(e);
+            }
+        }
+        for (id, path) in &kept.detail_files {
+            fresh.forced_id = Some(*id);
+            if let Err(e) = fresh.add_detail_file(path) {
                 problems.push(e);
             }
         }
@@ -1569,6 +1714,12 @@ impl Renderer {
                 problems.push(e);
             }
         }
+        for (id, frames) in &kept.baked {
+            fresh.forced_id = Some(*id);
+            if let Err(e) = fresh.add_baked_animation(frames) {
+                problems.push(e);
+            }
+        }
         fresh.forced_id = None;
         fresh.next_mesh = self.next_mesh;
         fresh.recoveries = self.recoveries + 1;
@@ -1582,30 +1733,12 @@ impl Renderer {
 
     /// Puts a mesh on the graphics card.
     pub fn add_mesh(&mut self, mesh: &MeshData) -> Result<MeshId, String> {
-        if mesh.indices.is_empty() || !mesh.indices.len().is_multiple_of(3) {
-            return Err("a mesh needs whole triangles".into());
-        }
-        if let Some(bad) = mesh.indices.iter().find(|&&i| i as usize >= mesh.vertices.len()) {
-            return Err(format!("a triangle uses vertex {bad}, but the mesh has {}", mesh.vertices.len()));
-        }
+        check_mesh(mesh)?;
         let rays = if self.rt.is_some() { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
         let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | rays });
         let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("indices"), contents: bytemuck::cast_slice(&mesh.indices), usage: wgpu::BufferUsages::INDEX | rays });
         // Bones: four indices and four weights (0 to 255) a vertex; zeros for meshes that don't bend.
-        let mut skin_bytes = vec![0u8; mesh.vertices.len() * 8];
-        if !mesh.joints.is_empty() {
-            if mesh.joints.len() != mesh.vertices.len() || mesh.weights.len() != mesh.vertices.len() {
-                return Err("a skinned mesh needs bones and weights for every vertex".into());
-            }
-            for (k, (j, w)) in mesh.joints.iter().zip(&mesh.weights).enumerate() {
-                let total: f32 = w.iter().sum::<f32>().max(1e-6);
-                skin_bytes[k * 8..k * 8 + 4].copy_from_slice(j);
-                for c in 0..4 {
-                    skin_bytes[k * 8 + 4 + c] = ((w[c] / total).clamp(0.0, 1.0) * 255.0).round() as u8;
-                }
-            }
-        }
-        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skin"), contents: &skin_bytes, usage: wgpu::BufferUsages::VERTEX });
+        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skin"), contents: &skin_bytes(mesh), usage: wgpu::BufferUsages::VERTEX });
         let id = MeshId(self.next_id());
         let (lo, hi) = mesh.vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| {
             let p = Vec3::from(v.pos);
@@ -1620,16 +1753,52 @@ impl Renderer {
         Ok(id)
     }
 
+    /// A helper that puts meshes and textures on the graphics card from other threads (fast geometry streaming:
+    /// a streamed part's buffers and pictures, mipmaps and all, are made off the window's thread). What it makes is
+    /// handed back here with `add_ready_mesh` / `add_ready_texture`, which only file it under an id.
+    pub fn uploader(&self) -> Uploader {
+        Uploader { device: self.device.clone(), queue: self.queue.clone(), rays: self.rt.is_some(), generation: self.recoveries }
+    }
+
+    /// Which graphics device this is (it changes when a lost device is made again); an `Uploader` from an older
+    /// one is replaced.
+    pub fn generation(&self) -> u32 {
+        self.recoveries
+    }
+
+    /// Files a mesh an `Uploader` made. One made for a lost device is made again here from its kept data.
+    pub fn add_ready_mesh(&mut self, ready: ReadyMesh) -> Result<MeshId, String> {
+        if ready.generation != self.recoveries || ready.rays != self.rt.is_some() {
+            return self.add_mesh(&ready.data);
+        }
+        let id = MeshId(self.next_id());
+        if self.rt.is_some() {
+            let b = rt::RayTracing::add_mesh(&self.device, &self.queue, &ready.vertices, &ready.indices, ready.data.vertices.len() as u32, ready.data.indices.len() as u32, std::mem::size_of::<Vertex>() as u64);
+            self.rt_meshes.insert(id, b);
+        }
+        self.meshes.insert(id, GpuMesh { vertices: ready.vertices, indices: ready.indices, skin: ready.skin, count: ready.data.indices.len() as u32, bounds: ready.bounds });
+        self.kept.meshes.insert(id.0, ready.data);
+        Ok(id)
+    }
+
+    /// Files a texture an `Uploader` made (made again here when it was for a lost device).
+    pub fn add_ready_texture(&mut self, ready: ReadyTexture) -> Result<TextureId, String> {
+        if ready.generation != self.recoveries {
+            return self.add_texture_as(&ready.rgba, ready.width, ready.height, ready.data);
+        }
+        let id = TextureId(self.next_id());
+        self.textures.insert(id, ready.view);
+        self.kept.textures.insert(id.0, (ready.rgba, ready.width, ready.height, ready.data));
+        Ok(id)
+    }
+
     /// Puts a Nanite-style detail model (from hearth-detail) on the graphics card.
     pub fn add_detail(&mut self, detail: hearth_detail::Detail) -> Result<DetailId, String> {
         if detail.clusters.is_empty() {
             return Err("the detail model has no pieces".into());
         }
-        let vertices: Vec<Vertex> = detail.vertices.iter().map(|v| Vertex { pos: v.pos, normal: v.normal, uv: v.uv }).collect();
-        let (lo, hi) = vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(Vec3::from(v.pos)), hi.max(Vec3::from(v.pos))));
-        let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail vertices"), contents: bytemuck::cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX });
+        let pool = detail_gpu::Pool::new(&self.device, &self.queue, hearth_detail::pages::Paged::from_detail(&detail, hearth_detail::pages::PAGE_BYTES), 0, None)?;
         let id = DetailId(self.next_id());
-        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail skin"), contents: &vec![0u8; vertices.len() * 8], usage: wgpu::BufferUsages::VERTEX });
         // In the rays: the full detail's triangles (the pieces of level 0).
         if self.rt.is_some() {
             let full: Vec<u32> = detail.clusters.iter().filter(|c| c.level == 0).flat_map(|c| detail.indices[c.first_index as usize..(c.first_index + c.index_count) as usize].iter().copied()).collect();
@@ -1638,9 +1807,136 @@ impl Renderer {
                 self.rt_details.insert(id, b);
             }
         }
-        self.kept.details.insert(id.0, detail.clone());
-        self.details.insert(id, GpuDetail { detail, vertices: buffer, skin, bounds: (lo, hi) });
+        self.kept.details.insert(id.0, detail);
+        self.details.insert(id, pool);
         Ok(id)
+    }
+
+    /// A detail model from a `.hdetail` file. A paged one (`hearth-detail --pages`) streams: only its table and its
+    /// coarsest pieces are read now, the finer pages come in from the file on another thread as the camera wants
+    /// them, up to `detail_pool_pages` kept on the card. A whole one is read at once.
+    pub fn add_detail_file(&mut self, path: &std::path::Path) -> Result<DetailId, String> {
+        let mut head = [0u8; 4];
+        {
+            use std::io::Read;
+            let mut f = std::fs::File::open(path).map_err(|e| format!("can't open {}: {e}", path.display()))?;
+            f.read_exact(&mut head).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        if !hearth_detail::pages::is_paged(&head) {
+            let bytes = std::fs::read(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+            return self.add_detail(hearth_detail::format::read(&bytes)?);
+        }
+        let paged = detail_gpu::open(path)?;
+        let pool = detail_gpu::Pool::new(&self.device, &self.queue, paged, self.detail_pool_pages, Some(path.to_path_buf()))?;
+        let id = DetailId(self.next_id());
+        self.kept.detail_files.insert(id.0, path.to_path_buf());
+        self.details.insert(id, pool);
+        Ok(id)
+    }
+
+    /// Detail models still reading pages (or holding read ones until what they need is in).
+    pub fn detail_streaming(&self) -> bool {
+        self.details.values().any(|d| d.busy())
+    }
+
+    /// A detail model's pages on the card and in all.
+    pub fn detail_pages(&self, id: DetailId) -> Option<(usize, usize)> {
+        self.details.get(&id).map(|d| (d.paged.resident_pages(), d.paged.pages.len()))
+    }
+
+    /// What went wrong streaming detail pages (a page that couldn't be read), since last asked.
+    pub fn take_detail_notes(&mut self) -> Vec<String> {
+        self.details.values_mut().flat_map(|d| std::mem::take(&mut d.notes)).collect()
+    }
+
+    /// Triangles the graphics card drew for the scene's detail model at `index` in the last frame (read back from
+    /// its draw: slow, for tests and the profiler). None when it was picked by the processor.
+    pub fn detail_drawn(&self, index: usize) -> Result<Option<u32>, String> {
+        let Some(lists) = self.detail_lists.get(&index) else { return Ok(None) };
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("detail: read back"), size: 20, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("detail: read back") });
+        encoder.copy_buffer_to_buffer(&lists.args, 0, &readback, 0, 20);
+        self.queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("the graphics card stopped: {e}"))?;
+        rx.recv().map_err(|_| "the count never came back".to_string())?.map_err(|e| format!("the count couldn't be read: {e}"))?;
+        let view = slice.get_mapped_range().map_err(|e| format!("the count couldn't be read: {e}"))?;
+        let n = u32::from_le_bytes([view[0], view[1], view[2], view[3]]);
+        Ok(Some(n / 3))
+    }
+
+    /// Picks each placed detail model's pieces on the graphics card (before anything is drawn), after taking in the
+    /// pages read since last frame and asking for the ones the camera wants next.
+    fn cut_details(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) {
+        self.detail_lists.retain(|k, _| *k < scene.details.len());
+        let ppu = self.render_size[1] as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
+        for o in &scene.details {
+            if let Some(d) = self.details.get_mut(&o.detail) {
+                let camera = o.transform.inverse().transform_point3(scene.camera.eye);
+                d.seen_from = Some((camera.to_array(), ppu, o.max_pixels.max(0.05)));
+            }
+        }
+        let at_once = self.detail_pages_at_once.max(1);
+        for d in self.details.values_mut() {
+            d.stream(&self.queue, at_once);
+        }
+        if !self.detail_on_gpu || scene.details.is_empty() {
+            self.detail_lists.clear();
+            return;
+        }
+        let vp = scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32);
+        let planes = instancing::frustum_planes(vp).map(|p| p.to_array());
+        // the near sun shadow's box, at its sides only (what's behind its near plane still casts into it)
+        let near_planes = self.sun_near_view(scene).filter(|_| scene.shadows && scene.sun.is_some()).map(|m| {
+            let mut p = instancing::frustum_planes(m).map(|p| p.to_array());
+            p[4] = [0.0, 0.0, 0.0, 1.0];
+            p[5] = [0.0, 0.0, 0.0, 1.0];
+            p
+        });
+        let mut work: Vec<(wgpu::BindGroup, (u32, u32))> = Vec::new();
+        for (k, o) in scene.details.iter().enumerate() {
+            let Some(d) = self.details.get(&o.detail) else { continue };
+            let camera = o.transform.inverse().transform_point3(scene.camera.eye).to_array();
+            let max = o.max_pixels.max(0.05);
+            let n = d.paged.clusters.len() as u32;
+            let cap = d.capacity();
+            if self.detail_lists.get(&k).is_none_or(|l| l.capacity != cap || l.shadow.is_some() != near_planes.is_some()) {
+                self.detail_lists.insert(k, detail_gpu::Lists::new(&self.device, cap, near_planes.is_some()));
+            }
+            let Some(lists) = self.detail_lists.get_mut(&k) else { continue };
+            lists.triangles = d.paged.triangle_count(&d.cut(camera, ppu, max)) as u32;
+            let mut jobs = vec![(&lists.args, &lists.uniform, Some(planes), 0u32)];
+            if let (Some((a, u)), Some(np)) = (&lists.shadow, near_planes) {
+                jobs.push((a, u, Some(np), cap as u32));
+            }
+            for (args, uniform, pl, offset) in jobs {
+                let u = detail_gpu::params(&o.transform, pl, camera, ppu, max, n, offset);
+                self.queue.write_buffer(uniform, 0, bytemuck::bytes_of(&u));
+                self.queue.write_buffer(args, 0, bytemuck::cast_slice(&[0u32, 1, offset, 0, 0]));
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("detail: cut"),
+                    layout: &self.detail_cut.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: d.clusters().as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: d.indices().as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: lists.out.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: args.as_entire_binding() },
+                    ],
+                });
+                work.push((group, detail_gpu::groups(n)));
+            }
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hearth detail: cut"), timestamp_writes: None });
+        pass.set_pipeline(&self.detail_cut.pipeline);
+        for (g, (x, y)) in &work {
+            pass.set_bind_group(0, g, &[]);
+            pass.dispatch_workgroups(*x, *y, 1);
+        }
     }
 
     /// Triangles (points and three corners each) as a ray tracing structure, or None without ray tracing or with no
@@ -1802,13 +2098,31 @@ impl Renderer {
     /// Only the picture the scene is drawn into (an editor's view inside a panel).
     pub fn resize_picture(&mut self, width: u32, height: u32) {
         if width > 0 && height > 0 && (width, height) != (self.width, self.height) {
-            (self.color, self.depth) = targets(&self.device, width, height);
-            self.rt_shadow = rt_shadow_target(&self.device, width, height);
-            self.post.resize(&self.device, width, height);
-            self.ao.resize(&self.device, width, height);
-            self.ssr.resize(&self.device, width, height);
+            self.color = color_target(&self.device, width, height);
             (self.width, self.height) = (width, height);
+            // the 3D picture at its own size again (the next frame shrinks it if the upscaler is on)
+            self.set_render_size(width, height);
         }
+    }
+
+    /// The size the 3D picture is drawn at now (smaller than `width` by `height` with the upscaler on).
+    pub fn render_size(&self) -> (u32, u32) {
+        (self.render_size[0], self.render_size[1])
+    }
+
+    /// Draws the 3D picture at this size (the upscaler's smaller one, or the finished picture's): its depth,
+    /// shadows-by-rays, occlusion, reflections and the high-range picture are made again at it.
+    fn set_render_size(&mut self, w: u32, h: u32) {
+        let (w, h) = (w.max(1), h.max(1));
+        let fresh = [w, h] != self.render_size;
+        if fresh || self.depth.width() != w || self.depth.height() != h {
+            self.depth = depth_target(&self.device, w, h);
+            self.rt_shadow = rt_shadow_target(&self.device, w, h);
+            self.ao.resize(&self.device, w, h);
+            self.ssr.resize(&self.device, w, h);
+            self.render_size = [w, h];
+        }
+        self.post.resize(&self.device, w, h, self.width, self.height);
     }
 
     /// Only the window.
@@ -2016,7 +2330,8 @@ impl Renderer {
     }
 
     fn sun_box_view(&self, scene: &Scene, r: f32) -> Option<Mat4> {
-        if !scene.shadow_cascades || !scene.shadows {
+        // the clipmap's rings take the near and middle cascades' place
+        if !scene.shadow_cascades || !scene.shadows || (scene.sun_clipmap != SunClipmap::Off && scene.sun.is_some()) {
             return None;
         }
         let sun = scene.sun?;
@@ -2088,6 +2403,9 @@ impl Renderer {
                     g.spot_more[3] = slot as f32 + 1.0;
                 }
             }
+            if let Some(first) = self.atlas_first.get(&k) {
+                g.across[3] = *first as f32 + 1.0;
+            }
         }
         let (sun_dir, sun_color) = match scene.sun {
             Some(s) => {
@@ -2098,7 +2416,7 @@ impl Renderer {
         };
         let e = scene.camera.eye;
         // Drawn a fraction of a pixel off each frame when TAA is on (post.rs `jitter`).
-        let vp = self.post.jitter(&scene.post, self.width, self.height) * scene.camera.view_proj(self.width as f32 / self.height as f32);
+        let vp = self.post.jitter(&scene.post, self.render_size[0], self.render_size[1]) * scene.camera.view_proj(self.width as f32 / self.height as f32);
         let light = if scene.shadows { self.sun_view(scene) } else { None };
         let near = if light.is_some() { self.sun_near_view(scene) } else { None };
         let mid = if light.is_some() { self.sun_mid_view(scene) } else { None };
@@ -2158,7 +2476,7 @@ impl Renderer {
                 let f = (scene.camera.target - scene.camera.eye).normalize_or(Vec3::Y);
                 [f.x, f.y, f.z, clusters::depth_range(&scene.camera).0]
             },
-            cluster_more: [clusters::depth_range(&scene.camera).1, self.width as f32, self.height as f32, if scene.lights.len() > MAX_LIGHTS { 1.0 } else { 0.0 }],
+            cluster_more: [clusters::depth_range(&scene.camera).1, self.render_size[0] as f32, self.render_size[1] as f32, if scene.lights.len() > MAX_LIGHTS { 1.0 } else { 0.0 }],
             mirror: [0.0; 4],
             probes: {
                 let mut out = [[0.0f32; 4]; probes::MAX_PROBES];
@@ -2177,6 +2495,31 @@ impl Renderer {
                 _ => [0.0; 4],
             },
             vt_more: self.vt.as_ref().map(|v| [v.cache.pages as f32, v.cache.mips as f32, 1.0, v.cache.cache_pages as f32]).unwrap_or([0.0; 4]),
+            gi: {
+                let b = self.gi_grid.base;
+                [b.x as f32, b.y as f32, b.z as f32, self.gi_grid.spacing()]
+            },
+            gi_more: {
+                let d = self.gi_grid.dims();
+                [d[0] as f32, d[1] as f32, d[2] as f32, if self.gi_setting != GiVolume::Off && self.gi_grid.ready() > 0 { 1.0 } else { 0.0 }]
+            },
+            clip_view_proj: {
+                let mut m = [[[0.0f32; 4]; 4]; clipmap::MAX_LEVELS];
+                for (k, v) in self.clip_views.iter().take(clipmap::MAX_LEVELS).enumerate() {
+                    m[k] = v.to_cols_array_2d();
+                }
+                m
+            },
+            clip_info: if self.clip_setting != SunClipmap::Off && !self.clip_views.is_empty() {
+                [self.clip_views.len() as f32, self.clip_setting.first(), self.clip_setting.size() as f32, clipmap::DEPTH]
+            } else {
+                [0.0; 4]
+            },
+            froxel: if scene.volumetric.quality != FogQuality::Off && self.fog_pass.quality() == scene.volumetric.quality {
+                [1.0, scene.volumetric.quality.dims()[2] as f32, fog::FOG_NEAR, scene.volumetric.distance.max(fog::FOG_NEAR * 4.0)]
+            } else {
+                [0.0; 4]
+            },
         }
     }
 
@@ -2204,13 +2547,17 @@ impl Renderer {
         }
     }
 
-    fn group_key(&self, m: &Material) -> GroupKey {
-        GroupKey([m.texture, m.normal_map, m.metal_rough_map, m.emissive_map, m.height_map, m.occlusion_map, self.ground_now.map(|g| g.color), self.ground_now.and_then(|g| g.height)])
+    fn group_key(&self, m: &Material, anim: Option<BakedAnimId>) -> GroupKey {
+        GroupKey([m.texture, m.normal_map, m.metal_rough_map, m.emissive_map, m.height_map, m.occlusion_map, self.ground_now.map(|g| g.color), self.ground_now.and_then(|g| g.height)], anim)
     }
 
     /// A thing's binding: its pictures, and `buffer` (its numbers at the offset it's drawn with; bones for a skinned
     /// one).
-    fn object_group_with(&self, buffer: &wgpu::Buffer, m: &Material, bones: Option<&[Mat4]>) -> Result<wgpu::BindGroup, String> {
+    fn object_group_with(&self, buffer: &wgpu::Buffer, m: &Material, bones: Option<&[Mat4]>, anim: Option<BakedAnimId>) -> Result<wgpu::BindGroup, String> {
+        let anim_view = match anim {
+            Some(a) => self.baked.get(&a).ok_or_else(|| format!("a crowd uses baked animation {a:?}, which isn't on the graphics card"))?,
+            None => &self.no_anim,
+        };
         let get = |t: Option<TextureId>, missing: &'static str| -> Result<&wgpu::TextureView, String> {
             match t {
                 Some(t) => self.textures.get(&t).ok_or_else(|| format!("a material uses texture {t:?}, which isn't on the graphics card")),
@@ -2249,6 +2596,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(ground_color) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(ground_height) },
                 wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(occlusion) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(anim_view) },
             ],
         }))
     }
@@ -2275,15 +2623,26 @@ impl Renderer {
         pool.data.clear();
         let buffer = pool.buffer.clone().expect("made above");
         // one thing's numbers into the shared buffer and its binding (kept for its pictures): (binding, offset)
-        let place = |pool: &mut ObjectPool, transform: &Mat4, prev: &Mat4, m: &Material| -> Result<(wgpu::BindGroup, u32), String> {
+        let place = |pool: &mut ObjectPool, transform: &Mat4, prev: &Mat4, m: &Material, crowd: Option<CrowdDraw>| -> Result<(wgpu::BindGroup, u32), String> {
             let offset = pool.data.len() as u64;
-            pool.data.extend_from_slice(bytemuck::bytes_of(&self.object_data(transform, prev, m, None)));
+            let mut data = self.object_data(transform, prev, m, None);
+            // a crowd's copies: their baked clips (2) or their impostor pictures (3)
+            data.params[3] = match crowd {
+                Some(CrowdDraw::Baked(_)) => 2.0,
+                Some(CrowdDraw::Impostor) => 3.0,
+                None => data.params[3],
+            };
+            pool.data.extend_from_slice(bytemuck::bytes_of(&data));
             pool.data.resize((offset + pool.stride) as usize, 0);
-            let key = self.group_key(m);
+            let anim = match crowd {
+                Some(CrowdDraw::Baked(a)) => Some(a),
+                _ => None,
+            };
+            let key = self.group_key(m, anim);
             let group = match pool.groups.get(&key) {
                 Some(g) => g.clone(),
                 None => {
-                    let g = self.object_group_with(&buffer, m, None)?;
+                    let g = self.object_group_with(&buffer, m, None, anim)?;
                     pool.groups.insert(key, g.clone());
                     g
                 }
@@ -2309,7 +2668,7 @@ impl Renderer {
             let n = seen.entry(o.mesh).or_insert(0);
             let prev = self.prev_places.get(&(o.mesh, *n)).copied().unwrap_or(o.transform);
             *n += 1;
-            let (group, offset) = place(&mut pool, &o.transform, &prev, &o.material)?;
+            let (group, offset) = place(&mut pool, &o.transform, &prev, &o.material, None)?;
             items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, mesh.bounds) });
         }
         for s in &scene.skinned {
@@ -2317,25 +2676,30 @@ impl Renderer {
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
             // skinned: a buffer of its own (its bones change every frame)
             let own = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skinned object"), contents: bytemuck::bytes_of(&self.object_data(&o.transform, &o.transform, &o.material, Some(&s.bones))), usage: wgpu::BufferUsages::UNIFORM });
-            let group = self.object_group_with(&own, &o.material, Some(&s.bones))?;
+            let group = self.object_group_with(&own, &o.material, Some(&s.bones), None)?;
             items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: None });
         }
-        // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
-        let pixels_per_unit = self.height as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
-        for o in &scene.details {
+        // Detail models: the pieces for this camera (full detail near, far fewer triangles far away), picked on the
+        // graphics card (cut_details) or, as the fallback, here.
+        let pixels_per_unit = self.render_size[1] as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
+        for (k, o) in scene.details.iter().enumerate() {
             let d = self.details.get(&o.detail).ok_or_else(|| format!("a thing in the scene uses detail model {:?}, which isn't on the graphics card", o.detail))?;
-            let camera = o.transform.inverse().transform_point3(scene.camera.eye);
-            let chosen = d.detail.cut_for_camera(camera.to_array(), pixels_per_unit, o.max_pixels.max(0.05));
-            let mut indices: Vec<u32> = Vec::new();
-            for c in chosen {
-                let c = &d.detail.clusters[c];
-                indices.extend_from_slice(&d.detail.indices[c.first_index as usize..(c.first_index + c.index_count) as usize]);
+            if let Some(lists) = self.detail_lists.get(&k).filter(|_| self.detail_on_gpu) {
+                if lists.triangles == 0 {
+                    continue;
+                }
+                let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material, None)?;
+                let shadow = lists.shadow.as_ref().map(|(a, _)| (self.one_place.clone(), a.clone()));
+                items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib: lists.out.clone(), count: lists.triangles * 3, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: Some((self.one_place.clone(), lists.args.clone())), near_culled: shadow, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
+                continue;
             }
+            let camera = o.transform.inverse().transform_point3(scene.camera.eye);
+            let indices = d.indices_of(&d.cut(camera.to_array(), pixels_per_unit, o.max_pixels.max(0.05)));
             if indices.is_empty() {
                 continue;
             }
             let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
-            let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material)?;
+            let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material, None)?;
             items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
         }
         // Many copies of a mesh: the ones in view, culled and counted on the card (cull_instanced).
@@ -2346,7 +2710,7 @@ impl Renderer {
             if set.count == 0 {
                 continue;
             }
-            let (group, offset) = place(&mut pool, &Mat4::IDENTITY, &Mat4::IDENTITY, &inst.material)?;
+            let (group, offset) = place(&mut pool, &Mat4::IDENTITY, &Mat4::IDENTITY, &inst.material, inst.crowd)?;
             items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: inst.material.double_sided, far_copies: inst.min_distance > 0.0, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())), near_culled: self.near_culled.get(&k).map(|n| (n.dst.clone(), n.args.clone())), shader: inst.material.shader, ball: None });
         }
         if !pool.data.is_empty() {
@@ -2490,6 +2854,21 @@ impl Renderer {
         Ok(())
     }
 
+    /// A crowd's clips, baked (`crowd::BakedFrames`): its copies play them on the card, each from its own start
+    /// and at its own speed (`Instanced::crowd`, `crowd::crowd_place`), with no bones sent per copy.
+    pub fn add_baked_animation(&mut self, frames: &BakedFrames) -> Result<BakedAnimId, String> {
+        frames.check(self.device.limits().max_texture_dimension_2d)?;
+        let id = BakedAnimId(self.next_id());
+        self.baked.insert(id, crowd::upload(&self.device, &self.queue, frames));
+        self.kept.baked.insert(id.0, frames.clone());
+        Ok(id)
+    }
+
+    pub fn remove_baked_animation(&mut self, id: BakedAnimId) {
+        self.baked.remove(&id);
+        self.kept.baked.remove(&id.0);
+    }
+
     pub fn remove_instances(&mut self, id: InstancesId) {
         self.instance_sets.remove(&id);
         self.kept.instances.remove(&id.0);
@@ -2550,6 +2929,159 @@ impl Renderer {
         Renderer::draw_items_as(&mut pass, items.iter().filter(|i| item_in(i, &planes, 4)), true, slot == SUN_NEAR_SLOT);
     }
 
+    /// Draws one view of a lamp's shadow into its atlas layer (`i`: which of the frame's buffers to use).
+    fn atlas_view(&self, encoder: &mut wgpu::CommandEncoder, i: usize, layer: u32, m: Mat4, items: &[Item]) {
+        let (Some(buf), Some(group)) = (self.atlas_view_bufs.get(i), self.atlas_groups.get(i)) else { return };
+        self.queue.write_buffer(buf, 0, bytemuck::cast_slice(&m.to_cols_array()));
+        let view = self.atlas_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: layer, array_layer_count: Some(1), ..Default::default() });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hearth lamp atlas shadow"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.spot_pipeline);
+        pass.set_bind_group(0, group, &[]);
+        let planes = instancing::frustum_planes(m);
+        // copies' far meshes too: a lamp's view is short, so only the near copies are in it anyway
+        Renderer::draw_items_as(&mut pass, items.iter().filter(|it| item_in(it, &planes, 4)), true, false);
+    }
+
+    /// Plans this frame's many-lamp shadows: the atlas made for the scene's setting, the lamps that get views,
+    /// the views' list sent to the card; returns the views to draw (layer, matrix).
+    fn plan_lamp_shadows(&mut self, scene: &Scene) -> Vec<(u32, Mat4)> {
+        let setting = if scene.shadows { scene.lamp_shadows } else { LampShadows::Off };
+        if setting != self.atlas_setting {
+            (self.atlas_map, self.atlas_array) = atlas_target(&self.device, setting);
+            self.atlas_setting = setting;
+        }
+        self.atlas_first.clear();
+        if setting == LampShadows::Off || scene.lights.is_empty() {
+            return Vec::new();
+        }
+        let lights = &scene.lights[..scene.lights.len().min(MAX_LIGHTS + clusters::MAX_CLUSTERED)];
+        let mut skip = spot_shadow_list(scene);
+        skip.extend(point_shadow_list(scene));
+        let chosen = many_lights::choose(lights, &skip, &scene.camera, self.width as f32 / self.height.max(1) as f32, setting.layers());
+        let plan = self.atlas.plan(lights, &chosen, setting.layers(), setting.per_frame(), setting.size());
+        if !plan.views.is_empty() {
+            self.queue.write_buffer(&self.atlas_views, 0, bytemuck::cast_slice(&plan.views));
+        }
+        self.atlas_first = plan.first;
+        plan.draw
+    }
+
+    /// Makes the light probe grid for the scene's setting and moves it with the camera (forgotten probes cleared).
+    fn follow_gi(&mut self, scene: &Scene) {
+        if scene.gi != self.gi_setting {
+            self.gi_gpu = gi::GiGpu::new(&self.device, scene.gi, HDR, DEPTH);
+            self.gi_grid = gi::GiGrid::new(scene.gi);
+            self.gi_setting = scene.gi;
+        }
+        if scene.gi == GiVolume::Off {
+            return;
+        }
+        let forgotten = self.gi_grid.follow(scene.camera.eye);
+        let zero = [0u8; gi::PROBE_BYTES as usize];
+        if forgotten.len() == scene.gi.probes() {
+            let all = vec![0u8; scene.gi.probes() * gi::PROBE_BYTES as usize];
+            self.queue.write_buffer(&self.gi_gpu.probes, 0, &all);
+        } else {
+            for s in forgotten {
+                self.queue.write_buffer(&self.gi_gpu.probes, s as u64 * gi::PROBE_BYTES, &zero);
+            }
+        }
+    }
+
+    /// Photographs this frame's share of the light probe grid (the scene's solid things, lit as usual, the grid's
+    /// own light included so light bounces more each time) and turns the views into the probes' colours.
+    fn photograph_gi(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder, items: &[Item]) {
+        let jobs = self.gi_grid.pick(scene.camera.eye, scene.gi.per_frame().min(gi::MOST_PER_FRAME));
+        if jobs.is_empty() {
+            return;
+        }
+        let depth_view = self.gi_gpu.depth.create_view(&Default::default());
+        let c = scene.clear;
+        let reach = self.gi_grid.spacing() * self.gi_grid.dims()[0] as f32;
+        let base = self.frame_data(scene);
+        for (j, (_, cell)) in jobs.iter().enumerate() {
+            let at = self.gi_grid.position(*cell);
+            for (face, (f, up)) in probes::FACES.into_iter().enumerate() {
+                let fcam = Camera { eye: at, target: at + f, up, fov: 90.0, near: 0.05, far: reach };
+                let fvp = fcam.view_proj(1.0);
+                let mut ff = base;
+                ff.view_proj = fvp.to_cols_array_2d();
+                ff.inv_view_proj = fvp.inverse().to_cols_array_2d();
+                ff.camera = [at.x, at.y, at.z, 1.0];
+                ff.shadow[3] = 0.0; // the screen's occlusion and traced shadows are the main view's
+                ff.rays_more[3] = 0.0;
+                ff.counts[2] = 0.0;
+                ff.cluster_more[3] = 0.0; // the clusters are the main view's: the first lamps light it
+                ff.probe_count[0] = 0.0;
+                ff.froxel[0] = 0.0;
+                let buf = &self.gi_frames[j * 6 + face];
+                self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&ff));
+                let group = self.frame_group_with(buf, &self.probe_none);
+                let target = self.gi_gpu.view(j, face);
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("hearth gi probe"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &target, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color { r: c[0] as f64, g: c[1] as f64, b: c[2] as f64, a: 1.0 }), store: wgpu::StoreOp::Store } })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &depth_view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+                    occlusion_query_set: None,
+                    timestamp_writes: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &group, &[]);
+                if scene.sky.is_some() {
+                    pass.set_pipeline(&self.sky_pipeline);
+                    pass.draw(0..3, 0..1);
+                }
+                pass.set_pipeline(&self.pipeline);
+                let planes = instancing::frustum_planes(fvp);
+                Renderer::draw_items(&mut pass, items.iter().filter(|i| i.opaque && i.shader.is_none() && !i.far_copies && item_in(i, &planes, 6)), true);
+            }
+        }
+        let slots: Vec<usize> = jobs.iter().map(|(s, _)| *s).collect();
+        self.gi_gpu.reduce(&self.device, &self.queue, encoder, &slots);
+        self.gpu_mark(encoder, "light probe grid");
+    }
+
+    /// Light probes in the grid photographed so far.
+    pub fn gi_probes_ready(&self) -> usize {
+        if self.gi_setting == GiVolume::Off {
+            0
+        } else {
+            self.gi_grid.ready()
+        }
+    }
+
+    /// Plans this frame's sun clipmap rings (the maps made for the scene's setting); the rings to draw again.
+    fn plan_clipmap(&mut self, scene: &Scene) -> Vec<(usize, Mat4)> {
+        let setting = match (scene.shadows, scene.sun) {
+            (true, Some(_)) => scene.sun_clipmap,
+            _ => SunClipmap::Off,
+        };
+        if setting != self.clip_setting {
+            (self.clip_map, self.clip_array) = clip_target(&self.device, setting);
+            self.clip_setting = setting;
+        }
+        let Some(sun) = scene.sun.filter(|_| setting != SunClipmap::Off) else {
+            self.clip_views.clear();
+            return Vec::new();
+        };
+        let cam = scene.camera;
+        let (views, draw) = self.clip.plan(setting, sun.direction, cam.eye, cam.target - cam.eye);
+        self.clip_views = views;
+        draw
+    }
+
+    /// Lamps casting shadows from the many-lamp atlas in the last frame.
+    pub fn atlas_lamps(&self) -> usize {
+        self.atlas_first.len()
+    }
+
     fn frame_group(&self) -> wgpu::BindGroup {
         self.frame_group_with(&self.frame_buffer, &self.probes.view)
     }
@@ -2574,6 +3106,11 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::Sampler(&self.probes.sampler) },
                 wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(self.vt.as_ref().map(|v| &v.atlas_view).unwrap_or(&self.vt_none.0)) },
                 wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(self.vt.as_ref().map(|v| &v.table_view).unwrap_or(&self.vt_none.1)) },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&self.atlas_array) },
+                wgpu::BindGroupEntry { binding: 15, resource: self.atlas_views.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 16, resource: self.gi_gpu.probes.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&self.fog_pass.integrated_view) },
+                wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&self.clip_array) },
             ],
         })
     }
@@ -2642,7 +3179,7 @@ impl Renderer {
 
     fn update_virtual_texture(&mut self, cam: &Camera) {
         let Some(v) = self.vt.as_mut() else { return };
-        let ppr = self.height.max(1) as f32 / cam.fov.to_radians().max(0.01);
+        let ppr = self.render_size[1].max(1) as f32 / cam.fov.to_radians().max(0.01);
         v.cache.update(cam.eye, ppr);
         for _ in 0..vt::UPLOADS_PER_FRAME {
             let Some((slot, texels)) = v.cache.uploads.pop_front() else { break };
@@ -2682,14 +3219,36 @@ impl Renderer {
             c.2 = done;
             c.0 = Some(std::time::Instant::now());
         }
+        // The upscaler: the 3D picture drawn smaller (or at full size again when it's turned off).
+        let (rw, rh) = scene.post.upscale.render_size(self.width, self.height);
+        if [rw, rh] != self.render_size {
+            self.set_render_size(rw, rh);
+        }
         self.choose_mid(scene);
         self.update_virtual_texture(&scene.camera);
         self.make_fine_meshes(scene);
+        let atlas_draw = self.plan_lamp_shadows(scene);
+        self.follow_gi(scene);
+        let clip_draw = self.plan_clipmap(scene);
+        if scene.volumetric.quality != self.fog_pass.quality() {
+            self.fog_pass = fog::FogPass::new(&self.device, scene.volumetric.quality);
+        }
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame_data(scene)));
         // The lamps past the first MAX_LIGHTS, listed in the clusters they reach.
         if scene.lights.len() > MAX_LIGHTS {
             let extra = &scene.lights[MAX_LIGHTS..];
-            let gpu: Vec<GpuLight> = extra.iter().take(clusters::MAX_CLUSTERED).map(gpu_light).collect();
+            let gpu: Vec<GpuLight> = extra
+                .iter()
+                .take(clusters::MAX_CLUSTERED)
+                .enumerate()
+                .map(|(j, l)| {
+                    let mut g = gpu_light(l);
+                    if let Some(first) = self.atlas_first.get(&(MAX_LIGHTS + j)) {
+                        g.across[3] = *first as f32 + 1.0;
+                    }
+                    g
+                })
+                .collect();
             let binned = clusters::bin(extra, &scene.camera, self.width as f32 / self.height.max(1) as f32);
             self.queue.write_buffer(&self.cluster_lights, 0, bytemuck::cast_slice(&gpu));
             self.queue.write_buffer(&self.cluster_ranges, 0, bytemuck::cast_slice(&binned.ranges));
@@ -2707,6 +3266,7 @@ impl Renderer {
         }
         self.ground_now = scene.ground;
         self.cull_instanced(scene, encoder);
+        self.cut_details(scene, encoder);
         let items = self.items(scene)?;
         if let Ok(mut c) = self.cpu_marks.lock() {
             let now = std::time::Instant::now();
@@ -2774,6 +3334,10 @@ impl Renderer {
         if let Some((mid, true)) = self.mid_now.filter(|_| self.sun_view(scene).is_some()) {
             self.shadow_view(encoder, &self.shadow_map, 2, SUN_MID_SLOT, mid, &items);
         }
+        // The sun's clipmap: this frame's rings.
+        for (k, m) in &clip_draw {
+            self.shadow_view(encoder, &self.clip_map, *k, CLIP_SLOT + k, *m, &items);
+        }
         // Each shadowed spot light's view of the scene, then each shadowed lamp's six.
         if scene.shadows {
             for (layer, &k) in spot_shadow_list(scene).iter().enumerate() {
@@ -2784,8 +3348,19 @@ impl Renderer {
                     self.shadow_view(encoder, &self.point_map, slot * 6 + face, SPOT_SHADOWS + slot * 6 + face, m, &items);
                 }
             }
+            // Many lamps' shadows: this frame's share of the atlas's views.
+            for (i, (layer, m)) in atlas_draw.iter().enumerate() {
+                self.atlas_view(encoder, i, *layer, *m, &items);
+            }
         }
         self.gpu_mark(encoder, "shadows");
+        // Volumetric fog: the grid in front of the camera, lit through the sun's shadow just drawn.
+        if scene.volumetric.quality != FogQuality::Off {
+            let cam = scene.camera;
+            let input = fog::FogInput { settings: &scene.volumetric, fog: scene.fog.as_ref(), volumes: &scene.fog_volumes, view_proj: cam.view_proj(self.width as f32 / self.height.max(1) as f32), eye: cam.eye, forward: (cam.target - cam.eye).normalize_or(Vec3::Y) };
+            self.fog_pass.run(&self.device, &self.queue, encoder, &input, &self.frame_buffer, &self.shadow_view, &self.shadow_sampler);
+            self.gpu_mark(encoder, "volumetric fog");
+        }
         // Probes: one not yet photographed (or moved, or asked to look again) photographs its six views this frame.
         for c in self.probes.captured.iter_mut().skip(scene.probes.len().min(probes::MAX_PROBES)) {
             *c = None;
@@ -2805,6 +3380,7 @@ impl Renderer {
                 ff.counts[2] = 0.0; // the traced lamp shadows are the main view's
                 ff.cluster_more[3] = 0.0;
                 ff.probe_count[0] = 0.0; // no probe lights its own photograph
+                ff.froxel[0] = 0.0; // the fog grid is the main view's
                 self.queue.write_buffer(&self.probes.frames[face], 0, bytemuck::bytes_of(&ff));
                 let group = self.frame_group_with(&self.probes.frames[face], &self.probe_none);
                 let target = self.probes.face_view((k * 6 + face) as u32, 0);
@@ -2828,11 +3404,15 @@ impl Renderer {
             self.probes.captured[k] = Some(p);
             self.gpu_mark(encoder, "probe");
         }
+        // The light probe grid: this frame's few probes photographed, six tiny views each, then turned into colours.
+        if self.gi_setting != GiVolume::Off {
+            self.photograph_gi(scene, encoder, &items);
+        }
         let frame_group = self.frame_group();
         let depth_view = self.depth.create_view(&wgpu::TextureViewDescriptor::default());
         let surface_view = self.ssr.surface.create_view(&wgpu::TextureViewDescriptor::default());
         let tint_view = self.ssr.tint.create_view(&wgpu::TextureViewDescriptor::default());
-        let vsize = [self.width.max(1), self.height.max(1)];
+        let vsize = [self.render_size[0].max(1), self.render_size[1].max(1)];
         if self.velocity.as_ref().is_none_or(|v| v.1 != vsize) {
             let t = self.device.create_texture(&wgpu::TextureDescriptor { label: Some("velocity"), size: wgpu::Extent3d { width: vsize[0], height: vsize[1], depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: VELOCITY, usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC, view_formats: &[] });
             self.velocity = Some((t, vsize));
@@ -2965,7 +3545,7 @@ impl Renderer {
         // reflected in it), only what's above the water, at half size; the water reads it where it reflects.
         let mirror_water = mirror_height(scene);
         if let Some(h) = mirror_water {
-            let size = [(self.width / 2).max(1), (self.height / 2).max(1)];
+            let size = [(self.render_size[0] / 2).max(1), (self.render_size[1] / 2).max(1)];
             if self.mirror.as_ref().is_none_or(|m| m.2 != size) {
                 let make = |label, format, usage| {
                     self.device.create_texture(&wgpu::TextureDescriptor { label: Some(label), size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format, usage, view_formats: &[] })
@@ -2983,6 +3563,7 @@ impl Renderer {
             mf.counts[2] = 0.0;
             mf.cluster_more[3] = 0.0; // the nearest lamps light it
             mf.mirror = [1.0, h, 0.0, 0.0];
+            mf.froxel[0] = 0.0;
             self.queue.write_buffer(&self.mirror_frame, 0, bytemuck::bytes_of(&mf));
             let group = self.frame_group_with(&self.mirror_frame, &self.probes.view);
             if let Some((mc, md, _)) = &self.mirror {
@@ -3015,9 +3596,9 @@ impl Renderer {
         };
         // Decals onto the solid things (they read the depth picture to find the surfaces).
         let plain = cam.view_proj(self.width as f32 / self.height.max(1) as f32);
-        let vp = self.post.jitter(&scene.post, self.width, self.height) * plain;
+        let vp = self.post.jitter(&scene.post, self.render_size[0], self.render_size[1]) * plain;
         let sun_dir = scene.sun.as_ref().map(|s| -s.direction.normalize_or_zero()).unwrap_or(Vec3::new(0.3, -0.4, 0.85).normalize());
-        self.decal_pass.draw(&self.device, &self.queue, encoder, [&color_view, &surface_view], &self.depth, &scene.decals, vp, [self.width, self.height], sun_dir, &textures, &self.sampler);
+        self.decal_pass.draw(&self.device, &self.queue, encoder, [&color_view, &surface_view], &self.depth, &scene.decals, vp, self.render_size, sun_dir, &textures, &self.sampler);
         // Light bouncing off what's near (walls lit red light the floor red), then reflections in shiny surfaces.
         if scene.post.bounce > 0.0 {
             self.ssr.run_bounce(&self.device, &self.queue, encoder, &self.depth, &self.post.hdr, vp, cam.eye, scene.post.bounce, scene.post.bounce_reach);
@@ -3047,12 +3628,15 @@ impl Renderer {
         }
         // Particles on the graphics card: moved (they bump into what the depth picture shows), then drawn.
         if !scene.gpu_particles.is_empty() || self.gpu_particle_pass.capacity() > 0 {
+            // The far sun shadow (layer 0) and the view it was drawn from, for particles darkened in the shade.
+            let sun_layer = self.shadow_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: 0, array_layer_count: Some(1), ..Default::default() });
+            let sun_shadow = self.sun_far_kept.filter(|_| scene.shadows && scene.sun.is_some()).map(|(m, _)| (&sun_layer, m));
             let fv = gpu_particles::FrameView {
                 view_proj: vp,
                 eye: cam.eye,
                 forward: (cam.target - cam.eye).normalize_or(Vec3::Y),
                 up: cam.up,
-                size: [self.width, self.height],
+                size: self.render_size,
                 time: scene.time,
                 origin: scene.origin,
                 wind: scene.wind,
@@ -3060,6 +3644,7 @@ impl Renderer {
                 sun_color: scene.sun.as_ref().map(|s| Vec3::from(s.color) * s.intensity).unwrap_or(Vec3::ZERO),
                 ambient: Vec3::from(scene.ambient),
                 depth: &self.depth,
+                sun_shadow,
             };
             self.gpu_particle_pass.simulate(&self.device, &self.queue, encoder, &scene.gpu_particles, &fv);
             self.gpu_particle_pass.draw(&self.device, &self.queue, encoder, &color_view, &scene.gpu_particles, &fv, &textures, &self.sampler);
@@ -3329,6 +3914,40 @@ fn rt_shadow_target(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
     })
 }
 
+/// The sun clipmap's maps for a setting (one tiny layer while off, so there's always something bound).
+fn clip_target(device: &wgpu::Device, s: SunClipmap) -> (wgpu::Texture, wgpu::TextureView) {
+    let (size, layers) = if s == SunClipmap::Off { (1, 1) } else { (s.size(), s.levels() as u32) };
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("hearth sun clipmap"),
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let v = t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    (t, v)
+}
+
+/// The many-lamp shadow atlas for a setting (one tiny layer while off, so there's always something bound).
+fn atlas_target(device: &wgpu::Device, s: LampShadows) -> (wgpu::Texture, wgpu::TextureView) {
+    let (size, layers) = if s == LampShadows::Off { (1, 1) } else { (s.size(), s.layers()) };
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("hearth lamp shadow atlas"),
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let v = t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    (t, v)
+}
+
 /// Which lights get a spot shadow (their places in the scene's list): the first spots, up to SPOT_SHADOWS.
 fn spot_shadow_list(scene: &Scene) -> Vec<usize> {
     scene.lights.iter().take(MAX_LIGHTS).enumerate().filter(|(_, l)| l.spot.is_some()).map(|(k, _)| k).take(SPOT_SHADOWS).collect()
@@ -3362,10 +3981,12 @@ fn spot_matrix(l: &PointLight) -> Mat4 {
 struct Kept {
     meshes: std::collections::BTreeMap<u32, MeshData>,
     details: std::collections::BTreeMap<u32, hearth_detail::Detail>,
+    detail_files: std::collections::BTreeMap<u32, std::path::PathBuf>,
     textures: std::collections::BTreeMap<u32, (Vec<u8>, u32, u32, Option<DataKind>)>,
     videos: std::collections::BTreeMap<u32, (u32, u32)>,
     computes: std::collections::BTreeMap<u32, (String, u32, u32)>,
     instances: std::collections::BTreeMap<u32, Vec<Mat4>>,
+    baked: std::collections::BTreeMap<u32, BakedFrames>,
     material_shaders: std::collections::BTreeMap<u32, String>,
 }
 
@@ -3416,6 +4037,104 @@ impl WindowTarget {
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor { label: Some("present"), mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default() });
         Ok(WindowTarget { surface, config, view_format, pipeline, layout, sampler, modes: caps.present_modes.clone() })
+    }
+}
+
+/// Whole triangles, every corner a real vertex, and bones for every vertex when it has any.
+fn check_mesh(mesh: &MeshData) -> Result<(), String> {
+    if mesh.indices.is_empty() || !mesh.indices.len().is_multiple_of(3) {
+        return Err("a mesh needs whole triangles".into());
+    }
+    if let Some(bad) = mesh.indices.iter().find(|&&i| i as usize >= mesh.vertices.len()) {
+        return Err(format!("a triangle uses vertex {bad}, but the mesh has {}", mesh.vertices.len()));
+    }
+    if !mesh.joints.is_empty() && (mesh.joints.len() != mesh.vertices.len() || mesh.weights.len() != mesh.vertices.len()) {
+        return Err("a skinned mesh needs bones and weights for every vertex".into());
+    }
+    Ok(())
+}
+
+/// Bones as the vertex shader reads them: four indices and four weights (0 to 255) a vertex; zeros for meshes that
+/// don't bend.
+fn skin_bytes(mesh: &MeshData) -> Vec<u8> {
+    let mut bytes = vec![0u8; mesh.vertices.len() * 8];
+    if mesh.joints.len() == mesh.vertices.len() && mesh.weights.len() == mesh.vertices.len() {
+        for (k, (j, w)) in mesh.joints.iter().zip(&mesh.weights).enumerate() {
+            let total: f32 = w.iter().sum::<f32>().max(1e-6);
+            bytes[k * 8..k * 8 + 4].copy_from_slice(j);
+            for c in 0..4 {
+                bytes[k * 8 + 4 + c] = ((w[c] / total).clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+        }
+    }
+    bytes
+}
+
+/// Makes meshes' buffers and textures (with their mipmaps) on the graphics card from any thread (Unreal 5.8's
+/// fast geometry streaming idea, our own build): the slow part of bringing a streamed piece of the world in happens
+/// off the window's thread, and the window only files the result (`Renderer::add_ready_mesh`, `add_ready_texture`).
+/// Cheap to clone; one per thread is fine.
+#[derive(Clone)]
+pub struct Uploader {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    rays: bool,
+    generation: u32,
+}
+
+/// A mesh on the graphics card, waiting to be filed under an id (`Renderer::add_ready_mesh`).
+pub struct ReadyMesh {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    skin: wgpu::Buffer,
+    bounds: (Vec3, Vec3),
+    data: MeshData,
+    rays: bool,
+    generation: u32,
+}
+
+impl ReadyMesh {
+    /// Its triangles.
+    pub fn triangles(&self) -> usize {
+        self.data.indices.len() / 3
+    }
+}
+
+/// A texture on the graphics card, waiting to be filed under an id (`Renderer::add_ready_texture`).
+pub struct ReadyTexture {
+    view: wgpu::TextureView,
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+    data: Option<DataKind>,
+    generation: u32,
+}
+
+impl Uploader {
+    /// Which graphics device it makes things for (`Renderer::generation`).
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// A mesh's buffers (checked as `Renderer::add_mesh` checks it).
+    pub fn mesh(&self, mesh: &MeshData) -> Result<ReadyMesh, String> {
+        check_mesh(mesh)?;
+        let rays = if self.rays { wgpu::BufferUsages::BLAS_INPUT } else { wgpu::BufferUsages::empty() };
+        let vertices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("streamed vertices"), contents: bytemuck::cast_slice(&mesh.vertices), usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST | rays });
+        let indices = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("streamed indices"), contents: bytemuck::cast_slice(&mesh.indices), usage: wgpu::BufferUsages::INDEX | rays });
+        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("streamed skin"), contents: &skin_bytes(mesh), usage: wgpu::BufferUsages::VERTEX });
+        let bounds = mesh.vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(Vec3::from(v.pos)), hi.max(Vec3::from(v.pos))));
+        Ok(ReadyMesh { vertices, indices, skin, bounds, data: mesh.clone(), rays: self.rays, generation: self.generation })
+    }
+
+    /// A texture with its whole mip chain (`None`: colours, sRGB; or a kind of data).
+    pub fn texture(&self, rgba: &[u8], width: u32, height: u32, data: Option<DataKind>) -> Result<ReadyTexture, String> {
+        if width == 0 || height == 0 || rgba.len() != (width * height * 4) as usize {
+            return Err(format!("the texture's pixels don't match its size ({width} x {height})"));
+        }
+        let pixels: Vec<[u8; 4]> = rgba.as_chunks::<4>().0.to_vec();
+        let view = upload_texture(&self.device, &self.queue, &pixels, width, height, data);
+        Ok(ReadyTexture { view, rgba: rgba.to_vec(), width, height, data, generation: self.generation })
     }
 }
 

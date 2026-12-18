@@ -824,6 +824,11 @@ fn a_cinematic_renders_to_a_film_that_plays_back() {
     assert_eq!((film.width, film.height), (1280, 720));
     film.advance(10.0).unwrap();
     assert!((14..=15).contains(&film.frames), "half a second at 30 a second: {}", film.frames);
+    // the vertical film from the same render (the owner's rule: every video in both shapes)
+    let mut tall = hearth_video::Video::open(&dir.join("opening-vertical.h264"), 30.0).unwrap();
+    assert_eq!((tall.width, tall.height), (720, 1280));
+    tall.advance(10.0).unwrap();
+    assert_eq!(tall.frames, film.frames);
     assert_eq!((r.width, r.height), (640, 400), "the editor's picture size is put back");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1266,6 +1271,150 @@ fn the_material_canvas_makes_a_damp_wallpaper_type() {
     let m = hearth_game::materials::MaterialFile::load(&path).unwrap();
     assert!(m.damp > 0.0 && m.damp_height > 0.0 && m.canvas.is_some(), "saved as a material type, blocks kept: {m:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_level_splits_into_a_world_grid_and_comes_back_from_the_level_menu() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-grid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.folder = dir.clone();
+    assert!(!ed.can(Command::WorldGridSplit), "an unsaved level can't be split");
+    assert!(ed.why_not(Command::WorldGridSplit).unwrap().contains("Save the level first"));
+    assert!(ed.why_not(Command::WorldGridGather).unwrap().contains("no world grid"));
+    for i in 0..30 {
+        let e = ed.add_primitive(BasicShape::Cube, &mut r);
+        ed.game.world.get_mut::<Transform>(e).unwrap().translation = Vec3::new(i as f32 * 40.0, 300.0, 0.0);
+    }
+    let shapes = ed.world().query::<Primitive>().count();
+    let level = dir.join("plains.json");
+    ed.save(&level).unwrap();
+    ed.run(Command::WorldGridSplit, &mut r);
+    assert!(dir.join("plains-grid/grid.json").exists(), "{:?}", ed.notes);
+    assert!(ed.world().query::<Primitive>().count() < shapes - 29, "the cubes went into cells");
+    assert!(ed.can(Command::WorldGridGather) && ed.can(Command::WorldGridProxies) && !ed.can(Command::WorldGridSplit));
+    assert!(std::fs::read_to_string(&level).unwrap().contains("WorldGrid"), "saved straight after");
+    ed.run(Command::WorldGridProxies, &mut r);
+    assert!(ed.notes.iter().any(|n| n.contains("far proxies built")), "{:?}", ed.notes);
+    ed.run(Command::WorldGridGather, &mut r);
+    assert_eq!(ed.world().query::<Primitive>().count(), shapes);
+    assert!(!dir.join("plains-grid").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Sound graphs: the engine hum template, its rpm to try, its waveform; then the laser.
+#[test]
+fn sound_graphs_show_the_nodes_and_the_waveform() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let dir = std::env::temp_dir().join(format!("hearth-sound-graphs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ed.folder = dir.clone();
+    ed.run(Command::SoundGraphs, &mut r);
+    let pane = ed.sound_graph.as_mut().expect("Sound graphs opens");
+    pane.picked = 6;
+    assert!(pane.wave.iter().any(|s| s.abs() > 0.05), "the hum is heard");
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-sound-graph-engine.png"), &img, 1600, 1000).unwrap();
+    let pane = ed.sound_graph.as_mut().unwrap();
+    pane.graph = hearth_audio::graph::templates().remove(1);
+    pane.picked = 0;
+    pane.refresh();
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-sound-graph-laser.png"), &img, 1600, 1000).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Claude in the editor, with the button that copies the MCP set-up for any AI app (hearth-mcp).
+#[test]
+fn the_claude_panel_offers_the_mcp_set_up() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.run(Command::Claude, &mut r);
+    assert!(ed.claude.is_some());
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-claude-mcp.png"), &img, 1600, 1000).unwrap();
+}
+
+/// Destruction: the picked wall broken by the standard steps (its bottom anchored), drawn pulled apart, then baked
+/// next to the level; the wall then breaks into exactly those pieces.
+#[test]
+fn destruction_breaks_the_picked_wall_and_bakes_its_pieces() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let dir = std::env::temp_dir().join(format!("hearth-destruction-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ed.folder = dir.clone();
+    let wall = ed.game.world.spawn_named("Wall", Transform::at(Vec3::new(0.0, 0.0, 1.5)));
+    ed.game.world.insert(wall, hearth_physics::Body::Fixed);
+    ed.game.world.insert(wall, hearth_physics::Shape::new(hearth_physics::ShapeKind::Box { half: Vec3::new(2.0, 0.15, 1.5) }));
+    ed.selected = Some(wall);
+    ed.run(Command::Destruction, &mut r);
+    let mesh = hearth_game::destruction::own_mesh(&ed.game.world, wall);
+    let pane = ed.fracture_pane.as_mut().expect("Destruction opens");
+    if let hearth_fracture::Step::Anchor { below } = &mut pane.graph.nodes[4].step {
+        *below = -1.45;
+    }
+    pane.run(&mesh);
+    let c = pane.result.clone().unwrap().unwrap();
+    assert!(c.parts.len() >= 10 && c.parts.iter().any(|p| p.anchored), "{} pieces", c.parts.len());
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-destruction.png"), &img, 1600, 1000).unwrap();
+    let said = ed.bake_destruction().unwrap();
+    assert!(said.ends_with("pieces in wall.hfracture"), "{said}");
+    assert_eq!(hearth_fracture::Collection::load(&dir.join("wall.hfracture")).unwrap(), c);
+    assert_eq!(ed.game.world.get::<hearth_game::destruction::Destructible>(wall).map(|d| d.file.as_str()), Some("wall.hfracture"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Abilities and combat: the example sword combo on its timeline, no problems, and Try it on a training dummy;
+/// then an ability's card (the heavy slash: its cost, cooldown, tags and effects).
+#[test]
+fn abilities_and_combat_show_the_combo_and_try_it_on_a_dummy() {
+    use hearth_editor::ability_pane::Section;
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let dir = std::env::temp_dir().join(format!("hearth-abilities-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ed.folder = dir.clone();
+    ed.run(Command::Abilities, &mut r);
+    let pane = ed.ability_pane.as_mut().expect("Abilities and combat opens");
+    assert!(pane.book.problems().is_empty(), "{:?}", pane.book.problems());
+    pane.section = Section::Combos;
+    pane.try_it();
+    let trial = pane.trial.clone().expect("tried");
+    assert_eq!(trial.lines.iter().filter(|l| l.contains("hits the dummy")).count(), 4, "{:#?}", trial.lines);
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-abilities-combo.png"), &img, 1600, 1000).unwrap();
+    let pane = ed.ability_pane.as_mut().unwrap();
+    pane.section = Section::Abilities;
+    pane.picked = pane.names().iter().position(|n| n == "Heavy slash").unwrap();
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-abilities-heavy-slash.png"), &img, 1600, 1000).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The effect editor: sparks that leave smoke where they land, as stacks of modules, playing from the side.
+#[test]
+fn the_effect_editor_shows_the_stack_and_plays_it() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let thing = ed.add_primitive(BasicShape::Cube, &mut r);
+    ed.selected = Some(thing);
+    ed.run(Command::Effects, &mut r);
+    let pane = ed.fx_pane.as_mut().expect("the effect editor opens");
+    assert_eq!(pane.fx.emitters.len(), 2, "sparks and smoke");
+    assert!(!pane.preview.bits(0).is_empty(), "it's playing");
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-effects.png"), &img, 1600, 1000).unwrap();
 }
 
 /// Sandboxes: changes made in a sandbox don't touch the level; the ticked ones are merged into it and the rest stay

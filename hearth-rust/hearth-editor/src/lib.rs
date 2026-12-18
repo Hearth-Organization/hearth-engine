@@ -8,6 +8,7 @@
 
 pub mod paint;
 pub mod anim_pane;
+pub mod retarget_pane;
 pub mod processor_pane;
 pub mod coop_pane;
 pub mod tests_pane;
@@ -18,6 +19,7 @@ pub mod levelgen_pane;
 pub mod package_pane;
 pub mod project_pane;
 pub mod pathing_pane;
+pub mod pcg_pane;
 pub mod particle_pane;
 pub mod anim_graph_pane;
 pub mod splash;
@@ -48,6 +50,10 @@ pub mod lighting_pane;
 pub mod physics_pane;
 pub mod sandbox;
 pub mod sandbox_pane;
+pub mod fx_pane;
+pub mod sound_graph_pane;
+pub mod fracture_pane;
+pub mod ability_pane;
 pub mod mixer_pane;
 pub mod level_dialogs;
 pub mod script_console;
@@ -137,11 +143,16 @@ pub struct TerrainBrush {
     pub layer: Option<u8>,
     /// Planting a kind of plant (the terrain's `Plants`, by place in its list); Ctrl takes them away.
     pub plant: Option<usize>,
+    /// Cutting caves, cuttings and overhangs (voxels, `hearth_game::terrain_cuts`): drag digs a ball the brush's
+    /// size (Ctrl: adds rock), one ball every half a brush moved.
+    pub cave: bool,
+    /// Where the last ball was cut in this stroke.
+    pub last_cut: Option<Vec3>,
 }
 
 impl Default for TerrainBrush {
     fn default() -> TerrainBrush {
-        TerrainBrush { radius: 4.0, strength: 2.0, lower: false, at: None, stroking: false, layer: None, plant: None }
+        TerrainBrush { radius: 4.0, strength: 2.0, lower: false, at: None, stroking: false, layer: None, plant: None, cave: false, last_cut: None }
     }
 }
 
@@ -328,6 +339,14 @@ pub struct Editor {
     /// The sandbox open over the level (changes kept apart from it until merged).
     pub sandbox: Option<sandbox::Sandbox>,
     pub sandbox_pane: Option<sandbox_pane::SandboxPane>,
+    /// The effect editor (emitters as stacks of modules).
+    pub fx_pane: Option<fx_pane::FxPane>,
+    /// Sound graphs (procedural sounds from wired nodes).
+    pub sound_graph: Option<sound_graph_pane::SoundGraphPane>,
+    /// Destruction, open on the picked thing.
+    pub fracture_pane: Option<fracture_pane::FracturePane>,
+    /// Abilities and combat, open on the project's abilities file.
+    pub ability_pane: Option<ability_pane::AbilityPane>,
     /// Every collision shape drawn in the view (Physics › Show colliders in the viewport).
     pub show_colliders: bool,
     /// Lighting and look, when open.
@@ -486,6 +505,10 @@ impl Editor {
             physics_pane: None,
             sandbox: None,
             sandbox_pane: None,
+            fx_pane: None,
+            sound_graph: None,
+            fracture_pane: None,
+            ability_pane: None,
             mixer_pane: None,
             level_dialog: None,
             script_console: None,
@@ -528,6 +551,55 @@ impl Editor {
         e.game.world.update_transforms();
         e.stable = e.snapshot();
         e
+    }
+
+    /// The world grid's commands (hearth_game::world_grid): split the level into streamed cells next to its file
+    /// (`<level>-grid`), bring them back to edit, or build the far proxies again. Splitting and gathering change
+    /// files on disk, so the level is saved straight after (undo can't put the files back).
+    pub fn world_grid(&mut self, c: Command) {
+        use hearth_game::world_grid;
+        if self.playing.is_some() {
+            self.note("World grid: stop playing first");
+            return;
+        }
+        let Some(path) = self.path.clone() else {
+            self.note("World grid: save the level first (its cells are kept next to it)");
+            return;
+        };
+        let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| self.folder.clone());
+        let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "level".into());
+        let folder = format!("{}-grid", name.replace(['/', '\\', '.'], "-"));
+        let said = match c {
+            Command::WorldGridSplit => world_grid::split(&mut self.game.world, &self.registry, &dir, &folder, &world_grid::GridSettings::default()).map(|r| {
+                let layers: Vec<String> = r.layers.iter().map(|(n, size, cells)| format!("{n}: {cells} cells of {size} m")).collect();
+                self.note_all(r.notes.clone());
+                format!("World grid: {} things cut into cells ({}), {} kept in the level, {} far proxies", r.moved, layers.join(", "), r.kept, r.proxies)
+            }),
+            Command::WorldGridGather => world_grid::gather(&mut self.game.world, &self.registry, &dir).map(|n| format!("World grid: {n} things are back in the level to edit; split again when you're done")),
+            _ => {
+                let grid = self.game.world.query::<world_grid::WorldGrid>().next().map(|(_, g)| g.folder.clone());
+                match grid {
+                    Some(f) => world_grid::build_proxies(&self.registry, &dir, &f).map(|(n, notes)| {
+                        self.note_all(notes);
+                        format!("World grid: {n} far proxies built")
+                    }),
+                    None => Err("this level has no world grid yet (split it first)".into()),
+                }
+            }
+        };
+        match said {
+            Ok(text) => {
+                self.note(text);
+                if c != Command::WorldGridProxies {
+                    self.selected = None;
+                    self.changed();
+                    if let Err(e) = self.save(&path) {
+                        self.note(format!("World grid: the level couldn't be saved: {e}"));
+                    }
+                }
+            }
+            Err(e) => self.note(format!("World grid: {e}")),
+        }
     }
 
     pub fn world(&self) -> &World {
@@ -1008,6 +1080,11 @@ impl Editor {
             // Cinematics' voice lines and sounds are named from the project's folder.
             let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
             self.game.world.insert_resource(hearth_game::cinematics::ProjectFolder(project));
+            // Streamed parts and the world grid's cells are read from the level's own folder, as the game does.
+            let dir = self.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf()).unwrap_or_else(|| self.folder.clone());
+            if let Some(s) = self.game.world.resource_mut::<hearth_game::streaming::Streaming>() {
+                s.folder = dir;
+            }
             self.note("playing: physics runs. Stop puts everything back.");
             crash::doing("playing");
         }
@@ -1108,12 +1185,14 @@ impl Editor {
             // Cloth hangs in the editor too.
             hearth_game::cloth::system(&mut self.game.world);
             hearth_game::hair::system(&mut self.game.world);
+            hearth_game::worn_cloth::system(&mut self.game.world);
             // Builds finish and are swapped in while not playing too.
             let said = hearth_game::parts::run(&mut self.game.world, dt, false);
             self.note_all(said);
         }
         let mut notes = hearth_game::cloth::upload(&mut self.game.world, renderer);
         notes.extend(hearth_game::hair::upload(&mut self.game.world, renderer));
+        notes.extend(hearth_game::worn_cloth::upload(&mut self.game.world, renderer));
         notes.extend(hearth_game::video::upload(&mut self.game.world, renderer));
         self.note_all(notes);
         let _ = extract(&self.game.world, &mut self.scene);
@@ -1138,6 +1217,7 @@ impl Editor {
         self.scene.wireframe = self.wireframe;
         // Settings › Viewport and play › Graphics in the view: only ever lighter than the level asks.
         let g = &self.settings.values;
+        renderer.detail_on_gpu = g.view_detail_on_gpu;
         self.scene.ray_tracing &= g.view_ray_tracing;
         self.scene.shadow_cascades &= g.view_sharp_shadows;
         if !g.view_particles {
@@ -1539,6 +1619,10 @@ impl Editor {
         self.profiler_window(ui, renderer);
         self.lighting_box(ui);
         self.physics_box(ui);
+        self.fx_box(ui);
+        self.sound_graph_box(ui);
+        self.fracture_box(ui);
+        self.ability_box(ui);
         self.mixer_box(ui);
         self.script_console_box(ui);
         self.add_component_box(ui);
@@ -1892,6 +1976,8 @@ impl Editor {
             Command::FocusSelection => sel,
             Command::PlayHere => self.playing.is_none(),
             Command::ParticleEditor => self.selected.is_some_and(|e| self.game.world.has::<hearth_game::ParticleEmitter>(e)),
+            Command::WorldGridSplit => self.playing.is_none() && self.path.is_some() && self.game.world.query::<hearth_game::world_grid::WorldGrid>().next().is_none(),
+            Command::WorldGridGather | Command::WorldGridProxies => self.playing.is_none() && self.game.world.query::<hearth_game::world_grid::WorldGrid>().next().is_some(),
             _ => true,
         }
     }
@@ -1970,6 +2056,31 @@ impl Editor {
             }
             Command::AddEmpty => {
                 self.add_empty(renderer);
+            }
+            Command::WorldGridSplit | Command::WorldGridGather | Command::WorldGridProxies => self.world_grid(c),
+            Command::AddTree => {
+                let e = self.add_empty(renderer);
+                self.game.world.insert(e, hearth_game::trees::GrownTree::default());
+                self.rename(e, "Tree");
+                self.changed();
+            }
+            Command::AddScatter => {
+                let e = self.add_empty(renderer);
+                // The rail-side rules when there's a track to follow; otherwise trees on the ground.
+                let track = self.game.world.query::<hearth_game::rails::Track>().find_map(|(t, _)| self.game.world.get::<Name>(t).map(|n| n.0.clone()));
+                let graph = match track {
+                    Some(t) => hearth_game::pcg::PcgGraph::rail_side(&t),
+                    None => {
+                        let mut g = hearth_game::pcg::PcgGraph::default();
+                        let ground = g.add(hearth_game::pcg::PcgRule::OnGround { per_100m2: 1.0 }, &[]);
+                        let shaped = g.add(hearth_game::pcg::PcgRule::Shape { yaw: true, min_scale: 0.8, max_scale: 1.3, jitter: 0.5, on_ground: true }, &[ground]);
+                        g.add(hearth_game::pcg::PcgRule::Place { model: String::new(), shape: Some(BasicShape::Cone), color: [0.12, 0.35, 0.12, 1.0] }, &[shaped]);
+                        g
+                    }
+                };
+                self.game.world.insert(e, graph);
+                self.rename(e, "Scatter rules");
+                self.changed();
             }
             Command::AddWhiteBox => {
                 let e = self.add_empty(renderer);
@@ -2090,6 +2201,16 @@ impl Editor {
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
             Command::Sandbox => self.sandbox_pane = Some(sandbox_pane::SandboxPane::default()),
+            Command::Effects => self.open_fx(),
+            Command::SoundGraphs => {
+                let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                self.sound_graph = Some(sound_graph_pane::SoundGraphPane::new(&project));
+            }
+            Command::Destruction => self.open_destruction(),
+            Command::Abilities => {
+                let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                self.ability_pane = Some(ability_pane::AbilityPane::open(&project));
+            }
             Command::AddComponent => self.add_component = Some(add_component::AddComponent::default()),
             Command::ScriptConsole => self.script_console = Some(script_console::ScriptConsole::default()),
             Command::AudioMixing => self.mixer_pane = Some(mixer_pane::MixerPane::default()),
@@ -2190,6 +2311,11 @@ impl Editor {
             Command::Redo => "Nothing to redo",
             Command::Unpack => "Choose a prefab first",
             Command::ParticleEditor => "Choose something with particles first (Add › Particles makes some)",
+            Command::WorldGridSplit if self.playing.is_some() => "Stop playing first",
+            Command::WorldGridSplit if self.path.is_none() => "Save the level first: its cells are kept next to it",
+            Command::WorldGridSplit => "This level is already split: bring the cells back in first",
+            Command::WorldGridGather | Command::WorldGridProxies if self.playing.is_some() => "Stop playing first",
+            Command::WorldGridGather | Command::WorldGridProxies => "This level has no world grid yet (split it first)",
             _ => "Can't be used right now",
         })
     }
@@ -2320,7 +2446,11 @@ impl Editor {
             self.item(ui, Command::Lighting, "Lighting and look…", renderer);
             self.item(ui, Command::PhysicsSettings, "Physics…", renderer);
             self.item(ui, Command::Sandbox, "Sandbox (try changes without touching the level)…", renderer);
+            self.item(ui, Command::Effects, "Effects (emitters made of modules)…", renderer);
+            self.item(ui, Command::Destruction, "Destruction (how the picked thing breaks)…", renderer);
+            self.item(ui, Command::Abilities, "Abilities and combat…", renderer);
             self.item(ui, Command::AudioMixing, "Audio and mixing…", renderer);
+            self.item(ui, Command::SoundGraphs, "Sound graphs…", renderer);
             self.item(ui, Command::ScriptConsole, "Script console…", renderer);
             self.item(ui, Command::RemoteConsole, "Remote console (a running game)…", renderer);
             ui.separator();
@@ -2336,6 +2466,11 @@ impl Editor {
             self.item(ui, Command::LevelGenerator, "Level Generator", renderer);
             self.item(ui, Command::Lighting, "Lighting and look", renderer);
             self.item(ui, Command::Pathing, "Monster pathing", renderer);
+            ui.menu_button("World grid (huge worlds)", |ui| {
+                self.item(ui, Command::WorldGridSplit, "Split into streamed cells", renderer);
+                self.item(ui, Command::WorldGridGather, "Bring the cells back in to edit", renderer);
+                self.item(ui, Command::WorldGridProxies, "Build the far proxies again", renderer);
+            });
             ui.separator();
             self.item(ui, Command::SaveAs, "Export level…", renderer);
             if ui.button("Level settings").on_hover_text("The whole level's sky, light and finish (nothing picked)").clicked() {
@@ -2360,6 +2495,8 @@ impl Editor {
                     self.item(ui, c, n, renderer);
                 }
                 self.item(ui, Command::AddWhiteBox, "Grey box (block out rooms)", renderer);
+                self.item(ui, Command::AddScatter, "Scatter rules (PCG)", renderer);
+                self.item(ui, Command::AddTree, "Grown tree", renderer);
                 ui.menu_button("Stain", |ui| {
                     for (c, n) in [(Command::AddBlood, "Blood"), (Command::AddMould, "Mould"), (Command::AddWetSpot, "Wet spot")] {
                         self.item(ui, c, n, renderer);
@@ -2866,6 +3003,19 @@ impl Editor {
                             b.stroking = true;
                         }
                     }
+                } else if b.cave {
+                    // A ball dug (Ctrl: filled) every half a brush moved, so a drag carves a tunnel or a cave.
+                    let far_enough = b.last_cut.is_none_or(|p| p.distance(at) >= b.radius * 0.5);
+                    if far_enough {
+                        let fill = ui.input(|i| i.modifiers.ctrl) != b.lower;
+                        let local = (at - middle).to_array();
+                        let edit = if fill { hearth_game::terrain_cuts::CutEdit::Fill { at: local, radius: b.radius } } else { hearth_game::terrain_cuts::CutEdit::Dig { at: local, radius: b.radius } };
+                        if let Some(t) = self.game.world.get_mut::<hearth_game::Terrain>(e) {
+                            t.cut(edit, picture.as_deref());
+                        }
+                        b.last_cut = Some(at);
+                        b.stroking = true;
+                    }
                 } else if let Some(t) = self.game.world.get_mut::<hearth_game::Terrain>(e) {
                     match b.layer {
                         Some(l) => t.paint_layer(at.x - middle.x, at.y - middle.y, b.radius, l),
@@ -2879,6 +3029,7 @@ impl Editor {
         let ended = b.stroking && !response.dragged_by(egui::PointerButton::Primary);
         if ended {
             b.stroking = false;
+            b.last_cut = None;
         }
         self.brush = Some(b);
         if ended {
@@ -3378,7 +3529,18 @@ impl Editor {
                         b.layer = None;
                     }
                     ui.add(egui::Slider::new(&mut b.radius, 0.5..=64.0).logarithmic(true).text("Brush size (m)"));
-                    if b.layer.is_none() {
+                    ui.checkbox(&mut b.cave, "Caves and overhangs (dig into the ground)").on_hover_text("Cuts into the ground in 3D: tunnels, caves, cuttings, overhangs. Ctrl adds rock instead.");
+                    if b.cave {
+                        ui.checkbox(&mut b.lower, "Add rock instead of digging");
+                        ui.weak("Drag on the terrain to dig a tunnel or a cave the brush's size (Ctrl: the other way). Each stroke is one Undo.");
+                        if !t.cuts.is_empty() {
+                            ui.label(format!("{} cuts", t.cuts.len()));
+                            if ui.button("Fill every cut in").on_hover_text("The plain hills again").clicked() {
+                                t.clear_cuts();
+                                done = true;
+                            }
+                        }
+                    } else if b.layer.is_none() {
                         ui.add(egui::Slider::new(&mut b.strength, 0.1..=20.0).logarithmic(true).text("Strength (m a second)"));
                         ui.checkbox(&mut b.lower, "Dig down");
                         ui.weak("Drag on the terrain to raise it (Ctrl: the other way). Each stroke is one Undo.");
@@ -3387,6 +3549,12 @@ impl Editor {
                     }
                 }
             });
+        }
+        if w.has::<hearth_game::pcg::PcgGraph>(e) {
+            done |= pcg_pane::rules_box(ui, w, e);
+        }
+        if w.has::<hearth_game::trees::GrownTree>(e) {
+            done |= pcg_pane::tree_box(ui, w, e, &self.folder);
         }
         if w.has::<hearth_game::Terrain>(e) {
             egui::CollapsingHeader::new("Plants (trees, grass, bushes)").default_open(true).show(ui, |ui| {
@@ -3477,6 +3645,10 @@ impl Editor {
                     }
                     done = true;
                 }
+                if p.gpu {
+                    done |= ui.checkbox(&mut p.sorted, "Drawn far to near (smoke, steam)").on_hover_text("Sorted on the graphics card each frame, so see-through ones blend right").changed();
+                    done |= ui.checkbox(&mut p.shadowed, "Darker in the sun's shadow").changed();
+                }
                 let most = if p.gpu { 20_000.0 } else { 1000.0 };
                 done |= finished(&ui.add(egui::Slider::new(&mut p.rate, 0.0..=most).logarithmic(true).text("A second")));
                 done |= finished(&ui.add(egui::Slider::new(&mut p.speed[1], 0.0..=20.0).text("Speed")));
@@ -3529,6 +3701,80 @@ impl Editor {
                 }
             });
         }
+        let mut open_fx = false;
+        if let Some(fx) = w.get_mut::<hearth_game::fx::Fx>(e) {
+            egui::CollapsingHeader::new("Effect").default_open(true).show(ui, |ui| {
+                if ui.button("Open the effect editor").on_hover_text("Its emitters as stacks of modules, playing").clicked() {
+                    open_fx = true;
+                }
+                done |= ui.checkbox(&mut fx.on, "On").changed();
+                let names: Vec<&str> = fx.emitters.iter().map(|em| em.name.as_str()).collect();
+                ui.weak(format!("Emitters: {}", names.join(", ")));
+            });
+        }
+        if open_fx {
+            self.open_fx();
+        }
+        let w = &mut self.game.world;
+        let mut open_destruction = false;
+        if let Some(d) = w.get_mut::<hearth_game::destruction::Destructible>(e) {
+            egui::CollapsingHeader::new("Breaks").default_open(true).show(ui, |ui| {
+                if ui.button("Open Destruction").on_hover_text("How it breaks: its pieces, set up as steps, and Bake").clicked() {
+                    open_destruction = true;
+                }
+                ui.label(if d.file.is_empty() { "Breaks round wherever it's hit".to_string() } else { format!("Breaks into the pieces in {}", d.file) });
+                if d.file.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label("Pieces");
+                        done |= finished(&ui.add(egui::DragValue::new(&mut d.pieces).range(2..=128)));
+                    });
+                }
+                done |= finished(&ui.add(egui::Slider::new(&mut d.strength, 1.0..=10_000.0).logarithmic(true).text("Strength (a m²)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut d.debris_seconds, 0.5..=120.0).logarithmic(true).text("Debris stays (s)")));
+            });
+        }
+        if open_destruction {
+            self.open_destruction();
+        }
+        let w = &mut self.game.world;
+        if let Some(c) = w.get_mut::<hearth_game::combat::Combatant>(e) {
+            egui::CollapsingHeader::new("Fighter").default_open(true).show(ui, |ui| {
+                if ui.button("Open Abilities and combat").on_hover_text("Its abilities, effects and combo, and a fight to try them on").clicked() {
+                    let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                    self.ability_pane = Some(ability_pane::AbilityPane::open(&project));
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Team");
+                    done |= finished(&ui.add(egui::DragValue::new(&mut c.team).range(0..=64)));
+                    ui.weak("(0: hurts and is hurt by everyone)");
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Combo");
+                    done |= ui.text_edit_singleline(&mut c.combo).lost_focus();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Abilities");
+                    let mut text = c.abilities.join(", ");
+                    if ui.text_edit_singleline(&mut text).lost_focus() {
+                        c.abilities = text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                        done = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Weapon held in");
+                    done |= ui.text_edit_singleline(&mut c.weapon_on).lost_focus();
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Player's buttons");
+                    let mut text = c.controls.join(", ");
+                    if ui.text_edit_singleline(&mut text).lost_focus() {
+                        c.controls = text.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+                        done = true;
+                    }
+                });
+                ui.weak(format!("{} hurt boxes, {} weapon hit boxes", c.hurtboxes.len(), c.weapon.len()));
+            });
+        }
         if let Some(b) = w.get_mut::<Body>(e) {
             egui::CollapsingHeader::new("Physics").default_open(true).show(ui, |ui| {
                 egui::ComboBox::from_id_salt("body").selected_text(body_name(*b)).show_ui(ui, |ui| {
@@ -3557,6 +3803,9 @@ impl Editor {
                     }
                     ShapeKind::Mesh { triangles, .. } => {
                         ui.label(format!("A mesh of {} triangles", triangles.len()));
+                    }
+                    ShapeKind::Hulls { hulls } => {
+                        ui.label(format!("{} broken pieces (hulls)", hulls.len()));
                     }
                     ShapeKind::Heights { columns, rows, size, .. } => {
                         ui.label(format!("Ground from {columns} by {rows} heights over {:.0} by {:.0} m", size.x, size.y));
@@ -3757,6 +4006,33 @@ impl Editor {
             }
             done |= finished(&ui.add(egui::Slider::new(&mut env.exposure, 0.1..=4.0).logarithmic(true).text("Exposure")));
             done |= ui.checkbox(&mut env.shadows, "Sun shadows").changed();
+            ui.horizontal(|ui| {
+                ui.label("Sun shadows far off (clipmap)");
+                egui::ComboBox::from_id_salt("sun clipmap").selected_text(env.sun_clipmap.name()).show_ui(ui, |ui| {
+                    for c in hearth_render::SunClipmap::ALL {
+                        let what = if c == hearth_render::SunClipmap::Off { "Off (whole place and near cascades)".to_string() } else { format!("{} ({} rings of {} px, {} m round)", c.name(), c.levels(), c.size(), c.first() * (1u32 << (c.levels() - 1)) as f32) };
+                        done |= ui.selectable_value(&mut env.sun_clipmap, c, what).clicked();
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Shadows for many lamps");
+                egui::ComboBox::from_id_salt("lamp shadows").selected_text(env.lamp_shadows.name()).show_ui(ui, |ui| {
+                    for s in hearth_render::LampShadows::ALL {
+                        let what = if s == hearth_render::LampShadows::Off { "Off (the first 4 spots and 2 lamps)".to_string() } else { format!("{} ({} views, {} a frame)", s.name(), s.layers(), s.per_frame()) };
+                        done |= ui.selectable_value(&mut env.lamp_shadows, s, what).clicked();
+                    }
+                });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Light from all round (probe grid)");
+                egui::ComboBox::from_id_salt("gi volume").selected_text(env.gi.name()).show_ui(ui, |ui| {
+                    for g in hearth_render::GiVolume::ALL {
+                        let what = if g == hearth_render::GiVolume::Off { "Off (the sky's)".to_string() } else { let [x, y, z] = g.dims(); format!("{} ({x} x {y} x {z} probes, {} m apart, {} a frame)", g.name(), g.spacing(), g.per_frame()) };
+                        done |= ui.selectable_value(&mut env.gi, g, what).clicked();
+                    }
+                });
+            });
             done |= ui.checkbox(&mut env.ray_tracing, "Ray tracing (on graphics cards that have it)").changed();
         });
         egui::CollapsingHeader::new("Finish").default_open(true).show(ui, |ui| {
@@ -3772,6 +4048,18 @@ impl Editor {
             done |= finished(&ui.add(egui::Slider::new(&mut p.ao_radius, 0.1..=3.0).text("AO reach (m)")));
             done |= ui.checkbox(&mut p.smooth_edges, "Smooth jagged edges").changed();
             done |= ui.checkbox(&mut p.temporal, "Smooth edges over time (TAA)").changed();
+            ui.horizontal(|ui| {
+                ui.label("Upscaler (draws smaller, rebuilds over frames)");
+                egui::ComboBox::from_id_salt("upscaler").selected_text(p.upscale.name()).show_ui(ui, |ui| {
+                    for u in hearth_render::Upscale::ALL {
+                        let pct = (u.scale() * 100.0).round();
+                        done |= ui.selectable_value(&mut p.upscale, u, if u == hearth_render::Upscale::Off { "Off (full size)".to_string() } else { format!("{} ({pct}% size)", u.name()) }).clicked();
+                    }
+                });
+            });
+            if p.upscale != hearth_render::Upscale::Off {
+                done |= finished(&ui.add(egui::Slider::new(&mut p.upscale_sharpen, 0.0..=1.0).text("Upscaler sharpening")));
+            }
             done |= finished(&ui.add(egui::Slider::new(&mut p.reflections, 0.0..=2.0).text("Reflections")));
             done |= finished(&ui.add(egui::Slider::new(&mut p.bounce, 0.0..=3.0).text("Bounced light")));
             ui.separator();
@@ -3793,6 +4081,22 @@ impl Editor {
             if ui.checkbox(&mut on, "Fog, thickest low down").changed() {
                 env.fog = if on { Some(hearth_render::Fog::default()) } else { None };
                 done = true;
+            }
+            ui.horizontal(|ui| {
+                ui.label("Volumetric fog (lit by the sun and lamps; fog boxes)");
+                egui::ComboBox::from_id_salt("volumetric fog").selected_text(env.volumetric.quality.name()).show_ui(ui, |ui| {
+                    for q in hearth_render::FogQuality::ALL {
+                        let what = if q == hearth_render::FogQuality::Off { "Off (height fog and god rays)".to_string() } else { let [x, y, z] = q.dims(); format!("{} ({x} x {y} x {z})", q.name()) };
+                        done |= ui.selectable_value(&mut env.volumetric.quality, q, what).clicked();
+                    }
+                });
+            });
+            if env.volumetric.quality != hearth_render::FogQuality::Off {
+                let v = &mut env.volumetric;
+                done |= finished(&ui.add(egui::Slider::new(&mut v.distance, 10.0..=500.0).logarithmic(true).text("Reaches (m)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut v.forward, 0.0..=0.9).text("Beams toward the light")));
+                done |= finished(&ui.add(egui::Slider::new(&mut v.brightness, 0.0..=4.0).text("Light in the fog")));
+                done |= ui.checkbox(&mut v.lamps, "Lamps light the fog").changed();
             }
             if let Some(f) = &mut env.fog {
                 ui.horizontal(|ui| {
