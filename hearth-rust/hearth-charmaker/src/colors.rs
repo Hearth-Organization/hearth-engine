@@ -31,6 +31,46 @@ impl Colors {
             _ => Colors::default(),
         }
     }
+
+    /// Every colour by name, in the creator's order.
+    pub fn slots(&mut self) -> [(&'static str, &mut Option<[f32; 3]>); 7] {
+        [("hair", &mut self.hair), ("eyes", &mut self.eyes), ("brows", &mut self.brows), ("skin", &mut self.skin), ("top", &mut self.top), ("bottom", &mut self.bottom), ("shoes", &mut self.shoes)]
+    }
+
+    /// As the creator saves them: "hair=#d6d8e4,eyes=#c8283c" (only the colours changed).
+    pub fn to_spec(&self) -> String {
+        let mut me = self.clone();
+        me.slots()
+            .into_iter()
+            .filter_map(|(k, v)| v.map(|c| format!("{k}=#{:02x}{:02x}{:02x}", (c[0].clamp(0.0, 1.0) * 255.0).round() as u8, (c[1].clamp(0.0, 1.0) * 255.0).round() as u8, (c[2].clamp(0.0, 1.0) * 255.0).round() as u8)))
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    /// A preset and any colours: "silver,eyes=#3c8ce6" (a preset's name alone is fine too).
+    pub fn from_spec(spec: &str) -> Colors {
+        let mut parts = spec.split(',').map(str::trim).filter(|p| !p.is_empty());
+        let mut c = match parts.clone().next() {
+            Some(first) if !first.contains('=') => {
+                parts.next();
+                Colors::preset(first)
+            }
+            _ => Colors::default(),
+        };
+        for p in parts {
+            let Some((k, v)) = p.split_once('=') else { continue };
+            let hex = v.trim().trim_start_matches('#');
+            if hex.len() != 6 {
+                continue;
+            }
+            let Ok(n) = u32::from_str_radix(hex, 16) else { continue };
+            let rgb = [((n >> 16) & 255) as f32 / 255.0, ((n >> 8) & 255) as f32 / 255.0, (n & 255) as f32 / 255.0];
+            if let Some((_, slot)) = c.slots().into_iter().find(|(n, _)| *n == k.trim()) {
+                *slot = Some(rgb);
+            }
+        }
+        c
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -54,7 +94,7 @@ pub fn apply(file: &mut ModelFile, c: &Colors) {
             c.hair.map(|t| (t, How::Tint))
         } else if n.contains("skin") {
             c.skin.map(|t| (t, How::Ratio))
-        } else if n.contains("top") {
+        } else if n.contains("top") || n.contains("onepiece") || n.contains("dress") {
             c.top.map(|t| (t, How::Tint))
         } else if n.contains("bottom") {
             c.bottom.map(|t| (t, How::Tint))
@@ -120,6 +160,26 @@ fn repaint(px: &mut [u8], target_srgb: [f32; 3], how: How) -> Option<[f32; 3]> {
         return None;
     }
     let avg = sum.map(|s| s / n);
+    // skin: matched by its lit colour (the brightest third of the picture), so the colour picked is the skin's
+    // colour in the light, not dragged down by painted shading
+    let avg = if how == How::Ratio {
+        let mut lumas: Vec<f32> = px.chunks(4).filter(|p| p[3] > 128).map(|p| 0.2126 * to_lin(p[0]) + 0.7152 * to_lin(p[1]) + 0.0722 * to_lin(p[2])).collect();
+        lumas.sort_by(|a, b| a.total_cmp(b));
+        let cut = lumas[(lumas.len() * 2 / 3).min(lumas.len() - 1)];
+        let (mut b, mut m) = ([0.0f32; 3], 0.0f32);
+        for p in px.chunks(4).filter(|p| p[3] > 128) {
+            let c = [to_lin(p[0]), to_lin(p[1]), to_lin(p[2])];
+            if 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] >= cut {
+                for k in 0..3 {
+                    b[k] += c[k];
+                }
+                m += 1.0;
+            }
+        }
+        if m > 0.0 { b.map(|v| v / m) } else { avg }
+    } else {
+        avg
+    };
     let avg_l = luma(avg).max(1.0e-4);
     let target_l = luma(target).max(1.0e-4);
     for p in px.chunks_mut(4) {
@@ -143,4 +203,18 @@ fn repaint(px: &mut [u8], target_srgb: [f32; 3], how: How) -> Option<[f32; 3]> {
         }
     }
     Some(avg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_save_and_load() {
+        let mut c = Colors::preset("silver");
+        c.eyes = Some([60.0 / 255.0, 140.0 / 255.0, 230.0 / 255.0]);
+        let back = Colors::from_spec(&c.to_spec());
+        assert_eq!(back.to_spec(), c.to_spec());
+        assert!(Colors::from_spec("crimson").hair.is_some());
+    }
 }
