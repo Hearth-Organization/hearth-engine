@@ -753,6 +753,9 @@ struct GpuMesh {
     bounds: (Vec3, Vec3),
 }
 
+/// When the current part of the drawing began, this frame's parts so far and the last frame's (name, milliseconds).
+type CpuMarks = (Option<std::time::Instant>, Vec<(&'static str, f32)>, Vec<(&'static str, f32)>);
+
 pub struct Renderer {
     spot_pipeline: wgpu::RenderPipeline,
     spot_map: wgpu::Texture,
@@ -789,7 +792,7 @@ pub struct Renderer {
     object_pool: std::sync::Mutex<ObjectPool>,
     /// The processor's time for each part of the last frame's drawing (between the graphics card's marks), and when
     /// the current part began: what to make quicker when drawing holds a frame up.
-    cpu_marks: std::sync::Mutex<(Option<std::time::Instant>, Vec<(&'static str, f32)>, Vec<(&'static str, f32)>)>,
+    cpu_marks: std::sync::Mutex<CpuMarks>,
     prev_view_proj: Option<Mat4>,
     velocity: Option<(wgpu::Texture, [u32; 2])>,
     /// Bound instead of the probes while drawing into them.
@@ -1912,7 +1915,8 @@ impl Renderer {
         let mut rgba = self.read_rgba(&texture)?;
         // a window's picture is often blue-green-red
         if matches!(w.view_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
-            for px in rgba.chunks_exact_mut(4) {
+            let (pixels, _) = rgba.as_chunks_mut::<4>();
+            for px in pixels {
                 px.swap(0, 2);
             }
         }
