@@ -35,6 +35,15 @@ The whole engine in Hearth's own look, built from the approved mockups:
   each twice as wide, so shadows stay sharp close up and still show hundreds of metres off in big worlds (Iron
   Horizon). Off, Low (the laptop), High, Max in the editor's Sky and light.
 
+## Abilities and combat (Dec 18, 2026)
+
+- Fighting for the anime RPG and Noclip Protocol's weapons (`hearth-rust/hearth-ability`): health, stamina, mana and
+  ammo; effects that hit, heal, buff, slow, stun, burn and stack; abilities with costs and cooldowns that say why
+  they can't be used; hit boxes on weapons and hurt boxes on bodies (head shots count double); sword combos that
+  chain when you press inside the animation's window; guns with a fire rate, a magazine and reloading.
+- Put a Fighter on a character in the editor; Level › Abilities and combat edits everything and "Try it" plays the
+  combo on a training dummy. Hearth Script and Lua scripts can use abilities and hear every hit.
+
 ## 1.0
 
 - First Hearth Engine .deb: the engine SDK built on GitHub, `hearth-engine`, `hearth-engine-editor` and

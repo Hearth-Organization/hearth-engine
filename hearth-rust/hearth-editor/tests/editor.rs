@@ -1272,3 +1272,31 @@ fn the_material_canvas_makes_a_damp_wallpaper_type() {
     assert!(m.damp > 0.0 && m.damp_height > 0.0 && m.canvas.is_some(), "saved as a material type, blocks kept: {m:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Abilities and combat: the example sword combo on its timeline, no problems, and Try it on a training dummy;
+/// then an ability's card (the heavy slash: its cost, cooldown, tags and effects).
+#[test]
+fn abilities_and_combat_show_the_combo_and_try_it_on_a_dummy() {
+    use hearth_editor::ability_pane::Section;
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let dir = std::env::temp_dir().join(format!("hearth-abilities-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ed.folder = dir.clone();
+    ed.run(Command::Abilities, &mut r);
+    let pane = ed.ability_pane.as_mut().expect("Abilities and combat opens");
+    assert!(pane.book.problems().is_empty(), "{:?}", pane.book.problems());
+    pane.section = Section::Combos;
+    pane.try_it();
+    let trial = pane.trial.clone().expect("tried");
+    assert_eq!(trial.lines.iter().filter(|l| l.contains("hits the dummy")).count(), 4, "{:#?}", trial.lines);
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-abilities-combo.png"), &img, 1600, 1000).unwrap();
+    let pane = ed.ability_pane.as_mut().unwrap();
+    pane.section = Section::Abilities;
+    pane.picked = pane.names().iter().position(|n| n == "Heavy slash").unwrap();
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-abilities-heavy-slash.png"), &img, 1600, 1000).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
