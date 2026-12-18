@@ -72,9 +72,9 @@ fn leaf_picture(n: usize) -> Vec<u8> {
     let mut seed = 77u64;
     let leaves: Vec<(f32, f32, f32, f32)> = (0..46)
         .map(|_| {
-            let a = rng(&mut seed) * 6.283;
+            let a = rng(&mut seed) * std::f32::consts::TAU;
             let r = rng(&mut seed).sqrt() * 0.36;
-            (0.5 + a.cos() * r, 0.5 + a.sin() * r, 0.07 + rng(&mut seed) * 0.05, rng(&mut seed) * 6.283)
+            (0.5 + a.cos() * r, 0.5 + a.sin() * r, 0.07 + rng(&mut seed) * 0.05, rng(&mut seed) * std::f32::consts::TAU)
         })
         .collect();
     for y in 0..n {
@@ -117,7 +117,7 @@ fn crown_leafy(seed: &mut u64, radius: f32, cards: usize, leaf: f32) -> MeshData
     let mut m = MeshData::default();
     for _ in 0..cards {
         let z = rng(seed) * 2.0 - 1.0;
-        let a = rng(seed) * 6.283;
+        let a = rng(seed) * std::f32::consts::TAU;
         let dir = Vec3::new((1.0 - z * z).sqrt() * a.cos(), (1.0 - z * z).sqrt() * a.sin(), z * 0.8);
         let centre = dir * radius * (0.65 + rng(seed) * 0.35);
         let side = dir.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X).lerp(Vec3::new(rng(seed) - 0.5, rng(seed) - 0.5, 0.0), 0.3).normalize();
@@ -127,7 +127,7 @@ fn crown_leafy(seed: &mut u64, radius: f32, cards: usize, leaf: f32) -> MeshData
         for (cu, cv) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             let p = centre + side * cu * s + up * cv * s;
             let normal = (p * 0.8 + dir * radius * 0.6).normalize();
-            m.vertices.push(Vertex { pos: p.into(), normal: normal.into(), uv: [cu * 0.5 + 0.5, 0.5 - cv * 0.5], ..Default::default() });
+            m.vertices.push(Vertex { pos: p.into(), normal: normal.into(), uv: [cu * 0.5 + 0.5, 0.5 - cv * 0.5] });
         }
         m.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
     }
@@ -302,7 +302,7 @@ fn main() {
     }
     // Bushes: small crowns.
     for _ in 0..16 {
-        let a = rng(&mut seed) * 6.283;
+        let a = rng(&mut seed) * std::f32::consts::TAU;
         let d = 7.0 + rng(&mut seed) * 28.0;
         let p = Vec3::new(a.cos() * d, a.sin().abs() * d + 4.0, 0.5);
         let rad = 0.9 + rng(&mut seed) * 0.4;
@@ -335,7 +335,7 @@ fn main() {
     // the creator: face sculpting (FACE=preset), colours (COLORS=preset), then body sliders (SHAPE=preset)
     let mut file = file;
     if let Ok(p) = std::env::var("FACE") {
-        println!("face sculpted: {}", hearth_charmaker::face::apply(&mut file, &hearth_charmaker::face::Face::preset(&p)));
+        println!("face sculpted: {}", hearth_charmaker::face::apply(&mut file, &hearth_charmaker::face::Face::from_spec(&p)));
     }
     if let Ok(p) = std::env::var("HAIR") {
         println!("hair: {} locks", hearth_charmaker::hair::apply(&mut file, &hearth_charmaker::hair::Style::preset(&p)));
@@ -344,7 +344,7 @@ fn main() {
         hearth_charmaker::colors::apply(&mut file, &hearth_charmaker::colors::Colors::preset(&p));
     }
     let file = match std::env::var("SHAPE") {
-        Ok(p) => hearth_charmaker::shape::reshape(&file, &hearth_charmaker::shape::Body::preset(&p)),
+        Ok(p) => hearth_charmaker::shape::reshape(&file, &hearth_charmaker::shape::Body::from_spec(&p)),
         Err(_) => file,
     };
     let (up, notes) = hearth_game::models::upload(&mut r, file);
@@ -373,7 +373,7 @@ fn main() {
     let scale = if model.ends_with(".vrm") { 1.0 } else { 1.65 / tall };
     let place = Mat4::from_translation(Vec3::new(0.0, 0.0, -lo.z * scale)) * Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_translation(Vec3::new(-(lo.x + hi.x) * 0.5, -(lo.y + hi.y) * 0.5, 0.0));
     let stand = if court { Vec3::new(1.0, 0.4, 0.0) } else { Vec3::ZERO };
-    let place = Mat4::from_translation(stand) * Mat4::from_rotation_z(if model.ends_with(".vrm") { 0.3 } else { std::f32::consts::FRAC_PI_2 * -1.0 + 0.3 } + std::env::var("TURN").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0).to_radians()) * place;
+    let place = Mat4::from_translation(stand) * Mat4::from_rotation_z(if model.ends_with(".vrm") { 0.3 } else { -std::f32::consts::FRAC_PI_2 + 0.3 } + std::env::var("TURN").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0).to_radians()) * place;
     println!("model: {} parts, {:.2} tall as made, scaled {:.3}", parts.len(), tall, scale);
     // A relaxed standing pose instead of the T-pose: the upper arms turned down (in the world, round the model's
     // front-to-back axis), by bone name (VRoid's and Mixamo's).
@@ -530,8 +530,8 @@ fn main() {
         camera: Camera { eye, target, fov: if shot == "courtyard" { 48.0 } else if shot == "face" { 30.0 } else if shot == "clip" { 36.0 } else if shot == "clipv" { 52.0 } else { 42.0 }, far: 2000.0, ..Camera::default() },
         sun: Some(Sun { direction: sun_dir, color: sun_col, intensity: sun_k }),
         ambient: [0.25, 0.30, 0.40],
-        sky: Some(Sky { zenith: zen, horizon: hor, ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.6, moon: 0.0, ..Sky::default() }),
-        fog: Some(Fog { color: [hor[0] * 0.9, hor[1] * 0.9, hor[2]], density: 0.006, height_falloff: 0.05, base_height: 0.0, max: 0.6, sun_glow: 0.2, ..Fog::default() }),
+        sky: Some(Sky { zenith: zen, horizon: hor, ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.6, moon: 0.0 }),
+        fog: Some(Fog { color: [hor[0] * 0.9, hor[1] * 0.9, hor[2]], density: 0.006, height_falloff: 0.05, base_height: 0.0, max: 0.6, sun_glow: 0.2 }),
         shadows: true,
         exposure: 1.0,
         ..Scene::default()
