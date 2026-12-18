@@ -1434,3 +1434,57 @@ fn layered_materials_show_their_slabs_and_what_they_work_out_to() {
     hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-layered-materials.png"), &img, 1600, 1000).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Sandboxes: changes made in a sandbox don't touch the level; the ticked ones are merged into it and the rest stay
+/// to try; Save keeps the sandbox; throwing it away brings the level back.
+#[test]
+fn a_sandbox_keeps_changes_apart_and_merges_only_the_ticked_ones() {
+    use hearth_editor::sandbox::Kind;
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let dir = std::env::temp_dir().join(format!("hearth-sandbox-editor-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let level = dir.join("hall.hlevel");
+    let crate_ = ed.add_primitive(BasicShape::Cube, &mut r);
+    ed.game.world.get_mut::<hearth_world::Name>(crate_).unwrap().0 = "Crate".into();
+    let ball = ed.add_primitive(BasicShape::Sphere, &mut r);
+    ed.game.world.get_mut::<hearth_world::Name>(ball).unwrap().0 = "Ball".into();
+    assert!(ed.start_sandbox("Try it").is_err(), "the level isn't saved yet");
+    ed.save(&level).unwrap();
+    let saved_before = std::fs::read_to_string(&level).unwrap();
+    ed.start_sandbox("Brighter hall").unwrap();
+    // In the sandbox: move the crate, take the ball away, add a lamp.
+    ed.game.world.get_mut::<Transform>(crate_).unwrap().translation = Vec3::new(3.0, 0.0, 0.5);
+    ed.changed();
+    ed.game.world.despawn(ball);
+    ed.changed();
+    ed.add_lamp(&mut r);
+    let changes = ed.sandbox_changes();
+    let words: Vec<String> = changes.iter().map(|c| c.words()).collect();
+    assert_eq!(changes.len(), 3, "{words:?}");
+    assert!(changes.iter().any(|c| matches!(c.kind, Kind::Removed) && c.name == "Ball"), "{words:?}");
+    // Save keeps the sandbox, not the level.
+    ed.save(&level).unwrap();
+    assert_eq!(std::fs::read_to_string(&level).unwrap(), saved_before, "the level is untouched");
+    assert_eq!(hearth_editor::sandbox::list(&level).len(), 1);
+    // The picture: the sandbox and its changes, the crate's move ticked.
+    ed.run(Command::Sandbox, &mut r);
+    let moved = changes.iter().find(|c| c.name == "Crate").unwrap().key;
+    ed.sandbox.as_mut().unwrap().ticked = vec![moved];
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-sandbox.png"), &img, 1600, 1000).unwrap();
+    // Merge only the crate's move.
+    assert_eq!(ed.merge_sandbox().unwrap(), 1);
+    let merged: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&level).unwrap()).unwrap();
+    let names: Vec<&str> = merged["entities"].as_array().unwrap().iter().filter_map(|e| e["components"]["Name"].as_str()).collect();
+    assert!(names.contains(&"Ball"), "the ball's removal wasn't ticked: {names:?}");
+    assert!(merged.to_string().contains("3.0") || merged.to_string().contains("[3,"), "the crate moved in the level");
+    assert!(!merged.to_string().contains("SandboxTag"), "no sandbox tags in the level's file");
+    assert_eq!(ed.sandbox_changes().len(), 2, "the rest are still to try");
+    // Throw the rest away: the level as merged comes back.
+    ed.leave_sandbox(false, &mut r).unwrap();
+    assert!(ed.sandbox.is_none());
+    assert!(hearth_editor::names(ed.world()).contains_key("Ball"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

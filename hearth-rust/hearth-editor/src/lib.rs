@@ -48,6 +48,8 @@ pub mod firstrun;
 pub mod profiler_pane;
 pub mod lighting_pane;
 pub mod physics_pane;
+pub mod sandbox;
+pub mod sandbox_pane;
 pub mod layered_pane;
 pub mod fx_pane;
 pub mod sound_graph_pane;
@@ -335,6 +337,9 @@ pub struct Editor {
     pub sound: Option<Result<hearth_audio::Audio<kira::backend::cpal::CpalBackend>, String>>,
     /// Physics settings, when open.
     pub physics_pane: Option<physics_pane::PhysicsPane>,
+    /// The sandbox open over the level (changes kept apart from it until merged).
+    pub sandbox: Option<sandbox::Sandbox>,
+    pub sandbox_pane: Option<sandbox_pane::SandboxPane>,
     /// Layered materials (slabs stacked and mixed).
     pub layered: Option<layered_pane::LayeredPane>,
     /// The effect editor (emitters as stacks of modules).
@@ -501,6 +506,8 @@ impl Editor {
             profiler: None,
             lighting: None,
             physics_pane: None,
+            sandbox: None,
+            sandbox_pane: None,
             layered: None,
             fx_pane: None,
             sound_graph: None,
@@ -868,6 +875,12 @@ impl Editor {
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
         if self.playing.is_some() {
             return Err("stop playing first (what's saved is the level, not the game in progress)".into());
+        }
+        // In a sandbox, Save keeps the sandbox: the level itself is only changed by merging.
+        if self.sandbox.as_ref().is_some_and(|s| s.level == path) {
+            let file = self.save_sandbox()?;
+            self.note(format!("saved the sandbox ({}); the level itself is untouched", file.display()));
+            return Ok(());
         }
         crash::doing("saving the level");
         levels::save_file(&self.game.world, &self.registry, path)?;
@@ -1620,6 +1633,7 @@ impl Editor {
         self.add_component_box(ui);
         self.viewport_options(ui);
         self.assets_box(ui, renderer);
+        self.sandbox_box(ui, renderer);
         self.voice_box(ui);
         self.claude_box(ui);
         self.python_box(ui);
@@ -2191,6 +2205,7 @@ impl Editor {
                 let (settings, problem) = hearth_physics::Settings::load(&project);
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
+            Command::Sandbox => self.sandbox_pane = Some(sandbox_pane::SandboxPane::default()),
             Command::LayeredMaterials => {
                 let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
                 self.layered = Some(layered_pane::LayeredPane::new(&project));
@@ -2440,6 +2455,7 @@ impl Editor {
             self.item(ui, Command::ConsoleAndLogs, "Console and logs…", renderer);
             self.item(ui, Command::Lighting, "Lighting and look…", renderer);
             self.item(ui, Command::PhysicsSettings, "Physics…", renderer);
+            self.item(ui, Command::Sandbox, "Sandbox (try changes without touching the level)…", renderer);
             self.item(ui, Command::Effects, "Effects (emitters made of modules)…", renderer);
             self.item(ui, Command::Destruction, "Destruction (how the picked thing breaks)…", renderer);
             self.item(ui, Command::Abilities, "Abilities and combat…", renderer);
