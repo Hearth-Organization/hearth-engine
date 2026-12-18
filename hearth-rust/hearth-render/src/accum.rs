@@ -49,7 +49,7 @@ pub fn disc_sample(i: u32, n: u32) -> Vec2 {
         return Vec2::ZERO;
     }
     let r = ((i as f32 + 0.5) / n as f32).sqrt();
-    let a = i as f32 * 2.399_963_2;
+    let a = i as f32 * 2.399_963;
     Vec2::new(a.cos(), a.sin()) * r
 }
 
