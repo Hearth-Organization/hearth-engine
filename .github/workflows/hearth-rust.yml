@@ -74,7 +74,8 @@ jobs:
       - name: Lint
         # Even when a test failed, so one run shows both.
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: cargo clippy --all-targets -- -D warnings 2>&1 | tee clippy.log; test ${PIPESTATUS[0]} -eq 0 || { grep -E "^(error|warning)" -A3 clippy.log | head -40 | sed 's/^/::error::/'; exit 1; }
+        # --keep-going and one annotation with every lint's place, so one run shows them all.
+        run: cargo clippy --keep-going --all-targets -- -D warnings 2>&1 | tee clippy.log; test ${PIPESTATUS[0]} -eq 0 || { grep -E "^(error|warning)" -A3 clippy.log | grep -E "^(error|warning)|-->" | head -300 | awk 'BEGIN{ORS="%0A"} {print}' | sed 's/^/::error title=Lint::/'; echo; exit 1; }
 
       - name: Pictures the renderer drew
         if: always()
