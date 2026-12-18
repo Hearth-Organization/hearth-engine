@@ -32,6 +32,7 @@ pub mod launch;
 pub mod ui;
 pub mod walker;
 pub mod vrm;
+pub mod creator;
 pub mod retarget;
 pub mod levels;
 pub mod made_clips;
@@ -82,7 +83,7 @@ pub use walker::{FirstPerson, Walker};
 pub use models::{load_model, resolve, spawn_model, BasicShape, Built, FromModel, ImportSettings, ModelCache, ModelNodes, ModelRef, Primitive, Skinned};
 pub use input::{AxisSource, Control, Input, PadAxis, PadButton};
 pub use cameras::{Cameras, Follow, Orbit, Shake};
-pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, MoreInstanced, MoreWater, ReflectionProbe, SunLight, View};
+pub use view::{extract, Detailed, Environment, Fly, Hidden, Lamp, Model, MoreInstanced, MoreObjects, MoreSkinned, MoreWater, ReflectionProbe, RendererJobs, SunLight, View};
 pub use window::{run, Mode, Monitor, Screen, Settings};
 
 use glam::Vec3;
