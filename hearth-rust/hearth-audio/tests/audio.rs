@@ -222,8 +222,8 @@ fn events_pick_a_different_sound_each_time_and_banks_load_them() {
     let mixer = Mixer::default();
     assert_eq!(audio.play_event("door creak", Vec3::new(2.0, 0.0, 1.0), &mixer).unwrap(), "creak");
     assert_eq!(audio.one_shots(), 1);
-    assert!(audio.play_event("door slam", Vec3::ZERO, &mixer).unwrap_err().contains("slam"));
-    assert!(audio.play_event("nothing", Vec3::ZERO, &mixer).unwrap_err().contains("no sound event"));
+    assert!(audio.play_event("door slam", Vec3::ZERO, &mixer).err().expect("refused").contains("slam"));
+    assert!(audio.play_event("nothing", Vec3::ZERO, &mixer).err().expect("refused").contains("no sound event"));
     // From game code: asked for, then played by the window.
     let mut w = World::new();
     hearth_audio::events::play_later(&mut w, "door creak", Vec3::ZERO);
@@ -264,7 +264,7 @@ fn sound_graphs_play_through_kira_and_are_drawn() {
     let engine = audio.play_graph(&all[0], "", &mixer).expect("the engine hum plays");
     assert!(engine.set("rpm", 4000.0));
     assert_eq!(engine.get("rpm"), Some(4000.0));
-    assert!(audio.play_graph(&SoundGraph::default(), "", &mixer).unwrap_err().contains("nothing is heard"));
+    assert!(audio.play_graph(&SoundGraph::default(), "", &mixer).err().expect("refused").contains("nothing is heard"));
     drop(engine);
     // Each template's waveform (top) and how its loudness moves (below), one row each.
     let (w, row) = (1200u32, 150u32);
