@@ -97,6 +97,15 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
 
 ## Rendering (Atom)
 
+- [x] Layered materials (beyond the current engine; Substrate's idea of slabs, our own build): `hearth-game::layered`
+  (`name.layered.json`: whole materials stacked base first, each on top everywhere, as a clear coat, where a picture
+  says, in tiling patches or along the surface; worked out once into colour and rough/metal pictures at 128 to 1024
+  (the laptop's cheap path), then drawn as one material of the base's kind, so no slower; `UseMaterial` takes them
+  like any material file, cached until the file changes; examples: painted steel worn to rust, mossy stone, varnished
+  wood), and the editor's Layered materials tab (files and examples, each slab's material and where it goes, the
+  pictures, a lit ball, how much each slab shows, the pictures' size). Tests in `layered`, `hearth-game/tests/layered.rs`
+  (picture `layered-materials.png`) and the editor's `layered_materials_show_their_slabs_and_what_they_work_out_to`
+  (picture `screen-layered-materials.png`).
 - [x] The renderer (Atom): `hearth-render` (PBR, sun with soft shadows, 16 lamps, sky lighting and reflections,
   textures with mips, windows), with every part below it done (Particles' own item waits only for a look).
 - [x] Nanite-style detail (Meshlets): `hearth-detail` + `hearth-render::add_detail` (render test: 14716 → 4980 → 2246

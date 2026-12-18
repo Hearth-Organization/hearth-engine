@@ -1267,3 +1267,21 @@ fn the_material_canvas_makes_a_damp_wallpaper_type() {
     assert!(m.damp > 0.0 && m.damp_height > 0.0 && m.canvas.is_some(), "saved as a material type, blocks kept: {m:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Layered materials: painted steel worn to rust, its slabs, what it works out to (pictures, a lit ball, how much
+/// each slab shows).
+#[test]
+fn layered_materials_show_their_slabs_and_what_they_work_out_to() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let dir = std::env::temp_dir().join(format!("hearth-layered-editor-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ed.folder = dir.clone();
+    ed.run(Command::LayeredMaterials, &mut r);
+    let pane = ed.layered.as_mut().expect("Layered materials opens");
+    assert!(matches!(pane.baked, Some(Ok(_))));
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-layered-materials.png"), &img, 1600, 1000).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -23,3 +23,4 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+| 23 | Layered materials: slabs mixed horizontally and stacked vertically with a clear coat (Substrate's idea, from public talks; ideas only), baked to pictures | our own code | `hearth-game::layered`, the editor's Layered materials | done |

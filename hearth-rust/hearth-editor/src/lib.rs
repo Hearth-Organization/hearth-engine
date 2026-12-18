@@ -46,6 +46,7 @@ pub mod firstrun;
 pub mod profiler_pane;
 pub mod lighting_pane;
 pub mod physics_pane;
+pub mod layered_pane;
 pub mod mixer_pane;
 pub mod level_dialogs;
 pub mod script_console;
@@ -323,6 +324,8 @@ pub struct Editor {
     pub sound: Option<Result<hearth_audio::Audio<kira::backend::cpal::CpalBackend>, String>>,
     /// Physics settings, when open.
     pub physics_pane: Option<physics_pane::PhysicsPane>,
+    /// Layered materials (slabs stacked and mixed).
+    pub layered: Option<layered_pane::LayeredPane>,
     /// Every collision shape drawn in the view (Physics › Show colliders in the viewport).
     pub show_colliders: bool,
     /// Lighting and look, when open.
@@ -479,6 +482,7 @@ impl Editor {
             profiler: None,
             lighting: None,
             physics_pane: None,
+            layered: None,
             mixer_pane: None,
             level_dialog: None,
             script_console: None,
@@ -1526,6 +1530,7 @@ impl Editor {
         self.profiler_window(ui, renderer);
         self.lighting_box(ui);
         self.physics_box(ui);
+        self.layered_box(ui);
         self.mixer_box(ui);
         self.script_console_box(ui);
         self.add_component_box(ui);
@@ -2075,6 +2080,10 @@ impl Editor {
                 let (settings, problem) = hearth_physics::Settings::load(&project);
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
+            Command::LayeredMaterials => {
+                let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                self.layered = Some(layered_pane::LayeredPane::new(&project));
+            }
             Command::AddComponent => self.add_component = Some(add_component::AddComponent::default()),
             Command::ScriptConsole => self.script_console = Some(script_console::ScriptConsole::default()),
             Command::AudioMixing => self.mixer_pane = Some(mixer_pane::MixerPane::default()),
@@ -2277,6 +2286,7 @@ impl Editor {
             ui.separator();
             self.item(ui, Command::Materials, "Materials…", renderer);
             self.item(ui, Command::MaterialCanvas, "Material canvas…", renderer);
+            self.item(ui, Command::LayeredMaterials, "Layered materials…", renderer);
             self.item(ui, Command::MaterialLibrary, "Add the default material library", renderer);
             ui.separator();
             self.item(ui, Command::Settings, "Settings…", renderer);
