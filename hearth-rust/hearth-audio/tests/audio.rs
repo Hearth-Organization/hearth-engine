@@ -252,3 +252,46 @@ fn a_sound_that_cant_be_heard_is_told_apart_and_a_projects_banks_are_found() {
     assert_eq!(hearth_audio::project_banks(&dir), vec![dir.join("sounds/steps.bank.json")]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sound_graphs_play_through_kira_and_are_drawn() {
+    use hearth_audio::graph::{render, templates, write_wav, SoundGraph};
+    let Ok(mut audio) = Audio::<MockBackend>::new(AudioManagerSettings { backend_settings: MockBackendSettings::default(), ..Default::default() }) else {
+        panic!("the test sound device wouldn't start");
+    };
+    let mixer = hearth_audio::Mixer::default();
+    let all = templates();
+    let engine = audio.play_graph(&all[0], "", &mixer).expect("the engine hum plays");
+    assert!(engine.set("rpm", 4000.0));
+    assert_eq!(engine.get("rpm"), Some(4000.0));
+    assert!(audio.play_graph(&SoundGraph::default(), "", &mixer).err().expect("refused").contains("nothing is heard"));
+    drop(engine);
+    // Each template's waveform (top) and how its loudness moves (below), one row each.
+    let (w, row) = (1200u32, 150u32);
+    let mut img = image::RgbaImage::from_pixel(w, row * all.len() as u32, image::Rgba([20, 18, 24, 255]));
+    let dir = std::env::temp_dir().join(format!("hearth-sound-graph-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (k, g) in all.iter().enumerate() {
+        let s = render(g, 24_000, 1.5).unwrap();
+        write_wav(&dir.join(format!("{k}.wav")), &s, 24_000).unwrap();
+        assert!(std::fs::metadata(dir.join(format!("{k}.wav"))).unwrap().len() as usize == 44 + s.len() * 2);
+        let top = k as u32 * row;
+        let per = (s.len() as f32 / w as f32).max(1.0);
+        for x in 0..w {
+            let a = (x as f32 * per) as usize;
+            let b = (((x + 1) as f32 * per) as usize).min(s.len());
+            if a >= b {
+                continue;
+            }
+            let (lo, hi) = s[a..b].iter().fold((0.0f32, 0.0f32), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
+            let y = |v: f32| ((top + row / 2) as f32 - v * row as f32 * 0.45) as u32;
+            for yy in y(hi)..=y(lo) {
+                img.put_pixel(x, yy.min(top + row - 1), image::Rgba([232, 116, 59, 255]));
+            }
+        }
+    }
+    let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/sound-graph-templates.png");
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    img.save(&out).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
