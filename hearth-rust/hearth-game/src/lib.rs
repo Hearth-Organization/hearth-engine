@@ -23,6 +23,7 @@ pub mod military_hud;
 pub mod cinematics;
 pub mod cloth;
 pub mod crowd;
+pub mod worn_cloth;
 pub mod hair;
 pub mod console;
 pub mod debug;
@@ -150,6 +151,7 @@ impl Game {
         update.add("ragdolls", ragdoll::system);
         update.add("cloth", cloth::system);
         update.add("hair", hair::system);
+        update.add("worn cloth", worn_cloth::system);
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
         update.add("tweens", tweens::system);
