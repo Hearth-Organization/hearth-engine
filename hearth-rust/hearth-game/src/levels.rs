@@ -30,6 +30,7 @@ pub fn registry() -> Registry {
     r.add::<crate::Terrain>("Terrain");
     r.add::<crate::cloth::Cloth>("Cloth");
     r.add::<crate::hair::Hair>("Hair");
+    r.add::<crate::worn_cloth::WornCloth>("WornCloth");
     r.add::<crate::video::VideoScreen>("VideoScreen");
     r.add::<crate::streaming::StreamedLevel>("StreamedLevel");
     r.add::<crate::WhiteBox>("WhiteBox");
