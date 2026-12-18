@@ -90,42 +90,66 @@ pub mod hud {
 
 /// Draws the game (its 3D view and interface) into a picture without a window: for tests and screenshots.
 pub fn screenshot(game: &mut crate::Game, renderer: &mut hearth_render::Renderer, frames: u32) -> Result<Vec<u8>, String> {
-    let size = [renderer.width, renderer.height];
-    let ctx = egui::Context::default();
-    let format = wgpu::TextureFormat::Rgba8UnormSrgb;
-    let mut egui_r = egui_wgpu::Renderer::new(renderer.device(), format, egui_wgpu::RendererOptions::default());
-    let target = renderer.device().create_texture(&wgpu::TextureDescriptor {
-        label: Some("game screenshot"),
-        size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        view_formats: &[],
-    });
-    let view = target.create_view(&Default::default());
-    let mut scene = hearth_render::Scene::default();
-    let picture = renderer.picture().create_view(&Default::default());
-    let picture_id = egui_r.register_native_texture(renderer.device(), &picture, wgpu::FilterMode::Linear);
-    for _ in 0..frames.max(1) {
-        crate::view::RendererJobs::run(&mut game.world, renderer);
-        game.world.update_transforms();
-        crate::extract(&game.world, &mut scene);
-        renderer.draw_offscreen(&scene)?;
-        let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32))), ..Default::default() };
-        let layers = &mut game.ui;
-        let world = &mut game.world;
-        let full = ctx.run_ui(raw, |ui| {
-            // The 3D view behind everything (a window shows it directly).
-            ui.painter().image(picture_id, ui.max_rect(), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
-            for (_, f) in layers.iter_mut() {
-                f(ui, world);
-            }
+    Shooter::new(renderer).shoot(game, renderer, frames)
+}
+
+/// Takes many pictures of the game without a window (a film), keeping its drawing things between them, so each
+/// picture doesn't make new ones.
+pub struct Shooter {
+    ctx: egui::Context,
+    egui_r: egui_wgpu::Renderer,
+    target: wgpu::Texture,
+    view: wgpu::TextureView,
+    picture_id: egui::TextureId,
+    scene: hearth_render::Scene,
+    size: [u32; 2],
+}
+
+impl Shooter {
+    pub fn new(renderer: &mut hearth_render::Renderer) -> Shooter {
+        let size = [renderer.width, renderer.height];
+        let ctx = egui::Context::default();
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut egui_r = egui_wgpu::Renderer::new(renderer.device(), format, egui_wgpu::RendererOptions::default());
+        let target = renderer.device().create_texture(&wgpu::TextureDescriptor {
+            label: Some("game screenshot"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
         });
-        let mut encoder = renderer.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("game screenshot") });
-        paint(&mut egui_r, &ctx, full, size, renderer.device(), renderer.queue(), &mut encoder, &view);
-        renderer.queue().submit(Some(encoder.finish()));
+        let view = target.create_view(&Default::default());
+        let picture = renderer.picture().create_view(&Default::default());
+        let picture_id = egui_r.register_native_texture(renderer.device(), &picture, wgpu::FilterMode::Linear);
+        Shooter { ctx, egui_r, target, view, picture_id, scene: hearth_render::Scene::default(), size }
     }
-    renderer.read_rgba(&target)
+
+    /// Draws `frames` frames and gives the last one's picture (RGBA rows, top first).
+    pub fn shoot(&mut self, game: &mut crate::Game, renderer: &mut hearth_render::Renderer, frames: u32) -> Result<Vec<u8>, String> {
+        let size = self.size;
+        for _ in 0..frames.max(1) {
+            crate::view::RendererJobs::run(&mut game.world, renderer);
+            game.world.update_transforms();
+            crate::extract(&game.world, &mut self.scene);
+            renderer.draw_offscreen(&self.scene)?;
+            let raw = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(size[0] as f32, size[1] as f32))), ..Default::default() };
+            let layers = &mut game.ui;
+            let world = &mut game.world;
+            let picture_id = self.picture_id;
+            let full = self.ctx.run_ui(raw, |ui| {
+                // The 3D view behind everything (a window shows it directly).
+                ui.painter().image(picture_id, ui.max_rect(), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                for (_, f) in layers.iter_mut() {
+                    f(ui, world);
+                }
+            });
+            let mut encoder = renderer.device().create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("game screenshot") });
+            paint(&mut self.egui_r, &self.ctx, full, size, renderer.device(), renderer.queue(), &mut encoder, &self.view);
+            renderer.queue().submit(Some(encoder.finish()));
+        }
+        renderer.read_rgba(&self.target)
+    }
 }
