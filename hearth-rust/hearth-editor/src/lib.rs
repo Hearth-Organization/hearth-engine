@@ -46,6 +46,8 @@ pub mod firstrun;
 pub mod profiler_pane;
 pub mod lighting_pane;
 pub mod physics_pane;
+pub mod sandbox;
+pub mod sandbox_pane;
 pub mod mixer_pane;
 pub mod level_dialogs;
 pub mod script_console;
@@ -323,6 +325,9 @@ pub struct Editor {
     pub sound: Option<Result<hearth_audio::Audio<kira::backend::cpal::CpalBackend>, String>>,
     /// Physics settings, when open.
     pub physics_pane: Option<physics_pane::PhysicsPane>,
+    /// The sandbox open over the level (changes kept apart from it until merged).
+    pub sandbox: Option<sandbox::Sandbox>,
+    pub sandbox_pane: Option<sandbox_pane::SandboxPane>,
     /// Every collision shape drawn in the view (Physics › Show colliders in the viewport).
     pub show_colliders: bool,
     /// Lighting and look, when open.
@@ -479,6 +484,8 @@ impl Editor {
             profiler: None,
             lighting: None,
             physics_pane: None,
+            sandbox: None,
+            sandbox_pane: None,
             mixer_pane: None,
             level_dialog: None,
             script_console: None,
@@ -792,6 +799,12 @@ impl Editor {
     pub fn save(&mut self, path: &Path) -> Result<(), String> {
         if self.playing.is_some() {
             return Err("stop playing first (what's saved is the level, not the game in progress)".into());
+        }
+        // In a sandbox, Save keeps the sandbox: the level itself is only changed by merging.
+        if self.sandbox.as_ref().is_some_and(|s| s.level == path) {
+            let file = self.save_sandbox()?;
+            self.note(format!("saved the sandbox ({}); the level itself is untouched", file.display()));
+            return Ok(());
         }
         crash::doing("saving the level");
         levels::save_file(&self.game.world, &self.registry, path)?;
@@ -1531,6 +1544,7 @@ impl Editor {
         self.add_component_box(ui);
         self.viewport_options(ui);
         self.assets_box(ui, renderer);
+        self.sandbox_box(ui, renderer);
         self.voice_box(ui);
         self.claude_box(ui);
         self.python_box(ui);
@@ -2075,6 +2089,7 @@ impl Editor {
                 let (settings, problem) = hearth_physics::Settings::load(&project);
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
+            Command::Sandbox => self.sandbox_pane = Some(sandbox_pane::SandboxPane::default()),
             Command::AddComponent => self.add_component = Some(add_component::AddComponent::default()),
             Command::ScriptConsole => self.script_console = Some(script_console::ScriptConsole::default()),
             Command::AudioMixing => self.mixer_pane = Some(mixer_pane::MixerPane::default()),
@@ -2304,6 +2319,7 @@ impl Editor {
             self.item(ui, Command::ConsoleAndLogs, "Console and logs…", renderer);
             self.item(ui, Command::Lighting, "Lighting and look…", renderer);
             self.item(ui, Command::PhysicsSettings, "Physics…", renderer);
+            self.item(ui, Command::Sandbox, "Sandbox (try changes without touching the level)…", renderer);
             self.item(ui, Command::AudioMixing, "Audio and mixing…", renderer);
             self.item(ui, Command::ScriptConsole, "Script console…", renderer);
             self.item(ui, Command::RemoteConsole, "Remote console (a running game)…", renderer);

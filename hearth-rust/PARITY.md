@@ -375,6 +375,13 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
 
 ## The editor (O3DE's editor and tools)
 
+- [x] Sandboxes (beyond the current engine; the idea of UE 5.8's editor Sandboxes, our own build): `hearth-editor::sandbox`
+  and the Sandbox tab (Level › Sandbox): start one over a saved level (each thing gets a tag, so it's known again
+  after undo), every change listed (added, removed, changed and which parts, moved to another parent), the ticked
+  ones merged into the level's file (no tags in it) while the rest stay to try, Save keeps the sandbox (never the
+  level), several kept per level next to it (`.sandboxes/<level>/`), throw it away and the level comes back. Tests
+  in `sandbox` (changes by tag whatever the numbers, selective merge, files) and the editor's
+  `a_sandbox_keeps_changes_apart_and_merges_only_the_ticked_ones` (picture `screen-sandbox.png`).
 - [x] The editor: `hearth-editor` (the level view, list, settings, undo and redo, copy, delete, Play and Stop, click to
   pick, Move/Turn/Size handles, spot lights, the finish and god ray settings, save and open), with every part below.
 - [x] Project Manager (ProjectManager): `hearth-project` (projects, engines, gems, `create`, `register`) and the
