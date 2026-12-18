@@ -181,6 +181,13 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
 - [x] Cloth (NvCloth): `hearth-game::cloth` (a grid of linked points: pinned by an edge, corners or not at all;
   gravity, wind and force regions; kept out of balls, capsules, cylinders and boxes; both sides drawn, its mesh moved
   each frame with `Renderer::update_mesh`; in levels, the editor and games; tests in `hearth-game/tests/cloth.rs`).
+- [x] Cloth worn on characters (Chaos Cloth on skeletal meshes; anime RPG capes and skirts, Dec 18):
+  `hearth-game::worn_cloth::WornCloth` (Cape, Skirt, Coat; sized from a humanoid's skeleton by `for_humanoid`): its
+  top pinned to bones, the rest falling and swinging, pushed out of capsules on the body, legs and arms, and kept
+  within a reach of where it would hang stiff (NvCloth-style motion constraints, more toward the hem) so it never
+  tangles or flies off; `ClothQuality` Off (stiff on the bones), Low (laptop) and High; saved in levels, drawn in
+  games and the editor. Tests `a_skirt_and_a_cape_swing_with_the_body_and_never_go_inside_it`,
+  `a_caped_girl_in_a_skirt_and_one_in_a_coat_are_drawn`; picture `worn-cloth.png`.
 - [x] Particles (OpenParticleSystem): `hearth-game::ParticleEmitter` (sparks, dust, smoke, rain presets; rate,
   bursts, cones, gravity, drag, size and colour over life) drawn by `hearth-render` (see-through sorted, or glowing;
   test `particles.png`), in levels and the editor; pictures on particles from files (`picture`), bumping into things
@@ -428,6 +435,27 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   `the_joining_players_own_thing_moves_at_once_and_is_only_corrected_when_it_drifts`). The co-op lobby is the editor's Co-op window.
   Encryption of the link itself: X25519 keys, HKDF-SHA256 with the password, ChaCha20-Poly1305 (protocol 3; test in `tests/net.rs`).
 - [x] Genre kits (Hearth's): `hearth-rts`, `hearth-kits`, `hearth-levelgen` (tests in each crate).
+
+## Gameplay, physics, tools and audio (beyond the current engine: the UE 5.8 audit, Dec 18, 2026)
+
+Our own builds of ideas the audit (`hearth-workspace` `hearth/research/2026-12-18-engine-vs-ue58`) found missing;
+never Unreal code. Each has a cheap path for the i3 laptop.
+
+- [x] Gameplay abilities and combat (the Gameplay Ability System's ideas): `hearth-ability`. Dotted, counted tags
+  with queries; attributes with base and current values, limits and caps from other attributes (health under max
+  health); instant, lasting and periodic effects with modifiers (add, multiply, set), stacking, cleansing and tags;
+  abilities with costs, cooldowns, needed and blocking tags, cancelling, effects on the user, at the end and on
+  what's hit, scaled by an attribute; armor; hit and hurt boxes (spheres, capsules, turned boxes), swept swings,
+  one hit per swing on the best hurt box (head shots), shots along a line; combos driven by the clips' windows
+  (`hit`, `combo`, any other) with an input buffer, following the animation's clock (hit stops); every refusal in
+  plain words; the abilities file (`abilities.json`, atomic with a backup, never over a broken file). In the game:
+  `hearth-game::combat` (`Combatant` saved in levels, weapons held in a named part, the player's buttons, a move
+  plays its clip, the file reloads when saved); Hearth Script (`use_ability`, `press`, `apply_effect`, `attribute`,
+  `has_tag`, …; `when hit(…)`, `when died(…)`, …) and Lua (`Ability.*`, `OnEvent`). Editor: Level › Abilities and
+  combat (abilities, effects, combos on a timeline, attributes, problems, Try it on a dummy) and the Fighter section
+  and part. Tests: `hearth-ability` (units, `tests/fight.rs`: the sword combo, a dodge, burning, the rifle),
+  `hearth-game/tests/combat.rs`, editor `abilities_and_combat_show_the_combo_and_try_it_on_a_dummy`; pictures
+  `ability-combo.png`, `screen-abilities-combo.png`, `screen-abilities-heavy-slash.png`.
 
 ## The editor (O3DE's editor and tools)
 

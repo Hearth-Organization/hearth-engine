@@ -30,6 +30,7 @@ pub fn registry() -> Registry {
     r.add::<crate::Terrain>("Terrain");
     r.add::<crate::cloth::Cloth>("Cloth");
     r.add::<crate::hair::Hair>("Hair");
+    r.add::<crate::worn_cloth::WornCloth>("WornCloth");
     r.add::<crate::video::VideoScreen>("VideoScreen");
     r.add::<crate::streaming::StreamedLevel>("StreamedLevel");
     r.add::<crate::world_grid::WorldGrid>("WorldGrid");
@@ -43,6 +44,7 @@ pub fn registry() -> Registry {
     r.add::<crate::Prefab>("Prefab");
     r.add::<crate::Tweens>("Tweens");
     r.add::<crate::scripting::Script>("Script");
+    r.add::<crate::combat::Combatant>("Combatant");
     r.add::<crate::Cinematic>("Cinematic");
     r.add::<crate::FirstPerson>("FirstPerson");
     r.add::<View>("View");

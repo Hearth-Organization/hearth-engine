@@ -30,6 +30,8 @@ hearth-assets = { path = "../hearth-assets" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 hearth-save = { path = "../hearth-save" }
 hearth-script = { path = "../hearth-script" }
+# Abilities and combat (Hearth's own): fighters, combos, hit and hurt boxes.
+hearth-ability = { path = "../hearth-ability" }
 # Lua 5.4, built in (mlua: MIT; Lua: MIT): the game's existing Lua scripts, run as O3DE runs them.
 mlua = { version = "0.10", features = ["lua54", "vendored"] }
 hearth-video = { path = "../hearth-video" }
