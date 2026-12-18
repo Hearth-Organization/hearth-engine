@@ -31,6 +31,7 @@ pub fn registry() -> Registry {
     r.add::<crate::FogBox>("FogBox");
     r.add::<crate::cloth::Cloth>("Cloth");
     r.add::<crate::hair::Hair>("Hair");
+    r.add::<crate::rig::ControlRig>("ControlRig");
     r.add::<crate::worn_cloth::WornCloth>("WornCloth");
     r.add::<crate::video::VideoScreen>("VideoScreen");
     r.add::<crate::streaming::StreamedLevel>("StreamedLevel");
@@ -40,6 +41,7 @@ pub fn registry() -> Registry {
     r.add::<crate::pcg::PcgGraph>("PcgGraph");
     r.add::<crate::trees::GrownTree>("GrownTree");
     r.add::<crate::WhiteBox>("WhiteBox");
+    r.add::<crate::destruction::Destructible>("Destructible");
     r.add::<crate::materials::UseMaterial>("UseMaterial");
     r.add::<crate::Stain>("Stain");
     r.add::<crate::Prefab>("Prefab");
