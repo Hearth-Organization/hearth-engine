@@ -70,6 +70,9 @@ impl Default for Body {
     }
 }
 
+/// The presets by name, in the creator's order.
+pub const PRESETS: &[&str] = &["tall", "petite", "slender", "athletic", "warrior", "curvy", "heavy"];
+
 impl Body {
     /// Some starting points (the creator's presets).
     pub fn preset(name: &str) -> Body {
@@ -86,6 +89,30 @@ impl Body {
         }
     }
 
+    /// Every slider by name (the creator's screen, saving and loading all use this list).
+    pub fn sliders(&mut self) -> [(&'static str, &mut f32); 25] {
+        [("height", &mut self.height), ("head", &mut self.head), ("neck", &mut self.neck), ("shoulders", &mut self.shoulders), ("chest", &mut self.chest), ("waist", &mut self.waist), ("hips", &mut self.hips), ("torso", &mut self.torso), ("arms", &mut self.arms), ("arm_thickness", &mut self.arm_thickness), ("hands", &mut self.hands), ("legs", &mut self.legs), ("thighs", &mut self.thighs), ("calves", &mut self.calves), ("feet", &mut self.feet), ("weight", &mut self.weight), ("muscle", &mut self.muscle), ("upper_arms", &mut self.upper_arms), ("forearms", &mut self.forearms), ("upper_arm_size", &mut self.upper_arm_size), ("forearm_size", &mut self.forearm_size), ("thigh_length", &mut self.thigh_length), ("shin_length", &mut self.shin_length), ("neck_width", &mut self.neck_width), ("bust", &mut self.bust)]
+    }
+
+    /// The range a slider may take (kept to adult proportions: height never under 0.85, head never over 1.1).
+    pub fn range(name: &str) -> (f32, f32) {
+        match name {
+            "height" => (0.85, 1.2),
+            "head" => (0.9, 1.1),
+            "weight" => (0.75, 1.5),
+            "muscle" => (0.75, 1.5),
+            _ => (0.6, 1.5),
+        }
+    }
+
+    /// The sliders as the creator saves them: only those changed from the default, "height=1.05,bust=1.1".
+    pub fn to_spec(&self) -> String {
+        let mut me = self.clone();
+        let mut d = Body::default();
+        let base: Vec<f32> = d.sliders().iter().map(|(_, v)| **v).collect();
+        me.sliders().iter().zip(base).filter(|((_, v), b)| (**v - b).abs() > 1e-4).map(|((k, v), _)| format!("{k}={:.3}", **v)).collect::<Vec<_>>().join(",")
+    }
+
     /// A preset and any slider changes, as the creator saves them: "athletic,bust=1.1,legs=1.05".
     pub fn from_spec(spec: &str) -> Body {
         let mut parts = spec.split(',').map(str::trim).filter(|p| !p.is_empty());
@@ -99,36 +126,11 @@ impl Body {
         for p in parts {
             let Some((k, v)) = p.split_once('=') else { continue };
             let Ok(v) = v.trim().parse::<f32>() else { continue };
-            let slot = match k.trim() {
-                "height" => &mut b.height,
-                "head" => &mut b.head,
-                "neck" => &mut b.neck,
-                "shoulders" => &mut b.shoulders,
-                "chest" => &mut b.chest,
-                "waist" => &mut b.waist,
-                "hips" => &mut b.hips,
-                "torso" => &mut b.torso,
-                "arms" => &mut b.arms,
-                "arm_thickness" => &mut b.arm_thickness,
-                "hands" => &mut b.hands,
-                "legs" => &mut b.legs,
-                "thighs" => &mut b.thighs,
-                "calves" => &mut b.calves,
-                "feet" => &mut b.feet,
-                "weight" => &mut b.weight,
-                "muscle" => &mut b.muscle,
-                "upper_arms" => &mut b.upper_arms,
-                "forearms" => &mut b.forearms,
-                "upper_arm_size" => &mut b.upper_arm_size,
-                "forearm_size" => &mut b.forearm_size,
-                "thigh_length" => &mut b.thigh_length,
-                "shin_length" => &mut b.shin_length,
-                "neck_width" => &mut b.neck_width,
-                "bust" => &mut b.bust,
-                _ => continue,
-            };
-            // kept to adult proportions: no slider goes past half or double
-            *slot = v.clamp(0.5, 2.0);
+            let k = k.trim();
+            let (lo, hi) = Body::range(k);
+            if let Some((_, slot)) = b.sliders().into_iter().find(|(n, _)| *n == k) {
+                *slot = v.clamp(lo, hi);
+            }
         }
         // never smaller than an adult: height and head stay in range together
         b.height = b.height.max(0.85);
@@ -262,7 +264,7 @@ pub fn reshape(base: &ModelFile, body: &Body) -> ModelFile {
                 }
                 if total > 0.0 {
                     out /= total;
-                    m = m * (1.0 / total);
+                    m *= 1.0 / total;
                     v.pos = out.into();
                     let nn = m.inverse().transpose() * Vec3::from(v.normal);
                     v.normal = nn.normalize_or(Vec3::Y).into();

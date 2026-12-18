@@ -166,6 +166,33 @@ pub fn flicker_system(w: &mut World) {
 #[derive(Clone, Debug, Default)]
 pub struct MoreInstanced(pub Vec<hearth_render::Instanced>);
 
+/// Bending (skinned) models a game draws itself each frame, outside the world's entities: a world resource. The
+/// character creator's model goes here (it's rebuilt as sliders move, posed and turned by the creator).
+#[derive(Clone, Debug, Default)]
+pub struct MoreSkinned(pub Vec<hearth_render::SkinnedObject>);
+
+/// Still things a game draws itself each frame, outside the world's entities (the creator's parts that don't bend).
+#[derive(Clone, Debug, Default)]
+pub struct MoreObjects(pub Vec<hearth_render::Object>);
+
+/// Things that need the graphics card, done at the start of the next frame (uploading a rebuilt model): a world
+/// resource. Systems and interface layers only get the world, so they put work here.
+#[derive(Default)]
+pub struct RendererJobs(pub Vec<RendererJob>);
+
+/// One piece of work that needs the renderer.
+pub type RendererJob = Box<dyn FnOnce(&mut hearth_world::World, &mut hearth_render::Renderer)>;
+
+impl RendererJobs {
+    /// Runs and clears the jobs waiting in the world.
+    pub fn run(world: &mut hearth_world::World, renderer: &mut hearth_render::Renderer) {
+        let jobs = world.resource_mut::<RendererJobs>().map(|j| std::mem::take(&mut j.0)).unwrap_or_default();
+        for job in jobs {
+            job(world, renderer);
+        }
+    }
+}
+
 /// Water surfaces a game sets itself (lakes, rivers' reaches, the sea), drawn each frame: a world resource.
 #[derive(Clone, Debug, Default)]
 pub struct MoreWater(pub Vec<hearth_render::water::Water>);
@@ -274,6 +301,12 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.lines = w.resource::<crate::debug::DebugDraw>().map(|d| d.lines()).unwrap_or_default();
     scene.objects.clear();
     scene.skinned.clear();
+    if let Some(more) = w.resource::<MoreSkinned>() {
+        scene.skinned.extend(more.0.iter().cloned());
+    }
+    if let Some(more) = w.resource::<MoreObjects>() {
+        scene.objects.extend(more.0.iter().cloned());
+    }
     let eye = scene.camera.eye;
     // Flickering lamps as they are now (for surfaces that follow them).
     let flickering: Vec<(Vec3, f32)> = w
