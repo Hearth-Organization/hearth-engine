@@ -258,7 +258,10 @@ impl Editor {
                             let p = ui.painter().with_clip_rect(r);
                             p.rect_filled(r, egui::CornerRadius::same(10), look::BACK);
                             let origin = r.min + egui::vec2(16.0, 30.0);
-                            let node_rect = |n: &Node| egui::Rect::from_min_size(origin + egui::vec2(n.at[0], n.at[1]), egui::vec2(180.0, 64.0));
+                            // Spreads shrink to fit when the steps run wider or taller than the canvas (nothing is cut off).
+                            let (far_x, far_y) = pane.graph.nodes.iter().fold((1.0f32, 1.0f32), |(x, y), n| (x.max(n.at[0]), y.max(n.at[1])));
+                            let zoom = 1.0f32.min((wide - 32.0 - 180.0).max(60.0) / far_x).min((520.0 - 30.0 - 80.0) / far_y).max(0.2);
+                            let node_rect = |n: &Node| egui::Rect::from_min_size(origin + egui::vec2(n.at[0] * zoom, n.at[1] * zoom), egui::vec2(180.0, 64.0));
                             // Wires.
                             for n in &pane.graph.nodes {
                                 let to = node_rect(n);
@@ -308,7 +311,7 @@ impl Editor {
                                 }
                                 if resp.dragged() {
                                     if let Some(k) = pane.dragging {
-                                        let d = resp.drag_delta();
+                                        let d = resp.drag_delta() / zoom;
                                         pane.graph.nodes[k].at[0] += d.x;
                                         pane.graph.nodes[k].at[1] += d.y;
                                     }
