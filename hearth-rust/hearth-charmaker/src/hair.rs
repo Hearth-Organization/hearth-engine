@@ -5,8 +5,8 @@
 //!
 //! Made hair replaces the base model's own hair and is weighted to the head, so it moves with it.
 
-use glam::{Quat, Vec3};
-use hearth_assets::{Image, MaterialAsset, ModelFile, ToonAsset};
+use glam::{Mat4, Quat, Vec3};
+use hearth_assets::{Image, MaterialAsset, ModelFile, SpringChain, SpringJoint, ToonAsset};
 use hearth_render::{MeshData, Vertex};
 
 /// A group of locks.
@@ -223,7 +223,8 @@ fn grow(head: &Head, g: &Group, root: Vec3, normal: Vec3, len: f32, seed: u32, l
 }
 
 /// A lock's ribbon: tapered, curved across (a crescent), facing out from the head.
-fn ribbon(head: &Head, path: &[Vec3], width: f32, out: &mut MeshData, head_joint: u8) {
+/// `bones`: the lock's own bones (root and middle) in the hair's skin, else it moves with the head (`head_joint`).
+fn ribbon(head: &Head, path: &[Vec3], width: f32, out: &mut MeshData, head_joint: u8, bones: Option<(u8, u8)>) {
     let n = path.len();
     let across = 5; // vertices across the lock
     let base = out.vertices.len() as u32;
@@ -242,8 +243,18 @@ fn ribbon(head: &Head, path: &[Vec3], width: f32, out: &mut MeshData, head_joint
             let q = p + side * s * w * 0.5 - face * (s * s) * w * 0.18;
             let nrm = (face * 0.85 + side * s * 0.5).normalize_or(face);
             out.vertices.push(Vertex { pos: q.into(), normal: nrm.into(), uv: [k as f32 / (across - 1) as f32, t] });
-            out.joints.push([head_joint, 0, 0, 0]);
-            out.weights.push([1.0, 0.0, 0.0, 0.0]);
+            match bones {
+                // the first half bends from the root bone into the middle one; the rest goes with the middle one
+                Some((b0, b1)) => {
+                    let m = (t * 2.0).min(1.0);
+                    out.joints.push([b0, b1, 0, 0]);
+                    out.weights.push([1.0 - m, m, 0.0, 0.0]);
+                }
+                None => {
+                    out.joints.push([head_joint, 0, 0, 0]);
+                    out.weights.push([1.0, 0.0, 0.0, 0.0]);
+                }
+            }
         }
     }
     for i in 0..n as u32 - 1 {
@@ -341,6 +352,14 @@ pub fn apply(file: &mut ModelFile, s: &Style) -> usize {
             mesh.morphs.retain(|_| *k.next().unwrap());
         }
     }
+    // the hair's own skin: the head first (as the base's skin binds it), then each swinging lock's bones
+    let head_bind = file.skins[skin_i].inverse_bind[head_joint as usize];
+    let head_world = head_bind.inverse();
+    let mut hair_joints: Vec<usize> = vec![head_node];
+    let mut hair_binds: Vec<Mat4> = vec![head_bind];
+    let mut chains: Vec<SpringChain> = Vec::new();
+    let colliders: Vec<usize> = (0..file.spring_colliders.len()).collect();
+    let hair_head: u8 = 0;
     // the locks
     let mut data = MeshData::default();
     let mut locks = 0;
@@ -356,12 +375,38 @@ pub fn apply(file: &mut ModelFile, s: &Style) -> usize {
             // later groups lie over earlier ones
             let gap = 0.004 + gi as f32 * 0.0025 + hash(seed, 4) * 0.003;
             let path = grow(&head, g, root, normal, len, seed, gap);
-            ribbon(&head, &path, g.width * (0.85 + hash(seed, 5) * 0.3), &mut data, head_joint);
+            // locks past the crown swing: three bones (root, middle, tip), while the skin has room (256 bones)
+            // (the bangs hold their shape, as anime bangs do: they'd hang into the eyes)
+            let bones = if gi > 0 && g.lean < 0.5 && len > 0.07 && hair_joints.len() + 3 <= 255 {
+                let at = [path[0], path[path.len() / 2], path[path.len() - 1]];
+                let mut parent_world = head_world;
+                let mut parent_node = head_node;
+                let mut ids = [0u8; 3];
+                for (k, &p) in at.iter().enumerate() {
+                    let local = parent_world.inverse().transform_point3(p);
+                    file.nodes.push(hearth_assets::NodeAsset { name: format!("Hair lock {locks} {k}"), translation: local, rotation: Quat::IDENTITY, scale: Vec3::ONE, mesh: None, skin: None, light: None, children: Vec::new() });
+                    let n = file.nodes.len() - 1;
+                    file.nodes[parent_node].children.push(n);
+                    let world = parent_world * Mat4::from_translation(local);
+                    ids[k] = hair_joints.len() as u8;
+                    hair_joints.push(n);
+                    hair_binds.push(world.inverse());
+                    parent_world = world;
+                    parent_node = n;
+                }
+                let n0 = hair_joints[ids[0] as usize];
+                let springy = |node: usize, stiffness: f32| SpringJoint { node, hit_radius: (g.width * 0.25).max(0.01), stiffness, gravity_power: 0.08, gravity_dir: Vec3::NEG_Y, drag: 0.45 };
+                chains.push(SpringChain { joints: vec![springy(n0, 1.8), springy(n0 + 1, 1.3), springy(n0 + 2, 1.0)], colliders: colliders.clone() });
+                Some((ids[0], ids[1]))
+            } else {
+                None
+            };
+            ribbon(&head, &path, g.width * (0.85 + hash(seed, 5) * 0.3), &mut data, hair_head, bones);
             locks += 1;
         }
     }
     // the scalp cap under the locks: the head's top and back in the hair's colour, so no skin shows between them
-    cap(&head, &mut data, head_joint);
+    cap(&head, &mut data, hair_head);
     // its picture and anime material
     file.images.push(picture(s));
     let tex = file.images.len() - 1;
@@ -384,10 +429,12 @@ pub fn apply(file: &mut ModelFile, s: &Style) -> usize {
         rotation: Quat::IDENTITY,
         scale: Vec3::ONE,
         mesh: Some(mesh),
-        skin: Some(skin_i),
+        skin: Some(file.skins.len()),
         light: None,
         children: Vec::new(),
     });
     file.roots.push(file.nodes.len() - 1);
+    file.skins.push(hearth_assets::SkinAsset { joints: hair_joints, inverse_bind: hair_binds });
+    file.springs.extend(chains);
     locks
 }
