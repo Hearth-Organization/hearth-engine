@@ -205,6 +205,20 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   thing goes through the same copy-aware shaders. `rails::bend_along` lays a mesh (track, road, fence, wire) end to
   end along a curve (tests `many_copies_draw_like_separate_things_and_only_the_near_ones_when_asked`,
   `a_rail_piece_bends_along_a_curve_end_to_end`). `Material::sway` bends grass, crops and branches in the scene's wind. Plants (`foliage::Plants` on a terrain: kinds of model, where each grows, near and far models, sway) are painted with the terrain brush in the editor (Plant <kind>, Ctrl takes away) and drawn as copies (tests `the_brush_plants_evenly_on_the_ground_and_clears_where_it_rubs`, `plants_painted_on_a_terrain_are_drawn_as_copies_near_and_far`).
+- [x] Animated crowds (Mass crowds, 5.8's Collections-style switch; anime RPG towns, Noclip hordes, Dec 18):
+  `hearth-render::crowd` bakes a character's clips into a picture of bone matrices (`BakedFrames`,
+  `Renderer::add_baked_animation`) and plays them on the card per copy of an instanced set (`Instanced::crowd`,
+  `crowd_place`: each copy its own clip, speed and start, two frames mixed; impostor cards with `impostor_place`).
+  `hearth-game::crowd`: people walking the `hearth-rts` flow fields (stepping apart, sliding along walls, walk or
+  stand with feet matched to speed), each drawn by distance as a full character (the nearest few, picked up at the
+  same moment of the same clip and handed back when they walk off: `CrowdView::sync_full`), a baked copy, an impostor
+  (the character drawn from 8 or 16 sides by its walk's poses, `bake_impostors`) or not at all; `CrowdQuality` Off,
+  Low (i3 laptop: 4 full within 6 m, copies to 25 m, impostors to 80 m) and High; `humanoid_walk_and_idle` makes a
+  walk for any VRM character. Tests `crowd_copies_play_their_baked_clips_on_the_card`,
+  `a_crowd_of_copies_each_in_its_own_time_and_far_impostor_cards`,
+  `baked_bones_are_the_bones_the_character_itself_is_drawn_with`,
+  `a_crowd_of_anime_characters_walks_drawn_full_baked_and_as_impostors_by_distance`; pictures `crowd-lod.png`,
+  `crowd-baked.png`, `crowd-impostor-atlas.png`.
 - [x] The ground up close (Iron Horizon, Dec 5): `Material::height_map` traces the view into a height map (parallax
   occlusion: ballast and cobbles stand up and hide what's behind them, fading out by 20 m), and
   `Material::ground_blend` with `Scene::ground` makes a rock's or trunk's foot take the terrain's colour (test

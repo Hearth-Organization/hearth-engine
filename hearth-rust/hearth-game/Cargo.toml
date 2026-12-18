@@ -36,6 +36,7 @@ hearth-ability = { path = "../hearth-ability" }
 mlua = { version = "0.10", features = ["lua54", "vendored"] }
 hearth-video = { path = "../hearth-video" }
 hearth-levelgen = { path = "../hearth-levelgen" }
+hearth-rts = { path = "../hearth-rts" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 kira = { version = "0.12", default-features = false, features = ["cpal"] }

@@ -12,6 +12,7 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - One window: Voice Studio, Animation, Level Generator and every other Hearth tool open as tabs beside the 3D view (World), never as windows of their own unless you want one: drag a tab off the row (or right-click it › Open in its own window) and it becomes its own window; Put back in the tabs returns it. Play always goes back to World.
 - Capes, skirts and coats on characters (Rust engine): hung from the bones, swinging as they walk and run, never through the body; a cloth quality setting (Off, Low, High).
 - One window, many games: a row of game tabs on top. + opens another game in this window; each game runs in its own engine and shows inside its tab, so switching is instant. On computers under 12 GB the games you aren't looking at pause after half a minute, and when memory runs short the one used longest ago is saved and closed (its tab says so; a click reopens it).
+- Animated crowds (Rust engine): thousands of people walking their own way, whole characters up close, animated copies drawn by the graphics card further out and flat pictures far away, switching without a jump; a Crowds setting (Off, Low for the laptop, High).
 
 ## Online play upgrades (Dec 18, 2026)
 
