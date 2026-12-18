@@ -1965,6 +1965,94 @@ fn a_bending_character_is_bent_for_the_rays_as_its_bones_hold_it() {
     assert_eq!(p[2], [0.0, 0.0, 3.0], "bone 9 of 2 is the last one; weight 2 counts as all of it");
 }
 
+/// The bumpy ball the detail tests draw (about 20 000 triangles), built into detail levels.
+fn bumpy_ball_detail() -> hearth_detail::Detail {
+    let ball = shapes::sphere(100, 100);
+    let mesh = hearth_detail::Mesh {
+        vertices: ball.vertices.iter().map(|v| {
+            let bump = 1.0 + 0.04 * (v.pos[0] * 23.0).sin() * (v.pos[1] * 19.0).cos();
+            hearth_detail::Vertex { pos: [v.pos[0] * bump, v.pos[1] * bump, v.pos[2] * bump], normal: v.normal, uv: v.uv }
+        }).collect(),
+        indices: ball.indices.clone(),
+    };
+    hearth_detail::build(&mesh).unwrap()
+}
+
+#[test]
+fn detail_pieces_are_picked_on_the_graphics_card_like_the_processor_and_stream_from_a_paged_file() {
+    let (w, h) = (256, 192);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let detail = bumpy_ball_detail();
+    let id = r.add_detail(detail.clone()).unwrap();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    let look = Material { color: [0.7, 0.6, 0.5, 1.0], ..Material::default() };
+    let mut scene = Scene { sun: Some(Sun { direction: Vec3::new(0.3, 0.6, -1.0), color: [1.0, 1.0, 1.0], intensity: 3.0 }), sky: Some(Sky::default()), ..Scene::default() };
+    scene.details.push(hearth_render::DetailObject { detail: id, transform: Mat4::from_translation(Vec3::new(0.0, 0.0, 1.0)), material: look, max_pixels: 1.0 });
+    scene.camera = Camera { eye: Vec3::new(0.0, -6.0, 2.2), target: Vec3::new(0.0, 0.0, 1.0), ..Camera::default() };
+
+    // On the card: the compute pass picks exactly the pieces the processor's rule picks (the whole ball is in view).
+    assert!(r.detail_on_gpu, "on by default");
+    let on_card = r.render(&scene).unwrap();
+    let drawn = r.detail_drawn(0).unwrap().expect("picked on the card");
+    assert_eq!(drawn as u64, r.last_triangles, "the card's cut matches the processor's");
+    assert!(drawn > 0);
+    save_png(&dir.join("detail-gpu-cut.png"), &on_card, w, h).unwrap();
+    // The fallback for weak cards draws the same picture.
+    r.detail_on_gpu = false;
+    let by_cpu = r.render(&scene).unwrap();
+    assert!(r.detail_drawn(0).unwrap().is_none(), "picked by the processor now");
+    assert_eq!(r.last_triangles, drawn as u64);
+    save_png(&dir.join("detail-cpu-cut.png"), &by_cpu, w, h).unwrap();
+    let differ = on_card.iter().zip(&by_cpu).filter(|(a, b)| a.abs_diff(**b) > 3).count();
+    assert!(differ < on_card.len() / 100, "the card's picture matches the processor's ({differ} values differ)");
+    // Looking away: the card culls every piece (nothing drawn), though the pieces for that distance are picked.
+    r.detail_on_gpu = true;
+    let mut away = scene.clone();
+    away.camera = Camera { eye: Vec3::new(0.0, -6.0, 2.2), target: Vec3::new(0.0, -12.0, 2.2), ..Camera::default() };
+    r.render(&away).unwrap();
+    assert_eq!(r.detail_drawn(0).unwrap(), Some(0), "out of view: culled on the card");
+
+    // Streamed from a paged file: the coarsest pieces at first, the finer pages coming in over the next frames.
+    let path = std::env::temp_dir().join(format!("hearth-render-paged-{}.hdetail", std::process::id()));
+    std::fs::write(&path, hearth_detail::pages::write(&detail, 16 * 1024)).unwrap();
+    r.detail_pool_pages = 4096;
+    let streamed = r.add_detail_file(&path).unwrap();
+    let (start, total) = r.detail_pages(streamed).unwrap();
+    assert!(start < total / 2, "only the coarsest pages at first ({start} of {total})");
+    let mut near = scene.clone();
+    near.details[0].detail = streamed;
+    near.camera = Camera { eye: Vec3::new(0.0, -2.5, 1.5), target: Vec3::new(0.0, 0.0, 1.0), ..Camera::default() };
+    let first = r.render(&near).unwrap();
+    let first_tris = r.last_triangles;
+    save_png(&dir.join("detail-streamed-start.png"), &first, w, h).unwrap();
+    let mut still = 0;
+    let mut last = r.detail_pages(streamed).unwrap().0;
+    for _ in 0..600 {
+        r.render(&near).unwrap();
+        let now = r.detail_pages(streamed).unwrap().0;
+        still = if now == last && !r.detail_streaming() { still + 1 } else { 0 };
+        last = now;
+        if still >= 5 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(still >= 5, "streaming settles");
+    let settled = r.render(&near).unwrap();
+    let settled_tris = r.last_triangles;
+    save_png(&dir.join("detail-streamed-settled.png"), &settled, w, h).unwrap();
+    assert!(r.take_detail_notes().is_empty());
+    assert!(settled_tris > first_tris * 2, "finer once its pages are in: {first_tris} → {settled_tris}");
+    // Settled, it draws what the whole model does from there.
+    near.details[0].detail = id;
+    r.render(&near).unwrap();
+    assert_eq!(r.last_triangles, settled_tris, "the streamed model settles on the whole model's pieces");
+    let _ = std::fs::remove_file(&path);
+}
+
 /// GPU particles drawn far to near (sorted on the card) and darker in the sun's shadow: smoke under a roof is darker
 /// with shadows than without, and the sorted ones are all drawn.
 #[test]

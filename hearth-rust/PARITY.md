@@ -39,6 +39,24 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   thread when the camera comes near and added from their anchor, nearest and most important first, a few at a
   time, taken away when far; their models loaded on the window's next frame; test
   `parts_of_the_world_come_in_near_the_camera_and_go_far_from_it`).
+- [x] World grid streaming and far proxies (Unreal 5.8's World Partition, HLOD and Fast Geometry Streaming; Iron
+  Horizon's continent, Dec 18): `hearth-game::world_grid`. `split` cuts a level into square cells sized by themselves
+  (per data layer, the smallest power-of-two size where things share a cell with `per_cell` others, so a town decides
+  it and the empty country round it doesn't), each cell its own level streamed by `StreamedLevel` in whole-world
+  double-precision places (works with the floating origin); data layers (`DataLayer`) stream on their own and switch
+  on and off while playing (`set_layer`); `AlwaysLoaded`, cameras, the sun, terrain, rails and trains stay in the
+  level; `gather` brings it all back to edit. Far proxies (HLOD): each cell's things merged into one simplified
+  model, a part per colour (pictures averaged in), small things left out, drawn past the loaded cells out to
+  `proxies_within` and hidden the moment the cell is in. Quality: `WorldGrid::range` (the laptop's Low: 0.6) and
+  `far_proxies` off. Background upload: `hearth-render::Uploader` makes meshes' buffers and textures (mipmaps and
+  all) on the reading thread, `ModelCache` makes LODs there too, and streaming places a part's models only once
+  they're ready, so the window never waits for a file or an upload. Editor: Level › World grid (Split, Bring back,
+  Build the far proxies). Tests `a_big_level_is_cut_into_cells_sized_by_how_busy_it_is_and_comes_back_whole`,
+  `a_far_proxy_is_one_simple_model_a_part_per_colour_without_the_small_things`,
+  `the_grid_streams_cells_near_the_camera_far_proxies_beyond_and_layers_switch`,
+  `models_go_on_the_graphics_card_off_the_window_thread_and_draw_the_same`,
+  `far_proxies_look_like_the_town_with_far_fewer_triangles_and_draws` (pictures `world-grid-before-everything.png`,
+  `world-grid-after-far-proxies.png`), `a_level_splits_into_a_world_grid_and_comes_back_from_the_level_menu`.
 - [x] Archives and compression (Archive, Compression): `hearth-vfs` reads a game's files out of .pak archives (zip,
   as O3DE's) at run time: every pak next to the game mounted in name order, later paks win, loose files win over paks,
   models load from them (`hearth-assets::load`), `hearth-pack pak FOLDER OUT.pak` makes one (already-compressed files
@@ -101,6 +119,18 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   textures with mips, windows), with every part below it done (Particles' own item waits only for a look).
 - [x] Nanite-style detail (Meshlets): `hearth-detail` + `hearth-render::add_detail` (render test: 14716 → 4980 → 2246
   triangles by distance).
+- [x] The GPU-driven half of Nanite and cluster streaming (Unreal 5.8 parity, Dec 18): each detail model's pieces sit
+  in a pool of page slots on the card with a table of its pieces; a compute pass (`detail_cut.wgsl`, one workgroup a
+  piece) picks the pieces for the camera by the same rule as the processor, culls them to the view (and to the near
+  sun shadow's box for its own list) and writes their triangles into an index list drawn with one indirect draw.
+  Paged `.hdetail` files (`hearth-detail --pages`, `hearth_detail::pages`): pieces packed a group at a time into
+  pages of about 64 KB, coarsest first; only the table and the coarsest pages are read at first, the rest stream in
+  from the file on another thread as the camera wants them (`Renderer::add_detail_file`), the page used longest ago
+  that nothing needs let go when the pool is full, and every mix of pages in memory draws without cracks. Quality:
+  `Renderer::detail_pool_pages` (pages kept on the card), `detail_on_gpu` off is the processor fallback for weak
+  cards. Tests `pages_stream_in_coarse_first_and_every_mix_of_pages_draws_without_cracks`,
+  `detail_pieces_are_picked_on_the_graphics_card_like_the_processor_and_stream_from_a_paged_file` (pictures
+  `detail-gpu-cut.png`, `detail-cpu-cut.png`, `detail-streamed-start.png`, `detail-streamed-settled.png`).
 - [x] Ray tracing (the owner wants it on in every level): `hearth-render::rt` switches itself on on graphics cards
   with ray tracing (sun shadows traced through the real triangles; the shader checked on the build machines by
   `the_ray_tracing_shader_is_valid...`), shadow maps elsewhere; the editor says which and has a switch. The build machines'
@@ -154,6 +184,13 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   `autorig-posed.png`.
 - [x] Skinned meshes (animated characters drawn): `hearth-render` bends meshes by up to 128 bones on the graphics
   card, shadows included (`hearth-game` test `skinned-bent.png`).
+- [x] Face sculpting and expressions (5.8's face sculpt tools; anime RPG, Dec 18): `hearth-charmaker::sculpt`: a sculpt
+  layer over a mesh (offsets, undo and redo), brushes Grab, Inflate, Smooth, Flatten and Pinch with radius, strength,
+  soft edge and mirroring across the face; what's sculpted becomes a face shape (`capture`), mirrored for the other
+  side (`mirror_map`, `mirror`) and mixed by strength (`apply`). Tests
+  `brushes_shape_only_within_their_reach_mirror_and_undo`, `smoothing_evens_out_a_bump_and_flatten_presses_to_a_plane`,
+  `an_expression_is_captured_mirrored_and_mixed_by_strength`, `a_face_is_sculpted_and_given_a_smile_then_drawn`;
+  picture `face-sculpt.png`.
 - [x] Hair (AtomTressFX): `hearth-game::hair` (strands grown on a patch, falling, swinging, blowing in the wind,
   springing back towards how they grew, keeping their length, bumping off solid things; drawn as thin ribbons facing
   the camera; saved in levels; test `hair_falls_springs_back_blows_and_keeps_its_length`). Strands following a skinned head's bones: `Hair::bone` (test `hair_grows_on_a_skinned_heads_bone_and_follows_it`). TressFX's own shading: strands carry their direction and are drawn as `MaterialKind::Hair` (Kajiya-Kay: two shines along the strand, light wrapping round it and coming through it from behind).
@@ -264,6 +301,32 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   per terrain (`Terrain::ground_picture`, `blend_at`): painted kinds fade into each other across a square, rock
   fades in over a few degrees, roughness blended too; made again after each stroke, the old one let go (test in
   the same). Pictures on each kind (`TerrainLayer::picture`, `ground_picture`, `rock_picture`: streamed as the virtual texture, sharp up close however big; test `each_kind_of_ground_wears_its_own_picture...`), distant detail (each chunk with every 2nd and 4th point far off, skirted; test in `terrain_...`), vegetation (`hearth-game::foliage`: plants painted on, drawn as copies, far models).
+- [x] Mesh terrain: tunnels, cuttings, caves and overhangs (Unreal 5.8 parity; Iron Horizon's rail tunnels, Dec 18):
+  `hearth-game::terrain_cuts`. `Terrain::cuts` (Dig, Fill, Tunnel) make the ground inside their box a field of
+  voxels, meshed with the character maker's surface nets (now shared: `hearth_charmaker::nets`), drawn as ground and
+  rock and solid for physics (a mesh body); the height grid drops under the box there. `rail_tunnel` cuts a bore
+  9 m across with a flat floor at the rails. Editor: Terrain › Paint the ground › Caves and overhangs (drag digs,
+  Ctrl adds rock; each stroke one Undo; Fill every cut in). Quality: `cut_cell` (voxel size). Tests
+  `a_rail_tunnel_runs_through_a_hill_open_from_portal_to_portal_and_solid_round_it`,
+  `a_tunnel_is_drawn_into_the_hillside` (pictures `terrain-tunnel-before.png`, `terrain-tunnel-after.png`).
+- [x] Rule-based scatter (Unreal 5.8's PCG; Iron Horizon's rail-side, Dec 18): `hearth-game::pcg`. A graph of rules
+  on an entity (`PcgGraph`): sources (on the ground, along a track, in a box), filters (slope, height, distance
+  from a track, noise clumps, spacing), changes (turn, size, nudge, onto the ground), merge and without, and place (a
+  model file or a shape). The same seed always gives the same things with ids that stay put; hand edits to placed
+  things (moved, deleted) are kept on top and survive any rule change; placed things aren't saved (made from the
+  rules). `PcgGraph::rail_side` (trees off the line, a fence and poles along it). Quality: `density`. Editor: Add ›
+  Scatter rules (PCG) and the rules' graph in the inspector (each rule a box with its settings and what feeds it,
+  Add a rule, Rail-side preset, Forget the hand edits). Tests
+  `scatter_rules_place_rail_side_trees_fences_and_poles_the_same_every_time_and_keep_hand_edits`,
+  `scatter_rules_picture_before_and_after` (pictures `pcg-before.png`, `pcg-after.png`).
+- [x] Procedural vegetation (Unreal 5.8's procedural vegetation; Dec 18): `hearth-game::trees`. `GrownTree` grows
+  trees and bushes by space colonization (points of light in the crown's shape, shifted toward the light; branches
+  grow toward them and the light), thickness by the pipe model, shaded twigs drop off; pruned by hand (branch numbers
+  that stay put for a seed) or below a height, sculpted by crown shape (round, cone, column), size and lean; drawn as
+  bark and leaf cards (leaves sway), as Nanite-style detail models when asked, and saved as a .glb for the terrain's
+  plants (`save_model`). Presets tree, bush, fir. Quality: `points`. Editor: Add › Grown tree and its box in the
+  inspector. Tests `trees_grow_toward_the_light_thicken_by_what_they_carry_and_can_be_pruned_and_shaped`,
+  `a_grown_tree_picture_before_and_after_light_pruning_and_lean` (pictures `trees-before.png`, `trees-after.png`).
 - [x] Video playback (VideoPlaybackFramework): `hearth-video` (H.264 films, raw or in .mp4, played at their own
   speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
   and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test
@@ -421,6 +484,15 @@ switch and a cheap setting for the i3/Intel laptop.
   `states_are_made_renamed_and_taken_away_with_their_rules`), blend trees inside a state (clips along a value, in
   the window too). Its approved look: the Animation screen (Animation editor, below; Change the rules opens the
   graph, which has no mockup of its own).
+- [x] Webcam motion capture and live motion (Live Link, 5.8's webcam mocap; Dec 18): `hearth-game::vmc` speaks the
+  VMC protocol (OSC over UDP, port 39539) that webcam capture apps (XR Animator's full-body webcam capture, VSeeFace,
+  Webcam Motion Capture) send: `VmcReceiver` (never blocks), `VmcSender` (streams a pose out), and `LiveLink` on a
+  character (saved in levels) turning its bones as they arrive, with a plain status (listening, nothing heard yet,
+  live, a port in use). `hearth-game::mocap` solves a body tracker's landmarks (MediaPipe Pose's numbering,
+  `from_mediapipe`) into bone turns (`solve_body`: the body's facing, each limb aimed) and face landmarks into face
+  shapes (`solve_face`: blinks, the mouth open, a smile). The tracker itself runs as a separate app. Tests
+  `osc_messages_and_bundles_read_back_as_they_were_sent`, `a_pose_sent_over_the_network_arrives_as_it_was`,
+  `landmarks_pose_the_body_and_the_face`, `a_pose_streamed_in_over_vmc_turns_her_bones`; picture `mocap-pose.png`.
 - [x] Motion matching (MotionMatching): `hearth-game::motion_matching` (every moment of every clip described by the
   root's speed and where it's heading; a few times a second the best match for how the game wants the body to move
   is blended to; test `the_moment_that_matches_how_the_player_moves_is_played`).
