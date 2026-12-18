@@ -214,8 +214,8 @@ fn main() {
     let shot = args.get(3).cloned().unwrap_or_else(|| "front".into());
     // expressions to show (VRM: happy, angry, sad, surprised, relaxed, blink, aa...), "name" or "name:strength", comma-separated
     let expr = args.get(4).cloned().unwrap_or_default();
-    let court = shot == "courtyard" || shot == "face";
-    let (w, h) = (1280u32, 720u32);
+    let court = shot == "courtyard" || shot == "face" || shot.starts_with("clip");
+    let (w, h) = if shot == "clipv" { (720u32, 1280u32) } else { (1280u32, 720u32) };
     std::fs::create_dir_all(&out).unwrap();
     let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
     println!("drawing with {}", r.adapter_name);
@@ -364,6 +364,7 @@ fn main() {
     // front-to-back axis), by bone name (VRoid's and Mixamo's).
     let file = &up.file;
     let mut world = vec![Mat4::IDENTITY; file.nodes.len()];
+    let mut locals: Vec<Quat> = file.nodes.iter().map(|n| n.rotation).collect();
     let mut todo: Vec<(usize, Mat4, bool)> = file.roots.iter().map(|&n| (n, Mat4::IDENTITY, false)).collect();
     while let Some((n, parent, turned)) = todo.pop() {
         let node = &file.nodes[n];
@@ -378,6 +379,7 @@ fn main() {
             let (_, parent_rot, _) = parent.to_scale_rotation_translation();
             rot = parent_rot.inverse() * Quat::from_rotation_z(a) * parent_rot * rot;
         }
+        locals[n] = rot;
         let m = parent * Mat4::from_scale_rotation_translation(node.scale, rot, node.translation);
         world[n] = m;
         let now_turned = turned || down.is_some();
@@ -396,6 +398,35 @@ fn main() {
         }
         walk.extend(file.nodes[n].children.iter().copied());
     }
+    // the hair and cloth swing (VRM spring bones), settled for a moment so they hang
+    let mut springs = hearth_game::vrm::Springs::new(file, &locals);
+    if !springs.is_empty() {
+        println!("model: {} swinging joints", springs.len());
+        for _ in 0..90 {
+            world = springs.step(file, &mut locals.clone(), 1.0 / 30.0);
+        }
+    }
+    // anime face shadows on the face's skin
+    let face_part: Vec<bool> = part_of
+        .iter()
+        .map(|&(k, pi)| {
+            let name = file.meshes[k].parts[pi].1.and_then(|m| file.materials.get(m)).map(|m| m.name.to_ascii_lowercase()).unwrap_or_default();
+            name.contains("face") && name.contains("skin")
+        })
+        .collect();
+    let set_face = |r: &mut Renderer, model_mesh: hearth_render::MeshId, k: usize, pi: usize, weights: &[(usize, f32)], face: bool| {
+        let mut verts = file.meshes[k].shaped(pi, weights);
+        if face {
+            hearth_game::vrm::face_normals(&mut verts, Vec3::Z);
+        }
+        r.update_mesh(model_mesh, &verts).unwrap();
+    };
+    for (i, &face) in face_part.iter().enumerate() {
+        if face && model.ends_with(".vrm") {
+            let (k, pi) = part_of[i];
+            set_face(&mut r, parts[i].0.mesh, k, pi, &[], true);
+        }
+    }
     let upright = up.settings.upright().matrix();
     // the expression: face shapes mixed into the parts that have them
     let wanted: Vec<(String, f32)> = expr
@@ -412,12 +443,13 @@ fn main() {
         let w: Vec<(&str, f32)> = wanted.iter().map(|(n, s)| (n.as_str(), *s)).collect();
         for (mesh, part, weights) in file.expression_weights(&w) {
             if let Some(i) = part_of.iter().position(|&p| p == (mesh, part)) {
-                let verts = file.meshes[mesh].shaped(part, &weights);
-                r.update_mesh(parts[i].0.mesh, &verts).unwrap();
+                set_face(&mut r, parts[i].0.mesh, mesh, part, &weights, face_part[i] && model.ends_with(".vrm"));
             }
         }
     }
     let mut skinned = Vec::new();
+    let mut skinned_info = Vec::new(); // (skin, part index)
+    let part_meshes: Vec<hearth_render::MeshId> = parts.iter().map(|(m, _)| m.mesh).collect();
     for (i, (m, t)) in parts.into_iter().enumerate() {
         let mut mat = m.material;
         // a VRM brings its own anime materials; anything else is made toon here
@@ -431,6 +463,7 @@ fn main() {
             Some(skin) => {
                 let bones = skin.joints.iter().zip(&skin.inverse_bind).map(|(&j, ib)| world[j] * *ib).collect();
                 skinned.push(hearth_render::SkinnedObject { object: Object { mesh: m.mesh, transform: place * upright, material: mat }, bones });
+                skinned_info.push((file.nodes[part_node[i]].skin.unwrap_or(0), i));
             }
             None => objs.push((Object { mesh: m.mesh, transform: place * t, material: mat }, true)),
         }
@@ -440,12 +473,14 @@ fn main() {
         "side" => (Vec3::new(-3.4, -2.2, 1.4), Vec3::new(0.0, 0.5, 1.0), Vec3::new(0.5, 0.4, -0.55), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
         "low" => (Vec3::new(0.6, -2.6, 0.35), Vec3::new(0.0, 0.0, 1.25), Vec3::new(-0.5, 0.6, -0.6), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
         "evening" => (Vec3::new(1.4, -3.6, 1.3), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.8, 0.5, -0.18), [1.0, 0.62, 0.32], 2.8, [0.22, 0.20, 0.55], [1.0, 0.60, 0.38]),
+        "clip" => (Vec3::new(1.75, -1.55, 1.4), Vec3::new(0.95, 0.42, 1.22), Vec3::new(0.35, 0.45, -0.75), [1.0, 0.97, 0.9], 3.2, [0.03, 0.42, 0.78], [0.78, 0.95, 1.0]),
+        "clipv" => (Vec3::new(1.6, -2.1, 1.25), Vec3::new(0.97, 0.42, 1.0), Vec3::new(0.35, 0.45, -0.75), [1.0, 0.97, 0.9], 3.2, [0.03, 0.42, 0.78], [0.78, 0.95, 1.0]),
         "face" => (Vec3::new(1.35, -0.55, 1.5), Vec3::new(0.97, 0.42, 1.45), Vec3::new(0.35, 0.45, -0.75), [1.0, 0.97, 0.9], 3.2, [0.03, 0.42, 0.78], [0.78, 0.95, 1.0]),
         "courtyard" => (Vec3::new(1.9, -2.2, 0.75), Vec3::new(0.4, 2.5, 1.95), Vec3::new(0.35, 0.45, -0.75), [1.0, 0.97, 0.9], 3.2, [0.03, 0.42, 0.78], [0.78, 0.95, 1.0]),
         _ => (Vec3::new(1.2, -3.8, 1.35), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.45, 0.55, -0.6), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
     };
     let base = Scene {
-        camera: Camera { eye, target, fov: if shot == "courtyard" { 48.0 } else if shot == "face" { 30.0 } else { 42.0 }, far: 2000.0, ..Camera::default() },
+        camera: Camera { eye, target, fov: if shot == "courtyard" { 48.0 } else if shot == "face" { 30.0 } else if shot == "clip" { 36.0 } else if shot == "clipv" { 52.0 } else { 42.0 }, far: 2000.0, ..Camera::default() },
         sun: Some(Sun { direction: sun_dir, color: sun_col, intensity: sun_k }),
         ambient: [0.25, 0.30, 0.40],
         sky: Some(Sky { zenith: zen, horizon: hor, ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.6, moon: 0.0, ..Sky::default() }),
@@ -460,6 +495,71 @@ fn main() {
     anime.objects = objs.iter().map(|(o, _)| o.clone()).collect();
     anime.skinned = skinned.clone();
     anime.post = Post { ink: 2.2, flat_tone: true, bloom: 0.14, bloom_threshold: 0.7, light_wash: 0.6, light_wash_from: 20.0, saturation: 1.0, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..Post::default() };
+    if shot.starts_with("clip") {
+        // Six seconds: she turns side to side so her hair and skirt swing, blinks, talks, then smiles.
+        let fps = 30u32;
+        let frames = fps * 6;
+        let tmp = out.join(format!(".{shot}.part.mp4"));
+        let mut ff = std::process::Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-f", "mp4"])
+            .arg(&tmp)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("ffmpeg");
+        let hips = file.nodes.iter().position(|n| n.name.to_ascii_lowercase().ends_with("hips"));
+        let spine = file.nodes.iter().position(|n| n.name.to_ascii_lowercase().ends_with("_c_spine") || n.name.eq_ignore_ascii_case("spine"));
+        let head = file.nodes.iter().position(|n| n.name.to_ascii_lowercase().ends_with("_c_head") || n.name.eq_ignore_ascii_case("head"));
+        let blink_at = [0.9f32, 2.6, 4.3, 5.5];
+        let mut springs = hearth_game::vrm::Springs::new(file, &locals);
+        for _ in 0..90 {
+            springs.step(file, &mut locals.clone(), 1.0 / 30.0);
+        }
+        use std::io::Write;
+        let stdin = ff.stdin.as_mut().unwrap();
+        for f in 0..frames {
+            let t = f as f32 / fps as f32;
+            let mut pose = locals.clone();
+            let sway = (t * std::f32::consts::TAU / 2.4).sin();
+            if let Some(n) = hips {
+                pose[n] = locals[n] * Quat::from_rotation_y(0.42 * sway);
+            }
+            if let Some(n) = spine {
+                pose[n] = locals[n] * Quat::from_rotation_y(0.12 * (t * std::f32::consts::TAU / 2.4 - 0.6).sin());
+            }
+            if let Some(n) = head {
+                pose[n] = locals[n] * Quat::from_rotation_y(-0.25 * sway) * Quat::from_rotation_x(0.06 * (t * 2.1).sin());
+            }
+            let world = springs.step(file, &mut pose, 1.0 / fps as f32);
+            for (k, (skin, _)) in skinned_info.iter().enumerate() {
+                anime.skinned[k].bones = hearth_game::vrm::bones(file, *skin, &world);
+            }
+            // the face: blinks, talking (1.4 to 3.2 s), then a smile
+            let blink = blink_at.iter().map(|&b| (1.0 - ((t - b).abs() / 0.09)).clamp(0.0, 1.0)).fold(0.0f32, f32::max);
+            let talk = if (1.4..3.2).contains(&t) { ((t * 11.0).sin().abs() * 0.75) * (1.0 - ((t - 2.3).abs() / 0.9).clamp(0.0, 1.0)).sqrt() } else { 0.0 };
+            let smile = ((t - 3.6) / 0.5).clamp(0.0, 1.0);
+            let mut want: Vec<(&str, f32)> = vec![("aa", talk), ("happy", smile)];
+            if smile < 0.5 {
+                want.push(("blink", blink));
+            }
+            for (mesh, part, weights) in file.expression_weights(&want) {
+                if let Some(i) = part_of.iter().position(|&p| p == (mesh, part)) {
+                    set_face(&mut r, part_meshes[i], mesh, part, &weights, face_part[i] && model.ends_with(".vrm"));
+                }
+            }
+            anime.time = t;
+            let img = r.render(&anime).unwrap();
+            stdin.write_all(&img).unwrap();
+            if f % 30 == 0 {
+                println!("frame {f} of {frames}");
+            }
+        }
+        drop(ff.stdin.take());
+        assert!(ff.wait().unwrap().success(), "ffmpeg failed");
+        std::fs::rename(&tmp, out.join(format!("{shot}.mp4"))).unwrap();
+        println!("saved {}", out.join(format!("{shot}.mp4")).display());
+        return;
+    }
     let img = r.render(&anime).unwrap();
     hearth_render::save_png(&out.join(format!("anime-{shot}.png")), &img, w, h).unwrap();
 

@@ -31,6 +31,7 @@ pub mod jobs;
 pub mod launch;
 pub mod ui;
 pub mod walker;
+pub mod vrm;
 pub mod levels;
 pub mod made_clips;
 pub mod materials;

@@ -78,6 +78,37 @@ pub struct MorphTarget {
     pub normals: Vec<[f32; 3]>,
 }
 
+/// A chain of swinging bones (a VRM spring: a lock of hair, a skirt panel, a sleeve): each joint swings toward the
+/// next, pulled back to its rest pose by `stiffness`, down by gravity, slowed by drag, kept out of the colliders.
+#[derive(Clone, Debug, Default)]
+pub struct SpringChain {
+    pub joints: Vec<SpringJoint>,
+    /// Indices into `ModelFile::spring_colliders`.
+    pub colliders: Vec<usize>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SpringJoint {
+    pub node: usize,
+    /// How big the swinging tip is, for colliding (metres).
+    pub hit_radius: f32,
+    pub stiffness: f32,
+    pub gravity_power: f32,
+    pub gravity_dir: Vec3,
+    /// 0 swings freely, 1 stops at once.
+    pub drag: f32,
+}
+
+/// A ball or capsule on a bone that swinging bones can't pass into (the head, the chest, the legs).
+#[derive(Clone, Copy, Debug)]
+pub struct SpringCollider {
+    pub node: usize,
+    pub offset: Vec3,
+    pub radius: f32,
+    /// A capsule's other end (in the bone's space); none: a ball.
+    pub tail: Option<Vec3>,
+}
+
 /// A named expression (VRM's "happy", "blink", "aa"...): face shapes to mix in, as (mesh, shape, strength 0..1).
 #[derive(Clone, Debug, Default)]
 pub struct Expression {
@@ -210,6 +241,9 @@ pub struct ModelFile {
     pub roots: Vec<usize>,
     /// Named expressions (from a VRM: happy, angry, sad, surprised, blink, the mouth's aa/ih/ou/ee/oh...).
     pub expressions: Vec<Expression>,
+    /// Swinging hair and cloth (VRM 1.0's spring bones), and what they collide with.
+    pub springs: Vec<SpringChain>,
+    pub spring_colliders: Vec<SpringCollider>,
     /// What was skipped or fixed while reading (lines and points, missing normals...).
     pub notes: Vec<String>,
 }
@@ -428,6 +462,53 @@ fn expressions_of(doc: &gltf::Document) -> Vec<Expression> {
     out
 }
 
+/// VRM 1.0's spring bones (VRMC_springBone): chains and colliders, collider groups flattened into each chain.
+fn springs_of(doc: &gltf::Document) -> (Vec<SpringChain>, Vec<SpringCollider>) {
+    let (mut chains, mut colliders) = (Vec::new(), Vec::new());
+    let Some(sb) = doc.as_json().extensions.as_ref().and_then(|e| e.others.get("VRMC_springBone")) else { return (chains, colliders) };
+    let v3 = |v: Option<&gltf::json::Value>, d: Vec3| -> Vec3 {
+        v.and_then(|a| a.as_array()).and_then(|a| Some(Vec3::new(a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32, a.get(2)?.as_f64()? as f32))).unwrap_or(d)
+    };
+    let num = |v: Option<&gltf::json::Value>, d: f32| v.and_then(|x| x.as_f64()).map(|x| x as f32).unwrap_or(d);
+    for c in sb.get("colliders").and_then(|v| v.as_array()).into_iter().flatten() {
+        let node = c.get("node").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let shape = c.get("shape");
+        if let Some(b) = shape.and_then(|s| s.get("sphere")) {
+            colliders.push(SpringCollider { node, offset: v3(b.get("offset"), Vec3::ZERO), radius: num(b.get("radius"), 0.0), tail: None });
+        } else if let Some(b) = shape.and_then(|s| s.get("capsule")) {
+            colliders.push(SpringCollider { node, offset: v3(b.get("offset"), Vec3::ZERO), radius: num(b.get("radius"), 0.0), tail: Some(v3(b.get("tail"), Vec3::ZERO)) });
+        }
+    }
+    let groups: Vec<Vec<usize>> = sb
+        .get("colliderGroups")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .map(|g| g.get("colliders").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|i| i.as_u64().map(|i| i as usize)).collect())
+        .collect();
+    for s in sb.get("springs").and_then(|v| v.as_array()).into_iter().flatten() {
+        let joints = s
+            .get("joints")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|j| {
+                Some(SpringJoint {
+                    node: j.get("node")?.as_u64()? as usize,
+                    hit_radius: num(j.get("hitRadius"), 0.0),
+                    stiffness: num(j.get("stiffness"), 1.0),
+                    gravity_power: num(j.get("gravityPower"), 0.0),
+                    gravity_dir: v3(j.get("gravityDir"), Vec3::NEG_Y),
+                    drag: num(j.get("dragForce"), 0.5),
+                })
+            })
+            .collect();
+        let colliders = s.get("colliderGroups").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|g| groups.get(g.as_u64()? as usize)).flatten().copied().collect();
+        chains.push(SpringChain { joints, colliders });
+    }
+    (chains, colliders)
+}
+
 fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<gltf::image::Data>]) -> ModelFile {
     let mut out = ModelFile::default();
     for (i, img) in images.iter().enumerate() {
@@ -544,6 +625,7 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
         out.meshes.push(asset);
     }
     out.expressions = expressions_of(doc);
+    (out.springs, out.spring_colliders) = springs_of(doc);
     for node in doc.nodes() {
         let (t, r, s) = node.transform().decomposed();
         let light = node.light().map(|l| {
