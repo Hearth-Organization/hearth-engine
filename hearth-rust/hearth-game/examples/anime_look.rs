@@ -332,7 +332,14 @@ fn main() {
 
     // The character, standing in the middle, 5 ft 5 in tall, facing the camera.
     let file = hearth_assets::load(std::path::Path::new(&model)).expect("the character model");
-    // the creator's body sliders on the base (SHAPE=preset name)
+    // the creator: face sculpting (FACE=preset), colours (COLORS=preset), then body sliders (SHAPE=preset)
+    let mut file = file;
+    if let Ok(p) = std::env::var("FACE") {
+        println!("face sculpted: {}", hearth_charmaker::face::apply(&mut file, &hearth_charmaker::face::Face::preset(&p)));
+    }
+    if let Ok(p) = std::env::var("COLORS") {
+        hearth_charmaker::colors::apply(&mut file, &hearth_charmaker::colors::Colors::preset(&p));
+    }
     let file = match std::env::var("SHAPE") {
         Ok(p) => hearth_charmaker::shape::reshape(&file, &hearth_charmaker::shape::Body::preset(&p)),
         Err(_) => file,

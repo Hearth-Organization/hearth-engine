@@ -10,6 +10,8 @@ use glam::{Vec3, Vec4};
 
 pub mod vrm;
 pub mod shape;
+pub mod face;
+pub mod colors;
 
 /// What the character looks like. All sizes in metres; the "factor" settings scale around 1.0.
 #[derive(Clone, Debug)]

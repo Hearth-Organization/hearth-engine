@@ -1,0 +1,125 @@
+//! Colours for a base model: skin, hair, eyes, brows and clothes, repainted into the base's own pictures so their
+//! painted shading, highlights and blush stay (a tint keeps each pixel's light and dark, only its colour changes).
+
+use hearth_assets::ModelFile;
+
+/// Colours to give (linear-ish 0..1 RGB); none keeps the base's.
+#[derive(Clone, Debug, Default)]
+pub struct Colors {
+    pub skin: Option<[f32; 3]>,
+    pub hair: Option<[f32; 3]>,
+    pub eyes: Option<[f32; 3]>,
+    pub brows: Option<[f32; 3]>,
+    pub top: Option<[f32; 3]>,
+    pub bottom: Option<[f32; 3]>,
+    pub shoes: Option<[f32; 3]>,
+}
+
+impl Colors {
+    pub fn preset(name: &str) -> Colors {
+        let c = |r: u8, g: u8, b: u8| Some([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]);
+        match name {
+            "silver" => Colors { hair: c(214, 216, 228), eyes: c(200, 40, 60), brows: c(170, 170, 185), top: c(40, 42, 60), bottom: c(30, 30, 40), ..Default::default() },
+            "crimson" => Colors { hair: c(170, 30, 45), eyes: c(230, 170, 40), top: c(245, 240, 230), bottom: c(120, 25, 35), ..Default::default() },
+            "midnight" => Colors { hair: c(35, 38, 70), eyes: c(70, 140, 230), skin: c(255, 226, 214), top: c(90, 70, 140), ..Default::default() },
+            "blonde" => Colors { hair: c(250, 215, 130), eyes: c(60, 170, 120), top: c(70, 120, 200), bottom: c(240, 240, 240), ..Default::default() },
+            "tan" => Colors { skin: c(205, 150, 112), hair: c(30, 25, 25), eyes: c(150, 90, 40), top: c(230, 120, 40), ..Default::default() },
+            "pink" => Colors { hair: c(250, 150, 190), eyes: c(140, 90, 220), top: c(255, 255, 255), bottom: c(250, 150, 190), ..Default::default() },
+            _ => Colors::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    /// Keep the picture's light and dark, change its colour (hair, eyes, clothes).
+    Tint,
+    /// Shift the whole colour by the ratio to the base's average (skin: blush and shading keep their warmth).
+    Ratio,
+}
+
+/// Repaints the model's pictures by what each material is (by VRoid's material names, or plain words).
+pub fn apply(file: &mut ModelFile, c: &Colors) {
+    let mut jobs: Vec<(usize, [f32; 3], How)> = Vec::new();
+    for m in &file.materials {
+        let n = m.name.to_ascii_lowercase();
+        let pick = if n.contains("iris") {
+            c.eyes.map(|t| (t, How::Tint))
+        } else if n.contains("brow") {
+            c.brows.or(c.hair).map(|t| (t, How::Tint))
+        } else if n.contains("hair") {
+            c.hair.map(|t| (t, How::Tint))
+        } else if n.contains("skin") {
+            c.skin.map(|t| (t, How::Ratio))
+        } else if n.contains("top") {
+            c.top.map(|t| (t, How::Tint))
+        } else if n.contains("bottom") {
+            c.bottom.map(|t| (t, How::Tint))
+        } else if n.contains("shoe") {
+            c.shoes.map(|t| (t, How::Tint))
+        } else {
+            None
+        };
+        if let (Some((t, how)), Some(tex)) = (pick, m.texture) {
+            if !jobs.iter().any(|(i, _, _)| *i == tex) {
+                jobs.push((tex, t, how));
+            }
+        }
+    }
+    for (tex, target, how) in jobs {
+        let Some(img) = file.images.get_mut(tex) else { continue };
+        repaint(&mut img.rgba, target, how);
+    }
+}
+
+fn to_lin(v: u8) -> f32 {
+    let s = v as f32 / 255.0;
+    if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
+}
+
+fn to_srgb(l: f32) -> u8 {
+    let l = l.clamp(0.0, 1.0);
+    let s = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+    (s * 255.0 + 0.5) as u8
+}
+
+fn repaint(px: &mut [u8], target_srgb: [f32; 3], how: How) {
+    let target = target_srgb.map(|v| to_lin((v.clamp(0.0, 1.0) * 255.0) as u8));
+    let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    // the picture's average colour where it's painted
+    let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+    for p in px.chunks(4) {
+        if p[3] > 128 {
+            for k in 0..3 {
+                sum[k] += to_lin(p[k]);
+            }
+            n += 1.0;
+        }
+    }
+    if n < 1.0 {
+        return;
+    }
+    let avg = sum.map(|s| s / n);
+    let avg_l = luma(avg).max(1.0e-4);
+    let target_l = luma(target).max(1.0e-4);
+    for p in px.chunks_mut(4) {
+        if p[3] == 0 {
+            continue;
+        }
+        let c = [to_lin(p[0]), to_lin(p[1]), to_lin(p[2])];
+        let out = match how {
+            How::Ratio => [0, 1, 2].map(|k| c[k] * target[k] / avg[k].max(1.0e-4)),
+            How::Tint => {
+                // this pixel's light against the picture's average, on the new colour; brighter than the colour
+                // reaches toward white (highlights), darker keeps the colour's hue
+                let r = luma(c) / avg_l;
+                let base = target.map(|t| t * r);
+                let over = (target_l * r - 1.0).max(0.0) / target_l.max(0.05);
+                base.map(|b| b + (1.0 - b).max(0.0) * over.min(1.0) * 0.8)
+            }
+        };
+        for k in 0..3 {
+            p[k] = to_srgb(out[k]);
+        }
+    }
+}
