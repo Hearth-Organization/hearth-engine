@@ -24,6 +24,9 @@ pub struct Instanced {
     pub max_distance: f32,
     /// Copies nearer than this aren't drawn (the far, simple mesh of a pair starts where the detailed one stops).
     pub min_distance: f32,
+    /// A crowd: the copies play a baked clip each (`crate::crowd::crowd_place`) or show a cell of an impostor
+    /// picture (`crate::crowd::impostor_place`); None for trees, rocks and grass.
+    pub crowd: Option<crate::CrowdDraw>,
 }
 
 #[repr(C)]
