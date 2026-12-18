@@ -165,6 +165,184 @@ impl Bvh {
     }
 }
 
+/// A motion to play on a character, from a motion capture file or from a model's animation (Mixamo's FBX, a glTF
+/// clip): its skeleton, its reference pose (BVH: the first frame, its T-pose; a model: its rest pose) and its frames.
+pub struct Motion {
+    pub names: Vec<String>,
+    pub parents: Vec<Option<usize>>,
+    ref_rot: Vec<Quat>,
+    ref_pos: Vec<Vec3>,
+    source: Source,
+    pub duration: f32,
+}
+
+enum Source {
+    Bvh(Bvh),
+    Clip { nodes: Vec<(Vec3, Quat, Vec3)>, children: Vec<Vec<usize>>, roots: Vec<usize>, clip: hearth_assets::AnimationAsset },
+}
+
+impl Motion {
+    pub fn from_bvh(bvh: Bvh) -> Motion {
+        let (ref_rot, ref_pos) = bvh.pose_frame(0);
+        Motion { names: bvh.names.clone(), parents: bvh.parents.clone(), ref_rot, ref_pos, duration: bvh.duration(), source: Source::Bvh(bvh) }
+    }
+
+    /// A model's animation (`clip`: its index in the file), its rest pose as the reference.
+    pub fn from_clip(file: &ModelFile, clip: usize) -> Option<Motion> {
+        let clip = file.animations.get(clip)?.clone();
+        let parents = crate::vrm::parents(file);
+        let nodes: Vec<(Vec3, Quat, Vec3)> = file.nodes.iter().map(|n| (n.translation, n.rotation, n.scale)).collect();
+        let children: Vec<Vec<usize>> = file.nodes.iter().map(|n| n.children.clone()).collect();
+        let mut m = Motion {
+            names: file.nodes.iter().map(|n| n.name.clone()).collect(),
+            parents,
+            ref_rot: Vec::new(),
+            ref_pos: Vec::new(),
+            duration: clip.length,
+            source: Source::Clip { nodes, children, roots: file.roots.clone(), clip },
+        };
+        let (r, p) = m.clip_pose(None);
+        m.ref_rot = r;
+        m.ref_pos = p;
+        Some(m)
+    }
+
+    /// A joint by name; Mixamo's prefixes ("mixamorig:") are ignored.
+    pub fn index(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|n| n == name || n.rsplit(':').next() == Some(name))
+    }
+
+    fn clip_pose(&self, t: Option<f32>) -> (Vec<Quat>, Vec<Vec3>) {
+        let Source::Clip { nodes, children, roots, clip } = &self.source else { return (Vec::new(), Vec::new()) };
+        let mut local: Vec<(Vec3, Quat, Vec3)> = nodes.clone();
+        if let Some(t) = t {
+            for c in &clip.channels {
+                let Some(l) = local.get_mut(c.node) else { continue };
+                let v = hearth_assets::AnimationAsset::sample(c, t);
+                match c.property {
+                    hearth_assets::Property::Translation => l.0 = Vec3::new(v[0], v[1], v[2]),
+                    hearth_assets::Property::Rotation => l.1 = Quat::from_xyzw(v[0], v[1], v[2], v[3]).normalize(),
+                    hearth_assets::Property::Scale => l.2 = Vec3::new(v[0], v[1], v[2]),
+                }
+            }
+        }
+        let n = local.len();
+        let (mut rot, mut pos) = (vec![Quat::IDENTITY; n], vec![Vec3::ZERO; n]);
+        let mut todo: Vec<(usize, glam::Mat4)> = roots.iter().map(|&r| (r, glam::Mat4::IDENTITY)).collect();
+        while let Some((i, parent)) = todo.pop() {
+            let (tr, ro, sc) = local[i];
+            let m = parent * glam::Mat4::from_scale_rotation_translation(sc, ro, tr);
+            let (_, r, p) = m.to_scale_rotation_translation();
+            rot[i] = r;
+            pos[i] = p;
+            todo.extend(children[i].iter().map(|&c| (c, m)));
+        }
+        (rot, pos)
+    }
+
+    /// Every joint's turn and place in the world `t` seconds in.
+    pub fn pose_at(&self, t: f32) -> (Vec<Quat>, Vec<Vec3>) {
+        match &self.source {
+            Source::Bvh(b) => b.pose_at(t),
+            Source::Clip { clip, .. } => self.clip_pose(Some(if clip.length > 0.0 { t.rem_euclid(clip.length) } else { 0.0 })),
+        }
+    }
+}
+
+/// Mixamo's joint names (without their "mixamorig:" prefix) for VRM's humanoid bones, fingers included.
+pub const MIXAMO_TO_VRM: &[(&str, &str)] = &[
+    ("Hips", "hips"),
+    ("Spine", "spine"),
+    ("Spine1", "chest"),
+    ("Spine2", "upperChest"),
+    ("Neck", "neck"),
+    ("Head", "head"),
+    ("LeftShoulder", "leftShoulder"),
+    ("LeftArm", "leftUpperArm"),
+    ("LeftForeArm", "leftLowerArm"),
+    ("LeftHand", "leftHand"),
+    ("RightShoulder", "rightShoulder"),
+    ("RightArm", "rightUpperArm"),
+    ("RightForeArm", "rightLowerArm"),
+    ("RightHand", "rightHand"),
+    ("LeftUpLeg", "leftUpperLeg"),
+    ("LeftLeg", "leftLowerLeg"),
+    ("LeftFoot", "leftFoot"),
+    ("LeftToeBase", "leftToes"),
+    ("RightUpLeg", "rightUpperLeg"),
+    ("RightLeg", "rightLowerLeg"),
+    ("RightFoot", "rightFoot"),
+    ("RightToeBase", "rightToes"),
+    ("LeftHandThumb1", "leftThumbMetacarpal"),
+    ("LeftHandThumb2", "leftThumbProximal"),
+    ("LeftHandThumb3", "leftThumbDistal"),
+    ("LeftHandIndex1", "leftIndexProximal"),
+    ("LeftHandIndex2", "leftIndexIntermediate"),
+    ("LeftHandIndex3", "leftIndexDistal"),
+    ("LeftHandMiddle1", "leftMiddleProximal"),
+    ("LeftHandMiddle2", "leftMiddleIntermediate"),
+    ("LeftHandMiddle3", "leftMiddleDistal"),
+    ("LeftHandRing1", "leftRingProximal"),
+    ("LeftHandRing2", "leftRingIntermediate"),
+    ("LeftHandRing3", "leftRingDistal"),
+    ("LeftHandPinky1", "leftLittleProximal"),
+    ("LeftHandPinky2", "leftLittleIntermediate"),
+    ("LeftHandPinky3", "leftLittleDistal"),
+    ("RightHandThumb1", "rightThumbMetacarpal"),
+    ("RightHandThumb2", "rightThumbProximal"),
+    ("RightHandThumb3", "rightThumbDistal"),
+    ("RightHandIndex1", "rightIndexProximal"),
+    ("RightHandIndex2", "rightIndexIntermediate"),
+    ("RightHandIndex3", "rightIndexDistal"),
+    ("RightHandMiddle1", "rightMiddleProximal"),
+    ("RightHandMiddle2", "rightMiddleIntermediate"),
+    ("RightHandMiddle3", "rightMiddleDistal"),
+    ("RightHandRing1", "rightRingProximal"),
+    ("RightHandRing2", "rightRingIntermediate"),
+    ("RightHandRing3", "rightRingDistal"),
+    ("RightHandPinky1", "rightLittleProximal"),
+    ("RightHandPinky2", "rightLittleIntermediate"),
+    ("RightHandPinky3", "rightLittleDistal"),
+];
+
+/// Tripo's rig (its animated models) for VRM's humanoid bones.
+pub const TRIPO_TO_VRM: &[(&str, &str)] = &[
+    ("Hip", "hips"),
+    ("Waist", "spine"),
+    ("Spine01", "chest"),
+    ("Spine02", "upperChest"),
+    ("NeckTwist01", "neck"),
+    ("Head", "head"),
+    ("L_Clavicle", "leftShoulder"),
+    ("L_Upperarm", "leftUpperArm"),
+    ("L_Forearm", "leftLowerArm"),
+    ("L_Hand", "leftHand"),
+    ("R_Clavicle", "rightShoulder"),
+    ("R_Upperarm", "rightUpperArm"),
+    ("R_Forearm", "rightLowerArm"),
+    ("R_Hand", "rightHand"),
+    ("L_Thigh", "leftUpperLeg"),
+    ("L_Calf", "leftLowerLeg"),
+    ("L_Foot", "leftFoot"),
+    ("L_ToeBase", "leftToes"),
+    ("R_Thigh", "rightUpperLeg"),
+    ("R_Calf", "rightLowerLeg"),
+    ("R_Foot", "rightFoot"),
+    ("R_ToeBase", "rightToes"),
+];
+
+/// The joint names that fit a motion's skeleton: Mixamo's, Tripo's or CMU's.
+pub fn names_for(motion: &Motion) -> &'static [(&'static str, &'static str)] {
+    let has = |n: &str| motion.index(n).is_some();
+    if has("L_Upperarm") {
+        TRIPO_TO_VRM
+    } else if has("LeftForeArm") && has("Spine2") || motion.names.iter().any(|n| n.starts_with("mixamorig")) {
+        MIXAMO_TO_VRM
+    } else {
+        CMU_TO_VRM
+    }
+}
+
 /// CMU's (MotionBuilder-friendly) joint names for VRM's humanoid bones.
 pub const CMU_TO_VRM: &[(&str, &str)] = &[
     ("Hips", "hips"),
@@ -226,36 +404,62 @@ pub struct Retarget {
 impl Retarget {
     /// `names`: the motion's joint name for each humanoid bone (`CMU_TO_VRM` for Carnegie Mellon's), matched in the
     /// motion's first frame (its T-pose) and the character's rest pose (`rest`: local rotations).
-    pub fn new(bvh: &Bvh, file: &ModelFile, rest: &[Quat], names: &[(&str, &str)]) -> Result<Retarget, String> {
+    pub fn new(bvh: &Motion, file: &ModelFile, rest: &[Quat], names: &[(&str, &str)]) -> Result<Retarget, String> {
         let parent = crate::vrm::parents(file);
         let world = crate::vrm::world_matrices(file, rest);
         let rest_world: Vec<Quat> = world.iter().map(|m| m.to_scale_rotation_translation().1).collect();
         let pos: Vec<Vec3> = world.iter().map(|m| m.w_axis.truncate()).collect();
         let node_of = |bone: &str| file.humanoid.iter().find(|(n, _)| n == bone).map(|&(_, i)| i);
-        let (src_rot, src_pos) = bvh.pose_frame(0);
-        let src_hips = bvh.index("Hips").ok_or("the motion has no Hips")?;
+        let (src_rot, src_pos) = (bvh.ref_rot.clone(), bvh.ref_pos.clone());
+        let src_of = |bone: &str| names.iter().find(|(_, v)| *v == bone).and_then(|(s, _)| bvh.index(s));
+        let src_hips = src_of("hips").ok_or("the motion has no hips")?;
         // which way is left and up in each: from the legs (left hip minus right hip), level
-        let (sl, sr) = (bvh.index("LeftUpLeg").ok_or("no LeftUpLeg")?, bvh.index("RightUpLeg").ok_or("no RightUpLeg")?);
+        let (sl, sr) = (src_of("leftUpperLeg").ok_or("the motion has no left upper leg")?, src_of("rightUpperLeg").ok_or("no right upper leg")?);
         let (tl, tr) = (node_of("leftUpperLeg").ok_or("the character has no leftUpperLeg")?, node_of("rightUpperLeg").ok_or("no rightUpperLeg")?);
         let flat = |v: Vec3| Vec3::new(v.x, 0.0, v.z).normalize_or(Vec3::X);
         let align = Quat::from_rotation_arc(flat(src_pos[sl] - src_pos[sr]), flat(pos[tl] - pos[tr]));
         let hips_node = node_of("hips");
         let tgt_hips_rest = hips_node.map(|h| pos[h]).unwrap_or(Vec3::ZERO);
         // leg length: hips to foot
-        let src_leg = (src_pos[src_hips] - src_pos[bvh.index("LeftFoot").unwrap_or(src_hips)]).length().max(1.0e-3);
+        let src_leg = (src_pos[src_hips] - src_pos[src_of("leftFoot").unwrap_or(src_hips)]).length().max(1.0e-3);
         let tgt_leg = node_of("leftFoot").map(|f| (tgt_hips_rest - pos[f]).length()).unwrap_or(1.0).max(1.0e-3);
         let mut bones = Vec::new();
         for &(sname, vname) in names {
             let (Some(src), Some(node)) = (bvh.index(sname), node_of(vname)) else { continue };
             // the part's direction toward its next mapped child, in each T-pose
-            let next = names.iter().skip_while(|(s, _)| *s != sname).skip(1).find(|(s, _)| bvh.index(s).is_some_and(|c| bvh.parents[c] == Some(src)));
+            let below = |c: usize| {
+                let mut p = bvh.parents[c];
+                for _ in 0..4 {
+                    match p {
+                        Some(q) if q == src => return true,
+                        Some(q) => p = bvh.parents[q],
+                        None => return false,
+                    }
+                }
+                false
+            };
+            let next = names.iter().skip_while(|(s, _)| *s != sname).skip(1).find(|(s, _)| bvh.index(s).is_some_and(below));
             let line_up = match next.and_then(|(s, v)| Some((bvh.index(s)?, node_of(v)?))) {
                 Some((sc, tc)) => {
                     let sd = align * (src_pos[sc] - src_pos[src]).normalize_or(Vec3::Y);
                     let td = (pos[tc] - pos[node]).normalize_or(Vec3::Y);
                     Quat::from_rotation_arc(td, sd)
                 }
-                None => Quat::IDENTITY,
+                // nothing below it in the map (a hand without fingers, the head, the toes): as its parent part is lined up
+                None => {
+                    let up = bvh.parents[src];
+                    let mut found = Quat::IDENTITY;
+                    let mut p = up;
+                    for _ in 0..4 {
+                        let Some(q) = p else { break };
+                        if let Some(b) = bones.iter().find(|b: &&Bone| b.src == q) {
+                            found = b.line_up;
+                            break;
+                        }
+                        p = bvh.parents[q];
+                    }
+                    found
+                }
             };
             let arm = if ["leftUpperArm", "leftLowerArm", "leftHand"].contains(&vname) {
                 -1.0
@@ -283,7 +487,7 @@ impl Retarget {
 
     /// The character's pose `t` seconds into the motion: its local rotations in `locals` (starting from `rest`), and
     /// the hips' place in the model (for `vrm::world_matrices_moved`).
-    pub fn pose(&self, bvh: &Bvh, t: f32, rest: &[Quat], locals: &mut [Quat]) -> Option<(usize, Vec3)> {
+    pub fn pose(&self, bvh: &Motion, t: f32, rest: &[Quat], locals: &mut [Quat]) -> Option<(usize, Vec3)> {
         let (src_rot, src_pos) = bvh.pose_at(t);
         let mut want = vec![None; locals.len()];
         // which way the body faces (the hips' turn from the T-pose, level): the arms spread round it

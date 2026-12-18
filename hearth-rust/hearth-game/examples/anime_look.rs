@@ -513,11 +513,19 @@ fn main() {
         let blink_at = [0.9f32, 2.6, 4.3, 5.5];
         // a motion (motion capture, BVH) to play on her: MOTION=file, MOTION_START=seconds in
         let rest: Vec<Quat> = file.nodes.iter().map(|n| n.rotation).collect();
-        let motion = std::env::var("MOTION").ok().map(|p| hearth_game::retarget::Bvh::parse(&std::fs::read_to_string(p).expect("the motion file")).expect("a BVH motion"));
+        // a .bvh (motion capture) or any model with an animation (Mixamo's .fbx, a .glb)
+        let motion = std::env::var("MOTION").ok().map(|p| {
+            if p.to_ascii_lowercase().ends_with(".bvh") {
+                hearth_game::retarget::Motion::from_bvh(hearth_game::retarget::Bvh::parse(&std::fs::read_to_string(&p).expect("the motion file")).expect("a BVH motion"))
+            } else {
+                let m = hearth_assets::load(std::path::Path::new(&p)).expect("the motion's model");
+                hearth_game::retarget::Motion::from_clip(&m, 0).expect("the model has an animation")
+            }
+        });
         let start: f32 = std::env::var("MOTION_START").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5);
         let yaw: f32 = std::env::var("MOTION_TURN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
         let fit = motion.as_ref().map(|b| {
-            let mut f = hearth_game::retarget::Retarget::new(b, file, &rest, hearth_game::retarget::CMU_TO_VRM).expect("the motion fits");
+            let mut f = hearth_game::retarget::Retarget::new(b, file, &rest, hearth_game::retarget::names_for(b)).expect("the motion fits");
             f.turn(yaw.to_radians());
             f
         });
