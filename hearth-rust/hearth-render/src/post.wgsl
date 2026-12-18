@@ -13,6 +13,7 @@ struct Post {
     taa: vec4<f32>,
     ink: vec4<f32>,       // width (pixels), flat tone
     ink_color: vec4<f32>,
+    upscale: vec4<f32>,   // the upscaler: jitter (drawn pixels), on, sharpening
 };
 
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -113,6 +114,21 @@ fn fs_compose(i: Out) -> @location(0) vec4<f32> {
         exposure *= clamp(0.18 / max(used_to, 0.0001), post.adapt.z, post.adapt.w);
     }
     var hdr = finite3(textureSampleLevel(src, samp, i.uv, 0.0).rgb) * exposure;
+    if (post.upscale.z > 0.5 && post.upscale.w > 0.0) {
+        // The upscaled picture sharpened a little (only what's shown; the history it's rebuilt from stays as is):
+        // each pixel pushed away from its four neighbours' average, never past their brightest or darkest
+        // (no halos), less where they differ a lot already.
+        let t = 1.0 / vec2<f32>(textureDimensions(src));
+        let n = finite3(textureSampleLevel(src, samp, i.uv + vec2<f32>(0.0, -t.y), 0.0).rgb) * exposure;
+        let s = finite3(textureSampleLevel(src, samp, i.uv + vec2<f32>(0.0, t.y), 0.0).rgb) * exposure;
+        let e = finite3(textureSampleLevel(src, samp, i.uv + vec2<f32>(t.x, 0.0), 0.0).rgb) * exposure;
+        let w = finite3(textureSampleLevel(src, samp, i.uv + vec2<f32>(-t.x, 0.0), 0.0).rgb) * exposure;
+        let lo = min(min(min(n, s), min(e, w)), hdr);
+        let hi = max(max(max(n, s), max(e, w)), hdr);
+        let calm = 1.0 - clamp(length(hi - lo) / (length(hi) + 0.05), 0.0, 1.0);
+        let sharp = hdr + (hdr - (n + s + e + w) * 0.25) * post.upscale.w * (0.5 + 0.5 * calm);
+        hdr = clamp(sharp, lo, hi);
+    }
     if (post.bloom.w > 0.5) {
         hdr += finite3(textureSampleLevel(extra, samp, i.uv, 0.0).rgb) * post.bloom.x;
     }

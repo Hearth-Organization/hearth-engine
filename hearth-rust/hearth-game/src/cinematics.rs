@@ -196,11 +196,16 @@ pub struct Cinematic {
     /// Plays when the game runs.
     pub playing: bool,
     pub looping: bool,
+    /// The movie render's lens: depth of field and motion blur by averaging several pictures per frame.
+    pub lens: hearth_render::MovieLens,
+    /// The movie render makes a vertical (9:16) film beside the landscape one, from the same render (the owner's
+    /// rule: every video in both shapes).
+    pub vertical: bool,
 }
 
 impl Default for Cinematic {
     fn default() -> Cinematic {
-        Cinematic { length: 10.0, shots: Vec::new(), tracks: Vec::new(), moments: Vec::new(), values: Vec::new(), voices: Vec::new(), sounds: Vec::new(), lights: Vec::new(), time: 0.0, playing: false, looping: false }
+        Cinematic { length: 10.0, shots: Vec::new(), tracks: Vec::new(), moments: Vec::new(), values: Vec::new(), voices: Vec::new(), sounds: Vec::new(), lights: Vec::new(), time: 0.0, playing: false, looping: false, lens: hearth_render::MovieLens::default(), vertical: true }
     }
 }
 
@@ -405,42 +410,105 @@ pub fn system(w: &mut World) {
 }
 
 /// Renders a cinematic to a film (H.264, `fps` pictures a second, `width` by `height`, both even) at `path`, from its
-/// start to its end, through its shots' cameras. The renderer's picture size is put back after. Gives back how many
-/// pictures it made.
+/// start to its end, through its shots' cameras, with the cinematic's own lens (`Cinematic::lens`) but landscape
+/// only. The renderer's picture size is put back after. Gives back how many pictures it made.
 pub fn render_movie(w: &mut World, renderer: &mut hearth_render::Renderer, cinematic: Entity, fps: f32, size: (u32, u32), path: &std::path::Path) -> Result<u64, String> {
+    render_movie_shapes(w, renderer, cinematic, fps, size, path, None).map(|m| m.frames)
+}
+
+/// What a movie render made.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MovieMade {
+    pub frames: u64,
+    /// The vertical film, when one was made.
+    pub vertical: Option<std::path::PathBuf>,
+}
+
+/// Renders a cinematic as `render_movie` does, and when `vertical` is given (and `Cinematic::vertical` is on) a
+/// vertical film beside it from the same render: each frame is drawn once as an open-gate square holding both, the
+/// landscape film its middle rows (`size`) and the vertical one its middle columns (`size` turned on its side).
+/// Each frame is the average of `Cinematic::lens.samples` pictures: through a real lens's opening (depth of field)
+/// and across the shutter's time (motion blur), the renderer's own lens effects and smoothing over time put aside.
+pub fn render_movie_shapes(w: &mut World, renderer: &mut hearth_render::Renderer, cinematic: Entity, fps: f32, size: (u32, u32), path: &std::path::Path, vertical: Option<&std::path::Path>) -> Result<MovieMade, String> {
+    use hearth_render::accum;
     let c = w.get::<Cinematic>(cinematic).cloned().ok_or("that isn't a cinematic")?;
-    let (width, height) = (size.0 & !1, size.1 & !1);
+    let vertical = vertical.filter(|_| c.vertical);
+    // with both shapes the size given is the landscape one (wider than tall)
+    let (width, height) = if vertical.is_some() { (size.0.max(size.1).max(2) & !1, size.0.min(size.1).max(2) & !1) } else { (size.0.max(2) & !1, size.1.max(2) & !1) };
     let mut rec = hearth_video::Recorder::new(width as usize, height as usize)?;
+    let mut rec_v = match vertical {
+        Some(_) => Some(hearth_video::Recorder::new(height as usize, width as usize)?),
+        None => None,
+    };
     let before = (renderer.width, renderer.height);
-    renderer.resize_picture(width, height);
+    // both shapes: one square picture holding them; else the landscape frame alone
+    let side = accum::open_gate(width, height, 60.0).0;
+    let (pw, ph) = if rec_v.is_some() { (side, side) } else { (width, height) };
+    renderer.resize_picture(pw, ph);
     let mut scene = hearth_render::Scene::default();
-    let frames = ((c.length * fps.max(1.0)).ceil() as u64).max(1);
+    let fps = fps.max(1.0);
+    let frames = ((c.length * fps).ceil() as u64).max(1);
+    let lens = c.lens;
+    let samples = lens.samples.clamp(1, 256);
+    let aperture = lens.aperture();
     let mut result = Ok(());
-    for k in 0..frames {
-        let t = (k as f32 / fps.max(1.0)).min(c.length);
-        let cam = apply(w, &c, t);
-        w.insert_resource(ActiveCamera(cam));
-        w.update_transforms();
-        crate::extract(w, &mut scene);
-        scene.time = t;
-        match renderer.render(&scene) {
-            Ok(rgba) => {
-                if let Err(e) = rec.add(&rgba) {
-                    result = Err(e);
-                    break;
+    'frames: for k in 0..frames {
+        let t = (k as f32 / fps).min(c.length);
+        let mut sum = accum::Accumulator::new((pw * ph) as usize);
+        for s in 0..samples {
+            // across the shutter's time: each sample a moment within it
+            let ts = if lens.shutter > 0.0 && samples > 1 { (t + lens.shutter.min(1.0) * ((s as f32 + 0.5) / samples as f32 - 0.5) / fps).clamp(0.0, c.length) } else { t };
+            let cam = apply(w, &c, ts);
+            w.insert_resource(ActiveCamera(cam));
+            w.update_transforms();
+            crate::extract(w, &mut scene);
+            scene.time = ts;
+            if samples > 1 {
+                // the averaging is the smoothing, depth of field and motion blur: the per-frame ones would smear it
+                scene.post.temporal = false;
+                scene.post.upscale = hearth_render::Upscale::Off;
+                if aperture > 0.0 {
+                    scene.post.focus_distance = 0.0;
+                }
+                if lens.shutter > 0.0 {
+                    scene.post.motion_blur = 0.0;
                 }
             }
-            Err(e) => {
-                result = Err(e);
-                break;
+            if aperture > 0.0 && samples > 1 {
+                scene.camera = accum::lens_camera(&scene.camera, accum::disc_sample(s, samples), aperture, lens.focus_distance);
             }
+            if rec_v.is_some() {
+                scene.camera.fov = accum::open_gate(width, height, scene.camera.fov).1;
+            }
+            match renderer.render(&scene) {
+                Ok(rgba) => sum.add(&rgba),
+                Err(e) => {
+                    result = Err(e);
+                    break 'frames;
+                }
+            }
+        }
+        let picture = sum.finish();
+        let added = match rec_v.as_mut() {
+            Some(rv) => {
+                let (land, vert) = accum::both_shapes(&picture, side, width, height);
+                rec.add(&land).and_then(|_| rv.add(&vert))
+            }
+            None => rec.add(&picture),
+        };
+        if let Err(e) = added {
+            result = Err(e);
+            break;
         }
     }
     w.insert_resource(ActiveCamera(None));
     renderer.resize_picture(before.0, before.1);
     result?;
     rec.save(path)?;
-    Ok(rec.frames)
+    if let (Some(rv), Some(vp)) = (&rec_v, vertical) {
+        rv.save(vp)?;
+    }
+    Ok(MovieMade { frames: rec.frames, vertical: vertical.map(|p| p.to_path_buf()) })
 }
 
 #[cfg(test)]

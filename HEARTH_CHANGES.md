@@ -8,9 +8,34 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - The Hearth flame in place of the O3DE logo.
 - Full-body IK and Control Rig (Rust engine): characters reach with their whole body (hips drop, the body leans, feet stay planted), heads look at things, and tails or ponytails swing inside the rig.
 - New splash screen with real startup progress, and a new About box.
+- Better motion matching (Rust engine): it looks ahead at where the body will go and face, keeps the feet's stride going, and searches thousands of moments quickly; strafing keeps the body facing where you aim.
 - One window: Voice Studio, Animation, Level Generator and every other Hearth tool open as tabs beside the 3D view (World), never as windows of their own unless you want one: drag a tab off the row (or right-click it › Open in its own window) and it becomes its own window; Put back in the tabs returns it. Play always goes back to World.
 - Capes, skirts and coats on characters (Rust engine): hung from the bones, swinging as they walk and run, never through the body; a cloth quality setting (Off, Low, High).
 - One window, many games: a row of game tabs on top. + opens another game in this window; each game runs in its own engine and shows inside its tab, so switching is instant. On computers under 12 GB the games you aren't looking at pause after half a minute, and when memory runs short the one used longest ago is saved and closed (its tab says so; a click reopens it).
+
+## Rendering past Unreal Engine 5.8's list (Dec 18, 2026, in progress)
+
+- **Temporal upscaler** (like Unreal's TSR): the 3D picture is drawn at 67 %, 58 % or 50 % of the window and
+  rebuilt to full size over a few frames, much sharper than stretching it. Settings: Off, Quality, Balanced,
+  Performance (the laptop's pick), and sharpening; in the editor's Finish and the game's screen settings.
+- **Shadows for many lamps** (like Unreal's MegaLights): hundreds of lamps can cast shadows, not just the first
+  six. The lamps nearest and brightest in view share a set of small shadow pictures, a few redrawn each frame.
+  Noclip Protocol's fluorescent ceilings and Iron Horizon's yards at night. Off, Low (the laptop), Medium, High, Max
+  in the editor's Sky and light.
+- **Light from all round, worked out in the world** (like Unreal's Lumen Lite): a grid of light probes follows the
+  camera and remembers the light reaching each one, so a closed room is lit by the room, not the sky, and colour
+  bounces off walls even off screen. A few probes are refreshed each frame. Off, Low (the laptop), Medium, High in
+  the editor's Sky and light.
+- **Movie render: real lens blur, motion blur, and both shapes.** A cinematic's movie can use a lens (focal length,
+  f-number, focus) and a shutter: each frame is several pictures averaged, so out-of-focus things blur like a real
+  camera and moving things streak. Every movie also comes out vertical (9:16) beside the landscape one, cut from the
+  same render. In the editor's Cinematics › Movie lens.
+- **Volumetric fog**: the fog is lit by the sun through its shadows (beams through windows and trees), lamps glow
+  in the mist, and fog boxes put mist just where you want it (a pit, steam over a yard). Off, Low (the laptop),
+  Medium, High in the editor's Fog.
+- **Sun shadows that reach far** (like Unreal's virtual shadow maps' rings): rings of shadow maps round the camera,
+  each twice as wide, so shadows stay sharp close up and still show hundreds of metres off in big worlds (Iron
+  Horizon). Off, Low (the laptop), High, Max in the editor's Sky and light.
 
 ## Abilities and combat (Dec 18, 2026)
 
