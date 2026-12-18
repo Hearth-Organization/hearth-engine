@@ -1964,3 +1964,66 @@ fn a_bending_character_is_bent_for_the_rays_as_its_bones_hold_it() {
     assert_eq!(p[1], [0.0, 1.0, 1.0], "half on the moved bone: half the way");
     assert_eq!(p[2], [0.0, 0.0, 3.0], "bone 9 of 2 is the last one; weight 2 counts as all of it");
 }
+
+/// GPU particles drawn far to near (sorted on the card) and darker in the sun's shadow: smoke under a roof is darker
+/// with shadows than without, and the sorted ones are all drawn.
+#[test]
+fn gpu_smoke_is_sorted_and_darkened_in_the_shade() {
+    use hearth_render::{GpuCollide, GpuEmitter};
+    let (w, h) = (320, 240);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(20.0)).unwrap();
+    let block = r.add_mesh(&shapes::cube()).unwrap();
+    let mut base = Scene {
+        camera: Camera { eye: Vec3::new(0.0, -9.0, 1.8), target: Vec3::new(0.0, 0.0, 1.6), ..Camera::default() },
+        sun: Some(Sun { direction: Vec3::new(0.1, 0.2, -1.0), color: [1.0, 0.95, 0.9], intensity: 3.0 }),
+        ambient: [0.03; 3],
+        ..Scene::default()
+    };
+    base.post = hearth_render::Post { bloom: 0.0, ao: 0.0, reflections: 0.0, bounce: 0.0, ..hearth_render::Post::default() };
+    base.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.3, 0.3, 0.3, 1.0], roughness: 0.9, ..Material::default() } });
+    // A roof high over the smoke: everything under it is in the sun's shadow.
+    base.objects.push(Object { mesh: block, transform: Mat4::from_translation(Vec3::new(0.0, 0.0, 6.0)) * Mat4::from_scale(Vec3::new(8.0, 8.0, 0.2)), material: Material::default() });
+    let smoke = |id: u64, shadowed: bool, sorted: bool| GpuEmitter {
+        id,
+        position: Vec3::new(0.0, 0.0, 0.3),
+        color_start: [0.9, 0.9, 0.9, 0.7],
+        color_end: [0.9, 0.9, 0.9, 0.0],
+        lit: true,
+        soft: 0.0,
+        wind: 0.0,
+        sorted,
+        shadowed,
+        collide: GpuCollide { screen: false, ..GpuCollide::default() },
+        ..GpuEmitter::smoke()
+    };
+    let total = |img: &[u8]| img.as_chunks::<4>().0.iter().map(|p| p[0] as u64 + p[1] as u64 + p[2] as u64).sum::<u64>();
+    let empty = {
+        let mut scene = base.clone();
+        scene.gpu_particles = Vec::new();
+        r.render(&scene).unwrap()
+    };
+    let mut run = |em: GpuEmitter| -> Vec<u8> {
+        let mut scene = base.clone();
+        let mut img = Vec::new();
+        for f in 0..90 {
+            scene.time = f as f32 / 30.0;
+            scene.gpu_particles = vec![em];
+            img = r.render(&scene).unwrap();
+        }
+        img
+    };
+    let shaded = run(smoke(20, true, true));
+    let unshaded = run(smoke(21, false, true));
+    let unsorted = run(smoke(22, true, false));
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    save_png(&dir.join("gpu-smoke-sorted-shadowed.png"), &shaded, w, h).unwrap();
+    save_png(&dir.join("gpu-smoke-unshadowed.png"), &unshaded, w, h).unwrap();
+    let (e, s, u, n) = (total(&empty), total(&shaded), total(&unshaded), total(&unsorted));
+    assert!(s > e + 20_000, "the sorted smoke is drawn: {s} vs nothing {e}");
+    assert!(n > e + 20_000, "and the unsorted: {n}");
+    assert!(s.saturating_sub(e) * 10 < u.saturating_sub(e) * 8, "in the roof's shadow it's darker: {} shaded vs {} not", s.saturating_sub(e), u.saturating_sub(e));
+}

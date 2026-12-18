@@ -46,6 +46,7 @@ pub mod firstrun;
 pub mod profiler_pane;
 pub mod lighting_pane;
 pub mod physics_pane;
+pub mod fx_pane;
 pub mod mixer_pane;
 pub mod level_dialogs;
 pub mod script_console;
@@ -323,6 +324,8 @@ pub struct Editor {
     pub sound: Option<Result<hearth_audio::Audio<kira::backend::cpal::CpalBackend>, String>>,
     /// Physics settings, when open.
     pub physics_pane: Option<physics_pane::PhysicsPane>,
+    /// The effect editor (emitters as stacks of modules).
+    pub fx_pane: Option<fx_pane::FxPane>,
     /// Every collision shape drawn in the view (Physics › Show colliders in the viewport).
     pub show_colliders: bool,
     /// Lighting and look, when open.
@@ -479,6 +482,7 @@ impl Editor {
             profiler: None,
             lighting: None,
             physics_pane: None,
+            fx_pane: None,
             mixer_pane: None,
             level_dialog: None,
             script_console: None,
@@ -1526,6 +1530,7 @@ impl Editor {
         self.profiler_window(ui, renderer);
         self.lighting_box(ui);
         self.physics_box(ui);
+        self.fx_box(ui);
         self.mixer_box(ui);
         self.script_console_box(ui);
         self.add_component_box(ui);
@@ -2075,6 +2080,7 @@ impl Editor {
                 let (settings, problem) = hearth_physics::Settings::load(&project);
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
+            Command::Effects => self.open_fx(),
             Command::AddComponent => self.add_component = Some(add_component::AddComponent::default()),
             Command::ScriptConsole => self.script_console = Some(script_console::ScriptConsole::default()),
             Command::AudioMixing => self.mixer_pane = Some(mixer_pane::MixerPane::default()),
@@ -2304,6 +2310,7 @@ impl Editor {
             self.item(ui, Command::ConsoleAndLogs, "Console and logs…", renderer);
             self.item(ui, Command::Lighting, "Lighting and look…", renderer);
             self.item(ui, Command::PhysicsSettings, "Physics…", renderer);
+            self.item(ui, Command::Effects, "Effects (emitters made of modules)…", renderer);
             self.item(ui, Command::AudioMixing, "Audio and mixing…", renderer);
             self.item(ui, Command::ScriptConsole, "Script console…", renderer);
             self.item(ui, Command::RemoteConsole, "Remote console (a running game)…", renderer);
@@ -3461,6 +3468,10 @@ impl Editor {
                     }
                     done = true;
                 }
+                if p.gpu {
+                    done |= ui.checkbox(&mut p.sorted, "Drawn far to near (smoke, steam)").on_hover_text("Sorted on the graphics card each frame, so see-through ones blend right").changed();
+                    done |= ui.checkbox(&mut p.shadowed, "Darker in the sun's shadow").changed();
+                }
                 let most = if p.gpu { 20_000.0 } else { 1000.0 };
                 done |= finished(&ui.add(egui::Slider::new(&mut p.rate, 0.0..=most).logarithmic(true).text("A second")));
                 done |= finished(&ui.add(egui::Slider::new(&mut p.speed[1], 0.0..=20.0).text("Speed")));
@@ -3513,6 +3524,21 @@ impl Editor {
                 }
             });
         }
+        let mut open_fx = false;
+        if let Some(fx) = w.get_mut::<hearth_game::fx::Fx>(e) {
+            egui::CollapsingHeader::new("Effect").default_open(true).show(ui, |ui| {
+                if ui.button("Open the effect editor").on_hover_text("Its emitters as stacks of modules, playing").clicked() {
+                    open_fx = true;
+                }
+                done |= ui.checkbox(&mut fx.on, "On").changed();
+                let names: Vec<&str> = fx.emitters.iter().map(|em| em.name.as_str()).collect();
+                ui.weak(format!("Emitters: {}", names.join(", ")));
+            });
+        }
+        if open_fx {
+            self.open_fx();
+        }
+        let w = &mut self.game.world;
         if let Some(b) = w.get_mut::<Body>(e) {
             egui::CollapsingHeader::new("Physics").default_open(true).show(ui, |ui| {
                 egui::ComboBox::from_id_salt("body").selected_text(body_name(*b)).show_ui(ui, |ui| {

@@ -1267,3 +1267,19 @@ fn the_material_canvas_makes_a_damp_wallpaper_type() {
     assert!(m.damp > 0.0 && m.damp_height > 0.0 && m.canvas.is_some(), "saved as a material type, blocks kept: {m:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The effect editor: sparks that leave smoke where they land, as stacks of modules, playing from the side.
+#[test]
+fn the_effect_editor_shows_the_stack_and_plays_it() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let thing = ed.add_primitive(BasicShape::Cube, &mut r);
+    ed.selected = Some(thing);
+    ed.run(Command::Effects, &mut r);
+    let pane = ed.fx_pane.as_mut().expect("the effect editor opens");
+    assert_eq!(pane.fx.emitters.len(), 2, "sparks and smoke");
+    assert!(!pane.preview.bits(0).is_empty(), "it's playing");
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-effects.png"), &img, 1600, 1000).unwrap();
+}

@@ -286,9 +286,13 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     scene.lights.sort_by(|a, b| ((a.position - eye).length() - a.range).total_cmp(&((b.position - eye).length() - b.range)));
     scene.probes = w.query::<ReflectionProbe>().map(|(e, p)| hearth_render::probes::Probe { position: world_matrix(w, e).transform_point3(Vec3::ZERO), radius: p.radius.max(0.5), version: p.version }).collect();
     scene.particles = crate::particles::batches(w);
+    scene.particles.extend(crate::fx::batches(w));
     scene.gpu_particles = crate::particles::gpu_emitters(w);
     scene.instanced = crate::foliage::instanced(w);
     if let Some(more) = w.resource::<MoreInstanced>() {
+        scene.instanced.extend(more.0.iter().copied());
+    }
+    if let Some(more) = w.resource::<crate::fx::FxInstanced>() {
         scene.instanced.extend(more.0.iter().copied());
     }
     if let Some(more) = w.resource::<MoreWater>() {

@@ -164,8 +164,15 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   ground and water planes, bouncing off what's on screen through the depth picture), lit by the sun and sky, soft
   where they meet surfaces; spray, mist, steam, smoke and sparks presets; `ParticleEmitter::gpu` with radius,
   wind, soft, floor, water in the editor (tests `gpu_particles_rise_fall_and_stop_on_the_ground_and_the_water`,
-  `gpu_particles_bounce_off_what_is_on_screen`). Not yet: sorting see-through GPU particles far to near, shadows
-  on them. There's no mockup of the particle editor, so it's laid out as the approved screens are (the
+  `gpu_particles_bounce_off_what_is_on_screen`). See-through GPU particles are sorted far to near on the GPU
+  (a counting sort by distance in 1024 slices, `gpu_particles_sort.wgsl`) and lit ones are darkened in the sun's
+  shadow (`sorted`, `shadowed`; the smoke preset has both; off on the i3 laptop's cheapest setting by leaving them
+  unticked; test `gpu_smoke_is_sorted_and_darkened_in_the_shade`). Effects made of modules (Niagara's idea, our own
+  build, Dec 18): `hearth-game::fx::Fx`, emitters as stacks of spawn, birth and update modules, events (death, floor
+  hit, birth) that start another emitter there, drawn as sorted sprites, a ribbon (trails, sword arcs) or meshes
+  (instanced copies that cast shadows); in levels, the editor's Effects tab (the stack, Add under each, a preview
+  playing beside it) and the inspector; tests `effects_play_on_entities_and_are_drawn` (`fx-effects.png`),
+  `the_effect_editor_shows_the_stack_and_plays_it` (`screen-effects.png`). There's no mockup of the particle editor, so it's laid out as the approved screens are (the
   flame, the emitter's name, how many a second and where they're worked out, Close; Start from Sparks, Dust, Smoke
   or Rain).
 - [x] Water (Iron Horizon, Dec 5): `hearth-render::Water` surfaces: the bottom seen through them, bent by the waves

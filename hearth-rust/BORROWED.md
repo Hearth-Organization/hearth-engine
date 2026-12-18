@@ -23,3 +23,4 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+| 24 | Effects as stacks of modules with events between emitters; ribbons and mesh particles; GPU particles sorted and shadowed | Niagara's ideas from Epic's public talks and docs (no code), GPU Gems 3 ch. 23 (soft, sorted particles), counting sort | `hearth-game::fx`, `hearth-render::gpu_particles*` | done |

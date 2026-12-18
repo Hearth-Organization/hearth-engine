@@ -24,6 +24,7 @@ pub fn registry() -> Registry {
     r.add::<crate::ragdoll::Ragdoll>("Ragdoll");
     r.add::<crate::Walker>("Walker");
     r.add::<crate::ParticleEmitter>("Particles");
+    r.add::<crate::fx::Fx>("Fx");
     r.add::<crate::rails::Track>("Track");
     r.add::<crate::foliage::Plants>("Plants");
     r.add::<crate::rails::RailVehicle>("Rail vehicle");

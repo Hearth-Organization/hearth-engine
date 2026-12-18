@@ -39,6 +39,7 @@ pub mod made_clips;
 pub mod materials;
 pub mod net;
 pub mod particles;
+pub mod fx;
 pub mod parts;
 
 /// Hearth Engine's version as people see it: the owner's number the .deb was built with (HEARTH_VERSION), else the
@@ -151,6 +152,7 @@ impl Game {
         update.add("hair", hair::system);
         update.add("first person", FirstPerson::system);
         update.add("particles", particles::system);
+        update.add("effects", fx::system);
         update.add("tweens", tweens::system);
         update.add("scripts", scripting::system);
         update.add("lua scripts", lua::system);

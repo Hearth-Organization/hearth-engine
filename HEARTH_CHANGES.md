@@ -10,6 +10,11 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - One window: Voice Studio, Animation, Level Generator and every other Hearth tool open as tabs beside the 3D view (World), never as windows of their own unless you want one: drag a tab off the row (or right-click it › Open in its own window) and it becomes its own window; Put back in the tabs returns it. Play always goes back to World.
 - One window, many games: a row of game tabs on top. + opens another game in this window; each game runs in its own engine and shows inside its tab, so switching is instant. On computers under 12 GB the games you aren't looking at pause after half a minute, and when memory runs short the one used longest ago is saved and closed (its tab says so; a click reopens it).
 
+## Effects (Dec 18, 2026)
+
+- Effects made of modules: each emitter is a stack (how many come, how they start, what happens to them as they live, what they set off, how they're drawn). Sparks can leave smoke where they land, fireworks burst, a sword leaves a glowing arc, guns throw real shell casings. Edit them in the Effects tab with a preview playing beside the stack.
+- GPU smoke and mist are sorted far to near and fall dark in the sun's shadow (tick Sorted and In the shade; leave them off for the lightest laptops).
+
 ## 1.0
 
 - First Hearth Engine .deb: the engine SDK built on GitHub, `hearth-engine`, `hearth-engine-editor` and
