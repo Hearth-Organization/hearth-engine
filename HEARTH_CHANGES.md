@@ -79,6 +79,7 @@ The whole engine in Hearth's own look, built from the approved mockups:
 
 - First Hearth Engine .deb: the engine SDK built on GitHub, `hearth-engine`, `hearth-engine-editor` and
   `hearth-engine-assets` commands, and a log of every run in `~/O3DE/HearthEngine/logs`.
+- Mesh to rigged character (Rust engine, Dec 18): a Tripo or Forge model with no skeleton gets one and its skin weights automatically; MetaHuman DNA face rigs can be read.
 
 ## The HearthRust gem (Nov 28, 2026)
 
