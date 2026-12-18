@@ -42,6 +42,11 @@ struct Frame {
     vt_more: vec4<f32>,      // its pages across, sizes, on, the cache's pages across
     sun_mid_view_proj: mat4x4<f32>,
     cascade_mid: vec4<f32>,  // middle sun shadow: on, bias, used within this far of the camera
+    gi: vec4<f32>,           // the light probe grid: its lowest cell, spacing (metres)
+    gi_more: vec4<f32>,      // its probes across, along, up; on
+    froxel: vec4<f32>,       // volumetric fog: on, slices, the grid's near and far ends
+    clip_view_proj: array<mat4x4<f32>, 8>, // the sun's clipmap rings
+    clip_info: vec4<f32>,    // how many rings, the first one's reach, the maps' size, their depth (metres)
 };
 struct Object {
     model: mat4x4<f32>,
@@ -114,6 +119,130 @@ fn damp_noise(p: vec3<f32>) -> f32 {
 // that page, or the best blurrier one loaded so far: slot x, slot y, its size, loaded).
 @group(0) @binding(12) var vt_pages: texture_2d<f32>;
 @group(0) @binding(13) var vt_table: texture_2d<f32>;
+// Many lamps' shadows (many_lights.rs): an atlas of small shadow views (a layer each) and where each looks.
+struct AtlasView { view_proj: mat4x4<f32>, info: vec4<f32> };  // info: layer, drawn yet, texel size, views of the lamp
+@group(0) @binding(14) var lamp_atlas: texture_depth_2d_array;
+@group(0) @binding(15) var<storage, read> atlas_views: array<AtlasView>;
+// The light probe grid (gi.rs): six colours a probe (+x, -x, +y, -y, +z, -z; w 1 once photographed).
+@group(0) @binding(16) var<storage, read> gi_probes: array<vec4<f32>>;
+// Volumetric fog (fog.rs), added up from the camera: the light it scatters toward the camera (rgb) and how much of
+// what's behind still shows (a), per screen tile and depth slice.
+@group(0) @binding(17) var fog_volume: texture_3d<f32>;
+// The sun's clipmap (clipmap.rs): rings of shadow maps round the camera, each twice as wide as the one before.
+@group(0) @binding(18) var clip_shadows: texture_depth_2d_array;
+
+// How lit a point is in ring `k` (3 x 3 samples), or -1 when it's outside the ring.
+fn clip_ring_lit(k: u32, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let r = frame.clip_info.y * f32(1u << k);
+    let texel = 2.0 * r / frame.clip_info.z;
+    let q = frame.clip_view_proj[k] * vec4<f32>(world + n * texel * 1.5, 1.0);
+    let p = q.xyz / q.w;
+    if (abs(p.x) > 0.98 || abs(p.y) > 0.98 || p.z < 0.0 || p.z > 1.0) {
+        return -1.0;
+    }
+    let uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    let t = 1.0 / frame.clip_info.z;
+    let bias = texel * 1.5 / frame.clip_info.w;
+    var lit = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            lit += textureSampleCompareLevel(clip_shadows, shadow_sampler, uv + vec2<f32>(f32(x), f32(y)) * t, i32(k), p.z - bias);
+        }
+    }
+    return lit / 9.0;
+}
+
+// How lit a point is by the sun through the clipmap: the sharpest ring that holds it, blended into the next near its
+// edge; -1 past the last ring.
+fn clip_lit(world: vec3<f32>, n: vec3<f32>) -> f32 {
+    let rings = u32(frame.clip_info.x);
+    for (var k = 0u; k < rings; k++) {
+        let here = clip_ring_lit(k, world, n);
+        if (here < 0.0) {
+            continue;
+        }
+        // near the ring's edge: fade into the next, wider one
+        let q = frame.clip_view_proj[k] * vec4<f32>(world, 1.0);
+        let edge = max(abs(q.x / q.w), abs(q.y / q.w));
+        let fade = smoothstep(0.8, 0.95, edge);
+        if (fade > 0.0 && k + 1u < rings) {
+            let next = clip_ring_lit(k + 1u, world, n);
+            if (next >= 0.0) {
+                return mix(here, next, fade);
+            }
+        }
+        return here;
+    }
+    return -1.0;
+}
+
+// The volumetric fog in front of a point `dist` metres away along `dir` from the camera.
+fn froxel_fog(dir: vec3<f32>, dist: f32) -> vec4<f32> {
+    let p = frame.camera.xyz + dir * min(dist, 1.0e5);
+    let c = frame.plain_view_proj * vec4<f32>(p, 1.0);
+    var uv = vec2<f32>(0.5);
+    if (c.w > 1.0e-4) {
+        uv = vec2<f32>(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5);
+    }
+    let z = max(dot(p - frame.camera.xyz, frame.cluster.xyz), frame.froxel.z);
+    let w = log(z / frame.froxel.z) / log(frame.froxel.w / frame.froxel.z);
+    // the slices' values are at their far ends: half a slice back to line up with the texels' middles
+    let tz = clamp(w - 0.5 / frame.froxel.y, 0.0, 1.0);
+    let f = textureSampleLevel(fog_volume, probe_samp, vec3<f32>(clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), tz), 0.0);
+    return vec4<f32>(max(f.rgb, vec3<f32>(0.0)), clamp(f.a, 0.0, 1.0));
+}
+
+// A probe's light from the way `n` faces (its ambient cube).
+fn gi_cube(at: u32, n: vec3<f32>) -> vec3<f32> {
+    let n2 = n * n;
+    let x = gi_probes[at * 6u + select(1u, 0u, n.x > 0.0)].rgb;
+    let y = gi_probes[at * 6u + select(3u, 2u, n.y > 0.0)].rgb;
+    let z = gi_probes[at * 6u + select(5u, 4u, n.z > 0.0)].rgb;
+    return x * n2.x + y * n2.y + z * n2.z;
+}
+
+// Light from all round at a point, from the eight grid probes round it (rgb), and how much of it the grid covers
+// (a): probes not photographed yet or outside the grid don't count; those behind the surface count little.
+fn gi_light(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+    if (frame.gi_more.w < 0.5) {
+        return vec4<f32>(0.0);
+    }
+    let sp = frame.gi.w;
+    let base = vec3<i32>(frame.gi.xyz);
+    let dims = vec3<i32>(frame.gi_more.xyz);
+    // probes sit in the middle of their cells; nudged off the surface a little
+    let f = (world + n * sp * 0.2) / sp - vec3<f32>(0.5);
+    let c0 = vec3<i32>(floor(f));
+    let t = f - floor(f);
+    var sum = vec3<f32>(0.0);
+    var wsum = 0.0;
+    var cover = 0.0;
+    for (var k = 0; k < 8; k++) {
+        let o = vec3<i32>(k & 1, (k >> 1u) & 1, (k >> 2u) & 1);
+        let c = c0 + o;
+        let rel = c - base;
+        if (any(rel < vec3<i32>(0)) || any(rel >= dims)) {
+            continue;
+        }
+        let wrap = ((c % dims) + dims) % dims;
+        let slot = u32((wrap.z * dims.y + wrap.y) * dims.x + wrap.x);
+        if (gi_probes[slot * 6u].w < 0.5) {
+            continue;
+        }
+        let tri = select(vec3<f32>(1.0) - t, t, o == vec3<i32>(1));
+        let w0 = tri.x * tri.y * tri.z;
+        let d = (vec3<f32>(c) + vec3<f32>(0.5)) * sp - world;
+        let facing = (dot(d / max(length(d), 1.0e-4), n) + 1.0) * 0.5;
+        let w = w0 * (facing * facing + 0.05);
+        sum += gi_cube(slot, n) * w;
+        wsum += w;
+        cover += w0;
+    }
+    if (wsum <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+    return vec4<f32>(sum / wsum, clamp(cover, 0.0, 1.0));
+}
 
 // The virtual texture's colour at a ground point; `lod` the size wanted (0 sharpest, from how fast uv changes).
 fn vt_color(world_xy: vec2<f32>, lod: f32) -> vec4<f32> {
@@ -204,6 +333,45 @@ fn lamp_lit(slot: i32, bulb: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
     for (var y = 0; y < 2; y++) {
         for (var x = 0; x < 2; x++) {
             lit += textureSampleCompareLevel(lamp_shadows, shadow_sampler, clamp(uv + (vec2<f32>(f32(x), f32(y)) - 0.5) * t, vec2<f32>(0.0), vec2<f32>(1.0)), layer, ndc.z - 0.0004);
+        }
+    }
+    return lit * 0.25;
+}
+
+// Is this point lit by a lamp whose shadow is in the many-lamp atlas (its first view `first`)? A lamp shining all
+// round has six views (the one this point is in is used); a view not drawn yet counts as lit.
+fn atlas_lit(first: i32, bulb: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    var k = first;
+    if (atlas_views[first].info.w > 1.5) {
+        let d = world - bulb;
+        let a = abs(d);
+        if (a.x >= a.y && a.x >= a.z) {
+            k = first + select(1, 0, d.x > 0.0);
+        } else if (a.y >= a.z) {
+            k = first + select(3, 2, d.y > 0.0);
+        } else {
+            k = first + select(5, 4, d.z > 0.0);
+        }
+    }
+    let v = atlas_views[k];
+    if (v.info.y < 0.5) {
+        return 1.0;
+    }
+    let t = v.info.z;
+    let p = v.view_proj * vec4<f32>(world + n * max(0.03, t * 6.0), 1.0);
+    if (p.w <= 0.0) {
+        return 1.0;
+    }
+    let ndc = p.xyz / p.w;
+    if (ndc.z > 1.0 || abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) {
+        return 1.0;
+    }
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    var lit = 0.0;
+    for (var y = 0; y < 2; y++) {
+        for (var x = 0; x < 2; x++) {
+            let at = clamp(uv + (vec2<f32>(f32(x), f32(y)) - 0.5) * t, vec2<f32>(t * 0.5), vec2<f32>(1.0 - t * 0.5));
+            lit += textureSampleCompareLevel(lamp_atlas, shadow_sampler, at, i32(v.info.x + 0.5), ndc.z - 0.0005);
         }
     }
     return lit * 0.25;
@@ -514,6 +682,9 @@ fn lamp_light(lt: Light, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: v
     } else if (lt.spot_more.w > 0.5) {
         fall *= lamp_lit(i32(lt.spot_more.w) - 1, lt.pos_range.xyz, world, n);
     }
+    if (lt.across.w > 0.5 && fall > 0.0) {
+        fall *= atlas_lit(i32(lt.across.w) - 1, lt.pos_range.xyz, world, n);
+    }
     let to_shine = shine - world;
     return shade_wide(n, v, to_shine / max(length(to_shine), 0.0001), lt.color.rgb * fall * front, albedo, metallic, rough, clamp(lt.color.w / max(dist, 0.0001), 0.0, 2.0));
 }
@@ -567,6 +738,12 @@ fn sun_visible(world: vec3<f32>, n: vec3<f32>, px: vec2<f32>) -> f32 {
     }
     if (frame.shadow.x < 0.5) {
         return 1.0;
+    }
+    if (frame.clip_info.x > 0.5) {
+        let c = clip_lit(world, n);
+        if (c >= 0.0) {
+            return c;
+        }
     }
     let lifted = vec4<f32>(world + n * 0.02, 1.0);
     var p = frame.light_view_proj * lifted;
@@ -626,7 +803,8 @@ fn air_lit(p: vec3<f32>) -> f32 {
 // (rgb) and how much of what's behind still shows through (a).
 fn air(to: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
     let steps = u32(frame.rays.y);
-    if (steps == 0u || frame.sun_color.a <= 0.0) {
+    // volumetric fog's own beams take the god rays' place
+    if (steps == 0u || frame.sun_color.a <= 0.0 || frame.froxel.x > 0.5) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     let start = frame.camera.xyz;
@@ -657,6 +835,9 @@ fn air(to: vec3<f32>, px: vec2<f32>) -> vec4<f32> {
 // behind still shows (a). The fog's thickness falls off exponentially with height, worked out exactly along the
 // ray.
 fn height_fog(dir: vec3<f32>, dist: f32) -> vec4<f32> {
+    if (frame.froxel.x > 0.5) {
+        return froxel_fog(dir, dist);
+    }
     let density = frame.fog.x;
     if (density <= 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -879,6 +1060,17 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
             }
             env = true;
         }
+    }
+    // The light probe grid: the light that really reaches here from all round (the room, not the sky).
+    let gi = gi_light(i.world, n);
+    if (gi.a > 0.0) {
+        if (!env) {
+            irradiance = frame.ambient.rgb;
+            reflected = frame.ambient.rgb;
+        }
+        irradiance = mix(irradiance, gi.rgb, gi.a);
+        reflected = mix(reflected, mix(reflected, gi.rgb, rough), gi.a);
+        env = true;
     }
     if (env) {
         let f0 = mix(vec3<f32>(0.04), albedo, metallic);

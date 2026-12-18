@@ -824,6 +824,11 @@ fn a_cinematic_renders_to_a_film_that_plays_back() {
     assert_eq!((film.width, film.height), (1280, 720));
     film.advance(10.0).unwrap();
     assert!((14..=15).contains(&film.frames), "half a second at 30 a second: {}", film.frames);
+    // the vertical film from the same render (the owner's rule: every video in both shapes)
+    let mut tall = hearth_video::Video::open(&dir.join("opening-vertical.h264"), 30.0).unwrap();
+    assert_eq!((tall.width, tall.height), (720, 1280));
+    tall.advance(10.0).unwrap();
+    assert_eq!(tall.frames, film.frames);
     assert_eq!((r.width, r.height), (640, 400), "the editor's picture size is put back");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1278,4 +1283,64 @@ fn the_claude_panel_offers_the_mcp_set_up() {
     assert!(ed.claude.is_some());
     let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
     hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-claude-mcp.png"), &img, 1600, 1000).unwrap();
+}
+
+/// Destruction: the picked wall broken by the standard steps (its bottom anchored), drawn pulled apart, then baked
+/// next to the level; the wall then breaks into exactly those pieces.
+#[test]
+fn destruction_breaks_the_picked_wall_and_bakes_its_pieces() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let dir = std::env::temp_dir().join(format!("hearth-destruction-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ed.folder = dir.clone();
+    let wall = ed.game.world.spawn_named("Wall", Transform::at(Vec3::new(0.0, 0.0, 1.5)));
+    ed.game.world.insert(wall, hearth_physics::Body::Fixed);
+    ed.game.world.insert(wall, hearth_physics::Shape::new(hearth_physics::ShapeKind::Box { half: Vec3::new(2.0, 0.15, 1.5) }));
+    ed.selected = Some(wall);
+    ed.run(Command::Destruction, &mut r);
+    let mesh = hearth_game::destruction::own_mesh(&ed.game.world, wall);
+    let pane = ed.fracture_pane.as_mut().expect("Destruction opens");
+    if let hearth_fracture::Step::Anchor { below } = &mut pane.graph.nodes[4].step {
+        *below = -1.45;
+    }
+    pane.run(&mesh);
+    let c = pane.result.clone().unwrap().unwrap();
+    assert!(c.parts.len() >= 10 && c.parts.iter().any(|p| p.anchored), "{} pieces", c.parts.len());
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-destruction.png"), &img, 1600, 1000).unwrap();
+    let said = ed.bake_destruction().unwrap();
+    assert!(said.ends_with("pieces in wall.hfracture"), "{said}");
+    assert_eq!(hearth_fracture::Collection::load(&dir.join("wall.hfracture")).unwrap(), c);
+    assert_eq!(ed.game.world.get::<hearth_game::destruction::Destructible>(wall).map(|d| d.file.as_str()), Some("wall.hfracture"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Abilities and combat: the example sword combo on its timeline, no problems, and Try it on a training dummy;
+/// then an ability's card (the heavy slash: its cost, cooldown, tags and effects).
+#[test]
+fn abilities_and_combat_show_the_combo_and_try_it_on_a_dummy() {
+    use hearth_editor::ability_pane::Section;
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let dir = std::env::temp_dir().join(format!("hearth-abilities-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ed.folder = dir.clone();
+    ed.run(Command::Abilities, &mut r);
+    let pane = ed.ability_pane.as_mut().expect("Abilities and combat opens");
+    assert!(pane.book.problems().is_empty(), "{:?}", pane.book.problems());
+    pane.section = Section::Combos;
+    pane.try_it();
+    let trial = pane.trial.clone().expect("tried");
+    assert_eq!(trial.lines.iter().filter(|l| l.contains("hits the dummy")).count(), 4, "{:#?}", trial.lines);
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-abilities-combo.png"), &img, 1600, 1000).unwrap();
+    let pane = ed.ability_pane.as_mut().unwrap();
+    pane.section = Section::Abilities;
+    pane.picked = pane.names().iter().position(|n| n == "Heavy slash").unwrap();
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-abilities-heavy-slash.png"), &img, 1600, 1000).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
 }

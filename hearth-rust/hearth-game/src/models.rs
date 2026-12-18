@@ -571,6 +571,7 @@ pub fn spawn_model(world: &mut World, renderer: &mut Renderer, file: &ModelFile,
 /// `folder`). Run after loading a level, and whenever these may have changed (the editor does it every frame:
 /// it's quick when nothing changed). A model file that won't load is a note, once.
 pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<String> {
+    crate::view::RendererJobs::run(world, renderer);
     let mut notes = waiting_reimports(world, folder);
     notes.extend(crate::prefabs::build(world, folder));
     notes.extend(crate::foliage::resolve(world, renderer, folder));
@@ -621,6 +622,7 @@ pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec
     world.insert_resource(cache);
     notes.append(&mut crate::terrain::build(world, renderer, folder));
     notes.append(&mut crate::whitebox::build(world, renderer));
+    notes.append(&mut crate::destruction::build(world, renderer));
     notes.append(&mut crate::materials::apply(world, renderer, folder));
     notes
 }
