@@ -710,6 +710,7 @@ pub fn spawn_model(world: &mut World, renderer: &mut Renderer, file: &ModelFile,
 pub fn resolve(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<String> {
     let mut notes = waiting_reimports(world, folder);
     notes.extend(crate::prefabs::build(world, folder));
+    notes.extend(crate::pcg::build(world));
     notes.extend(crate::foliage::resolve(world, renderer, folder));
     let mut cache = world.remove_resource::<ModelCache>().unwrap_or_default();
     let prims: Vec<(Entity, Primitive)> = world.query::<Primitive>().map(|(e, p)| (e, *p)).collect();

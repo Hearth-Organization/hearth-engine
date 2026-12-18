@@ -39,6 +39,7 @@ pub mod materials;
 pub mod net;
 pub mod particles;
 pub mod parts;
+pub mod pcg;
 
 /// Hearth Engine's version as people see it: the owner's number the .deb was built with (HEARTH_VERSION), else the
 /// crate's.

@@ -35,6 +35,7 @@ pub fn registry() -> Registry {
     r.add::<crate::world_grid::WorldGrid>("WorldGrid");
     r.add::<crate::world_grid::DataLayer>("DataLayer");
     r.add::<crate::world_grid::AlwaysLoaded>("AlwaysLoaded");
+    r.add::<crate::pcg::PcgGraph>("PcgGraph");
     r.add::<crate::WhiteBox>("WhiteBox");
     r.add::<crate::materials::UseMaterial>("UseMaterial");
     r.add::<crate::Stain>("Stain");
@@ -83,7 +84,7 @@ pub fn layer_names(folder: &Path) -> (hearth_physics::layers::Names, Option<Stri
 /// The world as a level (models' insides left out: they come from their files).
 pub fn save(world: &World, registry: &Registry) -> Value {
     // What the world grid streamed in comes from its cells' files, so it isn't saved here either.
-    let mut level = registry.save_where(world, |e| !world.has::<FromModel>(e) && !crate::world_grid::made_by_grid(world, e));
+    let mut level = registry.save_where(world, |e| !world.has::<FromModel>(e) && !crate::world_grid::made_by_grid(world, e) && !crate::pcg::made_by_pcg(world, e));
     // A huge world moved its origin: the positions are from there (saved with them, so they load where they were).
     let o = world.origin();
     if o != glam::DVec3::ZERO {

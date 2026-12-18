@@ -19,6 +19,8 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - Streamed models and pictures go on the graphics card on their own thread, so loading never stalls the game.
 - Tunnels, cuttings, caves and overhangs in the terrain: dig them with the terrain brush (Caves and overhangs), or
   cut a rail tunnel through a hill; trains run through, and the rock round them is solid.
+- Scatter rules (Add › Scatter rules): trees, fences, poles and buildings placed by rules on the ground and along
+  the rails; move or delete any of them by hand and that stays, whatever you change in the rules.
 - Detail models (Nanite-style) are now picked by the graphics card each frame, and big ones stream in from their file
   a page at a time as you come close (the laptop keeps fewer pages; weak cards fall back to the processor).
 

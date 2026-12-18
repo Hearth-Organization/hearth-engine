@@ -18,6 +18,7 @@ pub mod levelgen_pane;
 pub mod package_pane;
 pub mod project_pane;
 pub mod pathing_pane;
+pub mod pcg_pane;
 pub mod particle_pane;
 pub mod anim_graph_pane;
 pub mod splash;
@@ -2020,6 +2021,24 @@ impl Editor {
                 self.add_empty(renderer);
             }
             Command::WorldGridSplit | Command::WorldGridGather | Command::WorldGridProxies => self.world_grid(c),
+            Command::AddScatter => {
+                let e = self.add_empty(renderer);
+                // The rail-side rules when there's a track to follow; otherwise trees on the ground.
+                let track = self.game.world.query::<hearth_game::rails::Track>().find_map(|(t, _)| self.game.world.get::<Name>(t).map(|n| n.0.clone()));
+                let graph = match track {
+                    Some(t) => hearth_game::pcg::PcgGraph::rail_side(&t),
+                    None => {
+                        let mut g = hearth_game::pcg::PcgGraph::default();
+                        let ground = g.add(hearth_game::pcg::PcgRule::OnGround { per_100m2: 1.0 }, &[]);
+                        let shaped = g.add(hearth_game::pcg::PcgRule::Shape { yaw: true, min_scale: 0.8, max_scale: 1.3, jitter: 0.5, on_ground: true }, &[ground]);
+                        g.add(hearth_game::pcg::PcgRule::Place { model: String::new(), shape: Some(BasicShape::Cone), color: [0.12, 0.35, 0.12, 1.0] }, &[shaped]);
+                        g
+                    }
+                };
+                self.game.world.insert(e, graph);
+                self.rename(e, "Scatter rules");
+                self.changed();
+            }
             Command::AddWhiteBox => {
                 let e = self.add_empty(renderer);
                 if let Some(t) = self.game.world.get_mut::<Transform>(e) {
@@ -2417,6 +2436,7 @@ impl Editor {
                     self.item(ui, c, n, renderer);
                 }
                 self.item(ui, Command::AddWhiteBox, "Grey box (block out rooms)", renderer);
+                self.item(ui, Command::AddScatter, "Scatter rules (PCG)", renderer);
                 ui.menu_button("Stain", |ui| {
                     for (c, n) in [(Command::AddBlood, "Blood"), (Command::AddMould, "Mould"), (Command::AddWetSpot, "Wet spot")] {
                         self.item(ui, c, n, renderer);
@@ -3469,6 +3489,9 @@ impl Editor {
                     }
                 }
             });
+        }
+        if w.has::<hearth_game::pcg::PcgGraph>(e) {
+            done |= pcg_pane::rules_box(ui, w, e);
         }
         if w.has::<hearth_game::Terrain>(e) {
             egui::CollapsingHeader::new("Plants (trees, grass, bushes)").default_open(true).show(ui, |ui| {

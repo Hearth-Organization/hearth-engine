@@ -265,6 +265,16 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   Ctrl adds rock; each stroke one Undo; Fill every cut in). Quality: `cut_cell` (voxel size). Tests
   `a_rail_tunnel_runs_through_a_hill_open_from_portal_to_portal_and_solid_round_it`,
   `a_tunnel_is_drawn_into_the_hillside` (pictures `terrain-tunnel-before.png`, `terrain-tunnel-after.png`).
+- [x] Rule-based scatter (Unreal 5.8's PCG; Iron Horizon's rail-side, Dec 18): `hearth-game::pcg`. A graph of rules
+  on an entity (`PcgGraph`): sources (on the ground, along a track, in a box), filters (slope, height, distance
+  from a track, noise clumps, spacing), changes (turn, size, nudge, onto the ground), merge and without, and place (a
+  model file or a shape). The same seed always gives the same things with ids that stay put; hand edits to placed
+  things (moved, deleted) are kept on top and survive any rule change; placed things aren't saved (made from the
+  rules). `PcgGraph::rail_side` (trees off the line, a fence and poles along it). Quality: `density`. Editor: Add ›
+  Scatter rules (PCG) and the rules' graph in the inspector (each rule a box with its settings and what feeds it,
+  Add a rule, Rail-side preset, Forget the hand edits). Tests
+  `scatter_rules_place_rail_side_trees_fences_and_poles_the_same_every_time_and_keep_hand_edits`,
+  `scatter_rules_picture_before_and_after` (pictures `pcg-before.png`, `pcg-after.png`).
 - [x] Video playback (VideoPlaybackFramework): `hearth-video` (H.264 films, raw or in .mp4, played at their own
   speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
   and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test
