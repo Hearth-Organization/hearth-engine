@@ -480,6 +480,16 @@ impl Retarget {
         Ok(Retarget { bones, align, hips_node, src_hips, src_hips_ref: src_pos[src_hips], tgt_hips_rest, scale: tgt_leg / src_leg, yaw: Quat::IDENTITY, arm_spread: 0.2, rest_world, order, parent })
     }
 
+    /// A direction in the motion's world as the character's model sees it (lined up, turned with `turn`).
+    pub fn to_character(&self, v: Vec3) -> Vec3 {
+        self.yaw * (self.align * v)
+    }
+
+    /// The character's leg length over the motion's (how far the hips travel for the motion's metre).
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
     /// Turns the whole motion round the up axis (radians): which way the character faces and walks.
     pub fn turn(&mut self, yaw: f32) {
         self.yaw = Quat::from_rotation_y(yaw);

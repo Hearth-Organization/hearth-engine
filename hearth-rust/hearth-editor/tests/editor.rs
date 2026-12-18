@@ -1273,6 +1273,18 @@ fn the_material_canvas_makes_a_damp_wallpaper_type() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Claude in the editor, with the button that copies the MCP set-up for any AI app (hearth-mcp).
+#[test]
+fn the_claude_panel_offers_the_mcp_set_up() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    ed.run(Command::Claude, &mut r);
+    assert!(ed.claude.is_some());
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-claude-mcp.png"), &img, 1600, 1000).unwrap();
+}
+
 /// Destruction: the picked wall broken by the standard steps (its bottom anchored), drawn pulled apart, then baked
 /// next to the level; the wall then breaks into exactly those pieces.
 #[test]

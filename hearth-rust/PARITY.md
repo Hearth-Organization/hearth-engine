@@ -421,6 +421,15 @@ switch and a cheap setting for the i3/Intel laptop.
   cameras; test `a_cinematic_renders_to_a_film_that_plays_back`); tracks for any number in any saved component
   (`ValueTrack`: a lamp dimming, a joint's motor; test `a_cinematic_dims_a_lamp_through_a_component_track`), keyed and
   shown in the editor's Cinematics window.
+- [x] Retargeting with chains (5.8's IK Retargeter, Dec 18): `hearth-game::retarget_chains`: a `ChainMap` (spine,
+  head, arms, legs or any added; saved; `check` says what doesn't fit) over `retarget`'s turn-for-turn match; IK
+  chains put hands and feet where the motion's went, scaled by the character's own limb length (differing
+  proportions), bending the limb to reach (`reach`); planted feet found in the motion (`contacts`) stay exactly where
+  they were put down. The chain editor (`hearth-editor::retarget_pane::chain_map_ui`: drop-downs of the joints that
+  exist, Reach and Planted feet switches, chains added and taken away). Tests
+  `chains_are_made_checked_and_said_when_they_dont_fit`,
+  `feet_land_where_the_motions_did_scaled_to_her_legs_and_planted_feet_never_slide`,
+  `the_chain_editor_shows_every_chain_and_says_what_doesnt_fit`.
 - [x] Tweens (ScriptedEntityTweener): `hearth-game::Tweens` (move, turn, size; six easings; once, loop, there and
   back; delays; saved in levels; test `tweens_states_and_popups`).
 
@@ -897,6 +906,14 @@ never Unreal code. Each has a cheap path for the i3 laptop.
 ## "add it and finish the Engine, Also add the ability for more AI control specificly you so you can write new parts
 ## into the engine without needing a full rebuild")
 
+- [x] Any AI drives the engine over the Model Context Protocol (the audit's "5.8 MCP plugin", our own build):
+  `hearth-link::mcp` and the `hearth-mcp` command (MCP over stdio, versions 2025-06-18, 2025-03-26 and 2024-11-05):
+  13 editor tools through Hearth Link (level, open, save, Play, Stop, tools, selection, find, select, place, move,
+  console, a picture of the view as an image) and one tool for each of the helper's 47 operations through its request
+  files, so the game's token and Settings › Claude's switches apply to every AI; nothing listens on the network and
+  tokens never come back in answers. The Claude panel's "Copy the set-up for any AI app (MCP)". Tests in
+  `hearth-link` (the protocol, a stand-in helper, every helper operation a tool) and the editor's
+  `the_claude_panel_offers_the_mcp_set_up` (picture `screen-claude-mcp.png`).
 - [x] Controller rumble: `Input::rumble(strong, weak, seconds)` from the game (both motors, at most ten seconds),
   played by the game window on every controller that can rumble (gilrs force feedback), never when the player
   turned it off (`Input::rumble_off`); test `rumbles_are_kept_for_the_window_within_limits_and_never_when_turned_off`
