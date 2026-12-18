@@ -21,6 +21,8 @@ struct Post {
 @group(0) @binding(3) var<uniform> post: Post;
 // How far each pixel moved since last frame (screen fractions), from each thing's own movement and the camera's.
 @group(0) @binding(4) var velocity_tex: texture_2d<f32>;
+// Each surface's facing (xyz) and shine (w; below zero: a toon surface drawn without ink).
+@group(0) @binding(5) var surface_tex: texture_2d<f32>;
 
 struct Out { @builtin(position) clip: vec4<f32>, @location(0) uv: vec2<f32> };
 
@@ -147,11 +149,32 @@ fn fs_lens(i: Out) -> @location(0) vec4<f32> {
         if (dc < 1.0e5) {
             let w = max(post.ink.x * clamp(3.0 / max(dc, 0.1), 0.35, 1.0), 1.0);
             let s = i32(round(w));
+            var s_skip = false;
             var e = 0.0;
+            let here = textureLoad(surface_tex, px, 0);
+            if (here.w < -0.5) {
+                s_skip = true;
+            }
             e = max(e, ink_along(px, dc, vec2<i32>(s, 0)));
             e = max(e, ink_along(px, dc, vec2<i32>(0, s)));
             e = max(e, ink_along(px, dc, vec2<i32>(s, s)));
             e = max(e, ink_along(px, dc, vec2<i32>(s, -s)));
+            // folds: the facing turns sharply between neighbours on the same thing
+            let dims_s = vec2<i32>(textureDimensions(surface_tex)) - vec2<i32>(1);
+            for (var k = 0; k < 4; k++) {
+                var o = vec2<i32>(s, 0);
+                if (k == 1) { o = vec2<i32>(0, s); }
+                if (k == 2) { o = vec2<i32>(-s, 0); }
+                if (k == 3) { o = vec2<i32>(0, -s); }
+                let q = clamp(px + o, vec2<i32>(0), dims_s);
+                let there = textureLoad(surface_tex, q, 0);
+                if (abs(dist_at(q) - dc) < dc * 0.05 && length(there.xyz) > 0.5) {
+                    e = max(e, smoothstep(0.6, 0.35, dot(normalize(here.xyz), normalize(there.xyz))) * 0.85);
+                }
+            }
+            if (s_skip) {
+                e = 0.0;
+            }
             e *= 1.0 - smoothstep(60.0, 220.0, dc);
             let line = col * 0.12 + post.ink_color.rgb;
             col = mix(col, line, e);

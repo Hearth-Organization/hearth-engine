@@ -378,6 +378,10 @@ fn fs_prepass(i: VOut, @builtin(front_facing) facing: bool) -> Prepass {
     let shine = mix(0.04, 1.0, metallic) * pow(1.0 - rough, 3.0);
     var o: Prepass;
     o.surface = vec4<f32>(normalize(i.normal) * select(-1.0, 1.0, facing), shine);
+    // a toon surface drawn without ink lines (the painted background): marked by a shine below zero
+    if (u32(object.kind.x + 0.5) == 6u && object.kind.y < 0.5) {
+        o.surface.w = -1.0;
+    }
     // The surface's colour and how metal it is: metals colour their reflections, and light bouncing off walls
     // takes the colour of what it lands on.
     o.tint = vec4<f32>(object.color.rgb * tex.rgb, metallic);
@@ -699,7 +703,9 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
     var nm = textureSampleGrad(normal_tex, base_sampler, suv, duv1, duv2).xyz * 2.0 - vec3<f32>(1.0);
     nm = vec3<f32>(nm.xy * object.wear.y, nm.z);
     // a two-sided surface seen from behind is lit as its back
-    var n = normalize(i.normal) * select(-1.0, 1.0, facing);
+    // (toon cut-outs keep their mesh's facing on both sides: a painted crown shades as one mass)
+    let keep_side = u32(object.kind.x + 0.5) == 6u && object.motion.y > 0.0;
+    var n = normalize(i.normal) * select(-1.0, 1.0, facing || keep_side);
     if (object.params.z > 0.5) {
         n = bumped(n, i.world, suv, dp1, dp2, duv1, duv2, nm);
     }
@@ -802,7 +808,10 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         let nv = max(dot(n, v), 0.0);
         var lit = 0.0;
         if (frame.sun_color.a > 0.0) {
-            lit = smoothstep(0.0, 0.05, ndl) * smoothstep(0.35, 0.65, sun_visible(i.world, n, i.clip.xy));
+            let vis = smoothstep(0.35, 0.65, sun_visible(i.world, n, i.clip.xy));
+            // cut-out leaves and grass: shaded as one mass by their shape, their own small shadows only a hint
+            let soft = select(vis, 0.7 + 0.3 * vis, object.motion.y > 0.0);
+            lit = smoothstep(0.0, 0.05, ndl) * soft;
         }
         var flat_sky = frame.ambient.rgb;
         if (frame.sky_zenith.w > 0.5) {

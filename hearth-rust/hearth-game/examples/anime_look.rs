@@ -5,7 +5,7 @@
 //! shots: front (default), side, low, evening
 
 use glam::{Mat4, Quat, Vec3};
-use hearth_render::{shapes, Camera, Fog, Material, MaterialKind, Object, Post, Renderer, Scene, Sky, Sun};
+use hearth_render::{shapes, Camera, Fog, Material, MaterialKind, MeshData, Object, Post, Renderer, Scene, Sky, Sun, Vertex};
 
 fn rng(seed: &mut u64) -> f32 {
     *seed ^= *seed << 13;
@@ -16,6 +16,117 @@ fn rng(seed: &mut u64) -> f32 {
 
 fn toon(color: [f32; 3], rough: f32) -> Material {
     Material { color: [color[0], color[1], color[2], 1.0], roughness: rough, kind: MaterialKind::Toon, ..Material::default() }
+}
+
+fn toon_bg(color: [f32; 3]) -> Material {
+    Material { ink: false, ..toon(color, 0.95) }
+}
+
+fn hash(x: i32, y: i32, k: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(374761393) ^ (y as u32).wrapping_mul(668265263) ^ k.wrapping_mul(2246822519);
+    h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+    ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
+}
+
+/// Smooth noise that repeats every `period` cells.
+fn noise(x: f32, y: f32, period: i32, k: u32) -> f32 {
+    let (xi, yi) = (x.floor() as i32, y.floor() as i32);
+    let (fx, fy) = (x - x.floor(), y - y.floor());
+    let (ux, uy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let w = |a: i32| a.rem_euclid(period);
+    let a = hash(w(xi), w(yi), k);
+    let b = hash(w(xi + 1), w(yi), k);
+    let c = hash(w(xi), w(yi + 1), k);
+    let d = hash(w(xi + 1), w(yi + 1), k);
+    (a + (b - a) * ux) + ((c + (d - c) * ux) - (a + (b - a) * ux)) * uy
+}
+
+/// The painted ground: patches of two greens with short brush strokes, repeating.
+fn ground_picture(n: usize) -> Vec<u8> {
+    let mut px = vec![0u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = (x as f32 / n as f32, y as f32 / n as f32);
+            let patch = noise(u * 6.0, v * 6.0, 6, 1) * 0.6 + noise(u * 14.0, v * 14.0, 14, 2) * 0.4;
+            let stroke = noise(u * 90.0, v * 22.0, 90, 3);
+            let mut c: [f32; 3] = if patch > 0.52 { [0.86, 0.95, 0.62] } else { [0.74, 0.88, 0.52] };
+            if stroke > 0.72 {
+                c = [c[0] * 0.82, c[1] * 0.86, c[2] * 0.8];
+            }
+            if stroke < 0.16 {
+                c = [c[0] * 1.07, c[1] * 1.05, c[2] * 1.08];
+            }
+            let i = (y * n + x) * 4;
+            for k in 0..3 {
+                px[i + k] = (c[k].min(1.0) * 255.0) as u8;
+            }
+            px[i + 3] = 255;
+        }
+    }
+    px
+}
+
+/// A clump of painted leaves: overlapping leaf shapes, lighter tips, darker gaps; see-through round the edge.
+fn leaf_picture(n: usize) -> Vec<u8> {
+    let mut px = vec![0u8; n * n * 4];
+    let mut seed = 77u64;
+    let leaves: Vec<(f32, f32, f32, f32)> = (0..46)
+        .map(|_| {
+            let a = rng(&mut seed) * 6.283;
+            let r = rng(&mut seed).sqrt() * 0.36;
+            (0.5 + a.cos() * r, 0.5 + a.sin() * r, 0.07 + rng(&mut seed) * 0.05, rng(&mut seed) * 6.283)
+        })
+        .collect();
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = (x as f32 / n as f32, y as f32 / n as f32);
+            let mut best: Option<(f32, usize)> = None;
+            for (k, &(cx, cy, r, ang)) in leaves.iter().enumerate() {
+                let (dx, dy) = (u - cx, v - cy);
+                let (ca, sa) = (ang.cos(), ang.sin());
+                let (lx, ly) = ((dx * ca + dy * sa) / r, (-dx * sa + dy * ca) / (r * 0.55));
+                let d = lx * lx + ly * ly;
+                if d < 1.0 {
+                    best = Some((d, k));
+                }
+            }
+            let i = (y * n + x) * 4;
+            if let Some((d, k)) = best {
+                let tip = if v < leaves[k].1 - leaves[k].2 * 0.2 { 1.0 } else { 0.0 };
+                let edge = if d > 0.78 { 0.78 } else { 1.0 };
+                let g = (0.82 + 0.18 * tip) * edge;
+                let c = [0.70 * g, 0.92 * g, 0.62 * g];
+                for j in 0..3 {
+                    px[i + j] = (c[j] * 255.0) as u8;
+                }
+                px[i + 3] = 255;
+            }
+        }
+    }
+    px
+}
+
+/// A tree's crown: leaf cards over a ball, every card's light worked out from the ball's shape (so the crown shades
+/// as one soft mass, as painted trees do), in one mesh.
+fn crown(seed: &mut u64, radius: f32, cards: usize) -> MeshData {
+    let mut m = MeshData::default();
+    for _ in 0..cards {
+        let z = rng(seed) * 2.0 - 1.0;
+        let a = rng(seed) * 6.283;
+        let dir = Vec3::new((1.0 - z * z).sqrt() * a.cos(), (1.0 - z * z).sqrt() * a.sin(), z * 0.8);
+        let centre = dir * radius * (0.65 + rng(seed) * 0.35);
+        let side = dir.cross(Vec3::Z).try_normalize().unwrap_or(Vec3::X).lerp(Vec3::new(rng(seed) - 0.5, rng(seed) - 0.5, 0.0), 0.3).normalize();
+        let up = side.cross(dir).normalize();
+        let s = radius * (0.55 + rng(seed) * 0.25);
+        let base = m.vertices.len() as u32;
+        for (cu, cv) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let p = centre + side * cu * s + up * cv * s;
+            let normal = (p * 0.8 + dir * radius * 0.6).normalize();
+            m.vertices.push(Vertex { pos: p.into(), normal: normal.into(), uv: [cu * 0.5 + 0.5, 0.5 - cv * 0.5], ..Default::default() });
+        }
+        m.indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    m
 }
 
 fn main() {
@@ -32,58 +143,61 @@ fn main() {
     let cone = r.add_mesh(&shapes::cone(7)).unwrap();
     let cyl = r.add_mesh(&shapes::cylinder(10)).unwrap();
     let ground = r.add_mesh(&shapes::subdivide(&shapes::plane(400.0), 3)).unwrap();
+    let ground_tex = r.add_texture(&ground_picture(512), 512, 512).unwrap();
+    let leaf_tex = r.add_texture(&leaf_picture(256), 256, 256).unwrap();
+    let painted = |c: [f32; 3]| Material { texture: Some(ground_tex), uv_scale: 9.0, ..toon_bg(c) };
+    let leaves = |c: [f32; 3]| Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, ..toon_bg(c) };
 
-    let mut objs: Vec<(Object, bool)> = Vec::new(); // (object, keep its own material in the standard look)
+    let mut objs: Vec<(Object, bool)> = Vec::new(); // (object, part of the character)
     let mut put = |mesh, t: Mat4, m: Material| objs.push((Object { mesh, transform: t, material: m }, false));
 
-    // The ground and rolling hills behind.
-    put(ground, Mat4::IDENTITY, toon([0.20, 0.42, 0.10], 0.95));
+    // The ground and rolling hills behind, painted.
+    put(ground, Mat4::IDENTITY, painted([0.30, 0.50, 0.20]));
     let mut seed = 0x9e3779b97f4a7c15u64;
     for k in 0..7 {
         let a = -1.1 + k as f32 * 0.36;
         let d = 70.0 + rng(&mut seed) * 50.0;
         let p = Vec3::new(a.sin() * d, a.cos() * d, -6.0);
         let s = Vec3::new(28.0 + rng(&mut seed) * 20.0, 24.0 + rng(&mut seed) * 14.0, 9.0 + rng(&mut seed) * 8.0);
-        put(sphere, Mat4::from_scale_rotation_translation(s, Quat::IDENTITY, p), toon([0.22, 0.45, 0.12], 0.95));
+        put(sphere, Mat4::from_scale_rotation_translation(s, Quat::IDENTITY, p), painted([0.32, 0.52, 0.24]));
     }
-    // Round trees: a trunk and a clump of leaf balls.
+    // Trees: a trunk and a crown of painted leaf clumps.
     let tree_at = [(-9.0, 14.0, 1.0), (-14.0, 24.0, 1.3), (11.0, 19.0, 1.1), (18.0, 34.0, 1.4), (-24.0, 40.0, 1.5), (6.0, 46.0, 1.2), (30.0, 22.0, 1.0)];
     for &(x, y, s) in &tree_at {
-        put(cyl, Mat4::from_scale_rotation_translation(Vec3::new(0.35 * s, 0.35 * s, 3.2 * s), Quat::IDENTITY, Vec3::new(x, y, 1.6 * s)), toon([0.36, 0.22, 0.12], 0.9));
-        for b in 0..5 {
-            let ang = b as f32 * 1.3 + rng(&mut seed);
-            let off = if b == 0 { Vec3::ZERO } else { Vec3::new(ang.cos() * 1.3, ang.sin() * 1.3, -0.4 + rng(&mut seed) * 0.9) * s };
-            let rad = (1.6 + rng(&mut seed) * 0.6) * s;
-            let shade = 0.85 + rng(&mut seed) * 0.25;
-            put(sphere, Mat4::from_scale_rotation_translation(Vec3::splat(rad), Quat::IDENTITY, Vec3::new(x, y, 4.2 * s) + off), toon([0.16 * shade, 0.40 * shade, 0.10 * shade], 0.9));
-        }
-    }
-    // Bushes.
-    for _ in 0..22 {
-        let a = rng(&mut seed) * 6.283;
-        let d = 6.0 + rng(&mut seed) * 30.0;
-        let p = Vec3::new(a.cos() * d, a.sin().abs() * d + 3.0, 0.2);
+        put(cyl, Mat4::from_scale_rotation_translation(Vec3::new(0.3 * s, 0.3 * s, 3.4 * s), Quat::IDENTITY, Vec3::new(x, y, 1.7 * s)), toon_bg([0.30, 0.20, 0.13]));
         for b in 0..3 {
-            let s = 0.5 + rng(&mut seed) * 0.5;
-            put(sphere, Mat4::from_scale_rotation_translation(Vec3::new(s * 1.2, s, s * 0.8), Quat::IDENTITY, p + Vec3::new(b as f32 * 0.6 - 0.6, rng(&mut seed) * 0.5, 0.1)), toon([0.14, 0.36, 0.09], 0.9));
+            let ang = b as f32 * 2.1 + rng(&mut seed);
+            let off = if b == 0 { Vec3::ZERO } else { Vec3::new(ang.cos() * 1.4, ang.sin() * 1.4, -0.6 + rng(&mut seed) * 0.6) * s };
+            let mesh = r.add_mesh(&crown(&mut seed, (2.2 - b as f32 * 0.3) * s, 70)).unwrap();
+            let shade = 0.9 + rng(&mut seed) * 0.2;
+            put(mesh, Mat4::from_translation(Vec3::new(x, y, 4.6 * s) + off), leaves([0.46 * shade, 0.80 * shade, 0.36 * shade]));
         }
     }
-    // Grass clumps (three blades each) and flowers.
-    for _ in 0..900 {
-        let x = -14.0 + rng(&mut seed) * 28.0;
-        let y = -4.0 + rng(&mut seed) * 22.0;
-        if x.abs() < 0.8 && y.abs() < 0.8 {
+    // Bushes: small crowns.
+    for _ in 0..16 {
+        let a = rng(&mut seed) * 6.283;
+        let d = 7.0 + rng(&mut seed) * 28.0;
+        let p = Vec3::new(a.cos() * d, a.sin().abs() * d + 4.0, 0.5);
+        let rad = 0.9 + rng(&mut seed) * 0.4;
+        let mesh = r.add_mesh(&crown(&mut seed, rad, 26)).unwrap();
+        put(mesh, Mat4::from_translation(p) * Mat4::from_scale(Vec3::new(1.4, 1.0, 0.75)), leaves([0.40, 0.74, 0.32]));
+    }
+    // A few grass tufts and flowers near by.
+    for _ in 0..140 {
+        let x = -10.0 + rng(&mut seed) * 20.0;
+        let y = -3.0 + rng(&mut seed) * 14.0;
+        if x.abs() < 0.9 && y.abs() < 0.9 {
             continue;
         }
-        let g = 0.85 + rng(&mut seed) * 0.35;
+        let g = 0.9 + rng(&mut seed) * 0.2;
         for b in 0..3 {
-            let lean = Quat::from_rotation_y((b as f32 - 1.0) * 0.35) * Quat::from_rotation_x(rng(&mut seed) * 0.3 - 0.15);
-            let hgt = 0.25 + rng(&mut seed) * 0.25;
-            put(cone, Mat4::from_scale_rotation_translation(Vec3::new(0.05, 0.05, hgt), lean, Vec3::new(x + b as f32 * 0.05, y, hgt * 0.5)), toon([0.22 * g, 0.50 * g, 0.12 * g], 0.9));
+            let lean = Quat::from_rotation_y((b as f32 - 1.0) * 0.4) * Quat::from_rotation_x(rng(&mut seed) * 0.3 - 0.15);
+            let hgt = 0.16 + rng(&mut seed) * 0.14;
+            put(cone, Mat4::from_scale_rotation_translation(Vec3::new(0.04, 0.04, hgt), lean, Vec3::new(x + b as f32 * 0.04, y, hgt * 0.5)), toon_bg([0.30 * g, 0.60 * g, 0.20 * g]));
         }
-        if rng(&mut seed) < 0.12 {
-            let c = if rng(&mut seed) < 0.5 { [0.95, 0.92, 0.85] } else { [0.95, 0.75, 0.15] };
-            put(sphere, Mat4::from_scale_rotation_translation(Vec3::splat(0.07), Quat::IDENTITY, Vec3::new(x + 0.1, y + 0.1, 0.42)), toon(c, 0.8));
+        if rng(&mut seed) < 0.18 {
+            let c = if rng(&mut seed) < 0.5 { [0.97, 0.95, 0.9] } else { [0.98, 0.8, 0.3] };
+            put(sphere, Mat4::from_scale_rotation_translation(Vec3::splat(0.05), Quat::IDENTITY, Vec3::new(x + 0.1, y + 0.1, 0.24)), toon_bg(c));
         }
     }
 
@@ -125,10 +239,10 @@ fn main() {
     }
 
     let (eye, target, sun_dir, sun_col, sun_k, zen, hor) = match shot.as_str() {
-        "side" => (Vec3::new(-3.4, -2.2, 1.4), Vec3::new(0.0, 0.5, 1.0), Vec3::new(0.5, 0.4, -0.55), [1.0, 0.96, 0.88], 3.2, [0.10, 0.30, 0.85], [0.62, 0.80, 1.0]),
-        "low" => (Vec3::new(0.6, -2.6, 0.35), Vec3::new(0.0, 0.0, 1.25), Vec3::new(-0.5, 0.6, -0.6), [1.0, 0.96, 0.88], 3.2, [0.08, 0.26, 0.85], [0.60, 0.80, 1.0]),
+        "side" => (Vec3::new(-3.4, -2.2, 1.4), Vec3::new(0.0, 0.5, 1.0), Vec3::new(0.5, 0.4, -0.55), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
+        "low" => (Vec3::new(0.6, -2.6, 0.35), Vec3::new(0.0, 0.0, 1.25), Vec3::new(-0.5, 0.6, -0.6), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
         "evening" => (Vec3::new(1.4, -3.6, 1.3), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.8, 0.5, -0.18), [1.0, 0.62, 0.32], 2.8, [0.22, 0.20, 0.55], [1.0, 0.60, 0.38]),
-        _ => (Vec3::new(1.2, -3.8, 1.35), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.45, 0.55, -0.6), [1.0, 0.96, 0.88], 3.2, [0.10, 0.30, 0.85], [0.62, 0.80, 1.0]),
+        _ => (Vec3::new(1.2, -3.8, 1.35), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.45, 0.55, -0.6), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
     };
     let base = Scene {
         camera: Camera { eye, target, fov: 42.0, far: 2000.0, ..Camera::default() },
@@ -144,7 +258,7 @@ fn main() {
     // The anime look.
     let mut anime = base.clone();
     anime.objects = objs.iter().map(|(o, _)| o.clone()).collect();
-    anime.post = Post { ink: 2.2, flat_tone: true, bloom: 0.04, saturation: 1.08, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..Post::default() };
+    anime.post = Post { ink: 2.2, flat_tone: true, bloom: 0.14, bloom_threshold: 0.7, light_wash: 0.6, light_wash_from: 20.0, saturation: 1.0, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..Post::default() };
     let img = r.render(&anime).unwrap();
     hearth_render::save_png(&out.join(format!("anime-{shot}.png")), &img, w, h).unwrap();
 

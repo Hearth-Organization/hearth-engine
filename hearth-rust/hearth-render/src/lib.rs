@@ -137,6 +137,9 @@ pub struct Material {
     pub alpha_cutoff: f32,
     /// Both sides drawn (leaves, needles and grass cards, thin sheets): seen from behind it's lit as its back.
     pub double_sided: bool,
+    /// Toon materials: drawn with the scene's ink lines (`Post::ink`). Anime draws lines on characters and props,
+    /// not on the painted background (ground, hills, trees, sky): turn it off for those.
+    pub ink: bool,
 }
 
 /// A material shader (`Renderer::add_material_shader`).
@@ -200,7 +203,7 @@ impl MaterialKind {
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false, ink: true }
     }
 }
 
@@ -2186,7 +2189,7 @@ impl Renderer {
             // no height map: flat at the lowest (the white stand-in reads as 1)
             motion: [m.sway.max(0.0), m.alpha_cutoff.clamp(0.0, 1.0), 0.0, 0.0],
             prev_model: prev.to_cols_array_2d(),
-            kind: [m.kind as u32 as f32, m.clear_coat.clamp(0.0, 1.0), if m.occlusion_map.is_some() { 1.0 } else { 0.0 }, if m.virtual_texture { 1.0 } else { 0.0 }],
+            kind: [m.kind as u32 as f32, if m.kind == MaterialKind::Toon { if m.ink { 1.0 } else { 0.0 } } else { m.clear_coat.clamp(0.0, 1.0) }, if m.occlusion_map.is_some() { 1.0 } else { 0.0 }, if m.virtual_texture { 1.0 } else { 0.0 }],
             scatter: [m.scatter[0], m.scatter[1], m.scatter[2], if m.displace && m.height_map.is_some() { 1.0 } else { 0.0 }],
             ground_z: self.ground_now.map(|g| [g.heights[0], if g.height.is_some() { g.heights[1] } else { g.heights[0] }, 0.0, 0.0]).unwrap_or([0.0; 4]),
         }
@@ -3085,7 +3088,7 @@ impl Renderer {
         // The finishing pass: from high range to the picture.
         let out = self.color.create_view(&wgpu::TextureViewDescriptor::default());
         let lens = post::LensView { view_proj: vp, plain_view_proj: plain, eye: cam.eye, time: scene.time };
-        self.post.run(&self.device, &self.queue, encoder, &scene.post, scene.exposure, &out, &self.depth, &velocity_view, lens);
+        self.post.run(&self.device, &self.queue, encoder, &scene.post, scene.exposure, &out, &self.depth, &velocity_view, &surface_view, lens);
         self.prev_places = places;
         self.prev_view_proj = Some(this_view);
         self.gpu_mark(encoder, "finishing (bloom, lens, colour)");

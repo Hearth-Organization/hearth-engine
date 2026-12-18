@@ -67,11 +67,15 @@ pub struct Post {
     /// Flat anime colours: a gentle tone curve that keeps colours bright and clean instead of the film curve (ACES)
     /// that darkens and greys them.
     pub flat_tone: bool,
+    /// Anime light: a wash of soft light from one corner of the picture, as a show's compositing adds (0 = off),
+    /// and the way it comes from (degrees round the picture, 0 the top left, 90 the top right).
+    pub light_wash: f32,
+    pub light_wash_from: f32,
 }
 
 impl Default for Post {
     fn default() -> Post {
-        Post { bloom: 0.06, bloom_threshold: 1.0, saturation: 1.0, contrast: 1.0, warmth: 0.0, vignette: 0.0, grain: 0.0, ao: 1.0, ao_radius: 0.5, smooth_edges: true, temporal: false, reflections: 1.0, reflection_reach: 40.0, bounce: 1.0, bounce_reach: 3.0, focus_distance: 0.0, focus_range: 2.0, focus_blur: 0.01, motion_blur: 0.0, eye_adaptation: false, adapt_speed: 1.0, adapt_min: 0.25, adapt_max: 4.0, ink: 0.0, ink_color: [0.05, 0.03, 0.06], flat_tone: false }
+        Post { bloom: 0.06, bloom_threshold: 1.0, saturation: 1.0, contrast: 1.0, warmth: 0.0, vignette: 0.0, grain: 0.0, ao: 1.0, ao_radius: 0.5, smooth_edges: true, temporal: false, reflections: 1.0, reflection_reach: 40.0, bounce: 1.0, bounce_reach: 3.0, focus_distance: 0.0, focus_range: 2.0, focus_blur: 0.01, motion_blur: 0.0, eye_adaptation: false, adapt_speed: 1.0, adapt_min: 0.25, adapt_max: 4.0, ink: 0.0, ink_color: [0.05, 0.03, 0.06], flat_tone: false, light_wash: 0.0, light_wash_from: 0.0 }
     }
 }
 
@@ -205,6 +209,7 @@ impl PostChain {
                 entry(2, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 entry(3, wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform, has_dynamic_offset: false, min_binding_size: None }),
                 entry(4, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
+                entry(5, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
             ],
         });
         let lens_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth lens"), source: wgpu::ShaderSource::Wgsl(include_str!("lens.wgsl").into()) });
@@ -352,7 +357,7 @@ impl PostChain {
 
     /// From the high-range picture to the finished one in `out` (`depth`: the scene's depth picture, for the lens).
     #[allow(clippy::too_many_arguments)]
-    pub fn run(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, p: &Post, exposure: f32, out: &wgpu::TextureView, depth: &wgpu::Texture, velocity: &wgpu::TextureView, view: LensView) {
+    pub fn run(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, p: &Post, exposure: f32, out: &wgpu::TextureView, depth: &wgpu::Texture, velocity: &wgpu::TextureView, surface: &wgpu::TextureView, view: LensView) {
         self.frame = self.frame.wrapping_add(1);
         let bloom_on = p.bloom > 0.0 && !self.bloom.is_empty();
         let prev = self.prev_view_proj.unwrap_or(view.plain_view_proj);
@@ -372,7 +377,7 @@ impl PostChain {
             inv_view_proj: view.view_proj.inverse().to_cols_array_2d(),
             prev_view_proj: prev.to_cols_array_2d(),
             taa: [if p.temporal { 1.0 } else { 0.0 }, if p.temporal && self.history_ok { 1.0 } else { 0.0 }, 0.1, 0.0],
-            ink: [p.ink.clamp(0.0, 8.0), if p.flat_tone { 1.0 } else { 0.0 }, 0.0, 0.0],
+            ink: [p.ink.clamp(0.0, 8.0), if p.flat_tone { 1.0 } else { 0.0 }, p.light_wash.clamp(0.0, 2.0), p.light_wash_from.to_radians()],
             ink_color: [p.ink_color[0], p.ink_color[1], p.ink_color[2], 1.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
@@ -423,6 +428,7 @@ impl PostChain {
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sampler) },
                     wgpu::BindGroupEntry { binding: 3, resource: self.uniform.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(velocity) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(surface) },
                 ],
             });
             let target = self.hdr2.create_view(&Default::default());

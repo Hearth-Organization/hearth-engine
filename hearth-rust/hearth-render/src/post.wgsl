@@ -123,6 +123,17 @@ fn fs_compose(i: Out) -> @location(0) vec4<f32> {
         let rolled = peak / (1.0 + peak * 0.35) * 1.18;
         c = clamp(hdr * (rolled / max(peak, 1.0e-4)), vec3<f32>(0.0), vec3<f32>(1.0));
     }
+    if (post.ink.z > 0.0) {
+        // Anime light: a soft wash from one corner, with faint streaks along it (a show's compositing).
+        let a = post.ink.w;
+        let origin = vec2<f32>(mix(-0.1, 1.1, clamp(a / 1.5708, 0.0, 1.0)), -0.15);
+        let to = i.uv - origin;
+        let reach = clamp(1.0 - length(to * vec2<f32>(1.0, 1.3)) / 1.25, 0.0, 1.0);
+        let ang = atan2(to.y, to.x);
+        let streak = 0.75 + 0.25 * sin(ang * 23.0) * sin(ang * 9.0 + 1.3);
+        let wash = pow(reach, 1.6) * streak * post.ink.z;
+        c = c + (vec3<f32>(1.0, 0.99, 0.94) - c) * clamp(wash, 0.0, 1.0) * 0.6;
+    }
     let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
     c = mix(vec3<f32>(luma), c, post.grade.y);
     c = (c - vec3<f32>(0.18)) * post.grade.z + vec3<f32>(0.18);

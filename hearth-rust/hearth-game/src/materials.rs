@@ -229,6 +229,7 @@ impl MaterialCache {
             displace: f.displace,
             alpha_cutoff: f.alpha_cutoff,
             double_sided: f.double_sided,
+            ink: true,
         }
     }
 
