@@ -60,7 +60,7 @@ fn written() -> Book {
             EffectDef::instant("Fire damage", vec![Modifier::add("health", -20.0)]),
             EffectDef::lasting("Dodging", 0.35, vec![], &["State.Invulnerable"]),
             EffectDef::instant("Rifle damage", vec![Modifier::add("health", -18.0)]),
-            EffectDef::instant("Reload", vec![Modifier::set("ammo", 30.0)]),
+            EffectDef::instant("Fill the magazine", vec![Modifier::set("ammo", 30.0)]),
             EffectDef::instant("Stamina regen", vec![Modifier::add("stamina", 25.0)]),
             EffectDef::lasting("Rage", 8.0, vec![Modifier::multiply("attack_power", 1.5)], &["State.Raging"]),
         ],
@@ -123,7 +123,7 @@ fn written() -> Book {
                 active_for: 1.6,
                 cooldown: 1.6,
                 grant_tags: tags(&["State.Reloading"]),
-                end_effects: vec!["Reload".into()],
+                end_effects: vec!["Fill the magazine".into()],
                 ..AbilityDef::default()
             },
         ],
