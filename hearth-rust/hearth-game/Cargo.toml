@@ -28,6 +28,8 @@ hearth-audio = { path = "../hearth-audio" }
 hearth-assets = { path = "../hearth-assets" }
 # Material files' pictures (PNG and JPEG); the same image crate glTF loading uses.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# character cards: a portrait with the character's data inside (a PNG text chunk)
+png = "0.18"
 hearth-save = { path = "../hearth-save" }
 hearth-script = { path = "../hearth-script" }
 # Destruction (Hearth's own): Voronoi fracture and geometry collections.

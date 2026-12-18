@@ -6,7 +6,9 @@
 //! Set up with `creator::open(world, base)`, then add `creator::system` to the update schedule and `creator::layer`
 //! to the interface. The model is drawn through `MoreSkinned` and rebuilt through `RendererJobs`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use glam::{Mat4, Quat, Vec3};
 use hearth_assets::ModelFile;
@@ -26,10 +28,14 @@ pub struct Character {
     /// Body sliders changed from the default ("height=1.050,bust=1.100").
     pub body: String,
     pub face: String,
-    /// A hair preset, or empty for the base's own hair.
+    /// Hair: empty for the base's own, `file:<path>` for a hair part (another VRoid character's hair), or a hair
+    /// maker preset.
     pub hair: String,
     /// A colour preset, or empty for the base's own colours.
     pub colors: String,
+    /// Shoes and accessories taken off (their material names; clothing never comes off).
+    #[serde(default)]
+    pub hidden: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,6 +44,7 @@ pub enum Tab {
     Face,
     Hair,
     Colors,
+    Outfit,
     Save,
 }
 
@@ -50,6 +57,8 @@ pub struct Packs {
     pub face: Vec<(String, String)>,
     pub colors: Vec<(String, String)>,
     pub bases: Vec<PathBuf>,
+    /// Hand-made hair to put on any base: VRoid characters whose hair is taken (`creator/hair/*.vrm`).
+    pub hair: Vec<PathBuf>,
     /// Packs that couldn't be read, and why.
     pub problems: Vec<String>,
 }
@@ -87,6 +96,9 @@ impl Packs {
             let mut bases: Vec<PathBuf> = std::fs::read_dir(dir.join("bases")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vrm"))).collect();
             bases.sort();
             out.bases.extend(bases);
+            let mut hair: Vec<PathBuf> = std::fs::read_dir(dir.join("hair")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vrm"))).collect();
+            hair.sort();
+            out.hair.extend(hair);
         }
         out
     }
@@ -103,6 +115,8 @@ pub struct Creator {
     pub face: face::Face,
     pub hair: String,
     pub colors: colors::Colors,
+    /// Shoes and accessories taken off (material names).
+    pub hidden: std::collections::BTreeSet<String>,
     pub tab: Tab,
     /// The turntable's angle (radians) and whether it turns by itself.
     pub spin: f32,
@@ -115,6 +129,14 @@ pub struct Creator {
     pub said: String,
     /// What mod packs add (presets, bases).
     pub packs: Packs,
+    /// A card waiting to be made from the next picture (after a save).
+    portrait: Option<PathBuf>,
+    /// Hair donors loaded (kept so changing other sliders doesn't load them again).
+    donors: HashMap<PathBuf, Arc<ModelFile>>,
+    /// Frames drawn since the model was last rebuilt (a card waits for the new model to be on screen).
+    shown: u32,
+    /// Cards' portraits shown in the Save tab, kept with when the file last changed.
+    thumbs: std::collections::HashMap<PathBuf, (std::time::SystemTime, egui::TextureHandle)>,
     dirty: bool,
     building: bool,
     built: Option<Built>,
@@ -136,7 +158,12 @@ pub struct CreatorCamera;
 impl Creator {
     pub fn new(base_path: &Path) -> Result<Creator, String> {
         let base = hearth_assets::load(base_path).map_err(|e| format!("the base character {}: {e}", base_path.display()))?;
-        Ok(Creator {
+        Ok(Creator::new_from(base, base_path))
+    }
+
+    /// A creator on a base already loaded.
+    pub fn new_from(base: ModelFile, base_path: &Path) -> Creator {
+        Creator {
             base_path: base_path.to_path_buf(),
             first_base: base_path.to_path_buf(),
             base,
@@ -145,6 +172,7 @@ impl Creator {
             face: face::Face::default(),
             hair: String::new(),
             colors: colors::Colors::default(),
+            hidden: Default::default(),
             tab: Tab::Body,
             spin: 0.0,
             spinning: false,
@@ -152,17 +180,52 @@ impl Creator {
             folder: PathBuf::from("characters"),
             said: String::new(),
             packs: Packs::read(Path::new("mods")),
+            portrait: None,
+            donors: HashMap::new(),
+            shown: 0,
+            thumbs: Default::default(),
             dirty: true,
             building: false,
             built: None,
             seed: 0x9e37_79b9_7f4a_7c15,
-        })
+        }
+    }
+
+    /// The outfit pieces that may come off, as (label, material name): only shoes and accessories. Clothing never
+    /// comes off (bases name their layers differently, and what's under a layer is often next to nothing):
+    /// characters stay clothed.
+    pub fn optional_pieces(&self) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut counts: std::collections::HashMap<&str, u32> = Default::default();
+        for m in &self.base.materials {
+            let l = m.name.to_ascii_lowercase();
+            let kind = if l.contains("shoes") || l.contains("boots") {
+                "Shoes"
+            } else if l.contains("accessory") || l.contains("_acc_") {
+                "Accessory"
+            } else {
+                continue;
+            };
+            let k = counts.entry(kind).or_insert(0);
+            *k += 1;
+            out.push((format!("{kind} {}", k), m.name.clone()));
+        }
+        // one piece of a kind needs no number
+        for (label, _) in out.iter_mut() {
+            let kind = label.rsplit_once(' ').map(|(a, _)| a.to_string()).unwrap_or_default();
+            if counts.get(kind.as_str()) == Some(&1) {
+                *label = kind;
+            }
+        }
+        out
     }
 
     /// Builds on another base character (the choices stay).
     pub fn switch_base(&mut self, path: &Path) -> Result<(), String> {
         self.base = hearth_assets::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
         self.base_path = path.to_path_buf();
+        let can: Vec<String> = self.optional_pieces().into_iter().map(|(_, m)| m).collect();
+        self.hidden.retain(|h| can.contains(h));
         self.dirty = true;
         Ok(())
     }
@@ -176,7 +239,7 @@ impl Creator {
 
     /// The choices as a saved character.
     pub fn character(&self) -> Character {
-        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec() }
+        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), hidden: self.hidden.iter().cloned().collect() }
     }
 
     /// Takes a saved character's choices (its base must be this creator's base).
@@ -186,6 +249,9 @@ impl Creator {
         self.face = face::Face::from_spec(&c.face);
         self.hair = c.hair.clone();
         self.colors = colors::Colors::from_spec(&c.colors);
+        // only pieces this base lets come off
+        let can: Vec<String> = self.optional_pieces().into_iter().map(|(_, m)| m).collect();
+        self.hidden = c.hidden.iter().filter(|h| can.contains(h)).cloned().collect();
         self.dirty = true;
     }
 
@@ -197,12 +263,18 @@ impl Creator {
         let part = file.with_extension("json.part");
         std::fs::write(&part, text).map_err(|e| e.to_string())?;
         std::fs::rename(&part, &file).map_err(|e| e.to_string())?;
+        // and a card: a portrait from the next picture, with the character inside it
+        self.portrait = Some(file.with_extension("png"));
         Ok(file)
     }
 
     pub fn load(&mut self, file: &Path) -> Result<(), String> {
-        let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-        let c: Character = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let c: Character = if file.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")) {
+            read_card(&std::fs::read(file).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", file.display()))?
+        } else {
+            let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?
+        };
         let base = PathBuf::from(&c.base);
         if !c.base.is_empty() && base != self.base_path && base.exists() {
             self.switch_base(&base)?;
@@ -211,10 +283,12 @@ impl Creator {
         Ok(())
     }
 
-    /// The characters saved in the folder, by name.
+    /// The characters saved in the folder (or dropped in: cards from others), by name: a card where there is one.
     pub fn saved(&self) -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = std::fs::read_dir(&self.folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+        let mut out: Vec<PathBuf> = std::fs::read_dir(&self.folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json" || x == "png")).collect();
         out.sort();
+        let cards: std::collections::HashSet<PathBuf> = out.iter().filter(|p| p.extension().is_some_and(|x| x == "png")).map(|p| p.with_extension("")).collect();
+        out.retain(|p| p.extension().is_some_and(|x| x == "png") || !cards.contains(&p.with_extension("")));
         out
     }
 
@@ -245,7 +319,9 @@ impl Creator {
         self.face = f;
         let pick = |list: &[&str], r: f32| list.get((r * list.len() as f32) as usize).map(|s| s.to_string()).unwrap_or_default();
         let (rh, rc) = (next(), next());
-        self.hair = if rh < 0.3 { String::new() } else { pick(hair::PRESETS, (rh - 0.3) / 0.7) };
+        let parts: Vec<String> = self.packs.hair.iter().map(|p| format!("file:{}", p.display())).collect();
+        let parts_ref: Vec<&str> = parts.iter().map(String::as_str).collect();
+        self.hair = if rh < 0.2 || parts_ref.is_empty() { String::new() } else { pick(&parts_ref, (rh - 0.2) / 0.8) };
         self.colors = if rc < 0.25 { colors::Colors::default() } else { colors::Colors::preset(&pick(colors::PRESETS, (rc - 0.25) / 0.75)) };
         self.dirty = true;
     }
@@ -256,6 +332,7 @@ impl Creator {
         self.face = face::Face::default();
         self.hair.clear();
         self.colors = colors::Colors::default();
+        self.hidden.clear();
         self.dirty = true;
     }
 
@@ -268,6 +345,91 @@ impl Creator {
     pub fn busy(&self) -> bool {
         self.dirty || self.building
     }
+}
+
+/// The text chunk a card keeps its character in.
+const CARD_KEY: &str = "hearth-character";
+
+/// A character card: the portrait as a PNG, with the character (as JSON) in a text chunk.
+pub fn card_bytes(rgba: &[u8], width: u32, height: u32, c: &Character) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let json = serde_json::to_string(c).map_err(|e| e.to_string())?;
+        enc.add_itxt_chunk(CARD_KEY.into(), json).map_err(|e| e.to_string())?;
+        let mut w = enc.write_header().map_err(|e| e.to_string())?;
+        w.write_image_data(rgba).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+/// The character in a card (a PNG made by `card_bytes`).
+pub fn read_card(bytes: &[u8]) -> Result<Character, String> {
+    let dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    let reader = dec.read_info().map_err(|e| e.to_string())?;
+    let info = reader.info();
+    for t in &info.utf8_text {
+        if t.keyword == CARD_KEY {
+            let text = t.get_text().map_err(|e| e.to_string())?;
+            return serde_json::from_str(&text).map_err(|e| e.to_string());
+        }
+    }
+    for t in &info.uncompressed_latin1_text {
+        if t.keyword == CARD_KEY {
+            return serde_json::from_str(&t.text).map_err(|e| e.to_string());
+        }
+    }
+    Err("this picture isn't a character card".into())
+}
+
+/// The portrait: a 3:4 cut of the view beside the panel, scaled to 384x512.
+fn portrait(rgba: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+    let panel = (w as f32 * 0.3).clamp(300.0, 420.0) + 32.0;
+    let cut_h = h as f32;
+    let cut_w = (cut_h * 0.75).min(w as f32 - panel);
+    let cx = (panel + w as f32) * 0.5;
+    let x0 = (cx - cut_w * 0.5).max(0.0);
+    let (ow, oh) = (384u32, 512u32);
+    let mut out = vec![0u8; (ow * oh * 4) as usize];
+    for y in 0..oh {
+        for x in 0..ow {
+            let mut acc = [0u32; 4];
+            for (ox, oy) in [(0.25f32, 0.25f32), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                let sx = (x0 + (x as f32 + ox) * cut_w / ow as f32) as u32;
+                let sy = ((y as f32 + oy) * cut_h / oh as f32) as u32;
+                let i = (sy.min(h - 1) * w + sx.min(w - 1)) as usize * 4;
+                for k in 0..4 {
+                    acc[k] += rgba[i + k] as u32;
+                }
+            }
+            let o = ((y * ow + x) * 4) as usize;
+            for k in 0..3 {
+                out[o + k] = (acc[k] / 4) as u8;
+            }
+            out[o + 3] = 255;
+        }
+    }
+    (out, ow, oh)
+}
+
+/// A card's portrait for the Save tab (loaded once, again when the file changes).
+fn thumb(ctx: &egui::Context, cache: &mut std::collections::HashMap<PathBuf, (std::time::SystemTime, egui::TextureHandle)>, path: &Path) -> Option<egui::TextureHandle> {
+    if !path.extension().is_some_and(|x| x == "png") {
+        return None;
+    }
+    let changed = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    if let Some((when, tex)) = cache.get(path) {
+        if *when == changed {
+            return Some(tex.clone());
+        }
+    }
+    let img = image::open(path).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let tex = ctx.load_texture(path.display().to_string(), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR);
+    cache.insert(path.to_path_buf(), (changed, tex.clone()));
+    Some(tex)
 }
 
 fn file_name(name: &str) -> String {
@@ -324,6 +486,20 @@ pub fn system(world: &mut World) {
         c.dirty = false;
         c.building = true;
         let (base, body, fc, hr, cl) = (c.base.clone(), c.body.clone(), c.face.clone(), c.hair.clone(), c.colors.clone());
+        let hidden = c.hidden.clone();
+        let donor: Option<Arc<ModelFile>> = c.hair.strip_prefix("file:").map(PathBuf::from).and_then(|p| {
+            // only the hair in use stays loaded (each donor is a whole character with its pictures)
+            c.donors.retain(|k, _| *k == p);
+            if !c.donors.contains_key(&p) {
+                match hearth_assets::load(&p) {
+                    Ok(m) => {
+                        c.donors.insert(p.clone(), Arc::new(m));
+                    }
+                    Err(e) => c.said = format!("Couldn't load the hair {}: {e}", p.display()),
+                }
+            }
+            c.donors.get(&p).cloned()
+        });
         let old: Vec<MeshId> = c.built.as_ref().map(|b| b.parts.iter().map(|p| p.0).chain(b.still.iter().map(|p| p.0)).collect()).unwrap_or_default();
         // the old model's pictures go too (each rebuild uploads its own)
         let mut old_pictures: Vec<hearth_render::TextureId> = c
@@ -335,7 +511,7 @@ pub fn system(world: &mut World) {
         old_pictures.dedup();
         if let Some(jobs) = world.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
-                let built = build(r, base, &body, &fc, &hr, &cl);
+                let built = build(r, base, &body, &fc, &hr, &cl, &hidden, donor.as_deref());
                 for m in old {
                     r.remove_mesh(m);
                 }
@@ -345,6 +521,37 @@ pub fn system(world: &mut World) {
                 if let Some(c) = w.resource_mut::<Creator>() {
                     c.built = Some(built);
                     c.building = false;
+                    c.shown = 0;
+                }
+            }));
+        }
+    }
+    // a card waiting: the next picture's portrait, with the character inside
+    if let Some(c) = world.resource_mut::<Creator>() {
+        if !c.busy() {
+            c.shown = c.shown.saturating_add(1);
+        }
+    }
+    let card = world.resource_mut::<Creator>().filter(|c| !c.busy() && c.shown >= 2).and_then(|c| c.portrait.take().map(|p| (p, c.character())));
+    if let Some((path, character)) = card {
+        if let Some(jobs) = world.resource_mut::<RendererJobs>() {
+            jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
+                let t = r.picture();
+                let (pw, ph) = (t.width(), t.height());
+                let said = r
+                    .read_rgba(t)
+                    .and_then(|rgba| {
+                        let (img, cw, ch) = portrait(&rgba, pw, ph);
+                        card_bytes(&img, cw, ch, &character)
+                    })
+                    .and_then(|bytes| {
+                        let part = path.with_extension("png.part");
+                        std::fs::write(&part, bytes).and_then(|_| std::fs::rename(&part, &path)).map_err(|e| e.to_string())
+                    })
+                    .map(|_| format!("Saved {} and its card", character.name))
+                    .unwrap_or_else(|e| format!("Saved, but the card couldn't be made: {e}"));
+                if let Some(c) = w.resource_mut::<Creator>() {
+                    c.said = said;
                 }
             }));
         }
@@ -383,11 +590,20 @@ pub fn system(world: &mut World) {
 }
 
 /// The base with every choice applied, put on the graphics card and stood in a relaxed pose.
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors) -> Built {
+#[allow(clippy::too_many_arguments)]
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>) -> Built {
     let mut file = base;
     face::apply(&mut file, fc);
-    if !hr.is_empty() {
-        hair::apply(&mut file, &hair::Style::preset(hr));
+    match donor {
+        Some(d) => {
+            if let Err(e) = hearth_charmaker::hair_parts::transplant(&mut file, d) {
+                eprintln!("creator: hair part: {e}");
+            }
+        }
+        None if !hr.is_empty() && !hr.starts_with("file:") => {
+            hair::apply(&mut file, &hair::Style::preset(hr));
+        }
+        None => {}
     }
     colors::apply(&mut file, cl);
     let file = shape::reshape(&file, body);
@@ -435,6 +651,11 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
     let mut still = Vec::new();
     for (i, (m, _)) in flat.into_iter().enumerate() {
         let Some(&(node, k, pi)) = part_of.get(i) else { continue };
+        let part_name = file.meshes[k].parts[pi].1.and_then(|x| file.materials.get(x)).map(|x| x.name.clone()).unwrap_or_default();
+        if hidden.contains(&part_name) {
+            r.remove_mesh(m.mesh);
+            continue;
+        }
         let mut mat = m.material;
         mat.kind = MaterialKind::Toon;
         mat.roughness = mat.roughness.max(0.35);
@@ -497,7 +718,7 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                for (t, name) in [(Tab::Body, "Body"), (Tab::Face, "Face"), (Tab::Hair, "Hair"), (Tab::Colors, "Colours"), (Tab::Save, "Save")] {
+                for (t, name) in [(Tab::Body, "Body"), (Tab::Face, "Face"), (Tab::Hair, "Hair"), (Tab::Colors, "Colours"), (Tab::Outfit, "Outfit"), (Tab::Save, "Save")] {
                     let on = c.tab == t;
                     let text = egui::RichText::new(name).size(15.0).color(if on { accent } else { ink });
                     if ui.add(egui::Button::new(text).selected(on)).clicked() {
@@ -565,7 +786,25 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
                 }
                 Tab::Hair => {
                     ui.label(egui::RichText::new("Hairstyle").strong());
-                    changed |= choices(ui, &mut c.hair, "Her own", hair::PRESETS);
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.add(egui::Button::new("Her own").selected(c.hair.is_empty())).clicked() {
+                            c.hair.clear();
+                            changed = true;
+                        }
+                        for p in c.packs.hair.clone() {
+                            let key = format!("file:{}", p.display());
+                            let name = p.file_stem().map(|s| s.to_string_lossy().replace("AvatarSample_", "Style ")).unwrap_or_default();
+                            if ui.add(egui::Button::new(name).selected(c.hair == key)).clicked() {
+                                c.hair = key;
+                                changed = true;
+                            }
+                        }
+                    });
+                    if c.packs.hair.is_empty() {
+                        ui.label(egui::RichText::new("Add hair packs in mods/<pack>/creator/hair/").weak());
+                    }
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Colour the hair in Colours.").weak());
                 }
                 Tab::Colors => {
                     ui.label(egui::RichText::new("Presets").strong());
@@ -606,6 +845,26 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
                         });
                     }
                 }
+                Tab::Outfit => {
+                    ui.label(egui::RichText::new("Shoes and accessories").strong());
+                    let pieces = c.optional_pieces();
+                    if pieces.is_empty() {
+                        ui.label("This base has no pieces that come off.");
+                    }
+                    for (label_text, mat) in pieces {
+                        let mut on = !c.hidden.contains(&mat);
+                        if ui.checkbox(&mut on, label_text).changed() {
+                            if on {
+                                c.hidden.remove(&mat);
+                            } else {
+                                c.hidden.insert(mat);
+                            }
+                            changed = true;
+                        }
+                    }
+                    ui.add_space(6.0);
+                    ui.label(egui::RichText::new("Clothing always stays on. Colour each piece in Colours.").weak());
+                }
                 Tab::Save => {
                     if ui.button("Save this character").clicked() {
                         c.said = match c.save() {
@@ -619,14 +878,35 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
                     if saved.is_empty() {
                         ui.label("None yet.");
                     }
-                    for p in saved {
-                        let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                        if ui.button(format!("Load {name}")).clicked() {
-                            c.said = match c.load(&p) {
-                                Ok(()) => format!("Loaded {name}"),
-                                Err(e) => format!("Couldn't load: {e}"),
-                            };
+                    // cards as portraits (three to a row), click to load; characters without a card as buttons
+                    let mut pick = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for p in &saved {
+                            let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                            match thumb(ui.ctx(), &mut c.thumbs, p) {
+                                Some(tex) => {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(100.0);
+                                        let img = egui::Image::new((tex.id(), egui::vec2(96.0, 128.0))).corner_radius(6.0);
+                                        if ui.add(egui::Button::image(img)).on_hover_text(format!("Load {name}")).clicked() {
+                                            pick = Some((p.clone(), name.clone()));
+                                        }
+                                        ui.label(egui::RichText::new(&name).small());
+                                    });
+                                }
+                                None => {
+                                    if ui.button(format!("Load {name}")).clicked() {
+                                        pick = Some((p.clone(), name.clone()));
+                                    }
+                                }
+                            }
                         }
+                    });
+                    if let Some((p, name)) = pick {
+                        c.said = match c.load(&p) {
+                            Ok(()) => format!("Loaded {name}"),
+                            Err(e) => format!("Couldn't load: {e}"),
+                        };
                     }
                     if !c.said.is_empty() {
                         ui.add_space(6.0);
@@ -696,22 +976,6 @@ fn slider(ui: &mut egui::Ui, name: &str, v: &mut f32, lo: f32, hi: f32) -> bool 
     (r.changed() && !r.dragged()) || r.drag_stopped()
 }
 
-fn choices(ui: &mut egui::Ui, now: &mut String, none: &str, list: &[&str]) -> bool {
-    let mut changed = false;
-    ui.horizontal_wrapped(|ui| {
-        if ui.add(egui::Button::new(none).selected(now.is_empty())).clicked() {
-            now.clear();
-            changed = true;
-        }
-        for p in list {
-            if ui.add(egui::Button::new(label(p)).selected(now == p)).clicked() {
-                *now = p.to_string();
-                changed = true;
-            }
-        }
-    });
-    changed
-}
 
 #[cfg(test)]
 mod tests {
@@ -721,7 +985,7 @@ mod tests {
     fn a_character_saves_and_loads_the_same() {
         let body = shape::Body { height: 1.05, bust: 1.1, ..shape::Body::default() };
         let f = face::Face { ear_point: 1.0, ..face::Face::default() };
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec() };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec(), hidden: Vec::new() };
         let text = serde_json::to_string(&c).unwrap();
         let back: Character = serde_json::from_str(&text).unwrap();
         assert_eq!(back, c);
@@ -751,6 +1015,30 @@ mod tests {
         assert_eq!(p.bases.len(), 1);
         assert_eq!(p.problems.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_card_carries_its_character() {
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into(), hidden: vec!["Shoes".into()] };
+        let px = vec![200u8; 4 * 4 * 4];
+        let bytes = card_bytes(&px, 4, 4, &c).unwrap();
+        assert!(image::load_from_memory(&bytes).is_ok());
+        assert_eq!(read_card(&bytes).unwrap(), c);
+        assert!(read_card(&card_bytes(&px, 4, 4, &Character::default()).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn clothing_never_comes_off() {
+        let mut base = ModelFile::default();
+        for n in ["N00_002_03_Tops_01_CLOTH_01", "N00_010_01_Onepiece_00_CLOTH_01", "N00_008_01_Shoes_01_CLOTH", "N00_000_00_Body_00_SKIN"] {
+            base.materials.push(hearth_assets::MaterialAsset { name: n.into(), ..Default::default() });
+        }
+        let mut c = Creator::new_from(base, Path::new("x.vrm"));
+        let pieces: Vec<String> = c.optional_pieces().into_iter().map(|(_, m)| m).collect();
+        assert_eq!(pieces, vec!["N00_008_01_Shoes_01_CLOTH".to_string()]);
+        // a card asking for clothing off is ignored
+        c.take(&Character { hidden: vec!["N00_002_03_Tops_01_CLOTH_01".into()], ..Default::default() });
+        assert!(c.hidden.is_empty());
     }
 
     #[test]
