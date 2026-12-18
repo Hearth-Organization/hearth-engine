@@ -234,6 +234,16 @@ impl MaterialCache {
         }
     }
 
+    /// A baked layered material on the graphics card: its pictures and the rest of its material.
+    pub fn upload(&mut self, renderer: &mut Renderer, dir: &Path, b: &crate::layered::Baked, notes: &mut Vec<String>) -> Result<Material, String> {
+        let color = renderer.add_texture(&b.color, b.size, b.size)?;
+        let metal_rough = renderer.add_data_texture(&b.metal_rough, b.size, b.size, DataKind::Linear)?;
+        let mut m = self.build(renderer, dir, &b.file, notes);
+        m.texture = Some(color);
+        m.metal_rough_map = Some(metal_rough);
+        Ok(m)
+    }
+
     /// The material a file makes (its pictures loaded), from the cache when the file hasn't changed.
     pub fn get(&mut self, renderer: &mut Renderer, path: &Path, notes: &mut Vec<String>) -> Result<Material, String> {
         // Being edited: what it is now, not what's saved.
@@ -255,6 +265,13 @@ impl MaterialCache {
             if *w == when {
                 return m.clone();
             }
+        }
+        // A layered material: its slabs worked out into pictures once, then drawn like any material.
+        if path.to_string_lossy().ends_with(".layered.json") {
+            let dir = path.parent().unwrap_or(Path::new("."));
+            let made = crate::layered::LayeredMaterial::load(path).and_then(|l| l.bake(dir, notes)).and_then(|b| self.upload(renderer, dir, &b, notes));
+            self.files.insert(path.to_path_buf(), (when, made.clone()));
+            return made;
         }
         let made = MaterialFile::load(path).map(|f| {
             self.follow.insert(path.to_path_buf(), (f.flicker_follow, f.flicker_reach));

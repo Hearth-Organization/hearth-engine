@@ -43,6 +43,7 @@ pub mod retarget_chains;
 pub mod levels;
 pub mod made_clips;
 pub mod materials;
+pub mod layered;
 pub mod net;
 pub mod lagcomp;
 pub mod server;

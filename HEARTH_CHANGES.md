@@ -91,6 +91,12 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - Put a Fighter on a character in the editor; Level › Abilities and combat edits everything and "Try it" plays the
   combo on a training dummy. Hearth Script and Lua scripts can use abilities and hear every hit.
 
+## Layered materials (Dec 18, 2026)
+
+- Materials made of whole materials stacked (View › Layered materials): paint over steel with rust coming through,
+  moss on stone, dirt rising up a wall, a clear varnish over wood. Worked out once into pictures, so they draw as fast
+  as any other material (the pictures' size is the laptop's setting).
+
 ## Effects (Dec 18, 2026)
 
 - Effects made of modules: each emitter is a stack (how many come, how they start, what happens to them as they live, what they set off, how they're drawn). Sparks can leave smoke where they land, fireworks burst, a sword leaves a glowing arc, guns throw real shell casings. Edit them in the Effects tab with a preview playing beside the stack.
