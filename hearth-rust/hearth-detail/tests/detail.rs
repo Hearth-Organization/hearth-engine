@@ -228,3 +228,91 @@ fn bad_models_are_explained() {
     let m = Mesh { vertices: vec![Vertex::default(); 2], indices: vec![0, 1, 5] };
     assert!(build(&m).unwrap_err().contains("vertex 5"));
 }
+
+/// The triangles a cut draws, in the whole model's vertex numbers, sorted (to compare cuts).
+fn sorted(mut t: Vec<Tri>) -> Vec<Tri> {
+    t.sort_unstable();
+    t
+}
+
+#[test]
+fn pages_stream_in_coarse_first_and_every_mix_of_pages_draws_without_cracks() {
+    use hearth_detail::pages;
+    let m = ball(5); // 20480 triangles
+    let d = build(&m).unwrap();
+    let bytes = pages::write(&d, 16 * 1024);
+    assert!(pages::is_paged(&bytes) && !pages::is_paged(&format::write(&d)));
+    // Read whole, a paged model draws exactly what the unpaged one does, from near and far.
+    let full = pages::read(&bytes).unwrap();
+    assert_eq!(full.clusters.len(), d.clusters.len());
+    assert!(full.pages.len() > 8, "a ball this size is many pages: {}", full.pages.len());
+    let ppu = 400.0;
+    for cam in [[0.0, 0.0, 1.5], [0.0, -6.0, 2.0], [40.0, 0.0, 0.0]] {
+        let paged = sorted(full.source_triangles(&full.cut(cam, ppu, 1.0)));
+        let whole = sorted(d.triangles(&d.cut_for_camera(cam, ppu, 1.0)));
+        assert_eq!(paged, whole, "from {cam:?}");
+    }
+
+    // Streamed from the file: only the table and the pinned pages at first.
+    let path = std::env::temp_dir().join(format!("hearth-paged-ball-{}.hdetail", std::process::id()));
+    std::fs::write(&path, &bytes).unwrap();
+    let mut p = pages::open_table(&path).unwrap();
+    for i in 0..p.pages.len() as u32 {
+        if p.pages[i as usize].pinned {
+            let page = p.pages[i as usize].clone();
+            p.insert(i, pages::read_page_from(&path, &page).unwrap()).unwrap();
+        }
+    }
+    let pinned = p.resident_pages();
+    assert!(pinned < p.pages.len() / 2, "most of it waits on disk: {pinned} of {}", p.pages.len());
+    // Up close: pages come in a few at a time, most wanted first; at every step the ball is closed (no cracks,
+    // no folds) and it only gets finer.
+    let cam = [0.0, 0.0, 1.5];
+    let mut last = 0;
+    let mut steps = 0;
+    loop {
+        let cut = p.cut(cam, ppu, 1.0);
+        let tris = p.source_triangles(&cut);
+        for (edge, n) in edge_uses(&d, &tris) {
+            assert_eq!(n, 2, "after {steps} steps ({} pages in), edge {edge:?} is used by {n} triangles", p.resident_pages());
+        }
+        assert!(tris.len() >= last, "more pages in never means fewer triangles near the camera");
+        last = tris.len();
+        let want = p.wanted(cam, ppu, 1.0);
+        if want.is_empty() {
+            break;
+        }
+        for &w in want.iter().take(3) {
+            let page = p.pages[w as usize].clone();
+            p.insert(w, pages::read_page_from(&path, &page).unwrap()).unwrap();
+        }
+        steps += 1;
+        assert!(steps < 500, "streaming never settles");
+    }
+    assert!(steps > 1, "it took a few rounds");
+    let settled = sorted(p.source_triangles(&p.cut(cam, ppu, 1.0)));
+    assert_eq!(settled, sorted(full.source_triangles(&full.cut(cam, ppu, 1.0))), "once settled it draws what the whole model does");
+
+    // Walking away: the finest pages go first (one nothing else needs), and it stays closed.
+    let far = [0.0, 0.0, 30.0];
+    let before = p.resident_pages();
+    while p.resident_pages() > pinned {
+        let Some(gone) = p.evict_oldest() else { break };
+        assert!(!p.pages[gone as usize].pinned);
+        for (edge, n) in edge_uses(&d, &p.source_triangles(&p.cut(far, ppu, 1.0))) {
+            assert_eq!(n, 2, "after letting page {gone} go, edge {edge:?} is used by {n} triangles");
+        }
+    }
+    assert!(p.resident_pages() < before);
+    // A page something in memory needs can't go, and a page whose needs aren't in can't come in.
+    let mut q = pages::read(&bytes).unwrap();
+    let needy = (0..q.pages.len() as u32).find(|&i| !q.needs(i).is_empty()).expect("some page needs another");
+    let needed = q.needs(needy)[0];
+    assert!(!q.evict(needed), "page {needed} is needed by page {needy}");
+    let data = q.page_data(needy).unwrap().clone();
+    assert!(q.evict(needy) || !q.evictable(needy));
+    if q.evict(needed) {
+        assert!(q.insert(needy, data).is_err(), "page {needy} can't come in before page {needed}");
+    }
+    let _ = std::fs::remove_file(&path);
+}

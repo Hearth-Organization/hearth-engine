@@ -119,6 +119,18 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   textures with mips, windows), with every part below it done (Particles' own item waits only for a look).
 - [x] Nanite-style detail (Meshlets): `hearth-detail` + `hearth-render::add_detail` (render test: 14716 → 4980 → 2246
   triangles by distance).
+- [x] The GPU-driven half of Nanite and cluster streaming (Unreal 5.8 parity, Dec 18): each detail model's pieces sit
+  in a pool of page slots on the card with a table of its pieces; a compute pass (`detail_cut.wgsl`, one workgroup a
+  piece) picks the pieces for the camera by the same rule as the processor, culls them to the view (and to the near
+  sun shadow's box for its own list) and writes their triangles into an index list drawn with one indirect draw.
+  Paged `.hdetail` files (`hearth-detail --pages`, `hearth_detail::pages`): pieces packed a group at a time into
+  pages of about 64 KB, coarsest first; only the table and the coarsest pages are read at first, the rest stream in
+  from the file on another thread as the camera wants them (`Renderer::add_detail_file`), the page used longest ago
+  that nothing needs let go when the pool is full, and every mix of pages in memory draws without cracks. Quality:
+  `Renderer::detail_pool_pages` (pages kept on the card), `detail_on_gpu` off is the processor fallback for weak
+  cards. Tests `pages_stream_in_coarse_first_and_every_mix_of_pages_draws_without_cracks`,
+  `detail_pieces_are_picked_on_the_graphics_card_like_the_processor_and_stream_from_a_paged_file` (pictures
+  `detail-gpu-cut.png`, `detail-cpu-cut.png`, `detail-streamed-start.png`, `detail-streamed-settled.png`).
 - [x] Ray tracing (the owner wants it on in every level): `hearth-render::rt` switches itself on on graphics cards
   with ray tracing (sun shadows traced through the real triangles; the shader checked on the build machines by
   `the_ray_tracing_shader_is_valid...`), shadow maps elsewhere; the editor says which and has a switch. The build machines'

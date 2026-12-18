@@ -1179,6 +1179,7 @@ impl Editor {
         self.scene.wireframe = self.wireframe;
         // Settings › Viewport and play › Graphics in the view: only ever lighter than the level asks.
         let g = &self.settings.values;
+        renderer.detail_on_gpu = g.view_detail_on_gpu;
         self.scene.ray_tracing &= g.view_ray_tracing;
         self.scene.shadow_cascades &= g.view_sharp_shadows;
         if !g.view_particles {

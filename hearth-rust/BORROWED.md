@@ -6,7 +6,7 @@ notices kept next to the code (ideas only from closed engines).
 
 | # | What | From (licence) | Where it goes | Status |
 |---|------|----------------|---------------|--------|
-| 1 | The graphics card picks each piece's detail (Nanite-style, GPU-driven) | Bevy's meshlet renderer (MIT/Apache-2.0) | Detail Mesh, Atom | planned |
+| 1 | The graphics card picks each piece's detail (Nanite-style, GPU-driven) | Bevy's meshlet renderer (MIT/Apache-2.0) | Detail Mesh, Atom | done as our own build from Nanite's public talks (`hearth-render::detail_gpu`, `hearth_detail::pages`); no Bevy code used |
 | 2 | Sound muffled behind walls, echoes in halls | Steam Audio (Apache-2.0) | an audio gem | planned |
 | 3 | Edit the game while it runs; see the running game's things and their values live | Godot (MIT) | editor + game | planned |
 | 4 | Jolt physics (fast, used by Godot 4) | Jolt Physics (MIT), Rust bindings | physics, the rewrite | planned |
@@ -30,3 +30,4 @@ notices kept next to the code (ideas only from closed engines).
 |------|------|---------------|
 | A world cut into a streamed grid with data layers and merged far proxies (HLOD) | Unreal Engine's public World Partition and HLOD documentation | `hearth-game::world_grid` |
 | Meshes and textures made ready off the main thread so streaming never stalls a frame | Unreal Engine 5.8's Fast Geometry Streaming (public release notes) | `hearth-render::Uploader`, `hearth-game::models::prepare` |
+| Pieces picked and culled on the graphics card into one indirect draw; pieces streamed a group at a time in pages | Brian Karis, "Nanite: A Deep Dive" (SIGGRAPH 2021 Advances in Real-Time Rendering) | `hearth-render::detail_gpu`, `hearth_detail::pages` |

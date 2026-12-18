@@ -11,6 +11,7 @@ pub mod format;
 pub mod load;
 pub mod math;
 pub mod mesh;
+pub mod pages;
 pub mod simplify;
 
 pub use build::{build, Cluster, Detail};

@@ -235,6 +235,7 @@ impl Editor {
                                         done |= row(ui, "A sharper shadow near the camera", "In big places", &mut |ui| crate::package_pane::toggle(ui, &mut s.view_sharp_shadows).changed());
                                         done |= row(ui, "Particles", "Sparks, dust and smoke", &mut |ui| crate::package_pane::toggle(ui, &mut s.view_particles).changed());
                                         done |= row(ui, "The air", "God rays and fog", &mut |ui| crate::package_pane::toggle(ui, &mut s.view_air).changed());
+                                        done |= row(ui, "Detail picked by the graphics card", "Nanite-style models chosen piece by piece on the card; off: by the processor, for weak cards", &mut |ui| crate::package_pane::toggle(ui, &mut s.view_detail_on_gpu).changed());
                                     }));
                                     ui.add_space(12.0);
                                     look::card().show(ui, |ui| ui.vertical(|ui| {

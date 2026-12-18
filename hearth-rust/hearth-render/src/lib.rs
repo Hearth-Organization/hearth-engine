@@ -13,6 +13,7 @@ pub mod clusters;
 pub mod probes;
 pub mod afr;
 mod decals;
+mod detail_gpu;
 pub mod gpu_times;
 pub mod compute;
 pub mod gpu_particles;
@@ -680,12 +681,6 @@ struct VtGpu {
     sent: u64,
 }
 
-struct GpuDetail {
-    detail: hearth_detail::Detail,
-    vertices: wgpu::Buffer,
-    skin: wgpu::Buffer,
-    bounds: (Vec3, Vec3),
-}
 
 /// One thing to draw this frame.
 /// The shared buffer of every thing's numbers (`GpuObject`s, each at a multiple of the card's uniform alignment) and
@@ -815,7 +810,18 @@ pub struct Renderer {
     textures: HashMap<TextureId, wgpu::TextureView>,
     /// Textures replaced every frame (video), with their size.
     video_textures: HashMap<TextureId, (wgpu::Texture, u32, u32)>,
-    details: HashMap<DetailId, GpuDetail>,
+    details: HashMap<DetailId, detail_gpu::Pool>,
+    /// Detail models picked on the graphics card (a compute pass, one indirect draw each); off: the processor picks
+    /// them and makes their index lists each frame (the fallback for weak cards).
+    pub detail_on_gpu: bool,
+    /// How many pages (about 64 KB each) a streamed detail model keeps on the card: the quality setting (the laptop's
+    /// Low: 64; the strong PC: 1024).
+    pub detail_pool_pages: u32,
+    /// How many pages a streamed detail model reads at once.
+    pub detail_pages_at_once: usize,
+    detail_cut: detail_gpu::CutPass,
+    /// Each placed detail model's index lists this frame, by its place in the scene's list.
+    detail_lists: HashMap<usize, detail_gpu::Lists>,
     /// Triangles drawn in the last frame (all objects and the detail models' chosen pieces).
     pub last_triangles: u64,
     /// Things drawn in the last frame (about one draw call each, before shadows).
@@ -1344,6 +1350,7 @@ impl Renderer {
         let compute_layout = compute::layout(&device);
         let water_pass = water::WaterPass::new(&device, HDR, DEPTH);
         let cull_pass = instancing::CullPass::new(&device);
+        let detail_cut = detail_gpu::CutPass::new(&device);
         let one_place = device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("one copy"), contents: bytemuck::cast_slice(&Mat4::IDENTITY.to_cols_array()), usage: wgpu::BufferUsages::VERTEX });
         let decal_pass = decals::DecalPass::new(&device, HDR);
         let ssr = ssr::SsrPass::new(&device, HDR, width, height);
@@ -1454,6 +1461,11 @@ impl Renderer {
             gpu_particle_pass,
             water_pass,
             cull_pass,
+            detail_cut,
+            detail_lists: HashMap::new(),
+            detail_on_gpu: true,
+            detail_pool_pages: 512,
+            detail_pages_at_once: 4,
             instance_sets: HashMap::new(),
             culled: HashMap::new(),
             near_culled: HashMap::new(),
@@ -1521,6 +1533,9 @@ impl Renderer {
             None => (None, None, None),
         };
         let mut fresh = Renderer::build(self.instance.clone(), surface, self.width, self.height).map_err(|e| format!("the graphics card was lost ({why}) and couldn't be started again: {e}"))?;
+        fresh.detail_on_gpu = self.detail_on_gpu;
+        fresh.detail_pool_pages = self.detail_pool_pages;
+        fresh.detail_pages_at_once = self.detail_pages_at_once;
         if let (Some((w, h)), Some(m)) = (size, mode) {
             fresh.resize_window(w, h);
             fresh.set_vsync(m != wgpu::PresentMode::AutoNoVsync);
@@ -1536,6 +1551,12 @@ impl Renderer {
         for (id, d) in &kept.details {
             fresh.forced_id = Some(*id);
             if let Err(e) = fresh.add_detail(d.clone()) {
+                problems.push(e);
+            }
+        }
+        for (id, path) in &kept.detail_files {
+            fresh.forced_id = Some(*id);
+            if let Err(e) = fresh.add_detail_file(path) {
                 problems.push(e);
             }
         }
@@ -1646,11 +1667,8 @@ impl Renderer {
         if detail.clusters.is_empty() {
             return Err("the detail model has no pieces".into());
         }
-        let vertices: Vec<Vertex> = detail.vertices.iter().map(|v| Vertex { pos: v.pos, normal: v.normal, uv: v.uv }).collect();
-        let (lo, hi) = vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(Vec3::from(v.pos)), hi.max(Vec3::from(v.pos))));
-        let buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail vertices"), contents: bytemuck::cast_slice(&vertices), usage: wgpu::BufferUsages::VERTEX });
+        let pool = detail_gpu::Pool::new(&self.device, &self.queue, hearth_detail::pages::Paged::from_detail(&detail, hearth_detail::pages::PAGE_BYTES), 0, None)?;
         let id = DetailId(self.next_id());
-        let skin = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail skin"), contents: &vec![0u8; vertices.len() * 8], usage: wgpu::BufferUsages::VERTEX });
         // In the rays: the full detail's triangles (the pieces of level 0).
         if self.rt.is_some() {
             let full: Vec<u32> = detail.clusters.iter().filter(|c| c.level == 0).flat_map(|c| detail.indices[c.first_index as usize..(c.first_index + c.index_count) as usize].iter().copied()).collect();
@@ -1659,9 +1677,136 @@ impl Renderer {
                 self.rt_details.insert(id, b);
             }
         }
-        self.kept.details.insert(id.0, detail.clone());
-        self.details.insert(id, GpuDetail { detail, vertices: buffer, skin, bounds: (lo, hi) });
+        self.kept.details.insert(id.0, detail);
+        self.details.insert(id, pool);
         Ok(id)
+    }
+
+    /// A detail model from a `.hdetail` file. A paged one (`hearth-detail --pages`) streams: only its table and its
+    /// coarsest pieces are read now, the finer pages come in from the file on another thread as the camera wants
+    /// them, up to `detail_pool_pages` kept on the card. A whole one is read at once.
+    pub fn add_detail_file(&mut self, path: &std::path::Path) -> Result<DetailId, String> {
+        let mut head = [0u8; 4];
+        {
+            use std::io::Read;
+            let mut f = std::fs::File::open(path).map_err(|e| format!("can't open {}: {e}", path.display()))?;
+            f.read_exact(&mut head).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+        if !hearth_detail::pages::is_paged(&head) {
+            let bytes = std::fs::read(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
+            return self.add_detail(hearth_detail::format::read(&bytes)?);
+        }
+        let paged = detail_gpu::open(path)?;
+        let pool = detail_gpu::Pool::new(&self.device, &self.queue, paged, self.detail_pool_pages, Some(path.to_path_buf()))?;
+        let id = DetailId(self.next_id());
+        self.kept.detail_files.insert(id.0, path.to_path_buf());
+        self.details.insert(id, pool);
+        Ok(id)
+    }
+
+    /// Detail models still reading pages (or holding read ones until what they need is in).
+    pub fn detail_streaming(&self) -> bool {
+        self.details.values().any(|d| d.busy())
+    }
+
+    /// A detail model's pages on the card and in all.
+    pub fn detail_pages(&self, id: DetailId) -> Option<(usize, usize)> {
+        self.details.get(&id).map(|d| (d.paged.resident_pages(), d.paged.pages.len()))
+    }
+
+    /// What went wrong streaming detail pages (a page that couldn't be read), since last asked.
+    pub fn take_detail_notes(&mut self) -> Vec<String> {
+        self.details.values_mut().flat_map(|d| std::mem::take(&mut d.notes)).collect()
+    }
+
+    /// Triangles the graphics card drew for the scene's detail model at `index` in the last frame (read back from
+    /// its draw: slow, for tests and the profiler). None when it was picked by the processor.
+    pub fn detail_drawn(&self, index: usize) -> Result<Option<u32>, String> {
+        let Some(lists) = self.detail_lists.get(&index) else { return Ok(None) };
+        let readback = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("detail: read back"), size: 20, usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("detail: read back") });
+        encoder.copy_buffer_to_buffer(&lists.args, 0, &readback, 0, 20);
+        self.queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| format!("the graphics card stopped: {e}"))?;
+        rx.recv().map_err(|_| "the count never came back".to_string())?.map_err(|e| format!("the count couldn't be read: {e}"))?;
+        let view = slice.get_mapped_range().map_err(|e| format!("the count couldn't be read: {e}"))?;
+        let n = u32::from_le_bytes([view[0], view[1], view[2], view[3]]);
+        Ok(Some(n / 3))
+    }
+
+    /// Picks each placed detail model's pieces on the graphics card (before anything is drawn), after taking in the
+    /// pages read since last frame and asking for the ones the camera wants next.
+    fn cut_details(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) {
+        self.detail_lists.retain(|k, _| *k < scene.details.len());
+        let ppu = self.height as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
+        for o in &scene.details {
+            if let Some(d) = self.details.get_mut(&o.detail) {
+                let camera = o.transform.inverse().transform_point3(scene.camera.eye);
+                d.seen_from = Some((camera.to_array(), ppu, o.max_pixels.max(0.05)));
+            }
+        }
+        let at_once = self.detail_pages_at_once.max(1);
+        for d in self.details.values_mut() {
+            d.stream(&self.queue, at_once);
+        }
+        if !self.detail_on_gpu || scene.details.is_empty() {
+            self.detail_lists.clear();
+            return;
+        }
+        let vp = scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32);
+        let planes = instancing::frustum_planes(vp).map(|p| p.to_array());
+        // the near sun shadow's box, at its sides only (what's behind its near plane still casts into it)
+        let near_planes = self.sun_near_view(scene).filter(|_| scene.shadows && scene.sun.is_some()).map(|m| {
+            let mut p = instancing::frustum_planes(m).map(|p| p.to_array());
+            p[4] = [0.0, 0.0, 0.0, 1.0];
+            p[5] = [0.0, 0.0, 0.0, 1.0];
+            p
+        });
+        let mut work: Vec<(wgpu::BindGroup, (u32, u32))> = Vec::new();
+        for (k, o) in scene.details.iter().enumerate() {
+            let Some(d) = self.details.get(&o.detail) else { continue };
+            let camera = o.transform.inverse().transform_point3(scene.camera.eye).to_array();
+            let max = o.max_pixels.max(0.05);
+            let n = d.paged.clusters.len() as u32;
+            let cap = d.capacity();
+            if self.detail_lists.get(&k).is_none_or(|l| l.capacity != cap || l.shadow.is_some() != near_planes.is_some()) {
+                self.detail_lists.insert(k, detail_gpu::Lists::new(&self.device, cap, near_planes.is_some()));
+            }
+            let Some(lists) = self.detail_lists.get_mut(&k) else { continue };
+            lists.triangles = d.paged.triangle_count(&d.cut(camera, ppu, max)) as u32;
+            let mut jobs = vec![(&lists.args, &lists.uniform, Some(planes), 0u32)];
+            if let (Some((a, u)), Some(np)) = (&lists.shadow, near_planes) {
+                jobs.push((a, u, Some(np), cap as u32));
+            }
+            for (args, uniform, pl, offset) in jobs {
+                let u = detail_gpu::params(&o.transform, pl, camera, ppu, max, n, offset);
+                self.queue.write_buffer(uniform, 0, bytemuck::bytes_of(&u));
+                self.queue.write_buffer(args, 0, bytemuck::cast_slice(&[0u32, 1, offset, 0, 0]));
+                let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("detail: cut"),
+                    layout: &self.detail_cut.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: uniform.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: d.clusters().as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 2, resource: d.indices().as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 3, resource: lists.out.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 4, resource: args.as_entire_binding() },
+                    ],
+                });
+                work.push((group, detail_gpu::groups(n)));
+            }
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("hearth detail: cut"), timestamp_writes: None });
+        pass.set_pipeline(&self.detail_cut.pipeline);
+        for (g, (x, y)) in &work {
+            pass.set_bind_group(0, g, &[]);
+            pass.dispatch_workgroups(*x, *y, 1);
+        }
     }
 
     /// Triangles (points and three corners each) as a ray tracing structure, or None without ray tracing or with no
@@ -2342,17 +2487,22 @@ impl Renderer {
             let group = self.object_group_with(&own, &o.material, Some(&s.bones))?;
             items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: None });
         }
-        // Detail models: the pieces for this camera, picked now (full detail near, far fewer triangles far away).
+        // Detail models: the pieces for this camera (full detail near, far fewer triangles far away), picked on the
+        // graphics card (cut_details) or, as the fallback, here.
         let pixels_per_unit = self.height as f32 * 0.5 / (scene.camera.fov.to_radians() * 0.5).tan();
-        for o in &scene.details {
+        for (k, o) in scene.details.iter().enumerate() {
             let d = self.details.get(&o.detail).ok_or_else(|| format!("a thing in the scene uses detail model {:?}, which isn't on the graphics card", o.detail))?;
-            let camera = o.transform.inverse().transform_point3(scene.camera.eye);
-            let chosen = d.detail.cut_for_camera(camera.to_array(), pixels_per_unit, o.max_pixels.max(0.05));
-            let mut indices: Vec<u32> = Vec::new();
-            for c in chosen {
-                let c = &d.detail.clusters[c];
-                indices.extend_from_slice(&d.detail.indices[c.first_index as usize..(c.first_index + c.index_count) as usize]);
+            if let Some(lists) = self.detail_lists.get(&k).filter(|_| self.detail_on_gpu) {
+                if lists.triangles == 0 {
+                    continue;
+                }
+                let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material)?;
+                let shadow = lists.shadow.as_ref().map(|(a, _)| (self.one_place.clone(), a.clone()));
+                items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib: lists.out.clone(), count: lists.triangles * 3, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: Some((self.one_place.clone(), lists.args.clone())), near_culled: shadow, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
+                continue;
             }
+            let camera = o.transform.inverse().transform_point3(scene.camera.eye);
+            let indices = d.indices_of(&d.cut(camera.to_array(), pixels_per_unit, o.max_pixels.max(0.05)));
             if indices.is_empty() {
                 continue;
             }
@@ -2729,6 +2879,7 @@ impl Renderer {
         }
         self.ground_now = scene.ground;
         self.cull_instanced(scene, encoder);
+        self.cut_details(scene, encoder);
         let items = self.items(scene)?;
         if let Ok(mut c) = self.cpu_marks.lock() {
             let now = std::time::Instant::now();
@@ -3384,6 +3535,7 @@ fn spot_matrix(l: &PointLight) -> Mat4 {
 struct Kept {
     meshes: std::collections::BTreeMap<u32, MeshData>,
     details: std::collections::BTreeMap<u32, hearth_detail::Detail>,
+    detail_files: std::collections::BTreeMap<u32, std::path::PathBuf>,
     textures: std::collections::BTreeMap<u32, (Vec<u8>, u32, u32, Option<DataKind>)>,
     videos: std::collections::BTreeMap<u32, (u32, u32)>,
     computes: std::collections::BTreeMap<u32, (String, u32, u32)>,
