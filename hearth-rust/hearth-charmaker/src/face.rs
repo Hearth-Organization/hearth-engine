@@ -18,11 +18,29 @@ pub struct Face {
     pub jaw_width: f32,
     pub chin_length: f32,
     pub face_width: f32,
+    /// Outer corners up (+) or down, in radians.
+    pub eye_tilt: f32,
+    /// Outer ends up (+) or down, a share of the eye's size.
+    pub brow_tilt: f32,
+    pub brow_spacing: f32,
+    pub nose_height: f32,
+    pub nose_size: f32,
+    /// How far the nose stands out (1.0 as made).
+    pub nose_length: f32,
+    pub mouth_width: f32,
+    /// Fuller (+) or hollower cheeks.
+    pub cheeks: f32,
+    pub chin_width: f32,
+    /// Chin forward (+) or back.
+    pub chin_forward: f32,
+    pub ear_size: f32,
+    /// Pointed ear tips (elves): 0 none.
+    pub ear_point: f32,
 }
 
 impl Default for Face {
     fn default() -> Self {
-        Face { eye_size: 1.0, eye_width: 1.0, eye_spacing: 0.0, eye_height: 0.0, brow_height: 0.0, mouth_size: 1.0, mouth_height: 0.0, jaw_width: 1.0, chin_length: 1.0, face_width: 1.0 }
+        Face { eye_size: 1.0, eye_width: 1.0, eye_spacing: 0.0, eye_height: 0.0, brow_height: 0.0, mouth_size: 1.0, mouth_height: 0.0, jaw_width: 1.0, chin_length: 1.0, face_width: 1.0, eye_tilt: 0.0, brow_tilt: 0.0, brow_spacing: 0.0, nose_height: 0.0, nose_size: 1.0, nose_length: 1.0, mouth_width: 1.0, cheeks: 0.0, chin_width: 1.0, chin_forward: 0.0, ear_size: 1.0, ear_point: 0.0 }
     }
 }
 
@@ -30,11 +48,13 @@ impl Face {
     pub fn preset(name: &str) -> Face {
         let f = Face::default();
         match name {
-            "cute" => Face { eye_size: 1.18, eye_height: -0.12, jaw_width: 0.94, chin_length: 0.9, mouth_size: 0.9, ..f },
-            "sharp" => Face { eye_size: 0.88, eye_width: 1.12, jaw_width: 0.88, chin_length: 1.12, brow_height: -0.15, ..f },
-            "mature" => Face { eye_size: 0.9, eye_height: 0.1, chin_length: 1.15, face_width: 0.96, mouth_size: 1.05, ..f },
-            "round" => Face { face_width: 1.08, jaw_width: 1.1, chin_length: 0.9, eye_size: 1.05, eye_spacing: 0.12, ..f },
-            "wide-eyed" => Face { eye_size: 1.28, eye_spacing: 0.08, brow_height: 0.2, ..f },
+            "cute" => Face { eye_size: 1.22, eye_height: -0.15, jaw_width: 0.92, chin_length: 0.88, mouth_size: 0.85, cheeks: 0.4, nose_size: 0.85, ..f },
+            "sharp" => Face { eye_size: 0.86, eye_width: 1.15, eye_tilt: 0.16, brow_tilt: 0.35, jaw_width: 0.86, chin_length: 1.14, chin_forward: 0.3, brow_height: -0.2, cheeks: -0.4, ..f },
+            "mature" => Face { eye_size: 0.86, eye_height: 0.12, eye_tilt: 0.05, chin_length: 1.18, face_width: 0.95, mouth_width: 1.08, nose_length: 1.3, nose_size: 1.1, cheeks: -0.25, ..f },
+            "round" => Face { face_width: 1.1, jaw_width: 1.14, chin_length: 0.86, chin_width: 1.15, eye_size: 1.06, eye_spacing: 0.14, cheeks: 0.7, ..f },
+            "wide-eyed" => Face { eye_size: 1.32, eye_spacing: 0.1, brow_height: 0.28, eye_tilt: -0.08, ..f },
+            "elf" => Face { ear_point: 1.0, ear_size: 1.1, eye_tilt: 0.12, brow_tilt: 0.3, chin_length: 1.08, jaw_width: 0.9, nose_length: 1.15, ..f },
+            "fierce" => Face { eye_tilt: 0.22, eye_size: 0.9, brow_tilt: 0.5, brow_height: -0.25, brow_spacing: -0.15, mouth_width: 1.1, chin_forward: 0.4, ..f },
             _ => f,
         }
     }
@@ -76,6 +96,8 @@ pub fn apply(file: &mut ModelFile, f: &Face) -> bool {
     let mut eyes_r = (Vec3::ZERO, 0.0f32, f32::MIN);
     let mut mouth = (Vec3::ZERO, 0.0f32);
     let mut skin_lo = f32::MAX;
+    let mut brows = [(0.0f32, 0.0f32); 2];
+    let mut skin_pts: Vec<Vec3> = Vec::new();
     let mut found = false;
     for mesh in &file.meshes {
         for (data, mat) in &mesh.parts {
@@ -94,7 +116,15 @@ pub fn apply(file: &mut ModelFile, f: &Face) -> bool {
                         mouth.0 += p;
                         mouth.1 += 1.0;
                     }
-                    Kind::Skin => skin_lo = skin_lo.min(p.y),
+                    Kind::Skin => {
+                        skin_lo = skin_lo.min(p.y);
+                        skin_pts.push(p);
+                    }
+                    Kind::Brow => {
+                        let b = &mut brows[if p.x > 0.0 { 0 } else { 1 }];
+                        b.0 += p.x.abs();
+                        b.1 += 1.0;
+                    }
                     _ => {}
                 }
             }
@@ -124,6 +154,25 @@ pub fn apply(file: &mut ModelFile, f: &Face) -> bool {
     let mouth_at = if mouth.1 > 0.0 { mouth.0 / mouth.1 } else { (cl + cr) * 0.5 - Vec3::Y * eye_r * 2.5 };
     let eye_y = (cl.y + cr.y) * 0.5;
     let chin_y = skin_lo.min(mouth_at.y - eye_r);
+    let brow_x = [brows[0], brows[1]].map(|(s, n)| if n > 0.0 { s / n } else { cl.x.abs() });
+    // the nose: the skin standing out most between the eyes and the mouth, on the middle line
+    let (nose_lo, nose_hi) = (mouth_at.y + eye_r * 0.4, eye_y - eye_r * 0.6);
+    let nose_at = skin_pts
+        .iter()
+        .filter(|p| p.x.abs() < eye_r * 0.5 && p.y > nose_lo && p.y < nose_hi)
+        .copied()
+        .max_by(|a, b| a.z.total_cmp(&b.z))
+        .unwrap_or(Vec3::new(0.0, (eye_y + mouth_at.y) * 0.5, cl.z));
+    // the head's half width at the eyes, and where the ears are (the widest skin near eye height)
+    let near_eyes = skin_pts.iter().filter(|p| (p.y - eye_y).abs() < eye_r * 2.5);
+    let half_w = near_eyes.clone().map(|p| p.x.abs()).fold(0.0f32, f32::max).max(cl.x.abs() * 1.5);
+    let ear_pts: Vec<Vec3> = near_eyes.filter(|p| p.x.abs() > half_w * 0.88).copied().collect();
+    let ear_at = if ear_pts.is_empty() { Vec3::new(half_w, eye_y - eye_r, cl.z - eye_r * 3.0) } else { ear_pts.iter().fold(Vec3::ZERO, |a, p| a + Vec3::new(p.x.abs(), p.y, p.z)) / ear_pts.len() as f32 };
+    let ear_top = ear_pts.iter().map(|p| p.y).filter(|&y| y < ear_at.y + eye_r * 1.6).fold(ear_at.y + eye_r * 0.5, f32::max);
+    if std::env::var("FACE_DEBUG").is_ok() {
+        eprintln!("face: eyes {cl} {cr} r {eye_r}, mouth {mouth_at}, nose {nose_at}, half width {half_w}, ear {ear_at} ({} points) reach {}", ear_pts.len(), ear_pts.iter().map(|p| (Vec3::new(p.x.abs(), p.y, p.z) - ear_at).length()).fold(0.0f32, f32::max));
+    }
+    let ear_reach = ear_pts.iter().map(|p| (Vec3::new(p.x.abs(), p.y, p.z) - ear_at).length()).fold(eye_r, f32::max);
     // how each vertex of a face part moves
     let shift = |p: Vec3, kind: Kind| -> (Vec3, glam::Vec2) {
         let mut q = p;
@@ -148,7 +197,10 @@ pub fn apply(file: &mut ModelFile, f: &Face) -> bool {
                 continue;
             }
             let k = glam::Vec2::new(1.0 + (f.eye_size * f.eye_width - 1.0) * we, 1.0 + (f.eye_size - 1.0) * we);
-            let to = glam::Vec2::new(c.x + (p.x - c.x) * k.x + side * f.eye_spacing * eye_r * we, c.y + (p.y - c.y) * k.y + f.eye_height * eye_r * we);
+            let d = glam::Vec2::new((p.x - c.x) * k.x, (p.y - c.y) * k.y);
+            let (sa, ca) = (side * f.eye_tilt * we).sin_cos();
+            let d = glam::Vec2::new(d.x * ca - d.y * sa, d.x * sa + d.y * ca);
+            let to = glam::Vec2::new(c.x + d.x + side * f.eye_spacing * eye_r * we, c.y + d.y + f.eye_height * eye_r * we);
             moved += to - glam::Vec2::new(p.x, p.y);
             weight_sum += we;
             k_sum += k - glam::Vec2::ONE;
@@ -165,6 +217,9 @@ pub fn apply(file: &mut ModelFile, f: &Face) -> bool {
             q.y += f.brow_height * eye_r;
             q.y += f.eye_height * eye_r * 0.6;
             q.x += sx * f.eye_spacing * eye_r * 0.7;
+            let bx = brow_x[if p.x > 0.0 { 0 } else { 1 }];
+            q.y += f.brow_tilt * (p.x.abs() - bx);
+            q.x += sx * f.brow_spacing * eye_r;
         }
         // the mouth: whole for its parts, fading round it on the skin
         let dm = ((p - mouth_at) * Vec3::new(1.0, 1.4, 0.0)).length();
@@ -174,10 +229,50 @@ pub fn apply(file: &mut ModelFile, f: &Face) -> bool {
             _ => 0.0,
         };
         if wm > 0.0 {
-            let k = 1.0 + (f.mouth_size - 1.0) * wm;
+            let k = 1.0 + (f.mouth_size * f.mouth_width - 1.0) * wm;
             q.x = mouth_at.x + (q.x - mouth_at.x) * k;
             q.y += f.mouth_height * eye_r * wm;
             scale.x *= k;
+        }
+        if kind == Kind::Skin {
+            // the nose
+            let dn = ((p - nose_at) * Vec3::new(1.3, 0.9, 0.0)).length();
+            let wn = 1.0 - smooth(eye_r * 0.45, eye_r * 1.25, dn);
+            if wn > 0.0 {
+                let base = nose_at.z - eye_r * 0.9;
+                q += (p - nose_at) * Vec3::new(1.0, 1.0, 0.0) * (f.nose_size - 1.0) * wn;
+                if p.z > base {
+                    q.z += (p.z - base) * (f.nose_length * f.nose_size - 1.0) * wn;
+                }
+                q.y += f.nose_height * eye_r * wn;
+            }
+            // the cheeks: below and outside the eyes, above the mouth
+            let cx = cl.x.abs() * 1.05;
+            let dc = glam::Vec2::new((p.x.abs() - cx) / (eye_r * 1.6), (p.y - (eye_y + mouth_at.y) * 0.5 + eye_r * 0.2) / (eye_r * 1.4)).length();
+            let wc = 1.0 - smooth(0.4, 1.0, dc);
+            if wc > 0.0 && p.z > ear_at.z {
+                q.z += f.cheeks * eye_r * 0.35 * wc;
+                q.x += sx * f.cheeks * eye_r * 0.25 * wc;
+            }
+            // the chin
+            let below = smooth(mouth_at.y, chin_y, p.y);
+            if below > 0.0 {
+                q.x *= 1.0 + (f.chin_width - 1.0) * below;
+                q.z += f.chin_forward * eye_r * 0.5 * below;
+            }
+            // the ears: grown from their middle, tips drawn up and back for elves
+            let e = Vec3::new(p.x.abs(), p.y, p.z);
+            let de = (e - ear_at).length();
+            let wear = (1.0 - smooth(ear_reach * 0.9, ear_reach * 1.4, de)) * smooth(half_w * 0.8, half_w * 0.9, p.x.abs());
+            if wear > 0.0 {
+                let out = (e - ear_at) * (f.ear_size - 1.0) * wear;
+                q += Vec3::new(sx * out.x, out.y, out.z);
+                // the part of the ear already lying toward the tip's way is drawn out along it: a long point
+                let dir = Vec3::new(0.5, 0.62, -0.6).normalize();
+                let t = smooth(ear_at.y, ear_top, p.y) * smooth(half_w * 0.86, half_w * 0.93, p.x.abs());
+                let pull = dir * f.ear_point * ear_reach * 2.6 * t * t * wear;
+                q += Vec3::new(sx * pull.x, pull.y, pull.z);
+            }
         }
         // jaw width and chin length, growing toward the chin (the skin below the eyes, and the mouth with it)
         if matches!(kind, Kind::Skin | Kind::Mouth) {
