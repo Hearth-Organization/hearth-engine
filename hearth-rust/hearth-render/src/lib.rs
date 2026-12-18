@@ -56,6 +56,9 @@ pub struct Vertex {
 /// How often (frames) the far sun shadow is drawn again when its view hasn't changed: for things moving across it.
 const SUN_FAR_EVERY: u32 = 8;
 
+/// When the frame began, its parts' processor times so far, and the last whole frame's.
+type CpuMarks = (Option<std::time::Instant>, Vec<(&'static str, f32)>, Vec<(&'static str, f32)>);
+
 /// Draw calls sent since the last frame began (every renderer in the process: there's one).
 static DRAW_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -2050,8 +2053,7 @@ impl Renderer {
         let mut rgba = self.read_rgba(&texture)?;
         // a window's picture is often blue-green-red
         if matches!(w.view_format, wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb) {
-            let (pixels, _) = rgba.as_chunks_mut::<4>();
-            for px in pixels {
+            for px in rgba.as_chunks_mut::<4>().0 {
                 px.swap(0, 2);
             }
         }
