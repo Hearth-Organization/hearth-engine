@@ -99,23 +99,24 @@ impl Clipmap {
         }
         let mut views = Vec::with_capacity(s.levels());
         let mut draw = Vec::new();
-        for k in 0..s.levels() {
+        let frame = self.frame;
+        for (k, kept) in self.kept.iter_mut().enumerate() {
             let r = s.first() * (1u32 << k) as f32;
             let centre = eye + forward.normalize_or(Vec3::Y) * r * 0.3;
-            let fresh = match self.kept[k] {
+            let fresh = match *kept {
                 None => true,
                 Some((_, at, when, sun)) => {
                     // every 2^k frames (the first ring each frame), at once when the camera nears the edge or the sun moved
                     let period = 1u64 << k.min(5);
-                    self.frame - when >= period || at.distance(centre) > r * 0.25 || sun.angle_between(sun_dir) > 0.002
+                    frame - when >= period || at.distance(centre) > r * 0.25 || sun.angle_between(sun_dir) > 0.002
                 }
             };
             if fresh {
                 let m = ring_view(sun_dir, centre, r, s.size());
-                self.kept[k] = Some((m, centre, self.frame, sun_dir));
+                *kept = Some((m, centre, frame, sun_dir));
                 draw.push((k, m));
             }
-            views.push(self.kept[k].expect("set above").0);
+            views.push(kept.expect("set above").0);
         }
         (views, draw)
     }
