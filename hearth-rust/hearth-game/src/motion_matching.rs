@@ -587,8 +587,8 @@ mod tests {
             velocity: Vec3::new(0.0, -1.5, 0.0),
             ahead: HORIZONS.map(|h| Vec3::new(0.0, -1.5 * h, 0.0)),
             facing_ahead: [-Vec3::Y; 3],
-            feet: vec![Vec3::new(0.1, sign * 0.3 * (t * 6.28).sin(), 0.1)],
-            feet_velocity: vec![Vec3::new(0.0, sign * 1.9 * (t * 6.28).cos(), 0.0)],
+            feet: vec![Vec3::new(0.1, sign * 0.3 * (t * std::f32::consts::TAU).sin(), 0.1)],
+            feet_velocity: vec![Vec3::new(0.0, sign * 1.9 * (t * std::f32::consts::TAU).cos(), 0.0)],
         };
         let moments: Vec<Moment> = (0..30).map(|k| walk("A", 1.0, k as f32 / 30.0)).chain((0..30).map(|k| walk("B", -1.0, k as f32 / 30.0))).collect();
         let db = MotionDb::new(moments, &FeatureWeights::default());
