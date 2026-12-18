@@ -436,7 +436,7 @@ fn average_colour(img: &hearth_assets::Image) -> [f32; 3] {
     let mut sum = [0.0f64; 3];
     // Every 7th pixel is plenty for an average.
     let mut counted = 0usize;
-    for px in img.rgba.chunks_exact(4).step_by(7) {
+    for px in img.rgba.as_chunks::<4>().0.iter().step_by(7) {
         for (s, &c) in sum.iter_mut().zip(px) {
             *s += (c as f64 / 255.0).powf(2.2);
         }
@@ -499,7 +499,7 @@ pub fn proxy_glb(parts: &[([f32; 3], MeshData)]) -> Vec<u8> {
     let mut prims: Vec<Value> = Vec::new();
     let mut materials: Vec<Value> = Vec::new();
     let mut add = |bin: &mut Vec<u8>, data: &[u8], target: u32, acc: Value| -> usize {
-        while bin.len() % 4 != 0 {
+        while !bin.len().is_multiple_of(4) {
             bin.push(0);
         }
         views.push(json!({ "buffer": 0, "byteOffset": bin.len(), "byteLength": data.len(), "target": target }));
@@ -523,7 +523,7 @@ pub fn proxy_glb(parts: &[([f32; 3], MeshData)]) -> Vec<u8> {
         materials.push(json!({ "name": "far", "pbrMetallicRoughness": { "baseColorFactor": [colour[0], colour[1], colour[2], 1.0], "metallicFactor": 0.0, "roughnessFactor": 0.85 } }));
         prims.push(json!({ "attributes": { "POSITION": p, "NORMAL": n }, "indices": i, "material": materials.len() - 1 }));
     }
-    while bin.len() % 4 != 0 {
+    while !bin.len().is_multiple_of(4) {
         bin.push(0);
     }
     // Hearth is Z-up and glTF Y-up: the node turns it back (hearth-assets turns glTF's Y up into Z).
@@ -539,7 +539,7 @@ pub fn proxy_glb(parts: &[([f32; 3], MeshData)]) -> Vec<u8> {
         "buffers": [{ "byteLength": bin.len() }],
     });
     let mut text = serde_json::to_vec(&doc).unwrap_or_default();
-    while text.len() % 4 != 0 {
+    while !text.len().is_multiple_of(4) {
         text.push(b' ');
     }
     let total = 12 + 8 + text.len() + 8 + bin.len();

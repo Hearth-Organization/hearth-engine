@@ -161,7 +161,7 @@ pub fn split_by_slope(t: &Terrain, picture: Option<&HeightPicture>, positions: &
     let normals: Vec<Vec3> = positions.iter().map(|&p| normal(p)).collect();
     let mut ground = MeshData::default();
     let mut rock = MeshData::default();
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let (a, b, c) = (positions[tri[0] as usize], positions[tri[1] as usize], positions[tri[2] as usize]);
         let facing = (b - a).cross(c - a).normalize_or_zero();
         let into = if facing.z >= up_limit { &mut ground } else { &mut rock };
@@ -208,7 +208,7 @@ pub(crate) fn build(world: &mut World, renderer: &mut Renderer, e: Entity, t: &T
     world.insert(solid, FromModel);
     world.insert(solid, TerrainGround(e));
     world.insert(solid, Body::Fixed);
-    world.insert(solid, Shape::new(ShapeKind::Mesh { vertices: positions, triangles: indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect() }));
+    world.insert(solid, Shape::new(ShapeKind::Mesh { vertices: positions, triangles: indices.as_chunks::<3>().0.to_vec() }));
     notes
 }
 

@@ -26,7 +26,7 @@ fn a_rail_tunnel_runs_through_a_hill_open_from_portal_to_portal_and_solid_round_
     assert!(t.ground_at(None, 0.0, 0.0) < b[2], "the height grid is under the voxels there");
     assert!((t.ground_at(None, 0.0, 90.0) - t.ground_raw(None, 0.0, 90.0)).abs() < 1e-6);
     let (positions, indices) = t.cut_mesh(None);
-    assert!(indices.len() > 3000 && indices.len() % 3 == 0, "{} indices", indices.len());
+    assert!(indices.len() > 3000 && indices.len().is_multiple_of(3), "{} indices", indices.len());
 
     // Solid as the game makes it: the height grid and the voxels' mesh.
     let mut w = World::new();
@@ -35,7 +35,7 @@ fn a_rail_tunnel_runs_through_a_hill_open_from_portal_to_portal_and_solid_round_
     w.insert(ground, Shape::new(t.heights()));
     let cut = w.spawn_named("Cut", Transform::default());
     w.insert(cut, Body::Fixed);
-    w.insert(cut, Shape::new(ShapeKind::Mesh { vertices: positions, triangles: indices.chunks_exact(3).map(|x| [x[0], x[1], x[2]]).collect() }));
+    w.insert(cut, Shape::new(ShapeKind::Mesh { vertices: positions, triangles: indices.as_chunks::<3>().0.to_vec() }));
     let mut p = Physics::new();
     let _ = p.sync(&w);
     p.step(&mut w, 1.0 / 60.0);

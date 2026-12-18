@@ -300,7 +300,7 @@ fn models_go_on_the_graphics_card_off_the_window_thread_and_draw_the_same() {
 /// Which 8 x 8 blocks of a 320 x 200 picture show something (not the black background).
 fn covered(img: &[u8]) -> Vec<bool> {
     let mut blocks = vec![false; 40 * 25];
-    for (i, p) in img.chunks_exact(4).enumerate() {
+    for (i, p) in img.as_chunks::<4>().0.iter().enumerate() {
         if p[0] as u32 + p[1] as u32 + p[2] as u32 > 30 {
             blocks[(i / 320 / 8) * 40 + (i % 320) / 8] = true;
         }

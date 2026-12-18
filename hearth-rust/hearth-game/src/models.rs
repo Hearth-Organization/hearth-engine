@@ -236,8 +236,11 @@ pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String
 pub struct Prepared {
     file: ModelFile,
     pictures: HashMap<(usize, u8), Result<hearth_render::ReadyTexture, String>>,
-    parts: Vec<Vec<Result<(hearth_render::ReadyMesh, Vec<hearth_render::ReadyMesh>, f32), String>>>,
+    parts: Vec<Vec<Result<ReadyPart, String>>>,
 }
+
+/// A mesh part made ready off the window's thread: its full detail, its LODs and its size.
+type ReadyPart = (hearth_render::ReadyMesh, Vec<hearth_render::ReadyMesh>, f32);
 
 impl Prepared {
     /// Triangles in its full-detail meshes.
@@ -257,7 +260,7 @@ pub fn prepare(uploader: &hearth_render::Uploader, file: ModelFile) -> Prepared 
     for m in &file.meshes {
         let mut list = Vec::new();
         for (data, _) in &m.parts {
-            let r: Result<(hearth_render::ReadyMesh, Vec<hearth_render::ReadyMesh>, f32), String> = uploader.mesh(data).map(|full| {
+            let r: Result<ReadyPart, String> = uploader.mesh(data).map(|full| {
                 let lods: Vec<hearth_render::ReadyMesh> = hearth_assets::lod::lods(data).iter().filter_map(|l| uploader.mesh(l).ok()).collect();
                 (full, lods, size_of_mesh(data))
             });
@@ -490,7 +493,7 @@ pub fn reimport(world: &mut World, folder: &Path, file: &str) -> Reimport {
         c.forget(&path);
         if let Some(Ok(m)) = read {
             let key = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-            c.read.insert(key, Ok(Background::Read(m)));
+            c.read.insert(key, Ok(Background::Read(Box::new(m))));
         }
     }
     let copies: Vec<Entity> = world.query::<ModelRef>().filter(|(_, r)| r.file == file).map(|(e, _)| e).collect();
@@ -551,7 +554,7 @@ pub struct ModelCache {
 
 /// What a background read made: the file, or the file already on the graphics card.
 enum Background {
-    Read(ModelFile),
+    Read(Box<ModelFile>),
     Prepared(Box<Prepared>),
 }
 
@@ -579,7 +582,7 @@ impl ModelCache {
             }
             let (mut up, n) = match self.read.remove(&key) {
                 Some(r) => match r? {
-                    Background::Read(file) => upload(renderer, file),
+                    Background::Read(file) => upload(renderer, *file),
                     Background::Prepared(p) => finish(renderer, *p),
                 },
                 None => upload(renderer, hearth_assets::load(path)?),
@@ -636,7 +639,7 @@ impl ModelCache {
         let _ = std::thread::Builder::new().name("model streaming".into()).spawn(move || {
             let r = hearth_assets::load(&p).map(|file| match &uploader {
                 Some(u) => Background::Prepared(Box::new(prepare(u, file))),
-                None => Background::Read(file),
+                None => Background::Read(Box::new(file)),
             });
             let _ = tx.send(r);
         });
