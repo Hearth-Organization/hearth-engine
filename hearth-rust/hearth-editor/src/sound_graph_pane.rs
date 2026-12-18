@@ -323,7 +323,10 @@ impl Editor {
                             let p = ui.painter().with_clip_rect(r);
                             p.rect_filled(r, egui::CornerRadius::same(10), look::BACK);
                             let origin = r.min + egui::vec2(16.0, 24.0);
-                            let rect_of = |at: [f32; 2]| egui::Rect::from_min_size(origin + egui::vec2(at[0] * 0.8, at[1] * 0.8 + 20.0), egui::vec2(150.0, 58.0));
+                            // Shrinks to fit when the graph is wider or taller than the canvas (nothing is cut off).
+                            let (far_x, far_y) = pane.graph.nodes.iter().fold((1.0f32, 1.0f32), |(x, y), n| (x.max(n.at[0]), y.max(n.at[1])));
+                            let zoom = 0.8f32.min((wide - 32.0 - 150.0).max(60.0) / far_x).min((560.0 - 24.0 - 20.0 - 70.0) / far_y).max(0.2);
+                            let rect_of = |at: [f32; 2]| egui::Rect::from_min_size(origin + egui::vec2(at[0] * zoom, at[1] * zoom + 20.0), egui::vec2(150.0, 58.0));
                             for n in pane.graph.nodes.iter() {
                                 for (slot, (_, i)) in n.node.inputs().iter().enumerate() {
                                     if let In::Node(j) = i {
@@ -361,7 +364,7 @@ impl Editor {
                                 }
                                 if resp.dragged() {
                                     if let Some(k) = pane.dragging {
-                                        let d = resp.drag_delta() / 0.8;
+                                        let d = resp.drag_delta() / zoom;
                                         pane.graph.nodes[k].at[0] += d.x;
                                         pane.graph.nodes[k].at[1] += d.y;
                                     }
