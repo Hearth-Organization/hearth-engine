@@ -23,6 +23,7 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+| 18 | MetaHuman DNA files (face rigs: joints, controls, blend-shape channels) | OpenRigLogic's DNA layout (MIT), our own reader; notice in `hearth-assets/OPENRIGLOGIC-LICENSE.txt` | `hearth-assets::dna` | done (descriptor and definition) |
 | 18 | Animated crowds: clips baked into a picture of bones, played per copy on the card; impostor cards far away | The idea from GPU Gems 3 ch. 2 "Animated Crowd Rendering" (NVIDIA, 2007) and the published UE 5.8 Collections overview; no code taken | `hearth-render::crowd`, `hearth-game::crowd` | done |
 | 18 | Full-body IK and a Control Rig-style step list with physics chains | The published ideas: FABRIK (Aristidou and Lasenby, 2011) and UE's documented Control Rig and Control Rig Physics; no code taken | `hearth-game::rig` | done |
 | 18 | Motion matching with trajectory, feet and a k-d tree search; spring-predicted trajectory | The published method: Clavet (GDC 2016), Holden et al. "Learned Motion Matching" (SIGGRAPH 2020), Holden's "Spring-It-On" article; no code taken | `hearth-game::motion_matching` | done |
@@ -30,6 +31,7 @@ notices kept next to the code (ideas only from closed engines).
 | 19 | Destruction: Voronoi fracture by clipping with the planes between sites, bonds broken by damage, pieces that fall as clusters, a node graph to set it up (ideas only, from public talks and papers on game destruction and Chaos/Dataflow's public docs); ear clipping (Meisters, 1975) | our own code | `hearth-fracture`, `hearth-game::destruction` | done |
 | 20 | Interest management (relevancy), component RPCs and lag compensation by rewinding hit shapes (ideas only, from public write-ups such as Valve's "Source Multiplayer Networking" and Bernier's "Latency Compensating Methods in Client/Server In-game Protocol Design and Optimization", GDC 2001) | our own code | `hearth-game::net`, `lagcomp`, `server` | done |
 | 21 | The Model Context Protocol (the open MCP specification, modelcontextprotocol.io): JSON-RPC 2.0 over stdio, tools with JSON schemas, image results | our own code (the spec only) | `hearth-link::mcp`, `hearth-mcp` | done |
+| 22 | Sound graphs (the MetaSounds idea, ideas only); the topology-preserving state-variable filter (Zavalishin, *The Art of VA Filter Design*, 2012; Simper's SVF notes); Paul Kellet's economy pink-noise filter (public, 1999) | our own code | `hearth-audio::graph`, the editor's Sound graphs | done |
 
 ## Ideas from papers and talks (our own code; no engine's code copied)
 

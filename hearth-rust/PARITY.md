@@ -173,6 +173,15 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   sun is; sun disc; stars at night; it lights the scene; tests `sky-noon.png`, `sky-sunset.png`, `sky-night.png`),
   drifting clouds lit by the sun and sky (`Sky::clouds`, `sky-clouds.png`), the moon opposite the sun
   (`Sky::moon`, `sky-moon.png`), or a colour gradient; set in the editor's Sky and light.
+- [x] Mesh to rigged character (5.8, Dec 18): `hearth-game::autorig::auto_rig` puts the humanoid skeleton (VRM
+  names) into any standing model without one (Tripo3D, Hearth Forge), found from the body's shape in slices (crotch,
+  arms, neck, hands, feet), and paints its skin weights (nearest bones on its own side); the result walks in crowds,
+  wears cloth and takes retargeted motion. MetaHuman DNA files: `hearth-assets::dna` reads a rig's descriptor and
+  definition (joints, hierarchy, neutral pose, face controls, blend-shape channels, meshes) following OpenRigLogic's
+  layout (MIT, notice in `hearth-assets/OPENRIGLOGIC-LICENSE.txt`), and writes them. Tests
+  `a_model_without_a_skeleton_gets_one_where_its_joints_really_are`, `the_rigged_model_bends_with_its_new_bones_and_is_drawn`,
+  `a_dna_rig_reads_back_as_it_was_written`, `a_damaged_or_wrong_file_is_said_in_plain_words`; picture
+  `autorig-posed.png`.
 - [x] Skinned meshes (animated characters drawn): `hearth-render` bends meshes by up to 128 bones on the graphics
   card, shadows included (`hearth-game` test `skinned-bent.png`).
 - [x] Hair (AtomTressFX): `hearth-game::hair` (strands grown on a patch, falling, swinging, blowing in the wind,
@@ -424,6 +433,16 @@ switch and a cheap setting for the i3/Intel laptop.
   below).
 - [x] Microphone (Microphone): `hearth-audio::microphone` (the default input device as mono samples, how loud it is
   now, the last ten seconds kept; no microphone is a plain reason; test `the_microphone_is_heard_or_its_absence...`).
+- [x] Sound graphs (beyond the current engine; the MetaSounds idea, our own build): `hearth-audio::graph` (nodes:
+  parameters the game sets while it plays, oscillators, white and pink noise, envelopes, swept state-variable
+  filters, gain, mixing, echoes, drive, value ranges; checked for loops and missing wires in plain words; played
+  through Kira by `Audio::play_graph` with a handle that sets parameters and stops it, no allocation while playing;
+  rendered offline and saved as `.wav`; `.hsound` files; templates: engine hum by rpm, laser shot, wind by strength,
+  footstep), and the editor's Sound graphs tab (files and templates, the node graph to drag and wire, the picked
+  node's settings and wires, the parameters to try, the waveform, how much work it is, Play and Stop, Save and Save
+  as .wav). Tests in `graph`, `tests/audio.rs` (`sound_graphs_play_through_kira_and_are_drawn`, picture
+  `sound-graph-templates.png`) and the editor's `sound_graphs_show_the_nodes_and_the_waveform` (pictures
+  `screen-sound-graph-engine.png`, `screen-sound-graph-laser.png`).
 
 ## Animation and cinematics
 

@@ -17,6 +17,7 @@ pub mod store_link;
 pub mod cameras;
 pub mod crash;
 pub mod animation;
+pub mod autorig;
 pub mod anim_graph;
 pub mod canvas;
 pub mod military_hud;
