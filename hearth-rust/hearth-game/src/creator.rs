@@ -248,11 +248,22 @@ pub fn system(world: &mut World) {
         c.building = true;
         let (base, body, fc, hr, cl) = (c.base.clone(), c.body.clone(), c.face.clone(), c.hair.clone(), c.colors.clone());
         let old: Vec<MeshId> = c.built.as_ref().map(|b| b.parts.iter().map(|p| p.0).chain(b.still.iter().map(|p| p.0)).collect()).unwrap_or_default();
+        // the old model's pictures go too (each rebuild uploads its own)
+        let mut old_pictures: Vec<hearth_render::TextureId> = c
+            .built
+            .as_ref()
+            .map(|b| b.parts.iter().map(|p| p.1).chain(b.still.iter().map(|p| p.1)).flat_map(|m| [m.texture, m.normal_map, m.metal_rough_map, m.emissive_map, m.height_map, m.occlusion_map]).flatten().collect())
+            .unwrap_or_default();
+        old_pictures.sort_by_key(|t| format!("{t:?}"));
+        old_pictures.dedup();
         if let Some(jobs) = world.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
                 let built = build(r, base, &body, &fc, &hr, &cl);
                 for m in old {
                     r.remove_mesh(m);
+                }
+                for t in old_pictures {
+                    r.remove_texture(t);
                 }
                 if let Some(c) = w.resource_mut::<Creator>() {
                     c.built = Some(built);
