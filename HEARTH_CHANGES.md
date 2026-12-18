@@ -7,6 +7,7 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - Hearth colours, the Geist font, rounded cards and pill buttons in every window and tool.
 - The Hearth flame in place of the O3DE logo.
 - New splash screen with real startup progress, and a new About box.
+- Better motion matching (Rust engine): it looks ahead at where the body will go and face, keeps the feet's stride going, and searches thousands of moments quickly; strafing keeps the body facing where you aim.
 - One window: Voice Studio, Animation, Level Generator and every other Hearth tool open as tabs beside the 3D view (World), never as windows of their own unless you want one: drag a tab off the row (or right-click it › Open in its own window) and it becomes its own window; Put back in the tabs returns it. Play always goes back to World.
 - Capes, skirts and coats on characters (Rust engine): hung from the bones, swinging as they walk and run, never through the body; a cloth quality setting (Off, Low, High).
 - One window, many games: a row of game tabs on top. + opens another game in this window; each game runs in its own engine and shows inside its tab, so switching is instant. On computers under 12 GB the games you aren't looking at pause after half a minute, and when memory runs short the one used longest ago is saved and closed (its tab says so; a click reopens it).
