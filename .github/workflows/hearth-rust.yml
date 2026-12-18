@@ -8,6 +8,11 @@ on:
     branches: [ "hearth/main" ]
     paths: [ "hearth-rust/**", ".github/workflows/hearth-rust.yml" ]
   workflow_dispatch:
+    inputs:
+      pictures:
+        description: "Pictures to share from a branch run as a draft release (a file pattern, e.g. crowd-*; empty: none)"
+        required: false
+        default: ""
 
 concurrency:
   group: hearth-rust-${{ github.ref }}
@@ -95,3 +100,16 @@ jobs:
           gh release create hearth-render-pictures target/renders/*.png --draft \
             --title "Atom in Rust: test pictures (${GITHUB_SHA::8})" \
             --notes "What hearth-render drew in run ${{ github.run_id }} on ${{ github.sha }} (Mesa's software driver)."
+
+      - name: Share a branch's pictures as a draft release (to look at them before merging)
+        if: always() && github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/hearth/main' && inputs.pictures != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PATTERN: ${{ inputs.pictures }}
+        run: |
+          shopt -s nullglob
+          files=(target/renders/$PATTERN.png)
+          [ ${#files[@]} -gt 0 ] || exit 0
+          tag="pictures-${GITHUB_REF_NAME//\//-}"
+          gh release delete "$tag" --yes >/dev/null 2>&1 || true
+          out=$(gh release create "$tag" "${files[@]}" --draft --target "$GITHUB_SHA" --title "Pictures from ${GITHUB_REF_NAME} (${GITHUB_SHA::8})" --notes "Test pictures from run ${{ github.run_id }}." 2>&1) || { echo "::error title=Sharing the pictures::${out//$'\n'/%0A}"; exit 1; }
