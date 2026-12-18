@@ -421,6 +421,15 @@ switch and a cheap setting for the i3/Intel laptop.
   `states_are_made_renamed_and_taken_away_with_their_rules`), blend trees inside a state (clips along a value, in
   the window too). Its approved look: the Animation screen (Animation editor, below; Change the rules opens the
   graph, which has no mockup of its own).
+- [x] Webcam motion capture and live motion (Live Link, 5.8's webcam mocap; Dec 18): `hearth-game::vmc` speaks the
+  VMC protocol (OSC over UDP, port 39539) that webcam capture apps (XR Animator's full-body webcam capture, VSeeFace,
+  Webcam Motion Capture) send: `VmcReceiver` (never blocks), `VmcSender` (streams a pose out), and `LiveLink` on a
+  character (saved in levels) turning its bones as they arrive, with a plain status (listening, nothing heard yet,
+  live, a port in use). `hearth-game::mocap` solves a body tracker's landmarks (MediaPipe Pose's numbering,
+  `from_mediapipe`) into bone turns (`solve_body`: the body's facing, each limb aimed) and face landmarks into face
+  shapes (`solve_face`: blinks, the mouth open, a smile). The tracker itself runs as a separate app. Tests
+  `osc_messages_and_bundles_read_back_as_they_were_sent`, `a_pose_sent_over_the_network_arrives_as_it_was`,
+  `landmarks_pose_the_body_and_the_face`, `a_pose_streamed_in_over_vmc_turns_her_bones`; picture `mocap-pose.png`.
 - [x] Motion matching (MotionMatching): `hearth-game::motion_matching` (every moment of every clip described by the
   root's speed and where it's heading; a few times a second the best match for how the game wants the body to move
   is blended to; test `the_moment_that_matches_how_the_player_moves_is_played`).

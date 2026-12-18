@@ -31,6 +31,7 @@ pub fn registry() -> Registry {
     r.add::<crate::FogBox>("FogBox");
     r.add::<crate::cloth::Cloth>("Cloth");
     r.add::<crate::hair::Hair>("Hair");
+    r.add::<crate::vmc::LiveLink>("LiveLink");
     r.add::<crate::rig::ControlRig>("ControlRig");
     r.add::<crate::worn_cloth::WornCloth>("WornCloth");
     r.add::<crate::video::VideoScreen>("VideoScreen");

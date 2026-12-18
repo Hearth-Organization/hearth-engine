@@ -23,6 +23,7 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+| 18 | Live motion over the VMC protocol (OSC over UDP) | The published VMC protocol (open, by the VMC protocol project) and OSC 1.0 specification; no code taken | `hearth-game::vmc` | done |
 | 18 | MetaHuman DNA files (face rigs: joints, controls, blend-shape channels) | OpenRigLogic's DNA layout (MIT), our own reader; notice in `hearth-assets/OPENRIGLOGIC-LICENSE.txt` | `hearth-assets::dna` | done (descriptor and definition) |
 | 18 | Animated crowds: clips baked into a picture of bones, played per copy on the card; impostor cards far away | The idea from GPU Gems 3 ch. 2 "Animated Crowd Rendering" (NVIDIA, 2007) and the published UE 5.8 Collections overview; no code taken | `hearth-render::crowd`, `hearth-game::crowd` | done |
 | 18 | Full-body IK and a Control Rig-style step list with physics chains | The published ideas: FABRIK (Aristidou and Lasenby, 2011) and UE's documented Control Rig and Control Rig Physics; no code taken | `hearth-game::rig` | done |
