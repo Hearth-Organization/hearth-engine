@@ -109,6 +109,7 @@ pub fn screenshot(game: &mut crate::Game, renderer: &mut hearth_render::Renderer
     let picture = renderer.picture().create_view(&Default::default());
     let picture_id = egui_r.register_native_texture(renderer.device(), &picture, wgpu::FilterMode::Linear);
     for _ in 0..frames.max(1) {
+        crate::view::RendererJobs::run(&mut game.world, renderer);
         game.world.update_transforms();
         crate::extract(&game.world, &mut scene);
         renderer.draw_offscreen(&scene)?;
