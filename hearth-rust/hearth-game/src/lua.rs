@@ -183,7 +183,7 @@ fn new_lua(frame: Rc<RefCell<Frame>>) -> mlua::Result<Lua> {
     })?)?;
     // Fighting (hearth-ability): orders by the fighter's id, carried out at the next fight step.
     let ability = lua.create_table()?;
-    let orders: [(&str, fn(String) -> hearth_ability::Order); 6] = [
+    let orders: [(&str, OrderOf); 6] = [
         ("Start", hearth_ability::Order::Start),
         ("Press", hearth_ability::Order::Press),
         ("Apply", hearth_ability::Order::Apply),
@@ -383,3 +383,6 @@ pub fn system(w: &mut World) {
     }
     w.insert_resource(s);
 }
+
+/// Makes a fighting order from a name (Lua and Hearth Script map their words to these).
+type OrderOf = fn(String) -> hearth_ability::Order;

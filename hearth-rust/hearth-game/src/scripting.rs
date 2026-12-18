@@ -298,7 +298,7 @@ fn game_functions(engine: &mut Engine, shared: &Rc<RefCell<Shared>>) {
         });
     }
     // Fighting (hearth-ability): orders by the fighter's name, carried out at the next fight step.
-    let orders: [(&str, fn(String) -> hearth_ability::Order); 6] = [
+    let orders: [(&str, OrderOf); 6] = [
         ("use_ability", hearth_ability::Order::Start),
         ("press", hearth_ability::Order::Press),
         ("apply_effect", hearth_ability::Order::Apply),
@@ -685,3 +685,6 @@ pub fn system(w: &mut World) {
     w.update_transforms();
     w.insert_resource(s);
 }
+
+/// Makes a fighting order from a name (Lua and Hearth Script map their words to these).
+type OrderOf = fn(String) -> hearth_ability::Order;
