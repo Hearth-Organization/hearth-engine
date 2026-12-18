@@ -46,6 +46,7 @@ pub mod firstrun;
 pub mod profiler_pane;
 pub mod lighting_pane;
 pub mod physics_pane;
+pub mod sound_graph_pane;
 pub mod mixer_pane;
 pub mod level_dialogs;
 pub mod script_console;
@@ -323,6 +324,8 @@ pub struct Editor {
     pub sound: Option<Result<hearth_audio::Audio<kira::backend::cpal::CpalBackend>, String>>,
     /// Physics settings, when open.
     pub physics_pane: Option<physics_pane::PhysicsPane>,
+    /// Sound graphs (procedural sounds from wired nodes).
+    pub sound_graph: Option<sound_graph_pane::SoundGraphPane>,
     /// Every collision shape drawn in the view (Physics › Show colliders in the viewport).
     pub show_colliders: bool,
     /// Lighting and look, when open.
@@ -479,6 +482,7 @@ impl Editor {
             profiler: None,
             lighting: None,
             physics_pane: None,
+            sound_graph: None,
             mixer_pane: None,
             level_dialog: None,
             script_console: None,
@@ -1526,6 +1530,7 @@ impl Editor {
         self.profiler_window(ui, renderer);
         self.lighting_box(ui);
         self.physics_box(ui);
+        self.sound_graph_box(ui);
         self.mixer_box(ui);
         self.script_console_box(ui);
         self.add_component_box(ui);
@@ -2075,6 +2080,10 @@ impl Editor {
                 let (settings, problem) = hearth_physics::Settings::load(&project);
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
+            Command::SoundGraphs => {
+                let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                self.sound_graph = Some(sound_graph_pane::SoundGraphPane::new(&project));
+            }
             Command::AddComponent => self.add_component = Some(add_component::AddComponent::default()),
             Command::ScriptConsole => self.script_console = Some(script_console::ScriptConsole::default()),
             Command::AudioMixing => self.mixer_pane = Some(mixer_pane::MixerPane::default()),
@@ -2305,6 +2314,7 @@ impl Editor {
             self.item(ui, Command::Lighting, "Lighting and look…", renderer);
             self.item(ui, Command::PhysicsSettings, "Physics…", renderer);
             self.item(ui, Command::AudioMixing, "Audio and mixing…", renderer);
+            self.item(ui, Command::SoundGraphs, "Sound graphs…", renderer);
             self.item(ui, Command::ScriptConsole, "Script console…", renderer);
             self.item(ui, Command::RemoteConsole, "Remote console (a running game)…", renderer);
             ui.separator();

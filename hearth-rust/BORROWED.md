@@ -23,3 +23,4 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+| 22 | Sound graphs (the MetaSounds idea, ideas only); the topology-preserving state-variable filter (Zavalishin, *The Art of VA Filter Design*, 2012; Simper's SVF notes); Paul Kellet's economy pink-noise filter (public, 1999) | our own code | `hearth-audio::graph`, the editor's Sound graphs | done |
