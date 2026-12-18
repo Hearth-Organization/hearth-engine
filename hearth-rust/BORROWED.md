@@ -34,6 +34,7 @@ notices kept next to the code (ideas only from closed engines).
 | 21 | The Model Context Protocol (the open MCP specification, modelcontextprotocol.io): JSON-RPC 2.0 over stdio, tools with JSON schemas, image results | our own code (the spec only) | `hearth-link::mcp`, `hearth-mcp` | done |
 | 22 | Sound graphs (the MetaSounds idea, ideas only); the topology-preserving state-variable filter (Zavalishin, *The Art of VA Filter Design*, 2012; Simper's SVF notes); Paul Kellet's economy pink-noise filter (public, 1999) | our own code | `hearth-audio::graph`, the editor's Sound graphs | done |
 | 24 | Effects as stacks of modules with events between emitters; ribbons and mesh particles; GPU particles sorted and shadowed | Niagara's ideas from Epic's public talks and docs (no code), GPU Gems 3 ch. 23 (soft, sorted particles), counting sort | `hearth-game::fx`, `hearth-render::gpu_particles*` | done |
+| 23 | Layered materials: slabs mixed horizontally and stacked vertically with a clear coat (Substrate's idea, from public talks; ideas only), baked to pictures | our own code | `hearth-game::layered`, the editor's Layered materials | done |
 
 ## Ideas from papers and talks (our own code; no engine's code copied)
 

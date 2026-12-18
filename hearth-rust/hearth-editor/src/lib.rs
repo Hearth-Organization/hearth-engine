@@ -50,6 +50,7 @@ pub mod lighting_pane;
 pub mod physics_pane;
 pub mod sandbox;
 pub mod sandbox_pane;
+pub mod layered_pane;
 pub mod fx_pane;
 pub mod sound_graph_pane;
 pub mod fracture_pane;
@@ -339,6 +340,8 @@ pub struct Editor {
     /// The sandbox open over the level (changes kept apart from it until merged).
     pub sandbox: Option<sandbox::Sandbox>,
     pub sandbox_pane: Option<sandbox_pane::SandboxPane>,
+    /// Layered materials (slabs stacked and mixed).
+    pub layered: Option<layered_pane::LayeredPane>,
     /// The effect editor (emitters as stacks of modules).
     pub fx_pane: Option<fx_pane::FxPane>,
     /// Sound graphs (procedural sounds from wired nodes).
@@ -505,6 +508,7 @@ impl Editor {
             physics_pane: None,
             sandbox: None,
             sandbox_pane: None,
+            layered: None,
             fx_pane: None,
             sound_graph: None,
             fracture_pane: None,
@@ -1619,6 +1623,7 @@ impl Editor {
         self.profiler_window(ui, renderer);
         self.lighting_box(ui);
         self.physics_box(ui);
+        self.layered_box(ui);
         self.fx_box(ui);
         self.sound_graph_box(ui);
         self.fracture_box(ui);
@@ -2201,6 +2206,10 @@ impl Editor {
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
             Command::Sandbox => self.sandbox_pane = Some(sandbox_pane::SandboxPane::default()),
+            Command::LayeredMaterials => {
+                let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                self.layered = Some(layered_pane::LayeredPane::new(&project));
+            }
             Command::Effects => self.open_fx(),
             Command::SoundGraphs => {
                 let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
@@ -2418,6 +2427,7 @@ impl Editor {
             ui.separator();
             self.item(ui, Command::Materials, "Materials…", renderer);
             self.item(ui, Command::MaterialCanvas, "Material canvas…", renderer);
+            self.item(ui, Command::LayeredMaterials, "Layered materials…", renderer);
             self.item(ui, Command::MaterialLibrary, "Add the default material library", renderer);
             ui.separator();
             self.item(ui, Command::Settings, "Settings…", renderer);
