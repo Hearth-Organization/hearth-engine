@@ -471,6 +471,15 @@ switch and a cheap setting for the i3/Intel laptop.
   their input at once, eased back only when it drifts from the host; test
   `the_joining_players_own_thing_moves_at_once_and_is_only_corrected_when_it_drifts`). The co-op lobby is the editor's Co-op window.
   Encryption of the link itself: X25519 keys, HKDF-SHA256 with the password, ChaCha20-Poly1305 (protocol 3; test in `tests/net.rs`).
+- [x] Networking upgrades (beyond the current engine; our own build of the ideas of relevancy, RPCs, lag
+  compensation and dedicated servers, protocol 4): relevance (`Host::radius`, a thing's own `Relevance` with its own
+  reach or kept to its owner; nearest first, far things updated every few updates, things out of reach leave a
+  player's game and come back; the Co-op window's "Each player gets"), calls on a component both ways (`Join::rpc`,
+  `Host::rpc`, the host's `RpcRules`: on the caller's own things or from anyone, refusals in plain words), lag-
+  compensated shots (`hearth-game::lagcomp`: the last second of where shared things with body shapes were, a shot
+  checked where its player saw them, up to `Host::max_rewind`; `Join::shoot`, `NetEvent::Shot`, `Host::rewound_ray`),
+  and a dedicated server (`hearth-game::server`, the `hearth-server` command: no window, software graphics when there
+  are any, a password needed). Tests `tests/net_upgrades.rs` and `lagcomp`'s own.
 - [x] Genre kits (Hearth's): `hearth-rts`, `hearth-kits`, `hearth-levelgen` (tests in each crate).
 
 ## Gameplay, physics, tools and audio (beyond the current engine: the UE 5.8 audit, Dec 18, 2026)

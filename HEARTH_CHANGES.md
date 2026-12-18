@@ -13,6 +13,14 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - Capes, skirts and coats on characters (Rust engine): hung from the bones, swinging as they walk and run, never through the body; a cloth quality setting (Off, Low, High).
 - One window, many games: a row of game tabs on top. + opens another game in this window; each game runs in its own engine and shows inside its tab, so switching is instant. On computers under 12 GB the games you aren't looking at pause after half a minute, and when memory runs short the one used longest ago is saved and closed (its tab says so; a click reopens it).
 
+## Online play upgrades (Dec 18, 2026)
+
+- Big worlds online: each player is sent only what's near them (the Co-op window's "Each player gets"), nearest
+  first, so the link stays light.
+- Calls on things both ways (open this door, play this effect), which the host only takes when its rules allow.
+- Shots are checked where the shooter saw their target, so hits that land on your screen land on the host.
+- `hearth-server`: run a game's host on a spare PC or server with no window (a password is required).
+
 ## Destruction (Dec 18, 2026)
 
 - Walls, crates and rocks break apart (`hearth-rust/hearth-fracture`): set up how in the editor's Destruction tab
