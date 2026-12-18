@@ -177,7 +177,7 @@ mod tests {
         assert!(s.iter().all(|p| p.length() <= 1.0));
         let mean = s.iter().copied().sum::<Vec2>() / 64.0;
         assert!(mean.length() < 0.08, "centred: {mean}");
-        assert!(s.iter().filter(|p| p.length() < 0.7071).count().abs_diff(32) <= 2, "half inside half the area");
+        assert!(s.iter().filter(|p| p.length() < std::f32::consts::FRAC_1_SQRT_2).count().abs_diff(32) <= 2, "half inside half the area");
         assert_eq!(disc_sample(0, 1), Vec2::ZERO);
     }
 
