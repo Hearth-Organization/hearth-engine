@@ -27,6 +27,15 @@ pub struct Body {
     /// Fallout's triangle: thin (below 1) to heavy (above 1), and muscle.
     pub weight: f32,
     pub muscle: f32,
+    // finer parts (Honey Select-style): each multiplies the broader slider above it
+    pub upper_arms: f32,
+    pub forearms: f32,
+    pub upper_arm_size: f32,
+    pub forearm_size: f32,
+    pub thigh_length: f32,
+    pub shin_length: f32,
+    pub neck_width: f32,
+    pub bust: f32,
 }
 
 impl Default for Body {
@@ -49,9 +58,20 @@ impl Default for Body {
             feet: 1.0,
             weight: 1.0,
             muscle: 1.0,
+            upper_arms: 1.0,
+            forearms: 1.0,
+            upper_arm_size: 1.0,
+            forearm_size: 1.0,
+            thigh_length: 1.0,
+            shin_length: 1.0,
+            neck_width: 1.0,
+            bust: 1.0,
         }
     }
 }
+
+/// The presets by name, in the creator's order.
+pub const PRESETS: &[&str] = &["tall", "petite", "slender", "athletic", "warrior", "curvy", "heavy"];
 
 impl Body {
     /// Some starting points (the creator's presets).
@@ -59,12 +79,63 @@ impl Body {
         let b = Body::default();
         match name {
             "tall" => Body { height: 1.1, legs: 1.08, neck: 1.05, head: 0.95, ..b },
-            "petite" => Body { height: 0.9, head: 1.08, legs: 0.95, shoulders: 0.92, hips: 0.95, ..b },
+            "petite" => Body { height: 0.93, shoulders: 0.94, arm_thickness: 0.94, weight: 0.95, ..b },
+            "warrior" => Body { height: 1.05, shoulders: 1.16, muscle: 1.3, upper_arm_size: 1.12, forearm_size: 1.08, neck_width: 1.12, thighs: 1.12, waist: 0.97, ..b },
+            "slender" => Body { height: 1.04, weight: 0.86, legs: 1.05, neck: 1.05, waist: 0.92, ..b },
             "athletic" => Body { height: 1.04, shoulders: 1.12, arm_thickness: 1.12, thighs: 1.1, calves: 1.1, waist: 0.95, muscle: 1.15, ..b },
             "curvy" => Body { hips: 1.18, thighs: 1.15, waist: 0.9, chest: 1.08, weight: 1.05, ..b },
             "heavy" => Body { weight: 1.3, waist: 1.25, chest: 1.1, hips: 1.12, thighs: 1.15, arm_thickness: 1.2, ..b },
             _ => b,
         }
+    }
+
+    /// Every slider by name (the creator's screen, saving and loading all use this list).
+    pub fn sliders(&mut self) -> [(&'static str, &mut f32); 25] {
+        [("height", &mut self.height), ("head", &mut self.head), ("neck", &mut self.neck), ("shoulders", &mut self.shoulders), ("chest", &mut self.chest), ("waist", &mut self.waist), ("hips", &mut self.hips), ("torso", &mut self.torso), ("arms", &mut self.arms), ("arm_thickness", &mut self.arm_thickness), ("hands", &mut self.hands), ("legs", &mut self.legs), ("thighs", &mut self.thighs), ("calves", &mut self.calves), ("feet", &mut self.feet), ("weight", &mut self.weight), ("muscle", &mut self.muscle), ("upper_arms", &mut self.upper_arms), ("forearms", &mut self.forearms), ("upper_arm_size", &mut self.upper_arm_size), ("forearm_size", &mut self.forearm_size), ("thigh_length", &mut self.thigh_length), ("shin_length", &mut self.shin_length), ("neck_width", &mut self.neck_width), ("bust", &mut self.bust)]
+    }
+
+    /// The range a slider may take (kept to adult proportions: height never under 0.85, head never over 1.1).
+    pub fn range(name: &str) -> (f32, f32) {
+        match name {
+            "height" => (0.85, 1.2),
+            "head" => (0.9, 1.1),
+            "weight" => (0.75, 1.5),
+            "muscle" => (0.75, 1.5),
+            _ => (0.6, 1.5),
+        }
+    }
+
+    /// The sliders as the creator saves them: only those changed from the default, "height=1.05,bust=1.1".
+    pub fn to_spec(&self) -> String {
+        let mut me = self.clone();
+        let mut d = Body::default();
+        let base: Vec<f32> = d.sliders().iter().map(|(_, v)| **v).collect();
+        me.sliders().iter().zip(base).filter(|((_, v), b)| (**v - b).abs() > 1e-4).map(|((k, v), _)| format!("{k}={:.3}", **v)).collect::<Vec<_>>().join(",")
+    }
+
+    /// A preset and any slider changes, as the creator saves them: "athletic,bust=1.1,legs=1.05".
+    pub fn from_spec(spec: &str) -> Body {
+        let mut parts = spec.split(',').map(str::trim).filter(|p| !p.is_empty());
+        let mut b = match parts.clone().next() {
+            Some(first) if !first.contains('=') => {
+                parts.next();
+                Body::preset(first)
+            }
+            _ => Body::default(),
+        };
+        for p in parts {
+            let Some((k, v)) = p.split_once('=') else { continue };
+            let Ok(v) = v.trim().parse::<f32>() else { continue };
+            let k = k.trim();
+            let (lo, hi) = Body::range(k);
+            if let Some((_, slot)) = b.sliders().into_iter().find(|(n, _)| *n == k) {
+                *slot = v.clamp(lo, hi);
+            }
+        }
+        // never smaller than an adult: height and head stay in range together
+        b.height = b.height.max(0.85);
+        b.head = b.head.min(1.1);
+        b
     }
 }
 
@@ -91,13 +162,14 @@ fn changes(b: &Body, bone: &str) -> Option<Change> {
         ("spine", _) => Change { length: b.torso, width: b.waist * thin, depth: b.waist.sqrt() * thin },
         ("chest", _) => Change { length: b.torso, width: b.chest * thin.sqrt(), depth: b.chest * thin.sqrt() },
         ("upperChest", _) => Change { length: b.torso, width: b.chest.sqrt() * b.muscle.sqrt(), depth: b.chest.sqrt() },
-        ("neck", _) => Change { length: b.neck, width: b.muscle.sqrt(), depth: b.muscle.sqrt() },
+        ("neck", _) => Change { length: b.neck, width: b.muscle.sqrt() * b.neck_width, depth: b.muscle.sqrt() * b.neck_width },
         ("head", _) => Change::even(b.head),
         (_, Some("Shoulder")) => Change { length: b.shoulders, width: b.muscle.sqrt(), depth: b.muscle.sqrt() },
-        (_, Some("UpperArm")) | (_, Some("LowerArm")) => Change { length: b.arms, width: limb(b.arm_thickness), depth: limb(b.arm_thickness) },
+        (_, Some("UpperArm")) => Change { length: b.arms * b.upper_arms, width: limb(b.arm_thickness * b.upper_arm_size), depth: limb(b.arm_thickness * b.upper_arm_size) },
+        (_, Some("LowerArm")) => Change { length: b.arms * b.forearms, width: limb(b.arm_thickness * b.forearm_size), depth: limb(b.arm_thickness * b.forearm_size) },
         (_, Some("Hand")) => Change::even(b.hands),
-        (_, Some("UpperLeg")) => Change { length: b.legs, width: limb(b.thighs), depth: limb(b.thighs) },
-        (_, Some("LowerLeg")) => Change { length: b.legs, width: limb(b.calves), depth: limb(b.calves) },
+        (_, Some("UpperLeg")) => Change { length: b.legs * b.thigh_length, width: limb(b.thighs), depth: limb(b.thighs) },
+        (_, Some("LowerLeg")) => Change { length: b.legs * b.shin_length, width: limb(b.calves), depth: limb(b.calves) },
         (_, Some("Foot")) | (_, Some("Toes")) => Change::even(b.feet),
         _ => return None,
     })
@@ -117,7 +189,10 @@ pub fn reshape(base: &ModelFile, body: &Body) -> ModelFile {
     let order = top_down(&file);
     let mut stretch = vec![Mat3::IDENTITY; n];
     for &i in &order {
-        let own = bone_name[i].and_then(|b| changes(body, b).map(|c| (b, c)));
+        // humanoid bones by their part; VRoid's chest-swing bones (J_Sec_*_Bust1) by name, the first of each chain
+        let node_name = file.nodes[i].name.to_ascii_lowercase();
+        let bust_root = node_name.contains("bust") && !parent[i].is_some_and(|p| file.nodes[p].name.to_ascii_lowercase().contains("bust"));
+        let own = bone_name[i].and_then(|b| changes(body, b).map(|c| (b, c))).or(if bust_root { Some(("bust", Change::even(body.bust))) } else { None });
         stretch[i] = match own {
             Some((name, c)) => {
                 // along the bone: toward its first humanoid child (or the parent's way for a last bone)
