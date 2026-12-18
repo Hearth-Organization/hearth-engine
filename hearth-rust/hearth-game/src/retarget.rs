@@ -192,6 +192,8 @@ pub const CMU_TO_VRM: &[(&str, &str)] = &[
 ];
 
 struct Bone {
+    /// -1 left arm, 1 right arm (upper arm, forearm, hand), 0 the rest: spread out from the body by `arm_spread`.
+    arm: f32,
     src: usize,
     node: usize,
     /// The motion's T-pose turn of this part, and the turn that lines the character's part up with it first.
@@ -212,6 +214,9 @@ pub struct Retarget {
     scale: f32,
     /// The whole character turned round the model's up axis (which way it faces and walks).
     yaw: Quat,
+    /// How far the arms are held out from the body (radians): anime builds and loose clothes are wider than the
+    /// person who was recorded, and arms that hang as close as theirs sink into the body.
+    pub arm_spread: f32,
     /// Rest rotations and every node's rest turn in the model.
     rest_world: Vec<Quat>,
     order: Vec<usize>,
@@ -252,7 +257,14 @@ impl Retarget {
                 }
                 None => Quat::IDENTITY,
             };
-            bones.push(Bone { src, node, src_ref: src_rot[src], line_up, rest_world: rest_world[node] });
+            let arm = if ["leftUpperArm", "leftLowerArm", "leftHand"].contains(&vname) {
+                -1.0
+            } else if ["rightUpperArm", "rightLowerArm", "rightHand"].contains(&vname) {
+                1.0
+            } else {
+                0.0
+            };
+            bones.push(Bone { arm, src, node, src_ref: src_rot[src], line_up, rest_world: rest_world[node] });
         }
         // the nodes from the roots down, so parents are worked out first
         let mut order = Vec::new();
@@ -261,7 +273,7 @@ impl Retarget {
             order.push(n);
             todo.extend(file.nodes[n].children.iter().rev().copied());
         }
-        Ok(Retarget { bones, align, hips_node, src_hips, src_hips_ref: src_pos[src_hips], tgt_hips_rest, scale: tgt_leg / src_leg, yaw: Quat::IDENTITY, rest_world, order, parent })
+        Ok(Retarget { bones, align, hips_node, src_hips, src_hips_ref: src_pos[src_hips], tgt_hips_rest, scale: tgt_leg / src_leg, yaw: Quat::IDENTITY, arm_spread: 0.2, rest_world, order, parent })
     }
 
     /// Turns the whole motion round the up axis (radians): which way the character faces and walks.
@@ -274,9 +286,18 @@ impl Retarget {
     pub fn pose(&self, bvh: &Bvh, t: f32, rest: &[Quat], locals: &mut [Quat]) -> Option<(usize, Vec3)> {
         let (src_rot, src_pos) = bvh.pose_at(t);
         let mut want = vec![None; locals.len()];
+        // which way the body faces (the hips' turn from the T-pose, level): the arms spread round it
+        let body = self.bones.iter().find(|b| b.src == self.src_hips).map(|b| self.align * (src_rot[b.src] * b.src_ref.inverse()) * self.align.inverse()).unwrap_or(Quat::IDENTITY);
+        let fwd = body * Vec3::Z;
+        let fwd = Vec3::new(fwd.x, 0.0, fwd.z).normalize_or(Vec3::Z);
         for b in &self.bones {
             let turn = self.align * (src_rot[b.src] * b.src_ref.inverse()) * self.align.inverse();
-            want[b.node] = Some(self.yaw * turn * b.line_up * b.rest_world);
+            let mut w = turn * b.line_up * b.rest_world;
+            if b.arm != 0.0 {
+                // out from the body (the model faces +Z, its left is +X): a hanging left arm turns toward +X
+                w = Quat::from_axis_angle(fwd, -b.arm * self.arm_spread) * w;
+            }
+            want[b.node] = Some(self.yaw * w);
         }
         let mut world = vec![Quat::IDENTITY; locals.len()];
         for &n in &self.order {
@@ -307,7 +328,7 @@ pub fn relax_hands(file: &ModelFile, rest: &[Quat], locals: &mut [Quat]) {
         if !(finger || thumb) {
             continue;
         }
-        let amount = if thumb { 0.25 } else if name.ends_with("Proximal") { 0.45 } else { 0.6 };
+        let amount = if thumb { 0.12 } else if name.ends_with("Proximal") { 0.28 } else { 0.22 };
         // curl toward the palm: round the model's front-to-back axis, down on either side
         let axis = Vec3::Z;
         let curl = Quat::from_axis_angle(axis, if left { -amount } else { amount });
