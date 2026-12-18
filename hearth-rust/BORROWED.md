@@ -23,3 +23,4 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+| 18 | Motion matching with trajectory, feet and a k-d tree search; spring-predicted trajectory | The published method: Clavet (GDC 2016), Holden et al. "Learned Motion Matching" (SIGGRAPH 2020), Holden's "Spring-It-On" article; no code taken | `hearth-game::motion_matching` | done |

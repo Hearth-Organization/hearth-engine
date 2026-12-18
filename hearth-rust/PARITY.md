@@ -292,6 +292,14 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
 - [x] Motion matching (MotionMatching): `hearth-game::motion_matching` (every moment of every clip described by the
   root's speed and where it's heading; a few times a second the best match for how the game wants the body to move
   is blended to; test `the_moment_that_matches_how_the_player_moves_is_played`).
+  Stronger (Dec 18): each moment described by the root's trajectory 0.2, 0.4 and 0.8 s on and which way it faces
+  then, its speed, and the feet's places and speeds (`features`), each kind scaled by its spread and weight
+  (`FeatureWeights`); what the game wants becomes a trajectory along a critically damped spring from a steered body
+  (`predict`, `MotionMatching::facing` for strafing), searched in a k-d tree (`KdTree`, the same answer as trying
+  every moment); the playing moment is kept unless another is better by `switch_bias`; `predicted` for the debug
+  view. Tests `the_kd_tree_finds_the_same_nearest_as_trying_every_one`,
+  `the_trajectory_eases_toward_what_is_wanted_and_turns_to_face_it`, `the_pose_keeps_a_stride_going_when_the_trajectories_tie`,
+  `turning_and_strafing_are_picked_by_where_the_body_will_go_and_face`.
 - [x] Cinematics (Maestro): `hearth-anim` timeline and `hearth-game::cinematics` (saved in levels: camera cuts,
   things moved and turned between eased keys, console lines at moments; the game sees through the shot's camera).
   Rendering a movie (`cinematics::render_movie`, the editor's Render a movie: an H.264 film through the shots'
