@@ -23,3 +23,4 @@ notices kept next to the code (ideas only from closed engines).
 | 15 | Godot as a second engine inside Hearth Engine (in a game tab) | Godot (MIT) | game tabs | planned |
 | 16 | ECS and scenes for the rewrite; Godot's 2D | Bevy, Godot | the rewrite | planned |
 | 17 | FBX and OBJ models (meshes, materials, textures, node trees) | ufbx (MIT or Unlicense), through its Rust bindings | `hearth-assets::fbx` | done (meshes, materials, skeletons and animations) |
+| 19 | Destruction: Voronoi fracture by clipping with the planes between sites, bonds broken by damage, pieces that fall as clusters, a node graph to set it up (ideas only, from public talks and papers on game destruction and Chaos/Dataflow's public docs); ear clipping (Meisters, 1975) | our own code | `hearth-fracture`, `hearth-game::destruction` | done |

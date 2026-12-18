@@ -33,6 +33,7 @@ pub fn registry() -> Registry {
     r.add::<crate::video::VideoScreen>("VideoScreen");
     r.add::<crate::streaming::StreamedLevel>("StreamedLevel");
     r.add::<crate::WhiteBox>("WhiteBox");
+    r.add::<crate::destruction::Destructible>("Destructible");
     r.add::<crate::materials::UseMaterial>("UseMaterial");
     r.add::<crate::Stain>("Stain");
     r.add::<crate::Prefab>("Prefab");
