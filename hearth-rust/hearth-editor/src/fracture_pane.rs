@@ -120,9 +120,24 @@ pub fn draw_pieces(ui: &mut egui::Ui, c: &Collection, explode: f32, size: egui::
         tris.push((depth, pts.map(|q| r.center() + (q - centre) * scale), col));
     }
     tris.sort_by(|a, b| a.0.total_cmp(&b.0));
+    p.add(egui::Shape::mesh(preview_mesh(&tris)));
+}
+
+/// The preview's triangles (far first) as one plain mesh. Drawn as outlined polygons, egui's smoothing stretched
+/// thin triangles into long shards across the picture.
+pub fn preview_mesh(tris: &[(f32, [egui::Pos2; 3], egui::Color32)]) -> egui::Mesh {
+    let mut m = egui::Mesh::default();
     for (_, pts, col) in tris {
-        p.add(egui::Shape::convex_polygon(pts.to_vec(), col, egui::Stroke::new(0.5, egui::Color32::from_black_alpha(90))));
+        if pts.iter().any(|q| !q.x.is_finite() || !q.y.is_finite()) {
+            continue;
+        }
+        let base = m.vertices.len() as u32;
+        for q in pts {
+            m.colored_vertex(*q, *col);
+        }
+        m.add_triangle(base, base + 1, base + 2);
     }
+    m
 }
 
 fn num(ui: &mut egui::Ui, label: &str, v: &mut f32, speed: f64) -> bool {
@@ -402,6 +417,27 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_is_one_plain_mesh_that_stays_in_its_box() {
+        let c = hearth_fracture::Graph::standard(24, 1).run(&box_mesh(Vec3::new(2.0, 0.15, 1.5))).unwrap();
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw_pieces(ui, &c, 0.35, egui::vec2(510.0, 380.0)));
+        out.textures_delta.clear();
+        let (clip, mesh) = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(m) => Some((s.clip_rect, m.clone())),
+                _ => None,
+            })
+            .max_by_key(|(_, m)| m.vertices.len())
+            .expect("the pieces are drawn as a mesh");
+        assert!(mesh.vertices.len() > 300, "{}", mesh.vertices.len());
+        for v in &mesh.vertices {
+            assert!(clip.expand(1.0).contains(v.pos), "a corner outside the preview: {:?} not in {clip:?}", v.pos);
+        }
+    }
 
     #[test]
     fn adding_a_step_wires_it_from_the_picked_one() {

@@ -150,7 +150,9 @@ pub fn clip(tris: &[Tri], plane: &Plane) -> (Vec<Tri>, Vec<Tri>) {
         }
         for k in 1..poly.len().saturating_sub(1) {
             let tri = [poly[0].0, poly[k].0, poly[k + 1].0];
-            if area(&tri) > 1e-14 {
+            let longest = (tri[1] - tri[0]).length_squared().max((tri[2] - tri[1]).length_squared()).max((tri[0] - tri[2]).length_squared());
+            // Slivers left out (they light black and add nothing).
+            if area(&tri) > longest * 1e-6 {
                 kept.push(tri);
             }
         }
@@ -227,28 +229,57 @@ fn inside_tri(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
     d1 > 0.0 && d2 > 0.0 && d3 > 0.0
 }
 
-/// Fills an anticlockwise polygon with triangles (ear clipping).
+/// Fills an anticlockwise polygon with triangles (ear clipping). Corners that are straight on (a cut's loop has many,
+/// and float noise bends them a hair either way) are dropped first, so no triangle comes out flat: flat ones drew
+/// as long shards in the editor's preview and lit black in the game.
 pub fn ear_clip(poly: &[Vec2]) -> Vec<[usize; 3]> {
-    let mut idx: Vec<usize> = (0..poly.len()).collect();
     let mut out = Vec::new();
+    if poly.len() < 3 {
+        return out;
+    }
+    let (lo, hi) = poly.iter().fold((Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)), |(lo, hi), p| (lo.min(*p), hi.max(*p)));
+    let span = (hi - lo).max_element().max(1e-6);
+    // How bent a corner must be to count, for this polygon's size.
+    let tol = 1e-6 * span * span;
+    let turn = |a: Vec2, b: Vec2, c: Vec2| (b - a).perp_dot(c - b);
+    let inside = |p: Vec2, a: Vec2, b: Vec2, c: Vec2| (b - a).perp_dot(p - a) > tol && (c - b).perp_dot(p - b) > tol && (a - c).perp_dot(p - c) > tol;
+    let mut idx: Vec<usize> = (0..poly.len()).collect();
     while idx.len() > 3 {
         let m = idx.len();
+        let corner = |k: usize| (idx[(k + m - 1) % m], idx[k], idx[(k + 1) % m]);
+        // A straight-on corner goes without a triangle.
+        if let Some(k) = (0..m).find(|&k| {
+            let (a, b, c) = corner(k);
+            turn(poly[a], poly[b], poly[c]).abs() <= tol
+        }) {
+            idx.remove(k);
+            continue;
+        }
         let ear = (0..m).find(|&k| {
-            let (a, b, c) = (idx[(k + m - 1) % m], idx[k], idx[(k + 1) % m]);
+            let (a, b, c) = corner(k);
             let (pa, pb, pc) = (poly[a], poly[b], poly[c]);
-            (pb - pa).perp_dot(pc - pb) > 1e-12 && !idx.iter().any(|&j| j != a && j != b && j != c && inside_tri(poly[j], pa, pb, pc))
+            turn(pa, pb, pc) > tol && !idx.iter().any(|&j| j != a && j != b && j != c && inside(poly[j], pa, pb, pc))
         });
         match ear {
             Some(k) => {
-                out.push([idx[(k + m - 1) % m], idx[k], idx[(k + 1) % m]]);
+                let (a, b, c) = corner(k);
+                out.push([a, b, c]);
                 idx.remove(k);
             }
-            // Only straight runs left (or a broken loop): a fan finishes it.
-            None => break,
+            // A broken loop: a fan finishes it, leaving out anything flat or backwards.
+            None => {
+                for k in 1..idx.len() - 1 {
+                    let (a, b, c) = (idx[0], idx[k], idx[k + 1]);
+                    if turn(poly[a], poly[b], poly[c]) > tol {
+                        out.push([a, b, c]);
+                    }
+                }
+                return out;
+            }
         }
     }
-    for k in 1..idx.len().saturating_sub(1) {
-        out.push([idx[0], idx[k], idx[k + 1]]);
+    if idx.len() == 3 && turn(poly[idx[0]], poly[idx[1]], poly[idx[2]]) > tol {
+        out.push([idx[0], idx[1], idx[2]]);
     }
     out
 }
@@ -256,6 +287,69 @@ pub fn ear_clip(poly: &[Vec2]) -> Vec<[usize; 3]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A real cap loop from fracturing a 4 m by 1 ft wall: a convex outline with runs of nearly straight corners
+    /// (float noise bends some a hair backwards). Ear clipping used to give up and fan it, making flat triangles
+    /// that egui drew as long shards across the Destruction preview.
+    #[test]
+    fn a_loop_with_nearly_straight_corners_fills_without_flat_triangles() {
+        let ring: Vec<Vec2> = [
+            (-0.05025201, -1.990934),
+            (-0.01364119, -1.9909341),
+            (-0.0146987, -1.3643519),
+            (-0.01929145, -1.3568234),
+            (-0.03265731, -1.3349136),
+            (-0.07164277, -1.2710073),
+            (-0.18526459, -1.0847551),
+            (-0.20663282, -1.0497277),
+            (-0.25263855, -0.9743136),
+            (-0.32018954, -0.8635819),
+            (-0.31967545, -1.1681684),
+            (-0.31959027, -1.218642),
+            (-0.31944108, -1.3070436),
+            (-0.31828687, -1.9909341),
+            (-0.28979486, -1.9909341),
+            (-0.24856925, -1.9909341),
+            (-0.17372921, -1.9909341),
+            (-0.07077137, -1.9909341),
+            (-0.06376231, -1.9909341),
+        ]
+        .iter()
+        .map(|&(x, y)| Vec2::new(x, y))
+        .collect();
+        let whole = signed_area(&ring);
+        let tris = ear_clip(&ring);
+        let areas: Vec<f32> = tris.iter().map(|&[a, b, c]| (ring[b] - ring[a]).perp_dot(ring[c] - ring[b]) * 0.5).collect();
+        let smallest = areas.iter().copied().fold(f32::MAX, f32::min);
+        assert!(smallest > whole * 1e-4, "no flat or backwards triangles: smallest {smallest} of {whole}");
+        assert!((areas.iter().sum::<f32>() - whole).abs() < whole * 1e-4, "it's all covered once: {} of {whole}", areas.iter().sum::<f32>());
+    }
+
+    /// Fracturing a thin wall: every piece is closed (its faces add up to nothing), has no flat triangles, lies in
+    /// its own Voronoi cell, and the pieces add up to the wall.
+    #[test]
+    fn a_fractured_wall_has_closed_pieces_without_flat_triangles() {
+        let half = Vec3::new(2.0, 0.15, 1.5);
+        let wall = box_mesh(half);
+        for seed in 0..4 {
+            let (lo, hi) = crate::voronoi::site_box(&wall);
+            let sites = crate::voronoi::uniform_sites(lo, hi, 24, seed);
+            let pieces = crate::voronoi::fracture(&wall, &sites);
+            let total: f32 = pieces.iter().map(|p| p.volume).sum();
+            assert!((total - 3.6).abs() < 1e-3, "seed {seed}: {total}");
+            for (k, p) in pieces.iter().enumerate() {
+                let skin: f32 = p.triangles.iter().map(area).sum();
+                let open: Vec3 = p.triangles.iter().map(|t| (t[1] - t[0]).cross(t[2] - t[0]) * 0.5).sum();
+                assert!(open.length() < skin * 1e-4, "seed {seed} piece {k} has a hole: {open}");
+                for t in &p.triangles {
+                    let longest = (t[1] - t[0]).length().max((t[2] - t[1]).length()).max((t[0] - t[2]).length());
+                    assert!(area(t) > longest * longest * 1e-7 || longest < 1e-4, "seed {seed} piece {k}: a flat triangle {t:?}");
+                }
+                let (lo, hi) = bounds(&p.triangles);
+                assert!(p.centre.cmpge(lo - 1e-3).all() && p.centre.cmple(hi + 1e-3).all(), "seed {seed} piece {k}: its centre is outside it");
+            }
+        }
+    }
 
     #[test]
     fn a_cut_box_stays_closed() {
