@@ -112,4 +112,4 @@ jobs:
           [ ${#files[@]} -gt 0 ] || exit 0
           tag="pictures-${GITHUB_REF_NAME//\//-}"
           gh release delete "$tag" --yes >/dev/null 2>&1 || true
-          gh release create "$tag" "${files[@]}" --draft --title "Pictures from ${GITHUB_REF_NAME} (${GITHUB_SHA::8})" --notes "Test pictures from run ${{ github.run_id }}."
+          out=$(gh release create "$tag" "${files[@]}" --draft --target "$GITHUB_SHA" --title "Pictures from ${GITHUB_REF_NAME} (${GITHUB_SHA::8})" --notes "Test pictures from run ${{ github.run_id }}." 2>&1) || { echo "::error title=Sharing the pictures::${out//$'\n'/%0A}"; exit 1; }
