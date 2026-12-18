@@ -368,6 +368,16 @@ switch and a cheap setting for the i3/Intel laptop.
   below).
 - [x] Microphone (Microphone): `hearth-audio::microphone` (the default input device as mono samples, how loud it is
   now, the last ten seconds kept; no microphone is a plain reason; test `the_microphone_is_heard_or_its_absence...`).
+- [x] Sound graphs (beyond the current engine; the MetaSounds idea, our own build): `hearth-audio::graph` (nodes:
+  parameters the game sets while it plays, oscillators, white and pink noise, envelopes, swept state-variable
+  filters, gain, mixing, echoes, drive, value ranges; checked for loops and missing wires in plain words; played
+  through Kira by `Audio::play_graph` with a handle that sets parameters and stops it, no allocation while playing;
+  rendered offline and saved as `.wav`; `.hsound` files; templates: engine hum by rpm, laser shot, wind by strength,
+  footstep), and the editor's Sound graphs tab (files and templates, the node graph to drag and wire, the picked
+  node's settings and wires, the parameters to try, the waveform, how much work it is, Play and Stop, Save and Save
+  as .wav). Tests in `graph`, `tests/audio.rs` (`sound_graphs_play_through_kira_and_are_drawn`, picture
+  `sound-graph-templates.png`) and the editor's `sound_graphs_show_the_nodes_and_the_waveform` (pictures
+  `screen-sound-graph-engine.png`, `screen-sound-graph-laser.png`).
 
 ## Animation and cinematics
 

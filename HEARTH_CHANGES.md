@@ -21,6 +21,12 @@ The whole engine in Hearth's own look, built from the approved mockups:
   and move things, Play, read logs, build and use every helper operation, with the same token and the same
   Settings › Claude switches as Claude. The Claude panel copies the set-up to paste into the app.
 
+## Sound graphs (Dec 18, 2026)
+
+- Sounds built from wired nodes instead of recordings (View › Sound graphs): an engine that rises with its rpm, wind
+  that follows its strength, lasers, footsteps. Try the game's values with sliders, see the waveform, Play, Save,
+  or save a `.wav`. The game sets the values while the sound plays.
+
 ## Online play upgrades (Dec 18, 2026)
 
 - Big worlds online: each player is sent only what's near them (the Co-op window's "Each player gets"), nearest

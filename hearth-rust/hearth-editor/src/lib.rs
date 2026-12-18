@@ -47,6 +47,7 @@ pub mod firstrun;
 pub mod profiler_pane;
 pub mod lighting_pane;
 pub mod physics_pane;
+pub mod sound_graph_pane;
 pub mod fracture_pane;
 pub mod ability_pane;
 pub mod mixer_pane;
@@ -326,6 +327,8 @@ pub struct Editor {
     pub sound: Option<Result<hearth_audio::Audio<kira::backend::cpal::CpalBackend>, String>>,
     /// Physics settings, when open.
     pub physics_pane: Option<physics_pane::PhysicsPane>,
+    /// Sound graphs (procedural sounds from wired nodes).
+    pub sound_graph: Option<sound_graph_pane::SoundGraphPane>,
     /// Destruction, open on the picked thing.
     pub fracture_pane: Option<fracture_pane::FracturePane>,
     /// Abilities and combat, open on the project's abilities file.
@@ -486,6 +489,7 @@ impl Editor {
             profiler: None,
             lighting: None,
             physics_pane: None,
+            sound_graph: None,
             fracture_pane: None,
             ability_pane: None,
             mixer_pane: None,
@@ -1537,6 +1541,7 @@ impl Editor {
         self.profiler_window(ui, renderer);
         self.lighting_box(ui);
         self.physics_box(ui);
+        self.sound_graph_box(ui);
         self.fracture_box(ui);
         self.ability_box(ui);
         self.mixer_box(ui);
@@ -2088,6 +2093,10 @@ impl Editor {
                 let (settings, problem) = hearth_physics::Settings::load(&project);
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
+            Command::SoundGraphs => {
+                let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
+                self.sound_graph = Some(sound_graph_pane::SoundGraphPane::new(&project));
+            }
             Command::Destruction => self.open_destruction(),
             Command::Abilities => {
                 let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
@@ -2325,6 +2334,7 @@ impl Editor {
             self.item(ui, Command::Destruction, "Destruction (how the picked thing breaks)…", renderer);
             self.item(ui, Command::Abilities, "Abilities and combat…", renderer);
             self.item(ui, Command::AudioMixing, "Audio and mixing…", renderer);
+            self.item(ui, Command::SoundGraphs, "Sound graphs…", renderer);
             self.item(ui, Command::ScriptConsole, "Script console…", renderer);
             self.item(ui, Command::RemoteConsole, "Remote console (a running game)…", renderer);
             ui.separator();

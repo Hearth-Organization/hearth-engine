@@ -1273,6 +1273,30 @@ fn the_material_canvas_makes_a_damp_wallpaper_type() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Sound graphs: the engine hum template, its rpm to try, its waveform; then the laser.
+#[test]
+fn sound_graphs_show_the_nodes_and_the_waveform() {
+    let Some(mut r) = renderer() else { return };
+    let mut ed = Editor::new(&mut r);
+    ed.settings = hearth_editor::settings::Settings::in_memory();
+    let dir = std::env::temp_dir().join(format!("hearth-sound-graphs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ed.folder = dir.clone();
+    ed.run(Command::SoundGraphs, &mut r);
+    let pane = ed.sound_graph.as_mut().expect("Sound graphs opens");
+    pane.picked = 6;
+    assert!(pane.wave.iter().any(|s| s.abs() > 0.05), "the hum is heard");
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-sound-graph-engine.png"), &img, 1600, 1000).unwrap();
+    let pane = ed.sound_graph.as_mut().unwrap();
+    pane.graph = hearth_audio::graph::templates().remove(1);
+    pane.picked = 0;
+    pane.refresh();
+    let img = screenshot(&mut ed, &mut r, [1600, 1000], 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-sound-graph-laser.png"), &img, 1600, 1000).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Claude in the editor, with the button that copies the MCP set-up for any AI app (hearth-mcp).
 #[test]
 fn the_claude_panel_offers_the_mcp_set_up() {
