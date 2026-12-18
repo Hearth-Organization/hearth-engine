@@ -274,6 +274,7 @@ pub struct ModelFile {
 impl ModelFile {
     /// The face shapes to mix into each mesh part for these expressions at these strengths (0..1): (mesh, part,
     /// [(shape, strength)]) for every part that changes.
+    #[allow(clippy::type_complexity)]
     pub fn expression_weights(&self, wanted: &[(&str, f32)]) -> Vec<(usize, usize, Vec<(usize, f32)>)> {
         let mut by_mesh: std::collections::BTreeMap<usize, Vec<(usize, f32)>> = Default::default();
         for &(name, strength) in wanted {
