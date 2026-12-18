@@ -498,7 +498,7 @@ fn main() {
     if shot.starts_with("clip") {
         // Six seconds: she turns side to side so her hair and skirt swing, blinks, talks, then smiles.
         let fps = 30u32;
-        let frames = fps * 6;
+        let frames = (fps as f32 * std::env::var("CLIP_SECONDS").ok().and_then(|v| v.parse().ok()).unwrap_or(6.0f32)) as u32;
         let tmp = out.join(format!(".{shot}.part.mp4"));
         let mut ff = std::process::Command::new("ffmpeg")
             .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-"])
@@ -511,26 +511,66 @@ fn main() {
         let spine = file.nodes.iter().position(|n| n.name.to_ascii_lowercase().ends_with("_c_spine") || n.name.eq_ignore_ascii_case("spine"));
         let head = file.nodes.iter().position(|n| n.name.to_ascii_lowercase().ends_with("_c_head") || n.name.eq_ignore_ascii_case("head"));
         let blink_at = [0.9f32, 2.6, 4.3, 5.5];
-        let mut springs = hearth_game::vrm::Springs::new(file, &locals);
+        // a motion (motion capture, BVH) to play on her: MOTION=file, MOTION_START=seconds in
+        let rest: Vec<Quat> = file.nodes.iter().map(|n| n.rotation).collect();
+        let motion = std::env::var("MOTION").ok().map(|p| hearth_game::retarget::Bvh::parse(&std::fs::read_to_string(p).expect("the motion file")).expect("a BVH motion"));
+        let start: f32 = std::env::var("MOTION_START").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5);
+        let yaw: f32 = std::env::var("MOTION_TURN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+        let fit = motion.as_ref().map(|b| {
+            let mut f = hearth_game::retarget::Retarget::new(b, file, &rest, hearth_game::retarget::CMU_TO_VRM).expect("the motion fits");
+            f.turn(yaw.to_radians());
+            f
+        });
+        let posed = |t: f32| -> (Vec<Quat>, Option<(usize, Vec3)>) {
+            match (&motion, &fit) {
+                (Some(b), Some(fit)) => {
+                    let mut p = rest.clone();
+                    let moved = fit.pose(b, start + t, &rest, &mut p);
+                    hearth_game::retarget::relax_hands(file, &rest, &mut p);
+                    hearth_game::vrm::apply_constraints(file, &rest, &mut p, moved);
+                    (p, moved)
+                }
+                _ => {
+                    let mut p = locals.clone();
+                    hearth_game::vrm::apply_constraints(file, &rest, &mut p, None);
+                    (p, None)
+                }
+            }
+        };
+        let (first, first_moved) = posed(0.0);
+        let mut springs = hearth_game::vrm::Springs::new(file, &first);
         for _ in 0..90 {
-            springs.step(file, &mut locals.clone(), 1.0 / 30.0);
+            springs.step_moved(file, &mut first.clone(), first_moved, 1.0 / 30.0);
         }
+        let cam_off = anime.camera.eye - anime.camera.target;
+        let cam_target0 = anime.camera.target;
+        let hips_node = file.humanoid.iter().find(|(n, _)| n == "hips").map(|&(_, i)| i);
         use std::io::Write;
         let stdin = ff.stdin.as_mut().unwrap();
         for f in 0..frames {
             let t = f as f32 / fps as f32;
-            let mut pose = locals.clone();
-            let sway = (t * std::f32::consts::TAU / 2.4).sin();
-            if let Some(n) = hips {
-                pose[n] = locals[n] * Quat::from_rotation_y(0.42 * sway);
+            let (mut pose, moved) = posed(t);
+            if motion.is_none() {
+                let sway = (t * std::f32::consts::TAU / 2.4).sin();
+                if let Some(n) = hips {
+                    pose[n] = locals[n] * Quat::from_rotation_y(0.42 * sway);
+                }
+                if let Some(n) = spine {
+                    pose[n] = locals[n] * Quat::from_rotation_y(0.12 * (t * std::f32::consts::TAU / 2.4 - 0.6).sin());
+                }
+                if let Some(n) = head {
+                    pose[n] = locals[n] * Quat::from_rotation_y(-0.25 * sway) * Quat::from_rotation_x(0.06 * (t * 2.1).sin());
+                }
             }
-            if let Some(n) = spine {
-                pose[n] = locals[n] * Quat::from_rotation_y(0.12 * (t * std::f32::consts::TAU / 2.4 - 0.6).sin());
+            let world = springs.step_moved(file, &mut pose, moved, 1.0 / fps as f32);
+            // the camera follows her (the hips, level)
+            if motion.is_some() {
+                if let Some(h) = hips_node {
+                    let at = (place * upright).transform_point3(world[h].w_axis.truncate());
+                    anime.camera.target = Vec3::new(at.x, at.y, cam_target0.z);
+                    anime.camera.eye = anime.camera.target + cam_off;
+                }
             }
-            if let Some(n) = head {
-                pose[n] = locals[n] * Quat::from_rotation_y(-0.25 * sway) * Quat::from_rotation_x(0.06 * (t * 2.1).sin());
-            }
-            let world = springs.step(file, &mut pose, 1.0 / fps as f32);
             for (k, (skin, _)) in skinned_info.iter().enumerate() {
                 anime.skinned[k].bones = hearth_game::vrm::bones(file, *skin, &world);
             }

@@ -7,6 +7,51 @@
 use glam::{Mat4, Quat, Vec3};
 use hearth_assets::ModelFile;
 
+/// Bones steered by others (VRM node constraints): run after the pose is set and before the springs. `rest`: the
+/// nodes' rest rotations; `locals`: the pose, changed in place for the steered bones.
+pub fn apply_constraints(file: &ModelFile, rest: &[Quat], locals: &mut [Quat], moved: Option<(usize, Vec3)>) {
+    if file.constraints.is_empty() {
+        return;
+    }
+    use hearth_assets::ConstraintKind;
+    let parent = parents(file);
+    let rest_world: Vec<Quat> = world_matrices(file, rest).iter().map(|m| m.to_scale_rotation_translation().1).collect();
+    let world = world_matrices_moved(file, locals, moved);
+    for c in &file.constraints {
+        let (n, s) = (c.node, c.source);
+        if n >= locals.len() || s >= locals.len() {
+            continue;
+        }
+        let w = c.weight.clamp(0.0, 1.0);
+        match c.kind {
+            ConstraintKind::Rotation => {
+                let delta = rest[s].inverse() * locals[s];
+                locals[n] = rest[n] * Quat::IDENTITY.slerp(delta, w);
+            }
+            ConstraintKind::Roll(axis) => {
+                let delta = rest[s].inverse() * locals[s];
+                let to_dst = rest_world[n].inverse() * rest_world[s];
+                let in_dst = to_dst * delta * to_dst.inverse();
+                // only the twist round the axis: take away the swing that tips the axis
+                let swing = Quat::from_rotation_arc(axis, (in_dst * axis).normalize_or(axis));
+                let twist = swing.inverse() * in_dst;
+                locals[n] = rest[n] * Quat::IDENTITY.slerp(twist, w);
+            }
+            ConstraintKind::Aim(axis) => {
+                let pw = parent[n].map(|p| world[p]).unwrap_or(Mat4::IDENTITY);
+                let (_, parent_turn, _) = pw.to_scale_rotation_translation();
+                let here = pw.transform_point3(file.nodes[n].translation);
+                let target = world[s].w_axis.truncate();
+                let from = parent_turn * rest[n] * axis;
+                let to = (target - here).normalize_or(from);
+                let turned = Quat::from_rotation_arc(from.normalize_or(Vec3::X), to) * parent_turn * rest[n];
+                let local = parent_turn.inverse() * turned;
+                locals[n] = rest[n].slerp(local, w);
+            }
+        }
+    }
+}
+
 /// Each node's parent (none for the roots).
 pub fn parents(file: &ModelFile) -> Vec<Option<usize>> {
     let mut p = vec![None; file.nodes.len()];
@@ -22,6 +67,11 @@ pub fn parents(file: &ModelFile) -> Vec<Option<usize>> {
 
 /// Every node's place in the model from local rotations (`locals`, one per node; translations and scales as made).
 pub fn world_matrices(file: &ModelFile, locals: &[Quat]) -> Vec<Mat4> {
+    world_matrices_moved(file, locals, None)
+}
+
+/// The same with one node moved to a place in the model (the hips, travelling with a motion).
+pub fn world_matrices_moved(file: &ModelFile, locals: &[Quat], moved: Option<(usize, Vec3)>) -> Vec<Mat4> {
     let mut world = vec![Mat4::IDENTITY; file.nodes.len()];
     let mut todo: Vec<(usize, Mat4)> = file.roots.iter().map(|&n| (n, Mat4::IDENTITY)).collect();
     let mut guard = 0;
@@ -31,7 +81,11 @@ pub fn world_matrices(file: &ModelFile, locals: &[Quat]) -> Vec<Mat4> {
             break;
         }
         let Some(node) = file.nodes.get(n) else { continue };
-        let m = parent * Mat4::from_scale_rotation_translation(node.scale, locals[n], node.translation);
+        let place = match moved {
+            Some((at, p)) if at == n => parent.inverse().transform_point3(p),
+            _ => node.translation,
+        };
+        let m = parent * Mat4::from_scale_rotation_translation(node.scale, locals[n], place);
         world[n] = m;
         todo.extend(node.children.iter().map(|&c| (c, m)));
     }
@@ -112,10 +166,15 @@ impl Springs {
     /// One step of `dt` seconds: the body's pose is in `locals` (the swinging joints' own rotations are replaced);
     /// returns the nodes' places with the swing in.
     pub fn step(&mut self, file: &ModelFile, locals: &mut [Quat], dt: f32) -> Vec<Mat4> {
+        self.step_moved(file, locals, None, dt)
+    }
+
+    /// The same with one node moved (the hips travelling with a motion: `world_matrices_moved`).
+    pub fn step_moved(&mut self, file: &ModelFile, locals: &mut [Quat], moved: Option<(usize, Vec3)>, dt: f32) -> Vec<Mat4> {
         for j in &self.joints {
             locals[j.node] = j.rest;
         }
-        let mut world = world_matrices(file, locals);
+        let mut world = world_matrices_moved(file, locals, moved);
         let dt = dt.clamp(0.0, 0.05);
         for j in &mut self.joints {
             let pw = j.parent.map(|p| world[p]).unwrap_or(Mat4::IDENTITY);

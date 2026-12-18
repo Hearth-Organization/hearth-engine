@@ -109,6 +109,25 @@ pub struct SpringCollider {
     pub tail: Option<Vec3>,
 }
 
+/// A bone steered by another (VRM 1.0's node constraints: VRoid's sleeves and twist bones follow the arm this way).
+#[derive(Clone, Copy, Debug)]
+pub struct NodeConstraint {
+    pub node: usize,
+    pub source: usize,
+    pub kind: ConstraintKind,
+    pub weight: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum ConstraintKind {
+    /// Points this axis (in its own space) at the source.
+    Aim(Vec3),
+    /// Copies the source's twist round this axis.
+    Roll(Vec3),
+    /// Copies the source's whole turn.
+    Rotation,
+}
+
 /// A named expression (VRM's "happy", "blink", "aa"...): face shapes to mix in, as (mesh, shape, strength 0..1).
 #[derive(Clone, Debug, Default)]
 pub struct Expression {
@@ -243,6 +262,10 @@ pub struct ModelFile {
     pub expressions: Vec<Expression>,
     /// Swinging hair and cloth (VRM 1.0's spring bones), and what they collide with.
     pub springs: Vec<SpringChain>,
+    /// Which node is which body part (VRM's humanoid bones: "hips", "spine", "leftUpperArm", ...).
+    pub humanoid: Vec<(String, usize)>,
+    /// Bones steered by others (VRM node constraints).
+    pub constraints: Vec<NodeConstraint>,
     pub spring_colliders: Vec<SpringCollider>,
     /// What was skipped or fixed while reading (lines and points, missing normals...).
     pub notes: Vec<String>,
@@ -509,6 +532,49 @@ fn springs_of(doc: &gltf::Document) -> (Vec<SpringChain>, Vec<SpringCollider>) {
     (chains, colliders)
 }
 
+/// A VRM's humanoid bones: VRM 1.0's map ("hips": {"node": 3}) or VRM 0.x's list ({"bone": "hips", "node": 3}).
+fn humanoid_of(doc: &gltf::Document) -> Vec<(String, usize)> {
+    let Some(ext) = doc.as_json().extensions.as_ref().map(|e| &e.others) else { return Vec::new() };
+    if let Some(map) = ext.get("VRMC_vrm").and_then(|v| v.get("humanoid")).and_then(|v| v.get("humanBones")).and_then(|v| v.as_object()) {
+        return map.iter().filter_map(|(k, v)| Some((k.clone(), v.get("node")?.as_u64()? as usize))).collect();
+    }
+    if let Some(list) = ext.get("VRM").and_then(|v| v.get("humanoid")).and_then(|v| v.get("humanBones")).and_then(|v| v.as_array()) {
+        return list.iter().filter_map(|b| Some((b.get("bone")?.as_str()?.to_string(), b.get("node")?.as_u64()? as usize))).collect();
+    }
+    Vec::new()
+}
+
+/// VRM 1.0's node constraints (VRMC_node_constraint on each node).
+fn constraints_of(doc: &gltf::Document) -> Vec<NodeConstraint> {
+    let mut out = Vec::new();
+    let axis = |a: &str| match a {
+        "PositiveX" | "X" => Vec3::X,
+        "NegativeX" => Vec3::NEG_X,
+        "PositiveY" | "Y" => Vec3::Y,
+        "NegativeY" => Vec3::NEG_Y,
+        "PositiveZ" | "Z" => Vec3::Z,
+        "NegativeZ" => Vec3::NEG_Z,
+        _ => Vec3::X,
+    };
+    for (i, n) in doc.as_json().nodes.iter().enumerate() {
+        let Some(c) = n.extensions.as_ref().and_then(|e| e.others.get("VRMC_node_constraint")).and_then(|v| v.get("constraint")) else { continue };
+        let pick = |k: &str| c.get(k);
+        let (kind, v) = if let Some(v) = pick("aim") {
+            (ConstraintKind::Aim(axis(v.get("aimAxis").and_then(|a| a.as_str()).unwrap_or("PositiveX"))), v)
+        } else if let Some(v) = pick("roll") {
+            (ConstraintKind::Roll(axis(v.get("rollAxis").and_then(|a| a.as_str()).unwrap_or("X"))), v)
+        } else if let Some(v) = pick("rotation") {
+            (ConstraintKind::Rotation, v)
+        } else {
+            continue;
+        };
+        let Some(source) = v.get("source").and_then(|s| s.as_u64()) else { continue };
+        let weight = v.get("weight").and_then(|w| w.as_f64()).unwrap_or(1.0) as f32;
+        out.push(NodeConstraint { node: i, source: source as usize, kind, weight });
+    }
+    out
+}
+
 fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<gltf::image::Data>]) -> ModelFile {
     let mut out = ModelFile::default();
     for (i, img) in images.iter().enumerate() {
@@ -626,6 +692,8 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
     }
     out.expressions = expressions_of(doc);
     (out.springs, out.spring_colliders) = springs_of(doc);
+    out.humanoid = humanoid_of(doc);
+    out.constraints = constraints_of(doc);
     for node in doc.nodes() {
         let (t, r, s) = node.transform().decomposed();
         let light = node.light().map(|l| {
