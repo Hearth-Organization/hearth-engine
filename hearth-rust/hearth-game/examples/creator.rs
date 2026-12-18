@@ -17,6 +17,11 @@ fn main() {
     let mut game = Game::new("Hearth Engine: Character Creator");
     game.update.add("creator", creator::system);
     game.add_ui("creator", creator::layer);
+    if args.get(1).map(String::as_str) == Some("--video") {
+        let out = PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "creator-video".into()));
+        video(game, &base, &out);
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("--shot") {
         let out = PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "creator-shots".into()));
         shots(game, &base, &out, &args[3.min(args.len())..]);
@@ -48,7 +53,7 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                     "body" => c.body = hearth_charmaker::shape::Body::from_spec(v),
                     "face" => c.face = hearth_charmaker::face::Face::from_spec(v),
                     "hair" => c.hair = v.to_string(),
-                    "colors" => c.colors = v.to_string(),
+                    "colors" => c.colors = hearth_charmaker::colors::Colors::from_spec(v),
                     "tab" => {
                         c.tab = match v {
                             "face" => creator::Tab::Face,
@@ -83,4 +88,131 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
         image::save_buffer(&file, &rgba, w, h, image::ColorType::Rgba8).expect("saving the shot");
         println!("saved {}", file.display());
     }
+}
+
+/// Applies one spec ("body:athletic+hair:bob+close") to the creator.
+fn set(c: &mut creator::Creator, spec: &str) {
+    for part in spec.split('+') {
+        let (k, v) = part.split_once(':').unwrap_or((part, ""));
+        match k {
+            "body" => c.body = hearth_charmaker::shape::Body::from_spec(v),
+            "face" => c.face = hearth_charmaker::face::Face::from_spec(v),
+            "hair" => c.hair = v.to_string(),
+            "colors" => c.colors = hearth_charmaker::colors::Colors::from_spec(v),
+            "tab" => {
+                c.tab = match v {
+                    "face" => creator::Tab::Face,
+                    "hair" => creator::Tab::Hair,
+                    "colors" => creator::Tab::Colors,
+                    "save" => creator::Tab::Save,
+                    _ => creator::Tab::Body,
+                }
+            }
+            "close" => c.close_up = true,
+            "far" => c.close_up = false,
+            "reset" => c.reset(),
+            "name" => c.name = v.to_string(),
+            _ => {}
+        }
+    }
+    c.mark_changed();
+}
+
+/// A short film of the creator: a script of choices, the turntable turning all the while; landscape (16:9) and
+/// vertical (9:16: the view above, the panel's top below).
+fn video(mut game: Game, base: &Path, out: &Path) {
+    std::fs::create_dir_all(out).expect("the video folder");
+    let (w, h) = (1600u32, 900u32);
+    let (vw, vh) = (1080u32, 1920u32);
+    let mut r = hearth_render::Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
+    creator::open(&mut game.world, base).expect("the base character");
+    let script: &[(&str, f32)] = &[
+        ("name:Molly+tab:body", 3.0),
+        ("body:athletic", 2.0),
+        ("body:curvy", 2.0),
+        ("body:warrior+tab:body", 2.0),
+        ("body:slender+tab:face+close", 2.0),
+        ("face:sharp", 2.0),
+        ("face:elf+hair:ponytail+tab:hair", 2.5),
+        ("colors:silver+tab:colors", 2.5),
+        ("hair:twintails+colors:midnight", 2.5),
+        ("far+face:cute+hair:bob+colors:crimson+body:petite+tab:body", 3.0),
+    ];
+    let fps = 30u32;
+    let pipe = |file: &Path, size: (u32, u32)| {
+        std::process::Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{}x{}", size.0, size.1), "-r", &fps.to_string(), "-i", "-"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-f", "mp4"])
+            .arg(file)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("ffmpeg")
+    };
+    let (land_tmp, vert_tmp) = (out.join(".creator.part.mp4"), out.join(".creator-vertical.part.mp4"));
+    let mut land = pipe(&land_tmp, (w, h));
+    let mut vert = pipe(&vert_tmp, (vw, vh));
+    let mut spin = 0.0f32;
+    let mut shooter = hearth_game::ui::Shooter::new(&mut r);
+    use std::io::Write;
+    for (spec, seconds) in script {
+        if let Some(c) = game.world.resource_mut::<creator::Creator>() {
+            set(c, spec);
+        }
+        // the rebuild happens before the first frame of each step
+        game.update.run(&mut game.world, 1.0 / fps as f32);
+        hearth_game::RendererJobs::run(&mut game.world, &mut r);
+        let frames = (seconds * fps as f32) as u32;
+        for _ in 0..frames {
+            spin += 0.55 / fps as f32;
+            if let Some(c) = game.world.resource_mut::<creator::Creator>() {
+                c.spin = (spin * 1.0).sin() * 0.9;
+            }
+            game.update.run(&mut game.world, 1.0 / fps as f32);
+            let rgba = shooter.shoot(&mut game, &mut r, 1).expect("a frame");
+            land.stdin.as_mut().unwrap().write_all(&rgba).expect("the landscape video");
+            vert.stdin.as_mut().unwrap().write_all(&vertical(&rgba, w, h, vw, vh)).expect("the vertical video");
+        }
+        println!("{spec}: {frames} frames");
+    }
+    drop(land.stdin.take());
+    drop(vert.stdin.take());
+    let ok = land.wait().map(|s| s.success()).unwrap_or(false) && vert.wait().map(|s| s.success()).unwrap_or(false);
+    if ok {
+        std::fs::rename(&land_tmp, out.join("creator.mp4")).expect("the landscape video");
+        std::fs::rename(&vert_tmp, out.join("creator-vertical.mp4")).expect("the vertical video");
+        println!("saved {}", out.display());
+    }
+}
+
+/// The vertical frame: the view (right of the panel) above, the panel below, on the creator's backdrop colour.
+fn vertical(src: &[u8], w: u32, h: u32, vw: u32, vh: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (vw * vh * 4) as usize];
+    for p in out.chunks_mut(4) {
+        p.copy_from_slice(&[44, 42, 66, 255]);
+    }
+    // copy a region scaled (nearest, sampled at 2x2 for smoothness) into a box
+    let mut blit = |sx: u32, sy: u32, sw: u32, sh: u32, dx: u32, dy: u32, dw: u32, dh: u32| {
+        for y in 0..dh {
+            for x in 0..dw {
+                let mut acc = [0u32; 4];
+                for (ox, oy) in [(0.25f32, 0.25f32), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                    let fx = sx as f32 + (x as f32 + ox) * sw as f32 / dw as f32;
+                    let fy = sy as f32 + (y as f32 + oy) * sh as f32 / dh as f32;
+                    let i = ((fy as u32).min(h - 1) * w + (fx as u32).min(w - 1)) as usize * 4;
+                    for k in 0..4 {
+                        acc[k] += src[i + k] as u32;
+                    }
+                }
+                let o = (((dy + y) * vw + dx + x) * 4) as usize;
+                for k in 0..4 {
+                    out[o + k] = (acc[k] / 4) as u8;
+                }
+            }
+        }
+    };
+    // the view: x 520..1520 of the landscape (the model), 1000x900, scaled to 1080 wide
+    blit(520, 0, 1000, 900, 0, 0, 1080, 972);
+    // the panel's top (name, tabs, presets, the first sliders), large enough to read
+    blit(8, 8, 436, 440, 75, 977, 930, 938);
+    out
 }

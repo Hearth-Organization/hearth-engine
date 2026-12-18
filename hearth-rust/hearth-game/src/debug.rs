@@ -136,6 +136,16 @@ impl DebugDraw {
                         self.line(p(t[2]), p(t[0]), color, true, 0.0);
                     }
                 }
+                // Each broken piece as the box round it.
+                ShapeKind::Hulls { hulls } => {
+                    for h in hulls.iter().take(256) {
+                        let lo = h.iter().copied().fold(Vec3::splat(f32::MAX), Vec3::min);
+                        let hi = h.iter().copied().fold(Vec3::splat(f32::MIN), Vec3::max);
+                        if lo.x <= hi.x {
+                            self.cube(m * Mat4::from_translation((lo + hi) * 0.5), (hi - lo) * 0.5, color, true);
+                        }
+                    }
+                }
                 ShapeKind::Heights { columns, rows, heights, size } => {
                     let (c, r) = (*columns as usize, *rows as usize);
                     if c < 2 || r < 2 || heights.len() != c * r {
