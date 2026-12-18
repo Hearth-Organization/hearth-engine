@@ -39,6 +39,7 @@ pub fn registry() -> Registry {
     r.add::<crate::Prefab>("Prefab");
     r.add::<crate::Tweens>("Tweens");
     r.add::<crate::scripting::Script>("Script");
+    r.add::<crate::combat::Combatant>("Combatant");
     r.add::<crate::Cinematic>("Cinematic");
     r.add::<crate::FirstPerson>("FirstPerson");
     r.add::<View>("View");
