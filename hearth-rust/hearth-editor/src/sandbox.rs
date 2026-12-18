@@ -260,7 +260,10 @@ pub fn list(level: &Path) -> Vec<PathBuf> {
 mod tests {
     use super::*;
 
-    fn level(things: &[(u64, Option<u64>, &str, f64, Option<u64>)]) -> Value {
+    /// A thing in a test level: id, sandbox tag, name, x, parent.
+    type Thing<'a> = (u64, Option<u64>, &'a str, f64, Option<u64>);
+
+    fn level(things: &[Thing]) -> Value {
         let entities: Vec<Value> = things
             .iter()
             .map(|(id, tag, name, x, parent)| {

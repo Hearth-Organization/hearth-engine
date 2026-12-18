@@ -146,7 +146,6 @@ impl Editor {
         if crate::tabs::shown(ui.ctx(), "Sandbox") {
             let sb = self.sandbox.as_mut();
             let open = sb.is_some();
-            let mut sb = sb;
             crate::tabs::place(ui.ctx(), egui::Window::new("Sandbox").title_bar(false).default_size([1100.0, 760.0]).fade_in(false), "Sandbox").show(ui.ctx(), |ui| {
                 crate::tabs::fill(ui);
                 ui.horizontal(|ui| {
@@ -171,7 +170,7 @@ impl Editor {
                     None => {}
                 }
                 ui.add_space(8.0);
-                match sb.as_deref_mut() {
+                match sb {
                     None => {
                         look::card().show(ui, |ui| {
                             ui.set_width(ui.available_width().max(1.0));
