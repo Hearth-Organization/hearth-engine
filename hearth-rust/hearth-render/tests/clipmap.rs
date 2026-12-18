@@ -24,6 +24,8 @@ fn far_shadows_stay_sharp_with_the_clipmap() {
         ambient: [0.15; 3],
         ..Scene::default()
     };
+    // shadow maps, not rays (the build machines' software card traces rays, which needs no clipmap)
+    scene.ray_tracing = false;
     scene.post.bloom = 0.0;
     scene.post.ao = 0.0;
     scene.post.reflections = 0.0;
