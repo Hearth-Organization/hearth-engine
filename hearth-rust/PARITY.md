@@ -143,6 +143,15 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   sun is; sun disc; stars at night; it lights the scene; tests `sky-noon.png`, `sky-sunset.png`, `sky-night.png`),
   drifting clouds lit by the sun and sky (`Sky::clouds`, `sky-clouds.png`), the moon opposite the sun
   (`Sky::moon`, `sky-moon.png`), or a colour gradient; set in the editor's Sky and light.
+- [x] Mesh to rigged character (5.8, Dec 18): `hearth-game::autorig::auto_rig` puts the humanoid skeleton (VRM
+  names) into any standing model without one (Tripo3D, Hearth Forge), found from the body's shape in slices (crotch,
+  arms, neck, hands, feet), and paints its skin weights (nearest bones on its own side); the result walks in crowds,
+  wears cloth and takes retargeted motion. MetaHuman DNA files: `hearth-assets::dna` reads a rig's descriptor and
+  definition (joints, hierarchy, neutral pose, face controls, blend-shape channels, meshes) following OpenRigLogic's
+  layout (MIT, notice in `hearth-assets/OPENRIGLOGIC-LICENSE.txt`), and writes them. Tests
+  `a_model_without_a_skeleton_gets_one_where_its_joints_really_are`, `the_rigged_model_bends_with_its_new_bones_and_is_drawn`,
+  `a_dna_rig_reads_back_as_it_was_written`, `a_damaged_or_wrong_file_is_said_in_plain_words`; picture
+  `autorig-posed.png`.
 - [x] Skinned meshes (animated characters drawn): `hearth-render` bends meshes by up to 128 bones on the graphics
   card, shadows included (`hearth-game` test `skinned-bent.png`).
 - [x] Hair (AtomTressFX): `hearth-game::hair` (strands grown on a patch, falling, swinging, blowing in the wind,
