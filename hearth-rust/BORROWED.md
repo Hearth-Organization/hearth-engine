@@ -29,3 +29,4 @@ notices kept next to the code (ideas only from closed engines).
 | What | From | Where |
 |------|------|-------|
 | Temporal upscaler: jittered history with a neighbourhood clamp; variance clipping; Catmull-Rom history in five taps; samples weighted by where they land | Karis, "High Quality Temporal Supersampling" (SIGGRAPH 2014); Salvi, "An Excursion in Temporal Supersampling" (GDC 2016); Jimenez, "Filmic SMAA" (SIGGRAPH 2016); public temporal-upscaler write-ups | `hearth-render/src/tsr.wgsl` |
+| Many shadowed lamps: an atlas of shadow views shared by the most important lamps, cached and redrawn on a budget | Shadow atlases and cached local-light shadow maps (a long-standing public technique); the idea of a fixed per-frame cost for many lights from Epic's public MegaLights notes (idea only) | `hearth-render/src/many_lights.rs` |

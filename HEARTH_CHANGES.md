@@ -15,6 +15,10 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - **Temporal upscaler** (like Unreal's TSR): the 3D picture is drawn at 67 %, 58 % or 50 % of the window and
   rebuilt to full size over a few frames, much sharper than stretching it. Settings: Off, Quality, Balanced,
   Performance (the laptop's pick), and sharpening; in the editor's Finish and the game's screen settings.
+- **Shadows for many lamps** (like Unreal's MegaLights): hundreds of lamps can cast shadows, not just the first
+  six. The lamps nearest and brightest in view share a set of small shadow pictures, a few redrawn each frame.
+  Noclip Protocol's fluorescent ceilings and Iron Horizon's yards at night. Off, Low (the laptop), Medium, High, Max
+  in the editor's Sky and light.
 
 ## 1.0
 

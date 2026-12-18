@@ -255,6 +255,14 @@ switch and a cheap setting for the i3/Intel laptop.
   The player's choice in the game's screen settings (`Settings::upscale`), the editor's Finish › Upscaler. Render
   tests `tests/upscale.rs` (`upscale-before-*.png`, `upscale-after-*.png`: closer to full size than a plain
   stretch at every quality, no trail while moving). Not yet: texture mip bias at the smaller size.
+- [x] Many shadowed lamps (MegaLights-style): `Scene::lamp_shadows` / `Environment::lamp_shadows` Off / Low (24
+  views of 128 px, 3 drawn a frame: the laptop) / Medium (64, 8) / High (128, 16) / Max (256, 32);
+  `hearth-render::many_lights`: past the first 4 spots and 2 lamps, the lamps that matter most to the camera (bright,
+  near, in view) share an atlas of shadow views (a spot or panel one, a ball or tube six), keep their views while
+  chosen, new or moved lamps drawn first and the rest again in turn; a view not drawn yet shines unshadowed. All
+  4096 clustered lamps can take part. The editor's Sky and light › Shadows for many lamps. Unit tests (choice,
+  budget, moved lamps) and render test `tests/many_lights.rs` (a ceiling of 100 panels: `many-lamps-before.png`,
+  `many-lamps-after-low.png`, `many-lamps-after-high.png`). Not yet: ray-traced lamp shadows past the nearest three.
 
 ## Physics (PhysX)
 

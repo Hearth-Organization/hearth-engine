@@ -17,6 +17,7 @@ pub mod gpu_times;
 pub mod compute;
 pub mod gpu_particles;
 pub mod instancing;
+pub mod many_lights;
 mod particles;
 mod post;
 pub mod rt;
@@ -26,6 +27,7 @@ pub mod vt;
 pub use compute::{ComputeId, ComputeRun};
 pub use gpu_particles::{GpuCollide, GpuEmitter};
 pub use instancing::{Instanced, InstancesId};
+pub use many_lights::LampShadows;
 pub use post::{halton_jitter, halton_jitter_n, Post, Upscale};
 pub use water::Water;
 
@@ -451,6 +453,9 @@ pub struct Scene {
     pub origin: glam::DVec3,
     /// Reflection and light probes (probes.rs): what's round them reflected and lighting what's inside their reach.
     pub probes: Vec<probes::Probe>,
+    /// Shadows for many lamps (many_lights.rs): past the first 4 spots and 2 lamps, the lamps that matter most
+    /// share an atlas of small shadow views, a few drawn again a frame. Off: only those first few.
+    pub lamp_shadows: LampShadows,
 }
 
 /// The ground under everything (a terrain): its colour and its heights over an area of the world.
@@ -553,7 +558,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new() }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new(), lamp_shadows: LampShadows::Off }
     }
 }
 
@@ -758,6 +763,17 @@ struct GpuMesh {
 
 pub struct Renderer {
     spot_pipeline: wgpu::RenderPipeline,
+    /// Many lamps' shadows (many_lights.rs): the atlas (one layer per view; one tiny layer while off) at its
+    /// setting, the views the shader reads, a buffer and binding per view drawn in a frame, the bookkeeping, and this
+    /// frame's first view per lamp (by its place in the scene's list).
+    atlas_map: wgpu::Texture,
+    atlas_array: wgpu::TextureView,
+    atlas_setting: LampShadows,
+    atlas_views: wgpu::Buffer,
+    atlas_view_bufs: Vec<wgpu::Buffer>,
+    atlas_groups: Vec<wgpu::BindGroup>,
+    atlas: many_lights::Atlas,
+    atlas_first: HashMap<usize, u32>,
     spot_map: wgpu::Texture,
     spot_views: Vec<wgpu::Buffer>,
     spot_groups: Vec<wgpu::BindGroup>,
@@ -1115,6 +1131,9 @@ impl Renderer {
                 // virtual texturing: the page cache and the page table (every size a level)
                 texture_entry(12, wgpu::TextureSampleType::Float { filterable: true }),
                 texture_entry(13, wgpu::TextureSampleType::Float { filterable: true }),
+                // many lamps' shadows: the atlas and its views
+                wgpu::BindGroupLayoutEntry { binding: 14, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2Array, multisampled: false }, count: None },
+                storage_entry(15),
             ],
         });
         let shadow_frame_layout = uniform_layout(&device, "shadow frame", wgpu::ShaderStages::VERTEX_FRAGMENT);
@@ -1280,6 +1299,15 @@ impl Renderer {
             .iter()
             .map(|b| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("spot view"), layout: &spot_view_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: b.as_entire_binding() }] }))
             .collect();
+        let atlas_view_bufs: Vec<wgpu::Buffer> = (0..many_lights::MOST_PER_FRAME)
+            .map(|_| device.create_buffer(&wgpu::BufferDescriptor { label: Some("lamp atlas view"), size: 64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }))
+            .collect();
+        let atlas_groups: Vec<wgpu::BindGroup> = atlas_view_bufs
+            .iter()
+            .map(|b| device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("lamp atlas view"), layout: &spot_view_layout, entries: &[wgpu::BindGroupEntry { binding: 0, resource: b.as_entire_binding() }] }))
+            .collect();
+        let atlas_views = storage_buffer(&device, "lamp atlas views", (LampShadows::Max.layers() as usize * std::mem::size_of::<many_lights::AtlasView>()) as u64);
+        let (atlas_map, atlas_array) = atlas_target(&device, LampShadows::Off);
         let sky_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("hearth sky"),
             layout: Some(&sky_layout),
@@ -1400,6 +1428,14 @@ impl Renderer {
             .create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
         Ok(Renderer {
             spot_pipeline,
+            atlas_map,
+            atlas_array,
+            atlas_setting: LampShadows::Off,
+            atlas_views,
+            atlas_view_bufs,
+            atlas_groups,
+            atlas: many_lights::Atlas::default(),
+            atlas_first: HashMap::new(),
             spot_map,
             spot_views,
             spot_groups,
@@ -2119,6 +2155,9 @@ impl Renderer {
                     g.spot_more[3] = slot as f32 + 1.0;
                 }
             }
+            if let Some(first) = self.atlas_first.get(&k) {
+                g.across[3] = *first as f32 + 1.0;
+            }
         }
         let (sun_dir, sun_color) = match scene.sun {
             Some(s) => {
@@ -2581,6 +2620,55 @@ impl Renderer {
         Renderer::draw_items_as(&mut pass, items.iter().filter(|i| item_in(i, &planes, 4)), true, slot == SUN_NEAR_SLOT);
     }
 
+    /// Draws one view of a lamp's shadow into its atlas layer (`i`: which of the frame's buffers to use).
+    fn atlas_view(&self, encoder: &mut wgpu::CommandEncoder, i: usize, layer: u32, m: Mat4, items: &[Item]) {
+        let (Some(buf), Some(group)) = (self.atlas_view_bufs.get(i), self.atlas_groups.get(i)) else { return };
+        self.queue.write_buffer(buf, 0, bytemuck::cast_slice(&m.to_cols_array()));
+        let view = self.atlas_map.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2), base_array_layer: layer, array_layer_count: Some(1), ..Default::default() });
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hearth lamp atlas shadow"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment { view: &view, depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }), stencil_ops: None }),
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.spot_pipeline);
+        pass.set_bind_group(0, group, &[]);
+        let planes = instancing::frustum_planes(m);
+        // copies' far meshes too: a lamp's view is short, so only the near copies are in it anyway
+        Renderer::draw_items_as(&mut pass, items.iter().filter(|it| item_in(it, &planes, 4)), true, false);
+    }
+
+    /// Plans this frame's many-lamp shadows: the atlas made for the scene's setting, the lamps that get views,
+    /// the views' list sent to the card; returns the views to draw (layer, matrix).
+    fn plan_lamp_shadows(&mut self, scene: &Scene) -> Vec<(u32, Mat4)> {
+        let setting = if scene.shadows { scene.lamp_shadows } else { LampShadows::Off };
+        if setting != self.atlas_setting {
+            (self.atlas_map, self.atlas_array) = atlas_target(&self.device, setting);
+            self.atlas_setting = setting;
+        }
+        self.atlas_first.clear();
+        if setting == LampShadows::Off || scene.lights.is_empty() {
+            return Vec::new();
+        }
+        let lights = &scene.lights[..scene.lights.len().min(MAX_LIGHTS + clusters::MAX_CLUSTERED)];
+        let mut skip = spot_shadow_list(scene);
+        skip.extend(point_shadow_list(scene));
+        let chosen = many_lights::choose(lights, &skip, &scene.camera, self.width as f32 / self.height.max(1) as f32, setting.layers());
+        let plan = self.atlas.plan(lights, &chosen, setting.layers(), setting.per_frame(), setting.size());
+        if !plan.views.is_empty() {
+            self.queue.write_buffer(&self.atlas_views, 0, bytemuck::cast_slice(&plan.views));
+        }
+        self.atlas_first = plan.first;
+        plan.draw
+    }
+
+    /// Lamps casting shadows from the many-lamp atlas in the last frame.
+    pub fn atlas_lamps(&self) -> usize {
+        self.atlas_first.len()
+    }
+
     fn frame_group(&self) -> wgpu::BindGroup {
         self.frame_group_with(&self.frame_buffer, &self.probes.view)
     }
@@ -2605,6 +2693,8 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::Sampler(&self.probes.sampler) },
                 wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(self.vt.as_ref().map(|v| &v.atlas_view).unwrap_or(&self.vt_none.0)) },
                 wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(self.vt.as_ref().map(|v| &v.table_view).unwrap_or(&self.vt_none.1)) },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&self.atlas_array) },
+                wgpu::BindGroupEntry { binding: 15, resource: self.atlas_views.as_entire_binding() },
             ],
         })
     }
@@ -2721,11 +2811,23 @@ impl Renderer {
         self.choose_mid(scene);
         self.update_virtual_texture(&scene.camera);
         self.make_fine_meshes(scene);
+        let atlas_draw = self.plan_lamp_shadows(scene);
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&self.frame_data(scene)));
         // The lamps past the first MAX_LIGHTS, listed in the clusters they reach.
         if scene.lights.len() > MAX_LIGHTS {
             let extra = &scene.lights[MAX_LIGHTS..];
-            let gpu: Vec<GpuLight> = extra.iter().take(clusters::MAX_CLUSTERED).map(gpu_light).collect();
+            let gpu: Vec<GpuLight> = extra
+                .iter()
+                .take(clusters::MAX_CLUSTERED)
+                .enumerate()
+                .map(|(j, l)| {
+                    let mut g = gpu_light(l);
+                    if let Some(first) = self.atlas_first.get(&(MAX_LIGHTS + j)) {
+                        g.across[3] = *first as f32 + 1.0;
+                    }
+                    g
+                })
+                .collect();
             let binned = clusters::bin(extra, &scene.camera, self.width as f32 / self.height.max(1) as f32);
             self.queue.write_buffer(&self.cluster_lights, 0, bytemuck::cast_slice(&gpu));
             self.queue.write_buffer(&self.cluster_ranges, 0, bytemuck::cast_slice(&binned.ranges));
@@ -2819,6 +2921,10 @@ impl Renderer {
                 for (face, m) in point_matrices(&scene.lights[k]).into_iter().enumerate() {
                     self.shadow_view(encoder, &self.point_map, slot * 6 + face, SPOT_SHADOWS + slot * 6 + face, m, &items);
                 }
+            }
+            // Many lamps' shadows: this frame's share of the atlas's views.
+            for (i, (layer, m)) in atlas_draw.iter().enumerate() {
+                self.atlas_view(encoder, i, *layer, *m, &items);
             }
         }
         self.gpu_mark(encoder, "shadows");
@@ -3363,6 +3469,23 @@ fn rt_shadow_target(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Texture {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     })
+}
+
+/// The many-lamp shadow atlas for a setting (one tiny layer while off, so there's always something bound).
+fn atlas_target(device: &wgpu::Device, s: LampShadows) -> (wgpu::Texture, wgpu::TextureView) {
+    let (size, layers) = if s == LampShadows::Off { (1, 1) } else { (s.size(), s.layers()) };
+    let t = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("hearth lamp shadow atlas"),
+        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layers },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let v = t.create_view(&wgpu::TextureViewDescriptor { dimension: Some(wgpu::TextureViewDimension::D2Array), ..Default::default() });
+    (t, v)
 }
 
 /// Which lights get a spot shadow (their places in the scene's list): the first spots, up to SPOT_SHADOWS.

@@ -114,6 +114,10 @@ fn damp_noise(p: vec3<f32>) -> f32 {
 // that page, or the best blurrier one loaded so far: slot x, slot y, its size, loaded).
 @group(0) @binding(12) var vt_pages: texture_2d<f32>;
 @group(0) @binding(13) var vt_table: texture_2d<f32>;
+// Many lamps' shadows (many_lights.rs): an atlas of small shadow views (a layer each) and where each looks.
+struct AtlasView { view_proj: mat4x4<f32>, info: vec4<f32> };  // info: layer, drawn yet, texel size, views of the lamp
+@group(0) @binding(14) var lamp_atlas: texture_depth_2d_array;
+@group(0) @binding(15) var<storage, read> atlas_views: array<AtlasView>;
 
 // The virtual texture's colour at a ground point; `lod` the size wanted (0 sharpest, from how fast uv changes).
 fn vt_color(world_xy: vec2<f32>, lod: f32) -> vec4<f32> {
@@ -204,6 +208,45 @@ fn lamp_lit(slot: i32, bulb: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
     for (var y = 0; y < 2; y++) {
         for (var x = 0; x < 2; x++) {
             lit += textureSampleCompareLevel(lamp_shadows, shadow_sampler, clamp(uv + (vec2<f32>(f32(x), f32(y)) - 0.5) * t, vec2<f32>(0.0), vec2<f32>(1.0)), layer, ndc.z - 0.0004);
+        }
+    }
+    return lit * 0.25;
+}
+
+// Is this point lit by a lamp whose shadow is in the many-lamp atlas (its first view `first`)? A lamp shining all
+// round has six views (the one this point is in is used); a view not drawn yet counts as lit.
+fn atlas_lit(first: i32, bulb: vec3<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
+    var k = first;
+    if (atlas_views[first].info.w > 1.5) {
+        let d = world - bulb;
+        let a = abs(d);
+        if (a.x >= a.y && a.x >= a.z) {
+            k = first + select(1, 0, d.x > 0.0);
+        } else if (a.y >= a.z) {
+            k = first + select(3, 2, d.y > 0.0);
+        } else {
+            k = first + select(5, 4, d.z > 0.0);
+        }
+    }
+    let v = atlas_views[k];
+    if (v.info.y < 0.5) {
+        return 1.0;
+    }
+    let t = v.info.z;
+    let p = v.view_proj * vec4<f32>(world + n * max(0.03, t * 6.0), 1.0);
+    if (p.w <= 0.0) {
+        return 1.0;
+    }
+    let ndc = p.xyz / p.w;
+    if (ndc.z > 1.0 || abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) {
+        return 1.0;
+    }
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    var lit = 0.0;
+    for (var y = 0; y < 2; y++) {
+        for (var x = 0; x < 2; x++) {
+            let at = clamp(uv + (vec2<f32>(f32(x), f32(y)) - 0.5) * t, vec2<f32>(t * 0.5), vec2<f32>(1.0 - t * 0.5));
+            lit += textureSampleCompareLevel(lamp_atlas, shadow_sampler, at, i32(v.info.x + 0.5), ndc.z - 0.0005);
         }
     }
     return lit * 0.25;
@@ -513,6 +556,9 @@ fn lamp_light(lt: Light, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: v
         }
     } else if (lt.spot_more.w > 0.5) {
         fall *= lamp_lit(i32(lt.spot_more.w) - 1, lt.pos_range.xyz, world, n);
+    }
+    if (lt.across.w > 0.5 && fall > 0.0) {
+        fall *= atlas_lit(i32(lt.across.w) - 1, lt.pos_range.xyz, world, n);
     }
     let to_shine = shine - world;
     return shade_wide(n, v, to_shine / max(length(to_shine), 0.0001), lt.color.rgb * fall * front, albedo, metallic, rough, clamp(lt.color.w / max(dist, 0.0001), 0.0, 2.0));

@@ -3741,6 +3741,15 @@ impl Editor {
             }
             done |= finished(&ui.add(egui::Slider::new(&mut env.exposure, 0.1..=4.0).logarithmic(true).text("Exposure")));
             done |= ui.checkbox(&mut env.shadows, "Sun shadows").changed();
+            ui.horizontal(|ui| {
+                ui.label("Shadows for many lamps");
+                egui::ComboBox::from_id_salt("lamp shadows").selected_text(env.lamp_shadows.name()).show_ui(ui, |ui| {
+                    for s in hearth_render::LampShadows::ALL {
+                        let what = if s == hearth_render::LampShadows::Off { "Off (the first 4 spots and 2 lamps)".to_string() } else { format!("{} ({} views, {} a frame)", s.name(), s.layers(), s.per_frame()) };
+                        done |= ui.selectable_value(&mut env.lamp_shadows, s, what).clicked();
+                    }
+                });
+            });
             done |= ui.checkbox(&mut env.ray_tracing, "Ray tracing (on graphics cards that have it)").changed();
         });
         egui::CollapsingHeader::new("Finish").default_open(true).show(ui, |ui| {
