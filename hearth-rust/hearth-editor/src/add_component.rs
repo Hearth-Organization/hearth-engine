@@ -38,6 +38,7 @@ const ENGINE: &[(&str, &str, &str, &str, look::Icon)] = &[
     ("Physics", "joint", "Joint (hinge)", "Swings on a hinge (doors, lids).", look::Icon::Turn),
     ("Physics", "push", "Push region", "Wind, a fan or water: pushes what's inside.", look::Icon::Sparkle),
     ("Physics", "walker", "Walker", "Walks on the ground, up steps and slopes.", look::Icon::Move),
+    ("Physics", "destructible", "Breaks", "Breaks into pieces when hit (set up in Destruction).", look::Icon::Solid),
     ("Audio", "emitter", "Sound emitter", "Plays a sound here, with distance falloff.", look::Icon::Sound),
     ("Audio", "listener", "Listener", "Hears for the player (the head or camera).", look::Icon::Sound),
     ("AI and pathing", "hunter", "Hunter", "A monster: hears, sees, hunts the players.", look::Icon::Empty),
@@ -70,6 +71,7 @@ fn has(w: &World, e: Entity, key: &str) -> bool {
         "joint" => w.has::<hearth_physics::Joint>(e),
         "push" => w.has::<hearth_physics::ForceRegion>(e),
         "walker" => w.has::<hearth_game::Walker>(e),
+        "destructible" => w.has::<hearth_game::destruction::Destructible>(e),
         "emitter" => w.has::<hearth_audio::Emitter>(e),
         "listener" => w.has::<hearth_audio::Listener>(e),
         "hunter" => w.has::<hearth_nav::hunt::Hunter>(e),
@@ -214,6 +216,15 @@ pub fn add(w: &mut World, e: Entity, part: &Part) -> String {
         "hunter" => w.insert(e, hearth_nav::hunt::Hunter::default()),
         "navigator" => w.insert(e, hearth_nav::Navigator::default()),
         "prey" => w.insert(e, hearth_nav::hunt::Prey),
+        "destructible" => {
+            w.insert(e, hearth_game::destruction::Destructible::default());
+            if !w.has::<Body>(e) {
+                w.insert(e, Body::Fixed);
+            }
+            if !w.has::<hearth_physics::Shape>(e) {
+                w.insert(e, hearth_physics::Shape::new(hearth_physics::ShapeKind::Box { half: glam::Vec3::splat(0.5) }));
+            }
+        }
         "script" => w.insert(e, hearth_game::scripting::Script { file: String::new() }),
         "tweens" => w.insert(e, hearth_game::Tweens::default()),
         "fighter" => w.insert(e, hearth_game::combat::Combatant::default()),

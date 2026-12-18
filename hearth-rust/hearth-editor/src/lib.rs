@@ -46,6 +46,7 @@ pub mod firstrun;
 pub mod profiler_pane;
 pub mod lighting_pane;
 pub mod physics_pane;
+pub mod fracture_pane;
 pub mod ability_pane;
 pub mod mixer_pane;
 pub mod level_dialogs;
@@ -324,6 +325,8 @@ pub struct Editor {
     pub sound: Option<Result<hearth_audio::Audio<kira::backend::cpal::CpalBackend>, String>>,
     /// Physics settings, when open.
     pub physics_pane: Option<physics_pane::PhysicsPane>,
+    /// Destruction, open on the picked thing.
+    pub fracture_pane: Option<fracture_pane::FracturePane>,
     /// Abilities and combat, open on the project's abilities file.
     pub ability_pane: Option<ability_pane::AbilityPane>,
     /// Every collision shape drawn in the view (Physics › Show colliders in the viewport).
@@ -482,6 +485,7 @@ impl Editor {
             profiler: None,
             lighting: None,
             physics_pane: None,
+            fracture_pane: None,
             ability_pane: None,
             mixer_pane: None,
             level_dialog: None,
@@ -1532,6 +1536,7 @@ impl Editor {
         self.profiler_window(ui, renderer);
         self.lighting_box(ui);
         self.physics_box(ui);
+        self.fracture_box(ui);
         self.ability_box(ui);
         self.mixer_box(ui);
         self.script_console_box(ui);
@@ -2082,6 +2087,7 @@ impl Editor {
                 let (settings, problem) = hearth_physics::Settings::load(&project);
                 self.physics_pane = Some(physics_pane::PhysicsPane { settings, problem });
             }
+            Command::Destruction => self.open_destruction(),
             Command::Abilities => {
                 let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
                 self.ability_pane = Some(ability_pane::AbilityPane::open(&project));
@@ -2315,6 +2321,7 @@ impl Editor {
             self.item(ui, Command::ConsoleAndLogs, "Console and logs…", renderer);
             self.item(ui, Command::Lighting, "Lighting and look…", renderer);
             self.item(ui, Command::PhysicsSettings, "Physics…", renderer);
+            self.item(ui, Command::Destruction, "Destruction (how the picked thing breaks)…", renderer);
             self.item(ui, Command::Abilities, "Abilities and combat…", renderer);
             self.item(ui, Command::AudioMixing, "Audio and mixing…", renderer);
             self.item(ui, Command::ScriptConsole, "Script console…", renderer);
@@ -3525,6 +3532,27 @@ impl Editor {
                 }
             });
         }
+        let mut open_destruction = false;
+        if let Some(d) = w.get_mut::<hearth_game::destruction::Destructible>(e) {
+            egui::CollapsingHeader::new("Breaks").default_open(true).show(ui, |ui| {
+                if ui.button("Open Destruction").on_hover_text("How it breaks: its pieces, set up as steps, and Bake").clicked() {
+                    open_destruction = true;
+                }
+                ui.label(if d.file.is_empty() { "Breaks round wherever it's hit".to_string() } else { format!("Breaks into the pieces in {}", d.file) });
+                if d.file.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label("Pieces");
+                        done |= finished(&ui.add(egui::DragValue::new(&mut d.pieces).range(2..=128)));
+                    });
+                }
+                done |= finished(&ui.add(egui::Slider::new(&mut d.strength, 1.0..=10_000.0).logarithmic(true).text("Strength (a m²)")));
+                done |= finished(&ui.add(egui::Slider::new(&mut d.debris_seconds, 0.5..=120.0).logarithmic(true).text("Debris stays (s)")));
+            });
+        }
+        if open_destruction {
+            self.open_destruction();
+        }
+        let w = &mut self.game.world;
         if let Some(c) = w.get_mut::<hearth_game::combat::Combatant>(e) {
             egui::CollapsingHeader::new("Fighter").default_open(true).show(ui, |ui| {
                 if ui.button("Open Abilities and combat").on_hover_text("Its abilities, effects and combo, and a fight to try them on").clicked() {
@@ -3591,6 +3619,9 @@ impl Editor {
                     }
                     ShapeKind::Mesh { triangles, .. } => {
                         ui.label(format!("A mesh of {} triangles", triangles.len()));
+                    }
+                    ShapeKind::Hulls { hulls } => {
+                        ui.label(format!("{} broken pieces (hulls)", hulls.len()));
                     }
                     ShapeKind::Heights { columns, rows, size, .. } => {
                         ui.label(format!("Ground from {columns} by {rows} heights over {:.0} by {:.0} m", size.x, size.y));

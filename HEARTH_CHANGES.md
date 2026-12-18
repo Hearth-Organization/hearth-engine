@@ -20,6 +20,13 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - Shots are checked where the shooter saw their target, so hits that land on your screen land on the host.
 - `hearth-server`: run a game's host on a spare PC or server with no window (a password is required).
 
+## Destruction (Dec 18, 2026)
+
+- Walls, crates and rocks break apart (`hearth-rust/hearth-fracture`): set up how in the editor's Destruction tab
+  (steps you wire together, the pieces shown pulled apart, Bake), or let them break round wherever they're hit.
+- The pieces fall with real physics, what's built into the ground keeps standing, and small debris tidies itself
+  away once it has come to rest, so a long fight stays light on the laptop.
+
 ## Rendering past Unreal Engine 5.8's list (Dec 18, 2026, in progress)
 
 - **Temporal upscaler** (like Unreal's TSR): the 3D picture is drawn at 67 %, 58 % or 50 % of the window and
