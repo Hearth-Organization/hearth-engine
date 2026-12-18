@@ -66,6 +66,9 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                     "close" => c.close_up = true,
                     "far" => c.close_up = false,
                     "random" => c.randomize(),
+                    "save" => {
+                        let _ = c.save();
+                    }
                     "reset" => c.reset(),
                     "spin" => c.spin = v.parse().unwrap_or(0.0),
                     "name" => c.name = v.to_string(),
@@ -74,7 +77,8 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
             }
             c.mark_changed();
         }
-        // build, then draw a few frames (the image settles)
+        // build, then draw a few frames (the model on screen, a card made if one was asked for)
+        let mut shooter = hearth_game::ui::Shooter::new(&mut r);
         for _ in 0..4 {
             game.update.run(&mut game.world, 1.0 / 30.0);
             hearth_game::RendererJobs::run(&mut game.world, &mut r);
@@ -82,8 +86,11 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                 break;
             }
         }
-        game.update.run(&mut game.world, 1.0 / 30.0);
-        let rgba = hearth_game::ui::screenshot(&mut game, &mut r, 3).expect("the screenshot");
+        let mut rgba = Vec::new();
+        for _ in 0..4 {
+            game.update.run(&mut game.world, 1.0 / 30.0);
+            rgba = shooter.shoot(&mut game, &mut r, 1).expect("the screenshot");
+        }
         let file = out.join(format!("{i:02}-{}.png", spec.replace([':', '+', ',', '='], "_")));
         image::save_buffer(&file, &rgba, w, h, image::ColorType::Rgba8).expect("saving the shot");
         println!("saved {}", file.display());

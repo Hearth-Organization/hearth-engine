@@ -115,6 +115,12 @@ pub struct Creator {
     pub said: String,
     /// What mod packs add (presets, bases).
     pub packs: Packs,
+    /// A card waiting to be made from the next picture (after a save).
+    portrait: Option<PathBuf>,
+    /// Frames drawn since the model was last rebuilt (a card waits for the new model to be on screen).
+    shown: u32,
+    /// Cards' portraits shown in the Save tab, kept with when the file last changed.
+    thumbs: std::collections::HashMap<PathBuf, (std::time::SystemTime, egui::TextureHandle)>,
     dirty: bool,
     building: bool,
     built: Option<Built>,
@@ -152,6 +158,9 @@ impl Creator {
             folder: PathBuf::from("characters"),
             said: String::new(),
             packs: Packs::read(Path::new("mods")),
+            portrait: None,
+            shown: 0,
+            thumbs: Default::default(),
             dirty: true,
             building: false,
             built: None,
@@ -197,12 +206,18 @@ impl Creator {
         let part = file.with_extension("json.part");
         std::fs::write(&part, text).map_err(|e| e.to_string())?;
         std::fs::rename(&part, &file).map_err(|e| e.to_string())?;
+        // and a card: a portrait from the next picture, with the character inside it
+        self.portrait = Some(file.with_extension("png"));
         Ok(file)
     }
 
     pub fn load(&mut self, file: &Path) -> Result<(), String> {
-        let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
-        let c: Character = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let c: Character = if file.extension().is_some_and(|x| x.eq_ignore_ascii_case("png")) {
+            read_card(&std::fs::read(file).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", file.display()))?
+        } else {
+            let text = std::fs::read_to_string(file).map_err(|e| e.to_string())?;
+            serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?
+        };
         let base = PathBuf::from(&c.base);
         if !c.base.is_empty() && base != self.base_path && base.exists() {
             self.switch_base(&base)?;
@@ -211,10 +226,12 @@ impl Creator {
         Ok(())
     }
 
-    /// The characters saved in the folder, by name.
+    /// The characters saved in the folder (or dropped in: cards from others), by name: a card where there is one.
     pub fn saved(&self) -> Vec<PathBuf> {
-        let mut out: Vec<PathBuf> = std::fs::read_dir(&self.folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
+        let mut out: Vec<PathBuf> = std::fs::read_dir(&self.folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "json" || x == "png")).collect();
         out.sort();
+        let cards: std::collections::HashSet<PathBuf> = out.iter().filter(|p| p.extension().is_some_and(|x| x == "png")).map(|p| p.with_extension("")).collect();
+        out.retain(|p| p.extension().is_some_and(|x| x == "png") || !cards.contains(&p.with_extension("")));
         out
     }
 
@@ -268,6 +285,91 @@ impl Creator {
     pub fn busy(&self) -> bool {
         self.dirty || self.building
     }
+}
+
+/// The text chunk a card keeps its character in.
+const CARD_KEY: &str = "hearth-character";
+
+/// A character card: the portrait as a PNG, with the character (as JSON) in a text chunk.
+pub fn card_bytes(rgba: &[u8], width: u32, height: u32, c: &Character) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let json = serde_json::to_string(c).map_err(|e| e.to_string())?;
+        enc.add_itxt_chunk(CARD_KEY.into(), json).map_err(|e| e.to_string())?;
+        let mut w = enc.write_header().map_err(|e| e.to_string())?;
+        w.write_image_data(rgba).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
+/// The character in a card (a PNG made by `card_bytes`).
+pub fn read_card(bytes: &[u8]) -> Result<Character, String> {
+    let dec = png::Decoder::new(std::io::Cursor::new(bytes));
+    let reader = dec.read_info().map_err(|e| e.to_string())?;
+    let info = reader.info();
+    for t in &info.utf8_text {
+        if t.keyword == CARD_KEY {
+            let text = t.get_text().map_err(|e| e.to_string())?;
+            return serde_json::from_str(&text).map_err(|e| e.to_string());
+        }
+    }
+    for t in &info.uncompressed_latin1_text {
+        if t.keyword == CARD_KEY {
+            return serde_json::from_str(&t.text).map_err(|e| e.to_string());
+        }
+    }
+    Err("this picture isn't a character card".into())
+}
+
+/// The portrait: a 3:4 cut of the view beside the panel, scaled to 384x512.
+fn portrait(rgba: &[u8], w: u32, h: u32) -> (Vec<u8>, u32, u32) {
+    let panel = (w as f32 * 0.3).clamp(300.0, 420.0) + 32.0;
+    let cut_h = h as f32;
+    let cut_w = (cut_h * 0.75).min(w as f32 - panel);
+    let cx = (panel + w as f32) * 0.5;
+    let x0 = (cx - cut_w * 0.5).max(0.0);
+    let (ow, oh) = (384u32, 512u32);
+    let mut out = vec![0u8; (ow * oh * 4) as usize];
+    for y in 0..oh {
+        for x in 0..ow {
+            let mut acc = [0u32; 4];
+            for (ox, oy) in [(0.25f32, 0.25f32), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
+                let sx = (x0 + (x as f32 + ox) * cut_w / ow as f32) as u32;
+                let sy = ((y as f32 + oy) * cut_h / oh as f32) as u32;
+                let i = (sy.min(h - 1) * w + sx.min(w - 1)) as usize * 4;
+                for k in 0..4 {
+                    acc[k] += rgba[i + k] as u32;
+                }
+            }
+            let o = ((y * ow + x) * 4) as usize;
+            for k in 0..3 {
+                out[o + k] = (acc[k] / 4) as u8;
+            }
+            out[o + 3] = 255;
+        }
+    }
+    (out, ow, oh)
+}
+
+/// A card's portrait for the Save tab (loaded once, again when the file changes).
+fn thumb(ctx: &egui::Context, cache: &mut std::collections::HashMap<PathBuf, (std::time::SystemTime, egui::TextureHandle)>, path: &Path) -> Option<egui::TextureHandle> {
+    if !path.extension().is_some_and(|x| x == "png") {
+        return None;
+    }
+    let changed = std::fs::metadata(path).and_then(|m| m.modified()).ok()?;
+    if let Some((when, tex)) = cache.get(path) {
+        if *when == changed {
+            return Some(tex.clone());
+        }
+    }
+    let img = image::open(path).ok()?.to_rgba8();
+    let size = [img.width() as usize, img.height() as usize];
+    let tex = ctx.load_texture(path.display().to_string(), egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR);
+    cache.insert(path.to_path_buf(), (changed, tex.clone()));
+    Some(tex)
 }
 
 fn file_name(name: &str) -> String {
@@ -345,6 +447,37 @@ pub fn system(world: &mut World) {
                 if let Some(c) = w.resource_mut::<Creator>() {
                     c.built = Some(built);
                     c.building = false;
+                    c.shown = 0;
+                }
+            }));
+        }
+    }
+    // a card waiting: the next picture's portrait, with the character inside
+    if let Some(c) = world.resource_mut::<Creator>() {
+        if !c.busy() {
+            c.shown = c.shown.saturating_add(1);
+        }
+    }
+    let card = world.resource_mut::<Creator>().filter(|c| !c.busy() && c.shown >= 2).and_then(|c| c.portrait.take().map(|p| (p, c.character())));
+    if let Some((path, character)) = card {
+        if let Some(jobs) = world.resource_mut::<RendererJobs>() {
+            jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
+                let t = r.picture();
+                let (pw, ph) = (t.width(), t.height());
+                let said = r
+                    .read_rgba(t)
+                    .and_then(|rgba| {
+                        let (img, cw, ch) = portrait(&rgba, pw, ph);
+                        card_bytes(&img, cw, ch, &character)
+                    })
+                    .and_then(|bytes| {
+                        let part = path.with_extension("png.part");
+                        std::fs::write(&part, bytes).and_then(|_| std::fs::rename(&part, &path)).map_err(|e| e.to_string())
+                    })
+                    .map(|_| format!("Saved {} and its card", character.name))
+                    .unwrap_or_else(|e| format!("Saved, but the card couldn't be made: {e}"));
+                if let Some(c) = w.resource_mut::<Creator>() {
+                    c.said = said;
                 }
             }));
         }
@@ -619,14 +752,35 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
                     if saved.is_empty() {
                         ui.label("None yet.");
                     }
-                    for p in saved {
-                        let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                        if ui.button(format!("Load {name}")).clicked() {
-                            c.said = match c.load(&p) {
-                                Ok(()) => format!("Loaded {name}"),
-                                Err(e) => format!("Couldn't load: {e}"),
-                            };
+                    // cards as portraits (three to a row), click to load; characters without a card as buttons
+                    let mut pick = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for p in &saved {
+                            let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                            match thumb(ui.ctx(), &mut c.thumbs, p) {
+                                Some(tex) => {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(100.0);
+                                        let img = egui::Image::new((tex.id(), egui::vec2(96.0, 128.0))).corner_radius(6.0);
+                                        if ui.add(egui::Button::image(img)).on_hover_text(format!("Load {name}")).clicked() {
+                                            pick = Some((p.clone(), name.clone()));
+                                        }
+                                        ui.label(egui::RichText::new(&name).small());
+                                    });
+                                }
+                                None => {
+                                    if ui.button(format!("Load {name}")).clicked() {
+                                        pick = Some((p.clone(), name.clone()));
+                                    }
+                                }
+                            }
                         }
+                    });
+                    if let Some((p, name)) = pick {
+                        c.said = match c.load(&p) {
+                            Ok(()) => format!("Loaded {name}"),
+                            Err(e) => format!("Couldn't load: {e}"),
+                        };
                     }
                     if !c.said.is_empty() {
                         ui.add_space(6.0);
@@ -751,6 +905,16 @@ mod tests {
         assert_eq!(p.bases.len(), 1);
         assert_eq!(p.problems.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_card_carries_its_character() {
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into() };
+        let px = vec![200u8; 4 * 4 * 4];
+        let bytes = card_bytes(&px, 4, 4, &c).unwrap();
+        assert!(image::load_from_memory(&bytes).is_ok());
+        assert_eq!(read_card(&bytes).unwrap(), c);
+        assert!(read_card(&card_bytes(&px, 4, 4, &Character::default()).unwrap()).is_ok());
     }
 
     #[test]
