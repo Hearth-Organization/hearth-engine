@@ -10,6 +10,9 @@ struct Post {
     camera: vec4<f32>,
     inv_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,
+    taa: vec4<f32>,
+    ink: vec4<f32>,       // width (pixels), flat tone
+    ink_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -114,6 +117,12 @@ fn fs_compose(i: Out) -> @location(0) vec4<f32> {
         hdr += finite3(textureSampleLevel(extra, samp, i.uv, 0.0).rgb) * post.bloom.x;
     }
     var c = aces(hdr);
+    if (post.ink.y > 0.5) {
+        // Flat anime colours: brightness rolls off gently and the hue stays as painted (no film curve).
+        let peak = max(max(hdr.r, hdr.g), hdr.b);
+        let rolled = peak / (1.0 + peak * 0.35) * 1.18;
+        c = clamp(hdr * (rolled / max(peak, 1.0e-4)), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
     let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
     c = mix(vec3<f32>(luma), c, post.grade.y);
     c = (c - vec3<f32>(0.18)) * post.grade.z + vec3<f32>(0.18);

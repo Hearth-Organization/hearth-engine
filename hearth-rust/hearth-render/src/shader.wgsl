@@ -56,7 +56,7 @@ struct Object {
     ground_z: vec4<f32>, // the ground's lowest and highest heights
     motion: vec4<f32>,   // sway in the wind (how far 1 m up bends at 1 m/s); cut out where the colour's alpha is under y (leaves)
     prev_model: mat4x4<f32>, // where it was last frame (motion blur)
-    kind: vec4<f32>,     // 0 standard, 1 enhanced, 2 skin, 3 eye, 4 hair, 5 glass; clear coat; has an occlusion picture
+    kind: vec4<f32>,     // 0 standard, 1 enhanced, 2 skin, 3 eye, 4 hair, 5 glass, 6 toon; clear coat; has an occlusion picture
     scatter: vec4<f32>,  // skin: the colour light comes out as
 };
 
@@ -794,6 +794,43 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
     if (object.kind.z > 0.5) {
         open *= textureSampleGrad(occlusion_tex, base_sampler, suv, duv1, duv2).r;
     }
+    // Toon (anime cel shading): flat colour in two or three tones, a hard shadow edge, a rim of light and a sharp
+    // highlight; the light from all round is one flat cool tone, not shaded by the surface's direction.
+    if (u32(object.kind.x + 0.5) == 6u) {
+        let l = normalize(-frame.sun_dir.xyz);
+        let ndl = dot(n, l);
+        let nv = max(dot(n, v), 0.0);
+        var lit = 0.0;
+        if (frame.sun_color.a > 0.0) {
+            lit = smoothstep(0.0, 0.05, ndl) * smoothstep(0.35, 0.65, sun_visible(i.world, n, i.clip.xy));
+        }
+        var flat_sky = frame.ambient.rgb;
+        if (frame.sky_zenith.w > 0.5) {
+            flat_sky = sky(vec3<f32>(0.0, 0.0, 1.0)) * 0.55 + sky(normalize(vec3<f32>(1.0, 0.0, 0.2))) * 0.45;
+        }
+        let shadow_tint = vec3<f32>(0.78, 0.8, 1.12);
+        let sun = frame.sun_color.rgb * 1.05;
+        c += albedo * flat_sky * shadow_tint * mix(1.0, open, 0.6) * 0.62;
+        // the lit tone, and a brighter third tone facing the sun
+        c += albedo / PI * sun * lit * (0.82 + 0.18 * smoothstep(0.8, 0.84, ndl));
+        // rim light round the edge (strongest on the lit side)
+        let rim = smoothstep(0.66, 0.7, 1.0 - nv) * (0.3 + 0.7 * lit);
+        c += albedo / PI * sun * rim * 0.45;
+        // a sharp highlight (glossier materials only)
+        let hv = normalize(v + l);
+        let spec = smoothstep(0.985, 0.99, dot(n, hv)) * (1.0 - rough) * lit;
+        c += sun / PI * spec * 0.35;
+        let count_t = u32(frame.counts.x);
+        for (var k = 0u; k < count_t; k++) {
+            c += lamp_light(frame.lights[k], i.world, n, v, albedo, 0.0, 1.0);
+        }
+        let to_p = i.world - frame.camera.xyz;
+        let fog_t = height_fog(to_p / max(length(to_p), 0.0001), length(to_p));
+        c = c * fog_t.a + fog_t.rgb;
+        let haze_t = air(i.world, i.clip.xy);
+        c = c * haze_t.a + haze_t.rgb;
+        return vec4<f32>(c, clamp(surf.alpha, 0.0, 1.0));
+    }
     // The eye: a dark ring where the iris meets the white (round the picture's middle).
     if (u32(object.kind.x + 0.5) == 3u) {
         let r = distance(i.uv, vec2<f32>(0.5));
@@ -1032,6 +1069,23 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
             // Below the horizon: the ground, lit a little by the sky.
             c = frame.sky_ground.rgb * (dot(frame.sky_zenith.rgb, vec3<f32>(0.333)) + 0.02);
         }
+    }
+    if (frame.sky_ground.w <= 0.5 && frame.sky_more.x > 0.0 && d.z > 0.0) {
+        // Painted clouds (the drawn sky, anime): puffy shapes with crisp edges, bright tops and a cool shadowed
+        // underside in two flat tones.
+        let cover = frame.sky_more.x;
+        let at = d.xy / (d.z + 0.12) * 1.6 + vec2<f32>(frame.sky_more.y * 0.004, frame.sky_more.y * 0.0015);
+        let big = fbm2(at * vec2<f32>(0.55, 0.9));
+        let n = big * 0.75 + fbm2(at * 2.3 + vec2<f32>(5.0, 1.0)) * 0.25;
+        let edge = 0.8 - cover * 0.45;
+        let thick = smoothstep(edge, edge + 0.025, n);
+        // under the bright top: what's a little higher in the sky is cloud too
+        let up_n = fbm2(d.xy / (d.z + 0.2) * 1.6 * vec2<f32>(0.55, 0.9)) * 0.75 + fbm2(at * 2.3 + vec2<f32>(5.0, 1.12)) * 0.25;
+        let shadowed = smoothstep(edge + 0.05, edge + 0.075, up_n) * smoothstep(edge + 0.03, edge + 0.06, n);
+        let white = frame.sky_horizon.rgb * 0.35 + vec3<f32>(0.85);
+        let under = mix(white * vec3<f32>(0.74, 0.77, 0.9), frame.sky_zenith.rgb, 0.18);
+        let fade = smoothstep(0.0, 0.08, d.z);
+        c = mix(c, mix(white, under, shadowed), thick * fade);
     }
     let fogged = height_fog(d, 2000.0);
     c = c * fogged.a + fogged.rgb;

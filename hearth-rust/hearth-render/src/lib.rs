@@ -175,10 +175,13 @@ pub enum MaterialKind {
     Eye,
     Hair,
     Glass,
+    /// Anime cel shading: flat tones with a hard shadow edge, a rim of light and a sharp highlight (pair it with the
+    /// scene's `Post::ink` and `Post::flat_tone` for the drawn look).
+    Toon,
 }
 
 impl MaterialKind {
-    pub const ALL: [MaterialKind; 6] = [MaterialKind::Standard, MaterialKind::Enhanced, MaterialKind::Skin, MaterialKind::Eye, MaterialKind::Hair, MaterialKind::Glass];
+    pub const ALL: [MaterialKind; 7] = [MaterialKind::Standard, MaterialKind::Enhanced, MaterialKind::Skin, MaterialKind::Eye, MaterialKind::Hair, MaterialKind::Glass, MaterialKind::Toon];
     pub fn name(self) -> &'static str {
         match self {
             MaterialKind::Standard => "standard",
@@ -187,6 +190,7 @@ impl MaterialKind {
             MaterialKind::Eye => "eye",
             MaterialKind::Hair => "hair",
             MaterialKind::Glass => "glass",
+            MaterialKind::Toon => "toon",
         }
     }
     pub fn from_name(n: &str) -> MaterialKind {

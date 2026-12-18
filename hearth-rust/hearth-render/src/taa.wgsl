@@ -12,6 +12,8 @@ struct Post {
     inv_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,
     taa: vec4<f32>,     // on, history usable, how much of this frame
+    ink: vec4<f32>,
+    ink_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var src: texture_2d<f32>;

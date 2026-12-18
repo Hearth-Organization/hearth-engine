@@ -59,11 +59,19 @@ pub struct Post {
     /// The furthest it turns exposure down and up (times).
     pub adapt_min: f32,
     pub adapt_max: f32,
+    /// Ink lines like a drawn anime (0 = off): outlines where one thing stands in front of another and lines where a
+    /// surface folds, this many pixels wide close up (within 10 ft), thinning with distance.
+    pub ink: f32,
+    /// The ink's colour (linear); lines take a little of the colour under them, as painted cels do.
+    pub ink_color: [f32; 3],
+    /// Flat anime colours: a gentle tone curve that keeps colours bright and clean instead of the film curve (ACES)
+    /// that darkens and greys them.
+    pub flat_tone: bool,
 }
 
 impl Default for Post {
     fn default() -> Post {
-        Post { bloom: 0.06, bloom_threshold: 1.0, saturation: 1.0, contrast: 1.0, warmth: 0.0, vignette: 0.0, grain: 0.0, ao: 1.0, ao_radius: 0.5, smooth_edges: true, temporal: false, reflections: 1.0, reflection_reach: 40.0, bounce: 1.0, bounce_reach: 3.0, focus_distance: 0.0, focus_range: 2.0, focus_blur: 0.01, motion_blur: 0.0, eye_adaptation: false, adapt_speed: 1.0, adapt_min: 0.25, adapt_max: 4.0 }
+        Post { bloom: 0.06, bloom_threshold: 1.0, saturation: 1.0, contrast: 1.0, warmth: 0.0, vignette: 0.0, grain: 0.0, ao: 1.0, ao_radius: 0.5, smooth_edges: true, temporal: false, reflections: 1.0, reflection_reach: 40.0, bounce: 1.0, bounce_reach: 3.0, focus_distance: 0.0, focus_range: 2.0, focus_blur: 0.01, motion_blur: 0.0, eye_adaptation: false, adapt_speed: 1.0, adapt_min: 0.25, adapt_max: 4.0, ink: 0.0, ink_color: [0.05, 0.03, 0.06], flat_tone: false }
     }
 }
 
@@ -80,6 +88,9 @@ struct GpuPost {
     prev_view_proj: [[f32; 4]; 4],
     /// TAA: on, the frame's history usable (0 after a resize or when it was off), how much of this frame (0..1).
     taa: [f32; 4],
+    /// Ink: width (pixels), flat tone on; its colour.
+    ink: [f32; 4],
+    ink_color: [f32; 4],
 }
 
 /// The sub-pixel offsets TAA draws each frame at (Halton 2 and 3, -0.5..0.5 of a pixel), eight then round again.
@@ -361,6 +372,8 @@ impl PostChain {
             inv_view_proj: view.view_proj.inverse().to_cols_array_2d(),
             prev_view_proj: prev.to_cols_array_2d(),
             taa: [if p.temporal { 1.0 } else { 0.0 }, if p.temporal && self.history_ok { 1.0 } else { 0.0 }, 0.1, 0.0],
+            ink: [p.ink.clamp(0.0, 8.0), if p.flat_tone { 1.0 } else { 0.0 }, 0.0, 0.0],
+            ink_color: [p.ink_color[0], p.ink_color[1], p.ink_color[2], 1.0],
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
         // TAA first: this frame blended with the ones before, where they line up, into hdr2; kept as the history and
@@ -399,7 +412,7 @@ impl PostChain {
             self.history_ok = false;
         }
         // The lens: depth of field and motion blur, into hdr2 and back over the picture.
-        if p.focus_distance > 0.0 || p.motion_blur > 0.0 {
+        if p.focus_distance > 0.0 || p.motion_blur > 0.0 || p.ink > 0.0 {
             let (src, d) = (self.hdr.create_view(&Default::default()), depth.create_view(&wgpu::TextureViewDescriptor { aspect: wgpu::TextureAspect::DepthOnly, ..Default::default() }));
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("lens"),

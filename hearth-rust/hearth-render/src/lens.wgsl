@@ -10,6 +10,9 @@ struct Post {
     camera: vec4<f32>,
     inv_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,
+    taa: vec4<f32>,
+    ink: vec4<f32>,       // width (pixels), flat tone
+    ink_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var src: texture_2d<f32>;
@@ -54,6 +57,24 @@ fn blur_at(dist: f32) -> f32 {
     }
     let off = max(abs(dist - post.lens.x) - post.lens.y, 0.0);
     return clamp(off / max(post.lens.y, 0.5), 0.0, 1.0) * post.lens.z;
+}
+
+// Ink along one direction: the depth bends sharply here (second difference large against the first), which a flat
+// surface never does at any angle, but an outline (a jump) or a fold does. Only the near side of a jump is inked,
+// so the line sits on the thing in front, like a drawn outline.
+fn ink_along(px: vec2<i32>, dc: f32, step: vec2<i32>) -> f32 {
+    let a = dist_at(px - step);
+    let b = dist_at(px + step);
+    let second = abs(a + b - 2.0 * dc);
+    let first = abs(a - dc) + abs(b - dc);
+    if (second < dc * 0.02 + 0.01) {
+        return 0.0;
+    }
+    // the far side of a jump: not inked
+    if (dc - min(a, b) > dc * 0.06) {
+        return 0.0;
+    }
+    return smoothstep(0.55, 0.85, second / max(first, 1.0e-4));
 }
 
 @fragment
@@ -118,6 +139,22 @@ fn fs_lens(i: Out) -> @location(0) vec4<f32> {
                 }
                 col = sum / 8.0;
             }
+        }
+    }
+    // Ink lines (anime): outlines and folds from the depth picture, thinner with distance, faded far off.
+    if (post.ink.x > 0.0) {
+        let dc = dist_at(px);
+        if (dc < 1.0e5) {
+            let w = max(post.ink.x * clamp(3.0 / max(dc, 0.1), 0.35, 1.0), 1.0);
+            let s = i32(round(w));
+            var e = 0.0;
+            e = max(e, ink_along(px, dc, vec2<i32>(s, 0)));
+            e = max(e, ink_along(px, dc, vec2<i32>(0, s)));
+            e = max(e, ink_along(px, dc, vec2<i32>(s, s)));
+            e = max(e, ink_along(px, dc, vec2<i32>(s, -s)));
+            e *= 1.0 - smoothstep(60.0, 220.0, dc);
+            let line = col * 0.12 + post.ink_color.rgb;
+            col = mix(col, line, e);
         }
     }
     return vec4<f32>(col, 1.0);
