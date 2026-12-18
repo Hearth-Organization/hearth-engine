@@ -260,7 +260,7 @@ const LEAF: usize = 8;
 impl KdTree {
     /// A tree over `data` (points of `dims` numbers each, one after another).
     pub fn build(data: &[f32], dims: usize) -> KdTree {
-        let n = if dims == 0 { 0 } else { data.len() / dims };
+        let n = data.len().checked_div(dims).unwrap_or(0);
         let mut t = KdTree { dims, nodes: Vec::new(), order: (0..n as u32).collect() };
         if n > 0 {
             t.split(data, 0, n);
