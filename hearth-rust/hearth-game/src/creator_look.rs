@@ -1002,9 +1002,22 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
                         }
                     }
                     Some(p) => {
-                        let key = format!("file:{}", p.display());
+                        // a Hearth Forge outfit (pieces of several, with its colours and extras) or a whole one
+                        let recipe = super::outfit_recipe(p);
+                        let key = recipe.as_ref().map(|r| r.0.clone()).unwrap_or_else(|| format!("file:{}", p.display()));
                         let tex = thumb(ui.ctx(), &mut c.thumbs, &p.with_extension("png"));
                         if picture_card(ui, size, tex.as_ref(), &nice_name(p, "Outfit"), current == key, false).clicked() {
+                            if let Some((_, col_spec, extras)) = recipe {
+                                let mut cl = c.colors.clone();
+                                let theirs = colors::Colors::from_spec(&col_spec);
+                                cl.top = theirs.top.or(cl.top);
+                                cl.bottom = theirs.bottom.or(cl.bottom);
+                                cl.shoes = theirs.shoes.or(cl.shoes);
+                                c.colors = cl;
+                                if !extras.is_empty() {
+                                    c.extras = hearth_charmaker::extras::Extras::from_spec(&format!("{},{extras}", c.extras.to_spec()));
+                                }
+                            }
                             c.outfit = key;
                             *changed = true;
                         }
@@ -1172,7 +1185,7 @@ fn filtered(list: &[PathBuf], filter: &Option<String>) -> Vec<PathBuf> {
 fn step_option(c: &mut Creator, forward: bool, hair: &[PathBuf], outfits: &[PathBuf]) {
     let (list, now) = if c.tab == Tab::Hair { (hair, &mut c.hair) } else { (outfits, &mut c.outfit) };
     let mut keys = vec![String::new()];
-    keys.extend(list.iter().map(|p| format!("file:{}", p.display())));
+    keys.extend(list.iter().map(|p| super::outfit_recipe(p).map(|r| r.0).unwrap_or_else(|| format!("file:{}", p.display()))));
     let i = keys.iter().position(|k| k == now || (k.is_empty() && !now.starts_with("file:"))).unwrap_or(0) as i64;
     let n = keys.len() as i64;
     let j = (i + if forward { 1 } else { -1 }).rem_euclid(n) as usize;

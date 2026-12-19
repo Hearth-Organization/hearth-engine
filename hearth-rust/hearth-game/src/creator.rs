@@ -116,7 +116,8 @@ impl Packs {
             let mut hair: Vec<PathBuf> = std::fs::read_dir(dir.join("hair")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vrm"))).collect();
             hair.sort();
             out.hair.extend(hair);
-            let mut outfits: Vec<PathBuf> = std::fs::read_dir(dir.join("outfits")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vrm"))).collect();
+            // whole outfits (.vrm) and outfits made in Hearth Forge from pieces of several (.json recipes)
+            let mut outfits: Vec<PathBuf> = std::fs::read_dir(dir.join("outfits")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vrm") || x.eq_ignore_ascii_case("json"))).collect();
             outfits.sort();
             out.outfits.extend(outfits);
         }
@@ -804,6 +805,19 @@ pub fn system(world: &mut World) {
     }
 }
 
+/// An outfit Hearth Forge made (a pack's `outfits/<name>.json`): its outfit spec (pieces from several outfits), its
+/// cloth colours ("top=#111111,bottom=…") and extras ("stripes"). None for a file that isn't one.
+pub fn outfit_recipe(p: &Path) -> Option<(String, String, String)> {
+    if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")) {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).ok()?).ok()?;
+    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let outfit = get("outfit");
+    // a recipe names its pieces by file; one that names none isn't an outfit
+    (!outfit_parts(&outfit).is_empty()).then(|| (outfit, get("colors"), get("extras")))
+}
+
 /// An outfit's files: `file:A` (one whole outfit), or pieces from several, `file:A|top=file:B|feet=file:C` (the
 /// first gives every piece the others don't): [("all", A), ("top", B), ("feet", C)].
 pub fn outfit_parts(spec: &str) -> Vec<(String, PathBuf)> {
@@ -822,7 +836,32 @@ pub fn outfit_parts(spec: &str) -> Vec<(String, PathBuf)> {
 
 /// The base with every choice applied, put on the graphics card and stood in a relaxed pose.
 #[allow(clippy::too_many_arguments)]
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)], look: Look) -> Built {
+impl Creator {
+    /// The character as made now, written out as a .vrm (VRM 1.0): Hearth Forge's "Save as… .vrm". Its hair and
+    /// outfit parts are loaded from their files.
+    pub fn export(&self, out: &Path) -> Result<(), String> {
+        let donor = match self.hair.strip_prefix("file:") {
+            Some(p) => Some(hearth_assets::load(Path::new(p)).map_err(|e| format!("{p}: {e}"))?),
+            None => None,
+        };
+        let mut outfits = Vec::new();
+        for (k, p) in outfit_parts(&self.outfit) {
+            let m = hearth_assets::load(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            outfits.push((k, Arc::new(m)));
+        }
+        let file = assemble(self.base.clone(), &self.body, &self.face, &self.hair, &self.colors, &self.makeup, &self.extras, donor.as_ref(), &outfits);
+        let name = if self.name.trim().is_empty() { "Character".to_string() } else { self.name.clone() };
+        let bytes = hearth_assets::vrm_write::to_vrm(&file, &name)?;
+        let part = out.with_extension("vrm.part");
+        std::fs::write(&part, bytes).map_err(|e| e.to_string())?;
+        std::fs::rename(&part, out).map_err(|e| e.to_string())
+    }
+}
+
+/// The character as a model file: the base with every choice applied (face, outfit or its pieces, hair, colours,
+/// makeup, extras, the body's swing, skin under clothes hidden, the body reshaped). `build` puts this on the
+/// graphics card; `export` writes it out as a .vrm.
+pub fn assemble(base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)]) -> ModelFile {
     let mut file = base;
     face::apply(&mut file, fc);
     if outfits.len() > 1 {
@@ -869,7 +908,11 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
     hearth_charmaker::extras::apply(&mut file, extras);
     hearth_charmaker::jiggle::add(&mut file, body.bust_soft, body.butt_soft);
     hearth_charmaker::outfits::hide_covered_skin(&mut file);
-    let file = shape::reshape(&file, body);
+    shape::reshape(&file, body)
+}
+
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)], look: Look) -> Built {
+    let file = assemble(base, body, fc, hr, cl, makeup, extras, donor, outfits);
     let (up, _notes) = crate::models::upload(r, file);
     let file = &up.file;
     let upright = up.settings.upright().matrix();

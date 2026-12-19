@@ -7,6 +7,7 @@
 pub mod dna;
 pub mod fbx;
 pub mod lod;
+pub mod vrm_write;
 
 use std::path::Path;
 

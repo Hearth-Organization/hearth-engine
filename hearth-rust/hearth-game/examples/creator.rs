@@ -29,6 +29,26 @@ fn main() {
         thumbs(game, &base, args.iter().any(|a| a == "--force"));
         return;
     }
+    if args.get(1).map(String::as_str) == Some("--export") {
+        // the character a spec makes, written out as a .vrm (Hearth Forge's Save as… .vrm)
+        let out = PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "character.vrm".into()));
+        let mut c = match creator::Creator::new(&base) {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        };
+        if let Some(spec) = args.get(3) {
+            set(&mut c, spec);
+        }
+        if let Err(e) = c.export(&out) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        println!("{}", out.display());
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("--shot") {
         let out = PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "creator-shots".into()));
         shots(game, &base, &out, &args[3.min(args.len())..]);
