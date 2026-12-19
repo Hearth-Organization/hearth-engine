@@ -39,6 +39,9 @@ pub struct Character {
     /// Makeup worn ("blush=#ff8fa8:0.50,lips=#c8283c:0.80"; empty for none).
     #[serde(default)]
     pub makeup: String,
+    /// Extras the creator makes ("ears,tail,wings,stripes,fishnets,hair2=#eeeeee"; empty for none).
+    #[serde(default)]
+    pub extras: String,
     /// Shoes and accessories taken off (their material names; clothing never comes off).
     #[serde(default)]
     pub hidden: Vec<String>,
@@ -135,6 +138,7 @@ pub struct Creator {
     /// The outfit (as in [`Character::outfit`]).
     pub outfit: String,
     pub makeup: hearth_charmaker::makeup::Makeup,
+    pub extras: hearth_charmaker::extras::Extras,
     /// Shoes and accessories taken off (material names).
     pub hidden: std::collections::BTreeSet<String>,
     pub tab: Tab,
@@ -213,6 +217,8 @@ struct Live {
     still_nodes: Vec<usize>,
     hips: Option<usize>,
     chest: Option<usize>,
+    /// Bat wings' bones (left, right): flapped slowly.
+    wings: Vec<(usize, f32)>,
     spine: Option<usize>,
     time: f32,
     /// The turn last frame: a jump too big to be a real movement settles the springs afresh, so nothing whips.
@@ -263,6 +269,7 @@ impl Creator {
             hair: String::new(),
             outfit: String::new(),
             makeup: Default::default(),
+            extras: Default::default(),
             colors: colors::Colors::default(),
             hidden: Default::default(),
             tab: Tab::Body,
@@ -349,7 +356,7 @@ impl Creator {
 
     /// The choices as a saved character.
     pub fn character(&self) -> Character {
-        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), outfit: self.outfit.clone(), makeup: self.makeup.to_spec(), hidden: self.hidden.iter().cloned().collect() }
+        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), outfit: self.outfit.clone(), makeup: self.makeup.to_spec(), extras: self.extras.to_spec(), hidden: self.hidden.iter().cloned().collect() }
     }
 
     /// Takes a saved character's choices (its base must be this creator's base).
@@ -360,6 +367,7 @@ impl Creator {
         self.hair = c.hair.clone();
         self.outfit = c.outfit.clone();
         self.makeup = hearth_charmaker::makeup::Makeup::from_spec(&c.makeup);
+        self.extras = hearth_charmaker::extras::Extras::from_spec(&c.extras);
         self.colors = colors::Colors::from_spec(&c.colors);
         // only pieces this base lets come off
         let can: Vec<String> = self.optional_pieces().into_iter().map(|(_, m)| m).collect();
@@ -445,6 +453,7 @@ impl Creator {
         self.hair.clear();
         self.outfit.clear();
         self.makeup = Default::default();
+        self.extras = Default::default();
         self.colors = colors::Colors::default();
         self.hidden.clear();
         self.dirty = true;
@@ -633,6 +642,7 @@ pub fn system(world: &mut World) {
         let (base, body, fc, hr, cl) = (c.base.clone(), c.body.clone(), c.face.clone(), c.hair.clone(), c.colors.clone());
         let hidden = c.hidden.clone();
         let makeup = c.makeup;
+        let extras = c.extras.clone();
         let look = c.look;
         // only the hair and outfit in use stay loaded (each donor is a whole character with its pictures)
         let want: Vec<PathBuf> = [&c.hair, &c.outfit].iter().filter_map(|x| x.strip_prefix("file:")).map(PathBuf::from).collect();
@@ -652,7 +662,7 @@ pub fn system(world: &mut World) {
         let (old, old_pictures) = c.built.as_ref().map(|b| b.gpu.clone()).unwrap_or_default();
         if let Some(jobs) = world.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
-                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &hidden, donor.as_deref(), outfit.as_deref(), look);
+                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &extras, &hidden, donor.as_deref(), outfit.as_deref(), look);
                 for m in old {
                     r.remove_mesh(m);
                 }
@@ -721,6 +731,11 @@ pub fn system(world: &mut World) {
             if let Some(n) = live.hips {
                 l[n] = Quat::from_rotation_y(spin) * l[n];
             }
+            // the wings open and fold a little, slowly, with a lift at the open
+            for &(n, side) in &live.wings {
+                let beat = (t * 1.3).sin();
+                l[n] *= Quat::from_rotation_y(side * (0.28 * beat - 0.1)) * Quat::from_rotation_z(side * 0.08 * beat);
+            }
             crate::vrm::apply_constraints(&live.file, &live.rest, &mut l, live.moved);
             if live.last_spin.is_none_or(|last| (spin - last).abs() > 0.25) {
                 live.springs = crate::vrm::Springs::new(&live.file, &l);
@@ -784,7 +799,7 @@ pub fn system(world: &mut World) {
 
 /// The base with every choice applied, put on the graphics card and stood in a relaxed pose.
 #[allow(clippy::too_many_arguments)]
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfit: Option<&ModelFile>, look: Look) -> Built {
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfit: Option<&ModelFile>, look: Look) -> Built {
     let mut file = base;
     face::apply(&mut file, fc);
     if let Some(o) = outfit {
@@ -808,7 +823,9 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
     }
     colors::apply(&mut file, cl);
     hearth_charmaker::makeup::apply(&mut file, makeup);
+    hearth_charmaker::extras::apply(&mut file, extras);
     hearth_charmaker::jiggle::add(&mut file, body.bust_soft, body.butt_soft);
+    hearth_charmaker::outfits::hide_covered_skin(&mut file);
     let file = shape::reshape(&file, body);
     let (up, _notes) = crate::models::upload(r, file);
     let file = &up.file;
@@ -942,7 +959,8 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
     let bone = |name: &str| file.humanoid.iter().find(|(b, _)| b == name).map(|(_, n)| *n);
     let mut light = file.clone();
     light.images.clear();
-    let live = Live { hips: bone("hips"), chest: bone("upperChest").or(bone("chest")), spine: bone("spine"), file: light, rest, pose: locals, moved, springs, skins, still_nodes, time: 0.0, last_spin: None };
+    let wings: Vec<(usize, f32)> = [("J_Wing_L", 1.0f32), ("J_Wing_R", -1.0)].iter().filter_map(|(n, s)| file.nodes.iter().position(|x| x.name == *n).map(|i| (i, *s))).collect();
+    let live = Live { wings, hips: bone("hips"), chest: bone("upperChest").or(bone("chest")), spine: bone("spine"), file: light, rest, pose: locals, moved, springs, skins, still_nodes, time: 0.0, last_spin: None };
     Built { parts, still, upright, gpu: up.gpu_ids(), live: Some(live) }
 }
 
@@ -959,7 +977,7 @@ mod tests {
     fn a_character_saves_and_loads_the_same() {
         let body = shape::Body { height: 1.05, bust: 1.1, ..shape::Body::default() };
         let f = face::Face { ear_point: 1.0, ..face::Face::default() };
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec(), outfit: String::new(), makeup: String::new(), hidden: Vec::new() };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec(), outfit: String::new(), makeup: String::new(), extras: String::new(), hidden: Vec::new() };
         let text = serde_json::to_string(&c).unwrap();
         let back: Character = serde_json::from_str(&text).unwrap();
         assert_eq!(back, c);
@@ -993,7 +1011,7 @@ mod tests {
 
     #[test]
     fn a_card_carries_its_character() {
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into(), outfit: String::new(), makeup: String::new(), hidden: vec!["Shoes".into()] };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into(), outfit: String::new(), makeup: String::new(), extras: String::new(), hidden: vec!["Shoes".into()] };
         let px = vec![200u8; 4 * 4 * 4];
         let bytes = card_bytes(&px, 4, 4, &c).unwrap();
         assert!(image::load_from_memory(&bytes).is_ok());

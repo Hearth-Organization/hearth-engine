@@ -795,7 +795,7 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
         Tab::Body => ("Body", "Shape and size".into(), &["Overall", "Upper body", "Arms", "Legs"]),
         Tab::Face => ("Face", "Features and shape".into(), &["Overall", "Eyes", "Brows", "Nose", "Mouth", "Ears", "Makeup"]),
         Tab::Hair => ("Hair", format!("{} \u{00B7} {}", plural(c.packs.hair.len(), "style", "styles"), plural(packs_with(&c.packs.hair), "pack", "packs")), &["Hairstyle", "Colour"]),
-        Tab::Outfit => ("Outfit", format!("{} \u{00B7} {}", plural(c.packs.outfits.len(), "outfit", "outfits"), plural(packs_with(&c.packs.outfits), "pack", "packs")), &["Outfit", "Shoes & accessories"]),
+        Tab::Outfit => ("Outfit", format!("{} \u{00B7} {}", plural(c.packs.outfits.len(), "outfit", "outfits"), plural(packs_with(&c.packs.outfits), "pack", "packs")), &["Outfit", "Shoes & accessories", "Extras"]),
         Tab::Colors => ("Colours", "Skin, hair, eyes and clothes".into(), &["Presets", "Each part"]),
         Tab::Save => ("Cards", plural(c.saved().len(), "character", "characters"), &[]),
         Tab::Mods => ("Mods", plural(c.packs.names.len(), "pack", "packs"), &["Packs", "Base character"]),
@@ -965,6 +965,29 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
             (Tab::Hair, _) => {
                 heading(ui, "Hair colour");
                 *changed |= colour_choice(ui, c, "hair");
+                ui.add_space(10.0);
+                heading(ui, "Second colour (her right side)");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    if pill(ui, "One colour", c.extras.hair2.is_none()).clicked() {
+                        c.extras.hair2 = None;
+                        *changed = true;
+                    }
+                    for sw in SWATCHES {
+                        let col = [sw[0] as f32 / 255.0, sw[1] as f32 / 255.0, sw[2] as f32 / 255.0];
+                        let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+                        let on = c.extras.hair2.is_some_and(|x| (0..3).all(|i| (x[i] - col[i]).abs() < 0.01));
+                        if on {
+                            ui.painter().circle_filled(r.center(), 17.0, PINK);
+                            ui.painter().circle_filled(r.center(), 15.0, Color32::WHITE);
+                        }
+                        ui.painter().circle_filled(r.center(), 13.0, Color32::from_rgb(sw[0], sw[1], sw[2]));
+                        if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                            c.extras.hair2 = Some(col);
+                            *changed = true;
+                        }
+                    }
+                });
             }
             (Tab::Outfit, 0) => {
                 section_with_filter(ui, c, "Outfits");
@@ -991,6 +1014,23 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
                     ui.label(egui::RichText::new("Add outfit packs in mods/<pack>/creator/outfits/").font(font(12.0, W::Regular)).color(DIM));
                 }
                 foot = vec![("\u{25C0} Previous", 2), ("Next \u{25B6}", 3)];
+            }
+            (Tab::Outfit, 2) => {
+                heading(ui, "Made by the creator");
+                let mut e = c.extras.clone();
+                let flip = |ui: &mut egui::Ui, id: &str, name: &str, v: &mut bool| switch_row(ui, id, name, v);
+                let mut any = false;
+                any |= flip(ui, "x-ears", "Cat ears", &mut e.ears);
+                any |= flip(ui, "x-tail", "Striped tail", &mut e.tail);
+                any |= flip(ui, "x-wings", "Bat wings", &mut e.wings);
+                any |= flip(ui, "x-stripes", "Stripes on dark cloth", &mut e.stripes);
+                any |= flip(ui, "x-fishnets", "Fishnet thigh-highs", &mut e.fishnets);
+                if any {
+                    c.extras = e;
+                    *changed = true;
+                }
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("Two-colour hair: Hair › Colour.").font(font(12.0, W::Regular)).color(DIM));
             }
             (Tab::Outfit, _) => {
                 heading(ui, "Shoes and accessories");

@@ -18,6 +18,7 @@ pub mod hair_parts;
 pub mod outfits;
 pub mod makeup;
 pub mod jiggle;
+pub mod extras;
 
 /// What the character looks like. All sizes in metres; the "factor" settings scale around 1.0.
 #[derive(Clone, Debug)]

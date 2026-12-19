@@ -244,3 +244,78 @@ mod tests {
         assert!(!is_clothing_bone("J_Bip_C_Hips"));
     }
 }
+
+/// Hides the body's skin where clothes cover it (the way games do), so it can't poke through tight clothes when the
+/// body sliders or the physics move it: a skin triangle goes when all its corners have clothing just outside them.
+/// Gives how many triangles were hidden.
+pub fn hide_covered_skin(file: &mut ModelFile) -> usize {
+    let lower = |m: Option<usize>, file: &ModelFile| m.and_then(|m| file.materials.get(m)).map(|m| m.name.to_ascii_lowercase()).unwrap_or_default();
+    // clothing points (and their outward way), in a grid of 0.8-inch cells
+    let cell = 0.02f32;
+    let key = |p: Vec3| ((p.x / cell).floor() as i32, (p.y / cell).floor() as i32, (p.z / cell).floor() as i32);
+    let mut grid: HashMap<(i32, i32, i32), Vec<Vec3>> = HashMap::new();
+    for mesh in &file.meshes {
+        for (data, mat) in &mesh.parts {
+            let n = lower(*mat, file);
+            // shoes and accessories don't hide skin (they're small, or come off)
+            if !is_clothing(&n) || n.contains("shoe") || n.contains("accessory") {
+                continue;
+            }
+            let used = crate::drawn(data);
+            for (v, _) in data.vertices.iter().zip(&used).filter(|(_, u)| **u) {
+                let p = Vec3::from(v.pos);
+                grid.entry(key(p)).or_default().push(p);
+            }
+        }
+    }
+    if grid.is_empty() {
+        return 0;
+    }
+    let covered = |p: Vec3, normal: Vec3| -> bool {
+        let (cx, cy, cz) = key(p);
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                for dz in -1..=1 {
+                    let Some(list) = grid.get(&(cx + dx, cy + dy, cz + dz)) else { continue };
+                    for q in list {
+                        let d = *q - p;
+                        // clothing within 0.8 inch: outside the skin, or just inside it (the body a little fuller than
+                        // the one the outfit was made on)
+                        if d.length_squared() < 0.02 * 0.02 && d.dot(normal) > -0.015 {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    };
+    let mut hidden = 0;
+    for mi in 0..file.meshes.len() {
+        for pi in 0..file.meshes[mi].parts.len() {
+            let n = lower(file.meshes[mi].parts[pi].1, file);
+            if !(n.contains("body") && n.contains("skin")) {
+                continue;
+            }
+            let data = &file.meshes[mi].parts[pi].0;
+            let mut is_covered = vec![None::<bool>; data.vertices.len()];
+            let mut keep = Vec::with_capacity(data.indices.len());
+            for tri in data.indices.chunks(3) {
+                if tri.len() < 3 {
+                    continue;
+                }
+                let all = tri.iter().all(|&i| {
+                    let i = i as usize;
+                    *is_covered[i].get_or_insert_with(|| covered(Vec3::from(data.vertices[i].pos), Vec3::from(data.vertices[i].normal)))
+                });
+                if all {
+                    hidden += 1;
+                } else {
+                    keep.extend_from_slice(tri);
+                }
+            }
+            file.meshes[mi].parts[pi].0.indices = keep;
+        }
+    }
+    hidden
+}

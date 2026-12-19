@@ -82,7 +82,7 @@ impl Oval {
 
 /// Paints into a picture through a part's triangles: each texel gets `weight` (from its spot on the face) and
 /// `blend` (from its colour, linear, and that weight).
-fn paint(img: &mut hearth_assets::Image, data: &hearth_render::MeshData, weight: &dyn Fn(Vec3) -> f32, blend: &dyn Fn([f32; 3], f32) -> [f32; 3]) {
+pub(crate) fn paint(img: &mut hearth_assets::Image, data: &hearth_render::MeshData, weight: &dyn Fn(Vec3) -> f32, blend: &dyn Fn([f32; 3], f32) -> [f32; 3]) {
     let (w, h) = (img.width as usize, img.height as usize);
     if w == 0 || h == 0 {
         return;
