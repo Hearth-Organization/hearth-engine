@@ -43,12 +43,52 @@ pub fn has_outfit(file: &ModelFile) -> bool {
 
 /// Puts the donor's outfit on the base in place of the base's own: gives how many pieces were moved.
 pub fn transplant(base: &mut ModelFile, donor: &ModelFile) -> Result<usize, String> {
+    transplant_with(base, donor, &|_| true, true)
+}
+
+/// Which piece of an outfit a VRoid clothing material is: "top" (Tops, Onepiece), "bottom", "legs" (legwear, socks,
+/// tights), "feet" (Shoes), "neck" (ties, chokers, ribbons at the neck), "head" (ears, hats, glasses, hair pieces), or
+/// "top" for any other accessory (a tail, a bag).
+pub fn piece_of(material: &str) -> &'static str {
+    let m = material.to_ascii_lowercase();
+    if m.contains("shoe") || m.contains("boot") {
+        "feet"
+    } else if m.contains("bottom") || m.contains("skirt") || m.contains("pants") {
+        "bottom"
+    } else if m.contains("legwear") || m.contains("sock") || m.contains("tights") || m.contains("stocking") {
+        "legs"
+    } else if m.contains("accessory") && (m.contains("tie") || m.contains("choker") || m.contains("neck") || m.contains("collar")) {
+        "neck"
+    } else if m.contains("accessory") && (m.contains("ear") || m.contains("hat") || m.contains("glasses") || m.contains("hair") || m.contains("head") || m.contains("crown")) {
+        "head"
+    } else {
+        "top"
+    }
+}
+
+/// An outfit made of pieces from several outfits (Hearth Forge's Clothing): each donor with the piece taken from it
+/// ("top", "bottom", "legs", "feet", "neck", "head"; "all" for every piece no other donor gives). The base's own
+/// outfit goes first, so the result is always one whole outfit. Gives how many parts were moved.
+pub fn transplant_pieces(base: &mut ModelFile, pieces: &[(&str, &ModelFile)]) -> Result<usize, String> {
+    let given: Vec<&str> = pieces.iter().map(|(p, _)| *p).filter(|p| *p != "all").collect();
+    let mut n = 0;
+    for (i, (which, donor)) in pieces.iter().enumerate() {
+        let which = *which;
+        let take = |mat: &str| if which == "all" { !given.contains(&piece_of(mat)) } else { piece_of(mat) == which };
+        n += transplant_with(base, donor, &take, i == 0).or_else(|e| if i == 0 { Err(e) } else { Ok(0) })?;
+    }
+    Ok(n)
+}
+
+/// The donor's clothing whose material `take` picks put on the base; `replace` takes the base's own outfit off first
+/// (a later piece joins what's already on, with its swing).
+pub fn transplant_with(base: &mut ModelFile, donor: &ModelFile, take: &dyn Fn(&str) -> bool, replace: bool) -> Result<usize, String> {
     // the donor's clothing: (mesh, part, the node that draws it)
     let mut pieces = Vec::new();
     for (ni, node) in donor.nodes.iter().enumerate() {
         let (Some(k), Some(_)) = (node.mesh, node.skin) else { continue };
         for (pi, (_, mat)) in donor.meshes[k].parts.iter().enumerate() {
-            if mat.and_then(|m| donor.materials.get(m)).is_some_and(|m| is_clothing(&m.name)) {
+            if mat.and_then(|m| donor.materials.get(m)).is_some_and(|m| is_clothing(&m.name) && take(&m.name)) {
                 pieces.push((k, pi, ni));
             }
         }
@@ -84,7 +124,7 @@ pub fn transplant(base: &mut ModelFile, donor: &ModelFile) -> Result<usize, Stri
     }
 
     // the base's own outfit goes
-    let cloth_mats: Vec<bool> = base.materials.iter().map(|m| is_clothing(&m.name)).collect();
+    let cloth_mats: Vec<bool> = base.materials.iter().map(|m| replace && is_clothing(&m.name)).collect();
     for mesh in base.meshes.iter_mut() {
         let keep: Vec<bool> = mesh.parts.iter().map(|(_, m)| !m.is_some_and(|m| cloth_mats.get(m).copied().unwrap_or(false))).collect();
         let mut k = keep.iter();
@@ -202,7 +242,9 @@ pub fn transplant(base: &mut ModelFile, donor: &ModelFile) -> Result<usize, Stri
     base.roots.push(base.nodes.len() - 1);
 
     // the base's own clothes' swing chains go with its clothes; the donor's come across
-    base.springs.retain(|c| !c.joints.iter().any(|j| base.nodes.get(j.node).is_some_and(|n| is_clothing_bone(&n.name))));
+    if replace {
+        base.springs.retain(|c| !c.joints.iter().any(|j| base.nodes.get(j.node).is_some_and(|n| is_clothing_bone(&n.name))));
+    }
     let mut collider_of: HashMap<usize, usize> = HashMap::new();
     for chain in &donor.springs {
         if !chain.joints.iter().all(|j| moved.contains_key(&j.node)) {
@@ -232,6 +274,17 @@ pub fn transplant(base: &mut ModelFile, donor: &ModelFile) -> Result<usize, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pieces_are_known_by_name() {
+        assert_eq!(piece_of("N00_005_01_Tops_01_CLOTH (Instance)"), "top");
+        assert_eq!(piece_of("N00_000_00_Onepiece_00_CLOTH (Instance)"), "top");
+        assert_eq!(piece_of("N00_001_02_Bottoms_01_CLOTH (Instance)"), "bottom");
+        assert_eq!(piece_of("N00_008_01_Shoes_01_CLOTH_01 (Instance)"), "feet");
+        assert_eq!(piece_of("N00_000_00_Accessory_Tie_00_CLOTH (Instance)"), "neck");
+        assert_eq!(piece_of("N00_000_00_Accessory_CatEar_00_CLOTH (Instance)"), "head");
+        assert_eq!(piece_of("N00_000_00_Legwear_00_CLOTH (Instance)"), "legs");
+    }
 
     #[test]
     fn clothing_is_known_by_name() {

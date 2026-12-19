@@ -101,6 +101,10 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                     }
                     "name" => c.name = v.to_string(),
                     "noui" => c.hide_ui = true,
+                    "portrait" => {
+                        c.hide_ui = true;
+                        c.centred = true;
+                    }
             "look" => c.look = if v.starts_with("real") { creator::Look::Realistic } else if v.starts_with("mix") { creator::Look::Mix } else { creator::Look::Anime },
                     "bounce" => c.bounce = v.parse().unwrap_or(0.0),
                     "zoom" => {
@@ -155,6 +159,10 @@ fn set(c: &mut creator::Creator, spec: &str) {
                 c.spin_to = c.spin;
             }
             "noui" => c.hide_ui = true,
+            "portrait" => {
+                c.hide_ui = true;
+                c.centred = true;
+            }
             "look" => c.look = if v.starts_with("real") { creator::Look::Realistic } else if v.starts_with("mix") { creator::Look::Mix } else { creator::Look::Anime },
             "ui" => c.hide_ui = false,
             "sub" => c.open_sub(v.parse().unwrap_or(0)),

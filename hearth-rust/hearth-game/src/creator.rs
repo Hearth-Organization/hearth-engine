@@ -177,6 +177,8 @@ pub struct Creator {
     pub zoom_to: f32,
     /// No panels (for screenshots of the character alone: the thumbs tool).
     pub hide_ui: bool,
+    /// The character in the middle of the picture (Hearth Forge's pictures of characters and outfits).
+    pub centred: bool,
     /// The open sub-tab of each tab.
     sub: HashMap<Tab, usize>,
     /// Show only one pack's hairstyles and outfits.
@@ -294,6 +296,7 @@ impl Creator {
             zoom: 0.0,
             zoom_to: 0.0,
             hide_ui: false,
+            centred: false,
             sub: HashMap::new(),
             pack_filter: None,
             undo: Vec::new(),
@@ -645,7 +648,8 @@ pub fn system(world: &mut World) {
         let extras = c.extras.clone();
         let look = c.look;
         // only the hair and outfit in use stay loaded (each donor is a whole character with its pictures)
-        let want: Vec<PathBuf> = [&c.hair, &c.outfit].iter().filter_map(|x| x.strip_prefix("file:")).map(PathBuf::from).collect();
+        let mut want: Vec<PathBuf> = c.hair.strip_prefix("file:").map(PathBuf::from).into_iter().collect();
+        want.extend(outfit_parts(&c.outfit).into_iter().map(|(_, p)| p));
         c.donors.retain(|k, _| want.contains(k));
         for p in &want {
             if !c.donors.contains_key(p) {
@@ -658,11 +662,11 @@ pub fn system(world: &mut World) {
             }
         }
         let donor: Option<Arc<ModelFile>> = c.hair.strip_prefix("file:").and_then(|p| c.donors.get(Path::new(p)).cloned());
-        let outfit: Option<Arc<ModelFile>> = c.outfit.strip_prefix("file:").and_then(|p| c.donors.get(Path::new(p)).cloned());
+        let outfit: Vec<(String, Arc<ModelFile>)> = outfit_parts(&c.outfit).into_iter().filter_map(|(k, p)| c.donors.get(&p).cloned().map(|m| (k, m))).collect();
         let (old, old_pictures) = c.built.as_ref().map(|b| b.gpu.clone()).unwrap_or_default();
         if let Some(jobs) = world.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
-                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &extras, &hidden, donor.as_deref(), outfit.as_deref(), look);
+                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &extras, &hidden, donor.as_deref(), &outfit, look);
                 for m in old {
                     r.remove_mesh(m);
                 }
@@ -782,8 +786,10 @@ pub fn system(world: &mut World) {
     // (aimed a little left of her, so she stands in the middle of the space beside the panel)
     // her middle sits in the middle of the space right of the panel (a third of the way from the centre to the
     // right edge, on a 16:9 screen); the close-up eases in from the whole body
-    let (far_eye, far_target) = (Vec3::new(-0.56, -3.7, 1.0), Vec3::new(-0.56, 0.0, 0.84));
-    let (near_eye, near_target) = (Vec3::new(-0.19, -1.25, 1.45), Vec3::new(-0.19, 0.0, 1.42));
+    let centred = world.resource::<Creator>().map(|c| c.centred).unwrap_or(false);
+    let (fx, nx) = if centred { (0.0, 0.0) } else { (-0.56, -0.19) };
+    let (far_eye, far_target) = (Vec3::new(fx, -3.7, 1.0), Vec3::new(fx, 0.0, 0.84));
+    let (near_eye, near_target) = (Vec3::new(nx, -1.25, 1.45), Vec3::new(nx, 0.0, 1.42));
     let t = zoom * zoom * (3.0 - 2.0 * zoom);
     let (eye, target) = (far_eye.lerp(near_eye, t), far_target.lerp(near_target, t));
     let d = (target - eye).normalize();
@@ -797,12 +803,36 @@ pub fn system(world: &mut World) {
     }
 }
 
+/// An outfit's files: `file:A` (one whole outfit), or pieces from several, `file:A|top=file:B|feet=file:C` (the
+/// first gives every piece the others don't): [("all", A), ("top", B), ("feet", C)].
+pub fn outfit_parts(spec: &str) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    for (i, part) in spec.split('|').map(str::trim).filter(|p| !p.is_empty()).enumerate() {
+        let (piece, file) = match part.split_once('=') {
+            Some((k, v)) if i > 0 && !k.contains(':') => (k.trim().to_ascii_lowercase(), v.trim()),
+            _ => ("all".to_string(), part),
+        };
+        if let Some(p) = file.strip_prefix("file:") {
+            out.push((piece, PathBuf::from(p)));
+        }
+    }
+    out
+}
+
 /// The base with every choice applied, put on the graphics card and stood in a relaxed pose.
 #[allow(clippy::too_many_arguments)]
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfit: Option<&ModelFile>, look: Look) -> Built {
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)], look: Look) -> Built {
     let mut file = base;
     face::apply(&mut file, fc);
-    if let Some(o) = outfit {
+    if outfits.len() > 1 {
+        // an outfit of pieces from several (Hearth Forge's Clothing): if it can't be put on, she keeps her own
+        let before = file.clone();
+        let pieces: Vec<(&str, &ModelFile)> = outfits.iter().map(|(k, m)| (k.as_str(), m.as_ref())).collect();
+        if let Err(e) = hearth_charmaker::outfits::transplant_pieces(&mut file, &pieces) {
+            eprintln!("creator: outfit pieces: {e}");
+            file = before;
+        }
+    } else if let Some(o) = outfits.first().map(|(_, m)| m.as_ref()) {
         // a whole outfit for a whole outfit: if it can't be put on, she keeps her own
         let before = file.clone();
         let done = if hearth_charmaker::outfits::is_vroid_outfit(o) {
@@ -1053,6 +1083,16 @@ mod tests {
         cr.take(&c);
         let out = cr.character();
         assert_eq!((out.hair, out.outfit), (c.hair.clone(), c.outfit.clone()));
+    }
+
+    #[test]
+    fn outfit_pieces_are_read_from_the_outfit() {
+        assert_eq!(outfit_parts("file:a.vrm"), vec![("all".to_string(), PathBuf::from("a.vrm"))]);
+        assert_eq!(
+            outfit_parts("file:a.vrm|top=file:b.vrm|Feet=file:c.vrm"),
+            vec![("all".to_string(), PathBuf::from("a.vrm")), ("top".to_string(), PathBuf::from("b.vrm")), ("feet".to_string(), PathBuf::from("c.vrm"))]
+        );
+        assert!(outfit_parts("").is_empty());
     }
 
     #[test]
