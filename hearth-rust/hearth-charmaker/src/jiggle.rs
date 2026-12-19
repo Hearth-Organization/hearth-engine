@@ -50,10 +50,124 @@ pub fn add(file: &mut ModelFile, bust_soft: f32, butt_soft: f32) -> Vec<String> 
         file.springs.push(SpringChain { joints: chain.iter().map(|&n| spring(n, bust_soft, 0.02)).collect(), colliders: Vec::new() });
         said.push(format!("chest {side}"));
     }
+    said.extend(clothes_follow_chest(file));
     if node_named(file, "J_Sec_L_Butt").is_none() {
         said.extend(add_rear(file, butt_soft));
     }
     said
+}
+
+/// Clothes from another character (an outfit part) are often bound to the chest bone alone, so the bust slider and
+/// the chest physics would leave them behind. Each clothing vertex takes the bust weighting of the nearest point of
+/// the body under it, so clothes fit and move with any chest.
+fn clothes_follow_chest(file: &mut ModelFile) -> Vec<String> {
+    let bust_nodes: Vec<usize> = (0..file.nodes.len()).filter(|&i| file.nodes[i].name.to_ascii_lowercase().contains("bust")).collect();
+    if bust_nodes.is_empty() {
+        return Vec::new();
+    }
+    // the body: each skin point with its bust weights (nodes), in a grid of 1.2-inch cells
+    let cell = 0.03f32;
+    let key = |p: Vec3| ((p.x / cell).floor() as i32, (p.y / cell).floor() as i32, (p.z / cell).floor() as i32);
+    let mut grid: HashMap<(i32, i32, i32), Vec<(Vec3, Vec<(usize, f32)>)>> = HashMap::new();
+    let mut body_skin = None;
+    for node in &file.nodes {
+        let (Some(k), Some(s)) = (node.mesh, node.skin) else { continue };
+        for (data, mat) in &file.meshes[k].parts {
+            let name = mat.and_then(|m| file.materials.get(m)).map(|m| m.name.to_ascii_lowercase()).unwrap_or_default();
+            if !(name.contains("body") && name.contains("skin")) || data.joints.len() != data.vertices.len() {
+                continue;
+            }
+            body_skin = Some(s);
+            let joints = &file.skins[s].joints;
+            let used = crate::drawn(data);
+            for (i, v) in data.vertices.iter().enumerate().filter(|(i, _)| used[*i]) {
+                let p = Vec3::from(v.pos);
+                let busts: Vec<(usize, f32)> = (0..4).filter_map(|c| {
+                    let n = *joints.get(data.joints[i][c] as usize)?;
+                    (bust_nodes.contains(&n) && data.weights[i][c] > 0.0).then_some((n, data.weights[i][c]))
+                }).collect();
+                grid.entry(key(p)).or_default().push((p, busts));
+            }
+        }
+    }
+    let Some(body_skin) = body_skin else { return Vec::new() };
+    let world = rest_world(file);
+    let mut fitted = 0usize;
+    for s in 0..file.skins.len() {
+        if s == body_skin {
+            continue;
+        }
+        let meshes: Vec<usize> = file.nodes.iter().filter(|n| n.skin == Some(s)).filter_map(|n| n.mesh).collect();
+        for k in meshes {
+            for pi in 0..file.meshes[k].parts.len() {
+                let is_cloth = file.meshes[k].parts[pi].1.and_then(|m| file.materials.get(m)).is_some_and(|m| m.name.to_ascii_lowercase().contains("cloth"));
+                if !is_cloth {
+                    continue;
+                }
+                let n_verts = file.meshes[k].parts[pi].0.vertices.len();
+                if file.meshes[k].parts[pi].0.joints.len() != n_verts || file.meshes[k].parts[pi].0.weights.len() != n_verts {
+                    continue;
+                }
+                for i in 0..n_verts {
+                    let p = Vec3::from(file.meshes[k].parts[pi].0.vertices[i].pos);
+                    // the nearest body point within 3 inches
+                    let (cx, cy, cz) = key(p);
+                    let mut best: Option<(f32, &Vec<(usize, f32)>)> = None;
+                    for dx in -2..=2 {
+                        for dy in -2..=2 {
+                            for dz in -2..=2 {
+                                let Some(list) = grid.get(&(cx + dx, cy + dy, cz + dz)) else { continue };
+                                for (q, busts) in list {
+                                    let d = (*q - p).length_squared();
+                                    if d < 0.075 * 0.075 && best.is_none_or(|(b, _)| d < b) {
+                                        best = Some((d, busts));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let Some((_, busts)) = best else { continue };
+                    if busts.is_empty() {
+                        continue;
+                    }
+                    let busts = busts.clone();
+                    for (node, w) in busts {
+                        // the bone into this skin if it isn't there yet
+                        let j = match file.skins[s].joints.iter().position(|&x| x == node) {
+                            Some(j) => j,
+                            None => {
+                                if file.skins[s].joints.len() >= 255 {
+                                    continue;
+                                }
+                                file.skins[s].joints.push(node);
+                                file.skins[s].inverse_bind.push(world[node].inverse());
+                                file.skins[s].joints.len() - 1
+                            }
+                        } as u8;
+                        let data = &mut file.meshes[k].parts[pi].0;
+                        let (js, ws) = (&mut data.joints[i], &mut data.weights[i]);
+                        if js.contains(&j) {
+                            continue;
+                        }
+                        for x in ws.iter_mut() {
+                            *x *= 1.0 - w;
+                        }
+                        let slot = (0..4).min_by(|&a, &b| ws[a].total_cmp(&ws[b])).unwrap_or(3);
+                        js[slot] = j;
+                        ws[slot] = w;
+                        let sum: f32 = ws.iter().sum();
+                        if sum > 0.0 {
+                            for x in ws.iter_mut() {
+                                *x /= sum;
+                            }
+                        }
+                        fitted += 1;
+                    }
+                }
+            }
+        }
+    }
+    if fitted > 0 { vec![format!("{fitted} clothing points follow the chest")] } else { Vec::new() }
 }
 
 /// The rear: two new bones under the hips, the body weighted to them, and their springs.
