@@ -389,6 +389,10 @@ impl App {
             notes.extend(crate::video::upload(&mut self.game.world, r));
             self.game.note(notes);
         }
+        // Work that needs the renderer (a character creator's rebuilt model, and the like): every frame.
+        if let Some(r) = &mut self.renderer {
+            crate::view::RendererJobs::run(&mut self.game.world, r);
+        }
         // Models read in the background go on the graphics card on their reading thread (fast geometry streaming).
         if let (Some(r), Some(cache)) = (&self.renderer, self.game.world.resource_mut::<crate::ModelCache>()) {
             cache.keep_uploader(r);
