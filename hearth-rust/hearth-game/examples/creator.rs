@@ -29,6 +29,24 @@ fn main() {
         thumbs(game, &base, args.iter().any(|a| a == "--force"));
         return;
     }
+    if args.get(1).map(String::as_str) == Some("--fit") {
+        // the fit check of a spec's outfit (Hearth Forge's Clothing), as JSON
+        let mut c = creator::Creator::new(&base).unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1)
+        });
+        if let Some(spec) = args.get(2) {
+            set(&mut c, spec);
+        }
+        match c.fit_report() {
+            Ok(v) => println!("{v}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("--export") {
         // the character a spec makes, written out as a .vrm (Hearth Forge's Save as… .vrm)
         let out = PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "character.vrm".into()));
@@ -82,6 +100,7 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                     "face" => c.face = hearth_charmaker::face::Face::from_spec(v),
                     "hair" => c.hair = v.to_string(),
                     "outfit" => c.outfit = v.to_string(),
+                    "hold" => c.held = v.to_string(),
                     "extras" => c.extras = hearth_charmaker::extras::Extras::from_spec(v),
             "makeup" => c.makeup = hearth_charmaker::makeup::Makeup::from_spec(&v.replace(';', ",")),
                     "colors" => c.colors = hearth_charmaker::colors::Colors::from_spec(v),
@@ -171,6 +190,7 @@ fn set(c: &mut creator::Creator, spec: &str) {
             "face" => c.face = hearth_charmaker::face::Face::from_spec(v),
             "hair" => c.hair = v.to_string(),
             "outfit" => c.outfit = v.to_string(),
+            "hold" => c.held = v.to_string(),
             "extras" => c.extras = hearth_charmaker::extras::Extras::from_spec(v),
             "makeup" => c.makeup = hearth_charmaker::makeup::Makeup::from_spec(v),
             "bounce" => c.bounce = v.parse().unwrap_or(0.0),
