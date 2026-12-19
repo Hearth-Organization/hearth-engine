@@ -226,6 +226,8 @@ pub enum Look {
     #[default]
     Anime,
     Realistic,
+    /// Anime faces and skin, with realistic hair and clothes (Wuthering Waves, Honkai Star Rail).
+    Mix,
 }
 
 impl Look {
@@ -233,6 +235,7 @@ impl Look {
     pub fn post(self) -> hearth_render::Post {
         match self {
             Look::Anime => hearth_render::Post { ink: 2.2, flat_tone: true, bloom: 0.1, bloom_threshold: 0.75, light_wash: 0.0, saturation: 1.12, contrast: 1.08, warmth: 0.04, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..hearth_render::Post::default() },
+            Look::Mix => hearth_render::Post { ink: 2.0, flat_tone: false, bloom: 0.12, bloom_threshold: 0.85, light_wash: 0.0, saturation: 1.08, contrast: 1.08, warmth: 0.04, vignette: 0.15, ao: 0.6, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..hearth_render::Post::default() },
             Look::Realistic => hearth_render::Post { ink: 0.0, flat_tone: false, bloom: 0.14, bloom_threshold: 0.9, light_wash: 0.0, saturation: 1.02, contrast: 1.1, warmth: 0.02, vignette: 0.25, ao: 1.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..hearth_render::Post::default() },
         }
     }
@@ -615,7 +618,11 @@ pub fn system(world: &mut World) {
         c.look_shown = Some(look);
         if let Some(env) = world.resource_mut::<crate::Environment>() {
             env.post = look.post();
-            env.ambient = if look == Look::Realistic { [0.42, 0.42, 0.48] } else { [0.32, 0.34, 0.42] };
+            env.ambient = match look {
+                Look::Realistic => [0.42, 0.42, 0.48],
+                Look::Mix => [0.38, 0.38, 0.46],
+                Look::Anime => [0.32, 0.34, 0.42],
+            };
         }
     }
     let Some(c) = world.resource_mut::<Creator>() else { return };
@@ -859,7 +866,24 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
         let mut mat = m.material;
         let name = file.meshes[k].parts[pi].1.and_then(|x| file.materials.get(x)).map(|x| x.name.to_ascii_lowercase()).unwrap_or_default();
         let is = |w: &str| name.contains(w);
-        match look {
+        let face_part = is("skin") || is("face") || is("eye") || is("brow") || is("mouth") || is("lash");
+        let look_here = match look {
+            Look::Mix if face_part => Look::Anime,
+            other => other,
+        };
+        match look_here {
+            Look::Mix => {
+                mat.shade = None;
+                if is("hair") {
+                    mat.kind = MaterialKind::Hair;
+                    mat.roughness = 0.32;
+                    mat.metallic = 0.0;
+                } else {
+                    mat.kind = MaterialKind::Enhanced;
+                    mat.roughness = 0.55;
+                    mat.clear_coat = 0.08;
+                }
+            }
             Look::Anime => {
                 mat.kind = MaterialKind::Toon;
                 mat.roughness = mat.roughness.max(0.35);
@@ -899,7 +923,7 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
             }
         }
         // anime face shading on the face's skin
-        if look == Look::Anime && name.contains("face") && name.contains("skin") {
+        if look != Look::Realistic && name.contains("face") && name.contains("skin") {
             let mut verts = file.meshes[k].shaped(pi, &[]);
             crate::vrm::face_normals(&mut verts, Vec3::Z);
             let _ = r.update_mesh(m.mesh, &verts);
