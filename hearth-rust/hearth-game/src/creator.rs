@@ -145,6 +145,9 @@ pub struct Creator {
     pub spin_to: f32,
     /// A little bounce on her toes (metres; 0 stands still): shows the body physics.
     pub bounce: f32,
+    /// Anime or realistic (rebuilds and changes the scene's finishing).
+    pub look: Look,
+    look_shown: Option<Look>,
     /// Looking at the face instead of the whole body.
     pub close_up: bool,
     /// Where characters are saved.
@@ -216,6 +219,25 @@ struct Live {
     last_spin: Option<f32>,
 }
 
+/// How characters are drawn: anime (cel shading, painted shadows, ink lines: Genshin Impact's way) or realistic
+/// (light soaking into skin, strand highlights on hair, reflections: The First Descendant's way).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    #[default]
+    Anime,
+    Realistic,
+}
+
+impl Look {
+    /// The scene's finishing for this look (lines, tone, glow, shading from all round).
+    pub fn post(self) -> hearth_render::Post {
+        match self {
+            Look::Anime => hearth_render::Post { ink: 2.2, flat_tone: true, bloom: 0.1, bloom_threshold: 0.75, light_wash: 0.0, saturation: 1.12, contrast: 1.08, warmth: 0.04, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..hearth_render::Post::default() },
+            Look::Realistic => hearth_render::Post { ink: 0.0, flat_tone: false, bloom: 0.14, bloom_threshold: 0.9, light_wash: 0.0, saturation: 1.02, contrast: 1.1, warmth: 0.02, vignette: 0.25, ao: 1.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..hearth_render::Post::default() },
+        }
+    }
+}
+
 /// The creator's camera (moved for the close-up).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CreatorCamera;
@@ -245,6 +267,8 @@ impl Creator {
             spinning: false,
             spin_to: 0.0,
             bounce: 0.0,
+            look: Look::Anime,
+            look_shown: None,
             close_up: false,
             folder: PathBuf::from("characters"),
             said: String::new(),
@@ -583,6 +607,18 @@ pub fn system(world: &mut World) {
     }
     c.zoom += (c.zoom_to - c.zoom) * (dt * 8.0).min(1.0);
     let (spin, zoom) = (c.spin, c.zoom);
+    if c.look_shown != Some(c.look) {
+        let look = c.look;
+        if c.look_shown.is_some() {
+            c.dirty = true;
+        }
+        c.look_shown = Some(look);
+        if let Some(env) = world.resource_mut::<crate::Environment>() {
+            env.post = look.post();
+            env.ambient = if look == Look::Realistic { [0.42, 0.42, 0.48] } else { [0.32, 0.34, 0.42] };
+        }
+    }
+    let Some(c) = world.resource_mut::<Creator>() else { return };
     let rebuild = c.dirty && !c.building;
     if rebuild {
         c.dirty = false;
@@ -590,6 +626,7 @@ pub fn system(world: &mut World) {
         let (base, body, fc, hr, cl) = (c.base.clone(), c.body.clone(), c.face.clone(), c.hair.clone(), c.colors.clone());
         let hidden = c.hidden.clone();
         let makeup = c.makeup;
+        let look = c.look;
         // only the hair and outfit in use stay loaded (each donor is a whole character with its pictures)
         let want: Vec<PathBuf> = [&c.hair, &c.outfit].iter().filter_map(|x| x.strip_prefix("file:")).map(PathBuf::from).collect();
         c.donors.retain(|k, _| want.contains(k));
@@ -608,7 +645,7 @@ pub fn system(world: &mut World) {
         let (old, old_pictures) = c.built.as_ref().map(|b| b.gpu.clone()).unwrap_or_default();
         if let Some(jobs) = world.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
-                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &hidden, donor.as_deref(), outfit.as_deref());
+                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &hidden, donor.as_deref(), outfit.as_deref(), look);
                 for m in old {
                     r.remove_mesh(m);
                 }
@@ -740,7 +777,7 @@ pub fn system(world: &mut World) {
 
 /// The base with every choice applied, put on the graphics card and stood in a relaxed pose.
 #[allow(clippy::too_many_arguments)]
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfit: Option<&ModelFile>) -> Built {
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfit: Option<&ModelFile>, look: Look) -> Built {
     let mut file = base;
     face::apply(&mut file, fc);
     if let Some(o) = outfit {
@@ -820,12 +857,49 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
             continue;
         }
         let mut mat = m.material;
-        mat.kind = MaterialKind::Toon;
-        mat.roughness = mat.roughness.max(0.35);
-        mat.metallic = 0.0;
-        // anime face shading on the face's skin
         let name = file.meshes[k].parts[pi].1.and_then(|x| file.materials.get(x)).map(|x| x.name.to_ascii_lowercase()).unwrap_or_default();
-        if name.contains("face") && name.contains("skin") {
+        let is = |w: &str| name.contains(w);
+        match look {
+            Look::Anime => {
+                mat.kind = MaterialKind::Toon;
+                mat.roughness = mat.roughness.max(0.35);
+                mat.metallic = 0.0;
+                // Genshin-style painted shadows: warm and rosy on skin, deeper on hair, cool on clothes
+                mat.shade = Some(if is("skin") || is("face") && !is("eye") {
+                    [1.0, 0.76, 0.74]
+                } else if is("hair") {
+                    [0.66, 0.56, 0.66]
+                } else if is("eye") || is("brow") || is("mouth") {
+                    [0.85, 0.82, 0.9]
+                } else {
+                    [0.7, 0.68, 0.8]
+                });
+            }
+            Look::Realistic => {
+                mat.ink = false;
+                mat.shade = None;
+                if is("skin") {
+                    mat.kind = MaterialKind::Skin;
+                    mat.roughness = 0.48;
+                    mat.metallic = 0.0;
+                    mat.scatter = [0.95, 0.32, 0.22];
+                } else if is("hair") {
+                    mat.kind = MaterialKind::Hair;
+                    mat.roughness = 0.38;
+                    mat.metallic = 0.0;
+                } else if is("iris") || is("eyewhite") || is("highlight") {
+                    mat.kind = MaterialKind::Eye;
+                    mat.roughness = 0.1;
+                    mat.clear_coat = 0.8;
+                } else {
+                    mat.kind = MaterialKind::Enhanced;
+                    mat.roughness = 0.62;
+                    mat.clear_coat = 0.05;
+                }
+            }
+        }
+        // anime face shading on the face's skin
+        if look == Look::Anime && name.contains("face") && name.contains("skin") {
             let mut verts = file.meshes[k].shaped(pi, &[]);
             crate::vrm::face_normals(&mut verts, Vec3::Z);
             let _ = r.update_mesh(m.mesh, &verts);

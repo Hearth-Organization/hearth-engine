@@ -48,7 +48,8 @@ fn main() {
 
 fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
     std::fs::create_dir_all(out).expect("the shots folder");
-    let (w, h) = (1600u32, 900u32);
+    // CREATOR_SHOT_SIZE=3840x2160 for big pictures (the panels are laid out for 1600x900: use with noui)
+    let (w, h) = std::env::var("CREATOR_SHOT_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((1600u32, 900u32));
     let mut r = hearth_render::Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
     creator::open(&mut game.world, base).expect("the base character");
     let specs: Vec<String> = if specs.is_empty() { vec!["start".into()] } else { specs.to_vec() };
@@ -99,6 +100,7 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                     }
                     "name" => c.name = v.to_string(),
                     "noui" => c.hide_ui = true,
+            "look" => c.look = if v.starts_with("real") { creator::Look::Realistic } else { creator::Look::Anime },
                     "bounce" => c.bounce = v.parse().unwrap_or(0.0),
                     "zoom" => {
                         c.zoom_to = v.parse().unwrap_or(0.0);
@@ -151,6 +153,7 @@ fn set(c: &mut creator::Creator, spec: &str) {
                 c.spin_to = c.spin;
             }
             "noui" => c.hide_ui = true,
+            "look" => c.look = if v.starts_with("real") { creator::Look::Realistic } else { creator::Look::Anime },
             "ui" => c.hide_ui = false,
             "sub" => c.open_sub(v.parse().unwrap_or(0)),
             "zoom" => {
