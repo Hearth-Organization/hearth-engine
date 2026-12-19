@@ -1488,3 +1488,83 @@ fn a_sandbox_keeps_changes_apart_and_merges_only_the_ticked_ones() {
     assert!(hearth_editor::names(ed.world()).contains_key("Ball"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn retargeting_has_its_own_tab_where_the_chains_are_set_tried_and_saved() {
+    let Some(mut r) = renderer() else { return };
+    let dir = std::env::temp_dir().join(format!("hearth-editor-retarget-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    for d in ["Levels", "Characters", "Motions"] {
+        std::fs::create_dir_all(dir.join(d)).unwrap();
+    }
+    std::fs::write(dir.join("project.json"), r#"{"project_name": "Retarget test"}"#).unwrap();
+    std::fs::write(dir.join("Levels/level0.json"), r#"{"format": 1, "entities": []}"#).unwrap();
+    let ch = hearth_charmaker::make(&hearth_charmaker::Settings::default());
+    let april = dir.join("Characters/april.vrm");
+    std::fs::write(&april, hearth_charmaker::vrm::save(&ch, "retarget tab test")).unwrap();
+    std::fs::write(dir.join("Motions/stand.bvh"), hearth_game::retarget::STANDING_BVH).unwrap();
+    let mut ed = Editor::new(&mut r);
+    ed.folder = dir.join("Levels");
+    assert!(ed.can(Command::Retargeting));
+    ed.run(Command::Retargeting, &mut r);
+    {
+        let pane = ed.retarget.as_mut().expect("the Retargeting tab opens");
+        assert_eq!(pane.character.as_deref(), Some(april.as_path()), "the project's character is picked");
+        assert!(pane.ready(), "{:?}", pane.problem);
+        assert!(pane.motions.len() == 2, "the project's motion and the standing pose: {:?}", pane.motions);
+        assert!(pane.map.chains.len() >= 5, "the standard chains: {:?}", pane.map.chains.iter().map(|c| &c.name).collect::<Vec<_>>());
+        assert!(pane.problems().is_empty(), "{:?}", pane.problems());
+        // Try it: the motion fits.
+        pane.try_fit();
+        assert!(matches!(&pane.status, Some(Ok(s)) if s.starts_with("Fits")), "{:?}", pane.status);
+        // A change shows as unsaved; Save keeps it with the character's import settings.
+        pane.map.chains[0].ik = !pane.map.chains[0].ik;
+        assert!(pane.unsaved());
+        pane.save().unwrap();
+        assert!(!pane.unsaved());
+        let (settings, note) = hearth_game::ImportSettings::for_model(&april);
+        assert!(note.is_none());
+        assert_eq!(settings.retarget.as_ref(), Some(&pane.map), "saved with the import settings");
+        // Something that doesn't fit is said, and Try it says so too.
+        pane.map.chains[0].target.push("tail".into());
+        assert!(!pane.problems().is_empty());
+        pane.try_fit();
+        assert!(matches!(&pane.status, Some(Err(e)) if e.starts_with("Doesn't fit")), "{:?}", pane.status);
+        // Fill the standard chains puts them back.
+        pane.fill_standard();
+        assert!(pane.problems().is_empty());
+    }
+    // Opened again: the saved chains come back.
+    let saved = hearth_game::ImportSettings::for_model(&april).0.retarget.unwrap();
+    ed.retarget = None;
+    ed.run(Command::Retargeting, &mut r);
+    assert_eq!(ed.retarget.as_ref().unwrap().map, saved);
+    // A broken settings file (and backup) is never saved over.
+    let file = hearth_game::ImportSettings::file_for(&april);
+    std::fs::write(&file, "{ not json").unwrap();
+    std::fs::write(hearth_save::backup_path(&file), "{ not json either").unwrap();
+    let pane = ed.retarget.as_mut().unwrap();
+    assert!(pane.save().is_err());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ not json");
+    std::fs::remove_file(&file).unwrap();
+    let _ = std::fs::remove_file(hearth_save::backup_path(&file));
+    // A model without humanoid bones is said plainly (with what to pick instead); Save and Try it wait.
+    let plain = dir.join("Characters/rock.glb");
+    std::fs::write(&plain, hearth_game::world_grid::proxy_glb(&[([0.5, 0.5, 0.5], hearth_render::MeshData { vertices: vec![hearth_render::Vertex { pos: [0.0; 3], normal: [0.0, 0.0, 1.0], uv: [0.0; 2] }, hearth_render::Vertex { pos: [1.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0; 2] }, hearth_render::Vertex { pos: [0.0, 1.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0; 2] }], indices: vec![0, 1, 2], ..Default::default() })])).unwrap();
+    let pane = ed.retarget.as_mut().unwrap();
+    pane.look_again();
+    pane.pick_character(&plain);
+    assert!(!pane.ready() && pane.problem.as_deref().is_some_and(|p| p.contains("no humanoid bones")), "{:?}", pane.problem);
+    pane.try_fit();
+    assert!(matches!(pane.status, Some(Err(_))));
+    pane.pick_character(&april);
+    assert!(pane.ready());
+    // Its own tab, beside the level (the Animation and Cinematics screens are as they were).
+    let size = [1600, 1000];
+    let img = screenshot(&mut ed, &mut r, size, 3).unwrap();
+    hearth_render::save_png(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders/screen-retargeting.png"), &img, size[0], size[1]).unwrap();
+    assert!(!ed.show_animation && ed.cine.is_none());
+    // Close closes it.
+    ed.retarget = None;
+    let _ = std::fs::remove_dir_all(&dir);
+}

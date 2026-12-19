@@ -117,7 +117,11 @@ fn scatter_rules_picture_before_and_after() {
         if !with_rules {
             g.world.remove::<PcgGraph>(rules);
         }
-        let cam = g.world.spawn_named("Camera", Transform { translation: Vec3::new(-60.0, -110.0, 55.0), rotation: Quat::from_rotation_z(-0.45) * Quat::from_rotation_x(-0.45), ..Transform::default() });
+        // Low over the ground just past the trees' far side, looking along them toward the line: the scattered trees
+        // stand up against the ground and sky instead of being specks from high up.
+        let (x, y) = (-30.0f32, -72.0f32);
+        let ground = g.world.query::<Terrain>().next().unwrap().1.ground_at(None, x, y);
+        let cam = g.world.spawn_named("Camera", Transform { translation: Vec3::new(x, y, ground + 3.5), rotation: Quat::from_rotation_z(-0.35) * Quat::from_rotation_x(-0.12), ..Transform::default() });
         g.world.insert(cam, View { fov: 55.0, near: 0.1, far: 1000.0 });
         let sun = g.world.spawn_named("Sun", Transform { rotation: Quat::from_rotation_x(0.6) * Quat::from_rotation_z(0.4), ..Transform::default() });
         g.world.insert(sun, SunLight::default());

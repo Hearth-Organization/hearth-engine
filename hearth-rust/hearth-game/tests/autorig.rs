@@ -2,7 +2,7 @@
 //! (`hearth_game::autorig`).
 
 use glam::{Quat, Vec3};
-use hearth_game::autorig::{auto_rig, find_joints};
+use hearth_game::autorig::{auto_rig, find_joints, legs_hidden};
 use hearth_game::{extract, spawn_model, Game, ModelNodes};
 use hearth_render::{Renderer, Scene};
 use hearth_world::Transform;
@@ -34,6 +34,68 @@ fn unrigged() -> (hearth_assets::ModelFile, Vec<(String, Vec3)>, f32) {
         n.skin = None;
     }
     (file, truth, tall)
+}
+
+/// The same body in a long skirt down to near her ankles (a cone of cloth from just above the hips to 12% of her
+/// height), as a dressed Tripo or Forge model comes: the skirt hides where her legs meet.
+fn in_a_long_skirt() -> (hearth_assets::ModelFile, Vec<(String, Vec3)>, f32) {
+    let (mut file, truth, tall) = unrigged();
+    let hips = truth.iter().find(|(n, _)| n == "hips").unwrap().1;
+    let (top, hem) = (hips.y + tall * 0.04, tall * 0.12);
+    let (sides, rings) = (24u32, 24u32);
+    let mut skirt = hearth_render::MeshData::default();
+    for r in 0..rings {
+        let f = r as f32 / (rings - 1) as f32;
+        let y = top + (hem - top) * f;
+        let radius = tall * (0.11 + 0.09 * f);
+        for k in 0..sides {
+            let a = k as f32 / sides as f32 * std::f32::consts::TAU;
+            let dir = Vec3::new(a.cos(), 0.0, a.sin());
+            skirt.vertices.push(hearth_render::Vertex { pos: (Vec3::new(hips.x, y, hips.z) + dir * radius).to_array(), normal: dir.to_array(), uv: [k as f32 / sides as f32, f] });
+        }
+    }
+    for r in 0..rings - 1 {
+        for k in 0..sides {
+            let (a, b) = (r * sides + k, r * sides + (k + 1) % sides);
+            skirt.indices.extend_from_slice(&[a, b, a + sides, b, b + sides, a + sides]);
+        }
+    }
+    file.meshes.push(hearth_assets::MeshAsset { name: "Skirt".into(), parts: vec![(skirt, None)], morphs: vec![Vec::new()] });
+    file.nodes.push(hearth_assets::NodeAsset { name: "Skirt".into(), translation: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::ONE, mesh: Some(file.meshes.len() - 1), skin: None, light: None, children: Vec::new() });
+    file.roots.push(file.nodes.len() - 1);
+    (file, truth, tall)
+}
+
+#[test]
+fn a_long_skirt_hiding_the_legs_puts_the_hips_by_proportion_not_at_its_hem() {
+    let (bare, _, _) = unrigged();
+    let (dressed, truth, tall) = in_a_long_skirt();
+    let points = |f: &hearth_assets::ModelFile| {
+        let rest: Vec<Quat> = f.nodes.iter().map(|n| n.rotation).collect();
+        let world = hearth_game::vrm::world_matrices(f, &rest);
+        let mut out = Vec::new();
+        for (n, node) in f.nodes.iter().enumerate() {
+            let Some(mesh) = node.mesh.and_then(|m| f.meshes.get(m)) else { continue };
+            for (part, _) in &mesh.parts {
+                out.extend(part.vertices.iter().map(|v| world[n].transform_point3(Vec3::from(v.pos))));
+            }
+        }
+        out
+    };
+    assert!(!legs_hidden(&points(&bare)), "bare legs aren't hidden");
+    assert!(legs_hidden(&points(&dressed)), "the long skirt hides where the legs meet");
+    let (rigged, joints) = auto_rig(&dressed).unwrap();
+    let found = |n: &str| joints.iter().find(|(k, _)| *k == n).unwrap().1;
+    let real = |n: &str| truth.iter().find(|(k, _)| k == n).unwrap().1;
+    // The hips where they really are (within 4% of her height), nowhere near the hem; the legs from them.
+    let hips = found("hips");
+    assert!((hips.y - real("hips").y).abs() < tall * 0.04, "hips at {:.2} m, really {:.2} m (the hem is at {:.2} m)", hips.y, real("hips").y, tall * 0.12);
+    for leg in ["leftUpperLeg", "rightUpperLeg", "leftLowerLeg", "leftFoot", "rightFoot"] {
+        assert!(found(leg).distance(real(leg)) < tall * 0.08, "{leg}: found {:?}, really {:?}", found(leg), real(leg));
+    }
+    assert!(found("leftUpperLeg").x > hips.x && found("rightUpperLeg").x < hips.x, "each leg on its own side");
+    // Said in the rigged model's notes.
+    assert!(rigged.notes.iter().any(|n| n.contains("clothing hides")), "{:?}", rigged.notes);
 }
 
 #[test]

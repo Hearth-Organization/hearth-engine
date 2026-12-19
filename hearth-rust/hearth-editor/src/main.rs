@@ -25,6 +25,8 @@ struct App {
     vsync: Option<bool>,
     /// Starting: the splash, drawn between each real step.
     startup: Option<hearth_editor::splash::Startup>,
+    /// Controllers, for moving about the panels (`hearth_editor::pad`).
+    pads: hearth_editor::pad::Pads,
 }
 
 impl ApplicationHandler for App {
@@ -158,7 +160,12 @@ impl App {
             self.vsync = Some(vsync);
         }
         editor.sync_view_texture(egui_r, renderer);
-        let input = state.take_egui_input(window);
+        let mut input = state.take_egui_input(window);
+        // A controller moves about the panels (not while playing: the game has it then).
+        let pad = self.pads.events();
+        if !editor.is_playing() {
+            input.events.extend(pad);
+        }
         let mut full = self.ctx.run_ui(input, |ui| editor.ui(ui, renderer));
         state.handle_platform_output(window, std::mem::take(&mut full.platform_output));
         // Settings › Performance › Pause the viewport when the editor isn't in front: the level isn't drawn or
@@ -212,6 +219,7 @@ fn main() {
         failed: None,
         vsync: None,
         startup: None,
+        pads: hearth_editor::pad::Pads::new(),
     };
     if let Err(e) = event_loop.run_app(&mut app) {
         eprintln!("the window stopped: {e}");

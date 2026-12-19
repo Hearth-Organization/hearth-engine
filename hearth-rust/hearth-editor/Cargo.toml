@@ -42,10 +42,14 @@ hearth-ability = { path = "../hearth-ability" }
 kira = { version = "0.12", default-features = false, features = ["cpal"] }
 # image (MIT OR Apache-2.0): thumbnails of pictures in the Files tab.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# gilrs (MIT OR Apache-2.0): game controllers, for moving about the panels with a controller alone.
+gilrs = "0.11"
 # sha1_smol (BSD-3-Clause): knowing which Voice Studio lines changed, the way the Hearth helper does.
 sha1_smol = "1"
 
 [dev-dependencies]
 png = "0.17"
+# a character with humanoid bones for the Retargeting tab's test
+hearth-charmaker = { path = "../hearth-charmaker" }
 hearth-video = { path = "../hearth-video" }
 egui = { version = "0.37", features = ["default_fonts"] }

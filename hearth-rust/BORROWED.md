@@ -57,3 +57,4 @@ notices kept next to the code (ideas only from closed engines).
 | Rule graphs that scatter things over ground and along splines, hand edits kept | Unreal Engine's public PCG framework documentation | `hearth-game::pcg` |
 | Voxel cuts in a height terrain for tunnels, caves and overhangs | Unreal Engine 5.8's mesh terrain (public release notes); surface nets (S. Gibson, "Constrained Elastic Surface Nets", 1998) | `hearth-game::terrain_cuts` |
 | Trees grown toward points of light, thickness by the pipe model | A. Runions, B. Lane, P. Prusinkiewicz, "Modeling Trees with a Space Colonization Algorithm" (2007); K. Shinozaki et al., the pipe model (1964) | `hearth-game::trees` |
+| Welded branch tubes whose rings never twist (each ring carried along from the last) | R. L. Bishop, "There is more than one way to frame a curve" (1975), parallel transport frames | `hearth-game::trees` |

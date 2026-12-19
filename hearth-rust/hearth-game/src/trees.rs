@@ -53,8 +53,9 @@ pub struct GrownTree {
     pub reach: f32,
     /// Twigs shaded by more than this share of the crown drop off (1: none drop).
     pub shade_drop: f32,
-    /// Branches pruned by hand (their numbers; everything they carry goes too), and every branch starting lower than
-    /// this (metres; 0: none) pruned.
+    /// Branches pruned by hand (their numbers; everything they carry goes too), and every side branch forking off
+    /// lower than this (metres; 0: none) pruned: below it each fork keeps only its main (thickest) way on, so the
+    /// trunk and leader carry on up and the crown starts higher (raising the crown, as a tree surgeon does).
     pub pruned: Vec<u32>,
     pub prune_below: f32,
     pub bark: [f32; 4],
@@ -229,13 +230,23 @@ impl GrownTree {
             }
         }
         if self.prune_below > 0.0 {
-            // Branches (not the trunk) that leave the trunk lower than the height.
+            // Side branches forking off lower than the height: each fork there keeps only its thickest way on (the
+            // trunk, then the leader). Space colonization starts the whole crown from the trunk's top, so "leaving
+            // the trunk" alone would take all or nothing.
+            let mut kids: Vec<Vec<usize>> = vec![Vec::new(); g.nodes.len()];
             for (i, n) in g.nodes.iter().enumerate() {
-                if let Some(par) = n.parent {
-                    let from_trunk = g.nodes[par].at.x.abs() < 1e-4 && g.nodes[par].at.y.abs() < 1e-4;
-                    let is_trunk = n.at.x.abs() < 1e-4 && n.at.y.abs() < 1e-4;
-                    if from_trunk && !is_trunk && g.nodes[par].at.z < self.prune_below {
-                        gone[i] = true;
+                if let Some(p) = n.parent {
+                    kids[p].push(i);
+                }
+            }
+            for (p, k) in kids.iter().enumerate() {
+                if k.len() < 2 || g.nodes[p].at.z >= self.prune_below {
+                    continue;
+                }
+                let main = main_child(&g, k);
+                for &c in k {
+                    if c != main {
+                        gone[c] = true;
                     }
                 }
             }
@@ -292,15 +303,40 @@ impl GrownTree {
         g
     }
 
-    /// The bark and the leaves as meshes (in the tree's own space, Z up, the trunk's foot at 0).
+    /// The bark and the leaves as meshes (in the tree's own space, Z up, the trunk's foot at 0). The bark is welded:
+    /// each run of branch (the trunk on up its leader, and each side branch from its fork out to its tip) is one
+    /// continuous tube with a ring of corners at every node shared by the segments either side and a closed tip, so a
+    /// detail model can simplify it (a tube of separate segments can't lose a corner without opening a crack).
     pub fn meshes(&self, g: &Grown) -> (MeshData, MeshData) {
         let mut bark = MeshData::default();
+        let mut kids: Vec<Vec<usize>> = vec![Vec::new(); g.nodes.len()];
         for (i, n) in g.nodes.iter().enumerate() {
-            let Some(p) = n.parent else { continue };
-            let (a, b) = (g.nodes[p].at, n.at);
-            let (ra, rb) = (g.nodes[p].radius, n.radius);
-            let sides = if ra > 0.08 { 8 } else if ra > 0.02 { 5 } else { 3 };
-            tube(&mut bark, a, b, ra, rb, sides, i as u32);
+            if let Some(p) = n.parent {
+                kids[p].push(i);
+            }
+        }
+        // Each run starts at the root or at a fork's side branch and follows the thickest child out to a tip.
+        let mut starts: Vec<usize> = (0..g.nodes.len()).filter(|&i| g.nodes[i].parent.is_none()).collect();
+        let mut k = 0;
+        while k < starts.len() {
+            let first = starts[k];
+            k += 1;
+            // (position, radius) along the run; a side branch starts at its fork, as thick as itself.
+            let mut run: Vec<(Vec3, f32)> = Vec::new();
+            if let Some(p) = g.nodes[first].parent {
+                run.push((g.nodes[p].at, g.nodes[first].radius));
+            }
+            let mut at = first;
+            loop {
+                run.push((g.nodes[at].at, g.nodes[at].radius));
+                if kids[at].is_empty() {
+                    break;
+                }
+                let main = main_child(g, &kids[at]);
+                starts.extend(kids[at].iter().copied().filter(|&c| c != main));
+                at = main;
+            }
+            welded_tube(&mut bark, &run, first as u32);
         }
         let mut leaves = MeshData::default();
         for (i, n) in g.nodes.iter().enumerate() {
@@ -325,23 +361,68 @@ impl GrownTree {
     }
 }
 
-/// A tapered tube from `a` to `b` (radius `ra` to `rb`), `sides` round.
-fn tube(m: &mut MeshData, a: Vec3, b: Vec3, ra: f32, rb: f32, sides: u32, seed: u32) {
-    let axis = (b - a).normalize_or(Vec3::Z);
-    let side = if axis.z.abs() < 0.9 { axis.cross(Vec3::Z).normalize() } else { axis.cross(Vec3::X).normalize() };
-    let up = side.cross(axis);
-    let first = m.vertices.len() as u32;
-    let spin = (seed % 7) as f32 * 0.3;
-    for k in 0..sides {
-        let t = k as f32 / sides as f32 * std::f32::consts::TAU + spin;
-        let dir = side * t.cos() + up * t.sin();
-        let u = k as f32 / sides as f32;
-        m.vertices.push(Vertex { pos: (a + dir * ra).to_array(), normal: dir.to_array(), uv: [u, 0.0] });
-        m.vertices.push(Vertex { pos: (b + dir * rb).to_array(), normal: dir.to_array(), uv: [u, 1.0] });
+/// Of a fork's children, the one that carries most (the thickest; the first of equals).
+fn main_child(g: &Grown, kids: &[usize]) -> usize {
+    let mut best = kids[0];
+    for &c in &kids[1..] {
+        if g.nodes[c].radius > g.nodes[best].radius {
+            best = c;
+        }
     }
-    for k in 0..sides {
-        let (i0, i1) = (first + k * 2, first + ((k + 1) % sides) * 2);
-        m.indices.extend_from_slice(&[i0, i1, i0 + 1, i1, i1 + 1, i0 + 1]);
+    best
+}
+
+/// One continuous tube along `run` (places and radii, from the base out): a ring of corners at each place, shared
+/// by the segments either side (turned along with the run, never twisting), closed to a point at the tip. The
+/// number of sides follows how thick the run starts.
+fn welded_tube(m: &mut MeshData, run: &[(Vec3, f32)], seed: u32) {
+    if run.len() < 2 {
+        return;
+    }
+    let r0 = run[0].1.max(run[1].1);
+    let sides: u32 = if r0 > 0.08 { 8 } else if r0 > 0.02 { 5 } else { 3 };
+    let spin = (seed % 7) as f32 * 0.3;
+    let last = run.len() - 1;
+    let axis_at = |i: usize| -> Vec3 {
+        let ahead = if i < last { (run[i + 1].0 - run[i].0).normalize_or_zero() } else { Vec3::ZERO };
+        let behind = if i > 0 { (run[i].0 - run[i - 1].0).normalize_or_zero() } else { Vec3::ZERO };
+        (ahead + behind).normalize_or(Vec3::Z)
+    };
+    let first_axis = axis_at(0);
+    let mut side = if first_axis.z.abs() < 0.9 { first_axis.cross(Vec3::Z).normalize() } else { first_axis.cross(Vec3::X).normalize() };
+    let mut along = 0.0f32;
+    let base = m.vertices.len() as u32;
+    // The rings (every place but the tip).
+    for (i, &(p, r)) in run.iter().enumerate().take(last) {
+        let axis = axis_at(i);
+        // carried along from the ring before (parallel transport), so the tube doesn't twist
+        side = (side - axis * side.dot(axis)).normalize_or(if axis.z.abs() < 0.9 { axis.cross(Vec3::Z).normalize() } else { axis.cross(Vec3::X).normalize() });
+        let up = side.cross(axis);
+        if i > 0 {
+            along += run[i].0.distance(run[i - 1].0);
+        }
+        for k in 0..sides {
+            let t = k as f32 / sides as f32 * std::f32::consts::TAU + spin;
+            let dir = side * t.cos() + up * t.sin();
+            m.vertices.push(Vertex { pos: (p + dir * r).to_array(), normal: dir.to_array(), uv: [k as f32 / sides as f32, along] });
+        }
+    }
+    // The tip: one corner closing the tube.
+    let tip_axis = axis_at(last);
+    along += run[last].0.distance(run[last - 1].0);
+    m.vertices.push(Vertex { pos: run[last].0.to_array(), normal: tip_axis.to_array(), uv: [0.5, along] });
+    let tip = m.vertices.len() as u32 - 1;
+    for i in 0..last as u32 {
+        let a = base + i * sides;
+        for k in 0..sides {
+            let (a0, a1) = (a + k, a + (k + 1) % sides);
+            if i + 1 < last as u32 {
+                let (b0, b1) = (a0 + sides, a1 + sides);
+                m.indices.extend_from_slice(&[a0, a1, b0, a1, b1, b0]);
+            } else {
+                m.indices.extend_from_slice(&[a0, a1, tip]);
+            }
+        }
     }
 }
 
