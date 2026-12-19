@@ -22,7 +22,7 @@ fn humanoid(file: &ModelFile, bone: &str) -> Option<usize> {
 fn spring(node: usize, soft: f32, radius: f32) -> SpringJoint {
     // soft: weaker pull back to rest and less drag (it carries on moving), a touch of weight
     let soft = soft.clamp(0.0, 1.0);
-    SpringJoint { node, hit_radius: radius, stiffness: 4.0 - soft * 3.0, gravity_power: 0.02 + soft * 0.05, gravity_dir: Vec3::NEG_Y, drag: 0.55 - soft * 0.3 }
+    SpringJoint { node, hit_radius: radius, stiffness: 3.0 - soft * 2.6, gravity_power: 0.01 + soft * 0.02, gravity_dir: Vec3::NEG_Y, drag: 0.45 - soft * 0.36 }
 }
 
 fn smooth(x: f32) -> f32 {

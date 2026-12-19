@@ -99,6 +99,11 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                     }
                     "name" => c.name = v.to_string(),
                     "noui" => c.hide_ui = true,
+                    "bounce" => c.bounce = v.parse().unwrap_or(0.0),
+                    "zoom" => {
+                        c.zoom_to = v.parse().unwrap_or(0.0);
+                        c.zoom = c.zoom_to;
+                    }
                     "sub" => c.open_sub(v.parse().unwrap_or(0)),
                     "undo" => creator::undo_step(c),
                     "redo" => creator::redo_step(c),
@@ -139,6 +144,19 @@ fn set(c: &mut creator::Creator, spec: &str) {
             "face" => c.face = hearth_charmaker::face::Face::from_spec(v),
             "hair" => c.hair = v.to_string(),
             "outfit" => c.outfit = v.to_string(),
+            "makeup" => c.makeup = hearth_charmaker::makeup::Makeup::from_spec(v),
+            "bounce" => c.bounce = v.parse().unwrap_or(0.0),
+            "spin" => {
+                c.spin = v.parse().unwrap_or(0.0);
+                c.spin_to = c.spin;
+            }
+            "noui" => c.hide_ui = true,
+            "ui" => c.hide_ui = false,
+            "sub" => c.open_sub(v.parse().unwrap_or(0)),
+            "zoom" => {
+                c.zoom_to = v.parse().unwrap_or(0.0);
+                c.zoom = c.zoom_to;
+            }
             "colors" => c.colors = hearth_charmaker::colors::Colors::from_spec(v),
             "tab" => {
                 c.tab = match v {
@@ -210,12 +228,18 @@ fn video(mut game: Game, base: &Path, out: &Path, custom: &[String]) {
     let mut land = pipe(&land_tmp, (w, h));
     let mut vert = pipe(&vert_tmp, (vw, vh));
     let mut spin = 0.0f32;
+    let mut facing = 0.0f32;
     let mut shooter = hearth_game::ui::Shooter::new(&mut r);
     use std::io::Write;
     for (spec, seconds, speed) in &script {
         let (spec, seconds) = (spec.as_str(), *seconds);
         if let Some(c) = game.world.resource_mut::<creator::Creator>() {
             set(c, spec);
+            // "spin:x" in a step: the way she faces from then on (the sway goes round it)
+            if spec.split('+').any(|p| p.starts_with("spin:")) {
+                facing = c.spin;
+                spin = 0.0;
+            }
         }
         // the rebuild happens before the first frame of each step
         game.update.run(&mut game.world, 1.0 / fps as f32);
@@ -224,7 +248,7 @@ fn video(mut game: Game, base: &Path, out: &Path, custom: &[String]) {
         for _ in 0..frames {
             spin += speed / fps as f32;
             if let Some(c) = game.world.resource_mut::<creator::Creator>() {
-                c.spin = (spin * 1.0).sin() * 0.9;
+                c.spin = facing + (spin * 1.0).sin() * 0.9;
                 c.spin_to = c.spin;
             }
             game.update.run(&mut game.world, 1.0 / fps as f32);

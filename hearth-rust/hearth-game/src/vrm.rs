@@ -111,11 +111,15 @@ struct Joint {
     gravity: Vec3,
     drag: f32,
     colliders: Vec<usize>,
+    /// Hair (it catches the wind fully; clothes a little, the body not at all).
+    catches_wind: f32,
 }
 
 /// The swinging hair and cloth of a VRM 1.0 model, stepped over time.
 pub struct Springs {
     joints: Vec<Joint>,
+    /// A breeze (model space, metres a second each second): `set_wind`.
+    wind: Vec3,
 }
 
 impl Springs {
@@ -148,10 +152,27 @@ impl Springs {
                     gravity: j.gravity_dir.normalize_or_zero() * j.gravity_power,
                     drag: j.drag.clamp(0.0, 1.0),
                     colliders: chain.colliders.clone(),
+                    catches_wind: {
+                        let n = file.nodes[j.node].name.to_ascii_lowercase();
+                        if n.contains("hair") { 1.0 } else if n.contains("bust") || n.contains("butt") { 0.0 } else { 0.35 }
+                    },
                 });
             }
         }
-        Springs { joints }
+        Springs { joints, wind: Vec3::ZERO }
+    }
+
+    /// A breeze on the hair (and a little on clothes), changed as often as wanted.
+    pub fn set_wind(&mut self, wind: Vec3) {
+        self.wind = wind;
+    }
+
+    /// Makes the hair livelier: its pull back to rest and its drag multiplied (below 1: swings more, for longer).
+    pub fn loosen_hair(&mut self, stiffness: f32, drag: f32) {
+        for j in self.joints.iter_mut().filter(|j| j.catches_wind >= 1.0) {
+            j.stiffness *= stiffness;
+            j.drag = (j.drag * drag).clamp(0.02, 1.0);
+        }
     }
 
     /// How many swinging joints the model has.
@@ -183,7 +204,7 @@ impl Springs {
             let head = pw.transform_point3(node.translation);
             let rest_way = parent_turn * j.rest * j.axis;
             // keep going as it was, slowed by drag; pulled back toward rest; pulled by gravity
-            let mut next = j.tip + (j.tip - j.tip_before) * (1.0 - j.drag) + rest_way * j.stiffness * dt + j.gravity * dt;
+            let mut next = j.tip + (j.tip - j.tip_before) * (1.0 - j.drag) + rest_way * j.stiffness * dt + j.gravity * dt + self.wind * (j.catches_wind * dt);
             next = head + (next - head).normalize_or(rest_way) * j.length;
             // out of the colliders (balls and capsules on the body)
             for &c in &j.colliders {

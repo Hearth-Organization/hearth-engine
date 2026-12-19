@@ -143,6 +143,8 @@ pub struct Creator {
     pub spinning: bool,
     /// Where the turntable is gliding to (the turn buttons): `spin` eases there.
     pub spin_to: f32,
+    /// A little bounce on her toes (metres; 0 stands still): shows the body physics.
+    pub bounce: f32,
     /// Looking at the face instead of the whole body.
     pub close_up: bool,
     /// Where characters are saved.
@@ -242,6 +244,7 @@ impl Creator {
             spin: 0.0,
             spinning: false,
             spin_to: 0.0,
+            bounce: 0.0,
             close_up: false,
             folder: PathBuf::from("characters"),
             said: String::new(),
@@ -656,10 +659,14 @@ pub fn system(world: &mut World) {
     }
     // alive: breathing, a slow sway, and the turntable's turn made inside her (round her hips), so turning swings
     // her hair, clothes and body; the springs move every frame
+    let bounce = world.resource::<Creator>().map(|c| c.bounce).unwrap_or(0.0);
     if let Some(b) = world.resource_mut::<Creator>().and_then(|c| c.built.as_mut()) {
         if let Some(live) = b.live.as_mut() {
             live.time += dt;
             let t = live.time;
+            // a soft, changing breeze from the front left
+            let gust = 0.6 + 0.4 * (t * 0.7).sin() * (t * 1.9 + 1.0).sin();
+            live.springs.set_wind(Vec3::new(0.35 * (t * 0.4).sin(), 0.05, -0.6) * gust * 0.18);
             let mut l = live.pose.clone();
             if let Some(n) = live.chest {
                 l[n] *= Quat::from_rotation_x(0.022 * (t * 1.5).sin());
@@ -678,7 +685,13 @@ pub fn system(world: &mut World) {
                 }
             }
             live.last_spin = Some(spin);
-            let bones_now = live.springs.step_moved(&live.file, &mut l, live.moved, dt);
+            // bouncing on her toes: the hips go up and down
+            let moved = live.moved.map(|(n, at)| (n, at + Vec3::Y * bounce * (t * std::f32::consts::PI * 1.8).sin().abs()));
+            let bones_now = live.springs.step_moved(&live.file, &mut l, moved, dt);
+            if std::env::var_os("HEARTH_JIGGLE_DEBUG").is_some() {
+                let angle = |name: &str| live.file.nodes.iter().position(|n| n.name == name).map(|n| (l[n].angle_between(live.pose[n])).to_degrees()).unwrap_or(-1.0);
+                eprintln!("jiggle t={t:.2} bust {:.1} rear {:.1} hair {:.1}", angle("J_Sec_L_Bust1"), angle("J_Sec_L_Butt"), angle("J_Sec_Hair1_01"));
+            }
             for (part, &s) in b.parts.iter_mut().zip(&live.skins) {
                 part.2 = crate::vrm::bones(&live.file, s, &bones_now);
             }
@@ -787,6 +800,8 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
     crate::vrm::apply_constraints(file, &rest, &mut locals, moved);
     let mut world = crate::vrm::world_matrices_moved(file, &locals, moved);
     let mut springs = crate::vrm::Springs::new(file, &locals);
+    // the hair freer than VRoid makes it (it swings further and keeps swinging)
+    springs.loosen_hair(0.45, 0.55);
     if !springs.is_empty() {
         for _ in 0..90 {
             world = springs.step_moved(file, &mut locals.clone(), moved, 1.0 / 30.0);
