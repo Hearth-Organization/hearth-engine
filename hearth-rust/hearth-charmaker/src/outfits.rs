@@ -319,3 +319,213 @@ pub fn hide_covered_skin(file: &mut ModelFile) -> usize {
     }
     hidden
 }
+
+/// Puts a costume from any VRM (not only VRoid: its bones are matched by their humanoid role, like hips or left upper
+/// leg) on the base in place of the base's own outfit. `wanted(mesh name, material name)` picks the costume's parts.
+/// The costume's own bones (wings, a tail, ribbons) come with it, with their swing. Gives how many parts were moved.
+pub fn transplant_costume(base: &mut ModelFile, donor: &ModelFile, wanted: &dyn Fn(&str, &str) -> bool) -> Result<usize, String> {
+    let role_of: HashMap<usize, &str> = donor.humanoid.iter().map(|(r, n)| (*n, r.as_str())).collect();
+    let base_role: HashMap<&str, usize> = base.humanoid.iter().map(|(r, n)| (r.as_str(), *n)).collect();
+    if base_role.is_empty() || role_of.is_empty() {
+        return Err("both need humanoid bones".into());
+    }
+    let mapped = |d: usize| role_of.get(&d).and_then(|r| base_role.get(r)).copied();
+    let mut pieces = Vec::new();
+    for (ni, node) in donor.nodes.iter().enumerate() {
+        let (Some(k), Some(_)) = (node.mesh, node.skin) else { continue };
+        let mesh = &donor.meshes[k];
+        for (pi, (_, mat)) in mesh.parts.iter().enumerate() {
+            let mname = mat.and_then(|m| donor.materials.get(m)).map(|m| m.name.clone()).unwrap_or_default();
+            if wanted(&mesh.name, &mname) {
+                pieces.push((k, pi, ni));
+            }
+        }
+    }
+    if pieces.is_empty() {
+        return Err("the costume has no parts".into());
+    }
+    let base_world = rest_world(base);
+    let donor_world = rest_world(donor);
+    let donor_parent = parents(donor);
+    let depth = |i: usize| {
+        let mut d = 0;
+        let mut at = donor_parent[i];
+        while let Some(p) = at {
+            d += 1;
+            at = donor_parent[p];
+        }
+        d
+    };
+    let mut order: Vec<usize> = (0..donor.nodes.len()).collect();
+    order.sort_by_key(|&i| depth(i));
+    // how far each donor bone moves to sit on the base's body
+    let mut shift = vec![Vec3::ZERO; donor.nodes.len()];
+    for &d in &order {
+        shift[d] = match mapped(d) {
+            Some(b) => base_world[b].w_axis.truncate() - donor_world[d].w_axis.truncate(),
+            None => donor_parent[d].map(|p| shift[p]).unwrap_or(Vec3::ZERO),
+        };
+    }
+    // the costume's own bones: those its parts bend with that aren't body bones, the swing chains they're in, and
+    // the bones between them and the body
+    let mut own: std::collections::BTreeSet<usize> = Default::default();
+    for &(k, pi, ni) in &pieces {
+        let skin = &donor.skins[donor.nodes[ni].skin.unwrap_or(0)];
+        let data = &donor.meshes[k].parts[pi].0;
+        for (j, w) in data.joints.iter().zip(&data.weights) {
+            for c in 0..4 {
+                if w[c] > 0.0 {
+                    if let Some(&n) = skin.joints.get(j[c] as usize) {
+                        if mapped(n).is_none() {
+                            own.insert(n);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for chain in &donor.springs {
+        if chain.joints.iter().any(|j| own.contains(&j.node)) {
+            own.extend(chain.joints.iter().map(|j| j.node).filter(|&n| mapped(n).is_none()));
+        }
+    }
+    let mut more = Vec::new();
+    for &n in &own {
+        let mut at = donor_parent[n];
+        while let Some(p) = at {
+            if mapped(p).is_some() || own.contains(&p) || donor.nodes[p].mesh.is_some() {
+                break;
+            }
+            more.push(p);
+            at = donor_parent[p];
+        }
+    }
+    own.extend(more);
+
+    // the base's own outfit goes
+    let cloth_mats: Vec<bool> = base.materials.iter().map(|m| is_clothing(&m.name)).collect();
+    for mesh in base.meshes.iter_mut() {
+        let keep: Vec<bool> = mesh.parts.iter().map(|(_, m)| !m.is_some_and(|m| cloth_mats.get(m).copied().unwrap_or(false))).collect();
+        let mut k = keep.iter();
+        mesh.parts.retain(|_| *k.next().unwrap());
+        let mut k = keep.iter();
+        if mesh.morphs.len() == keep.len() {
+            mesh.morphs.retain(|_| *k.next().unwrap());
+        }
+    }
+    let hips = base_role.get("hips").copied().unwrap_or(0);
+    let mut moved: HashMap<usize, usize> = HashMap::new();
+    let mut world_of_new: HashMap<usize, Mat4> = HashMap::new();
+    for &d in order.iter().filter(|d| own.contains(d)) {
+        let parent = match donor_parent[d] {
+            Some(p) if moved.contains_key(&p) => moved[&p],
+            Some(p) => mapped(p).unwrap_or(hips),
+            None => hips,
+        };
+        let parent_world = world_of_new.get(&parent).copied().unwrap_or(base_world.get(parent).copied().unwrap_or(Mat4::IDENTITY));
+        let want = Mat4::from_translation(shift[d]) * donor_world[d];
+        let (scale, rotation, translation) = (parent_world.inverse() * want).to_scale_rotation_translation();
+        base.nodes.push(NodeAsset { name: format!("Costume_{}", donor.nodes[d].name), translation, rotation, scale, mesh: None, skin: None, light: None, children: Vec::new() });
+        let n = base.nodes.len() - 1;
+        base.nodes[parent].children.push(n);
+        moved.insert(d, n);
+        world_of_new.insert(n, want);
+    }
+    let world_now = rest_world(base);
+    let mut joints: Vec<usize> = Vec::new();
+    let mut joint_of: HashMap<usize, u8> = HashMap::new();
+    let mut map_joint = |d: usize, joints: &mut Vec<usize>| -> u8 {
+        if let Some(&j) = joint_of.get(&d) {
+            return j;
+        }
+        let mut at = Some(d);
+        let mut node = hips;
+        while let Some(x) = at {
+            if let Some(n) = moved.get(&x).copied().or_else(|| mapped(x)) {
+                node = n;
+                break;
+            }
+            at = donor_parent[x];
+        }
+        let j = joints.iter().position(|&x| x == node).unwrap_or_else(|| {
+            joints.push(node);
+            joints.len() - 1
+        }) as u8;
+        joint_of.insert(d, j);
+        j
+    };
+    let mut image_of: HashMap<usize, usize> = HashMap::new();
+    let mut material_of: HashMap<usize, usize> = HashMap::new();
+    let mut new_parts = Vec::new();
+    for &(k, pi, ni) in &pieces {
+        let (data, mat) = &donor.meshes[k].parts[pi];
+        let skin = &donor.skins[donor.nodes[ni].skin.unwrap_or(0)];
+        let mut data = data.clone();
+        crate::hair_parts::compact(&mut data);
+        if data.joints.len() != data.vertices.len() || data.weights.len() != data.vertices.len() {
+            continue;
+        }
+        for i in 0..data.vertices.len() {
+            let (j, w) = (data.joints[i], data.weights[i]);
+            let mut offset = Vec3::ZERO;
+            let mut out = [0u8; 4];
+            for c in 0..4 {
+                let d = skin.joints.get(j[c] as usize).copied().unwrap_or(0);
+                offset += shift.get(d).copied().unwrap_or(Vec3::ZERO) * w[c];
+                out[c] = map_joint(d, &mut joints);
+            }
+            let v = &mut data.vertices[i];
+            v.pos = (Vec3::from(v.pos) + offset).into();
+            data.joints[i] = out;
+        }
+        // its materials are named for the costume (so the creator treats them as clothing)
+        let new_mat = mat.map(|m| {
+            *material_of.entry(m).or_insert_with(|| {
+                let mut copy = donor.materials[m].clone();
+                copy.name = format!("Costume_{}_CLOTH", copy.name);
+                let mut img = |t: Option<usize>| {
+                    t.map(|t| {
+                        *image_of.entry(t).or_insert_with(|| {
+                            base.images.push(donor.images[t].clone());
+                            base.images.len() - 1
+                        })
+                    })
+                };
+                copy.texture = img(copy.texture);
+                copy.normal_map = img(copy.normal_map);
+                copy.metal_rough_map = img(copy.metal_rough_map);
+                copy.emissive_map = img(copy.emissive_map);
+                base.materials.push(copy);
+                base.materials.len() - 1
+            })
+        });
+        new_parts.push((data, new_mat));
+    }
+    if joints.len() > 255 {
+        return Err(format!("the costume bends with {} bones, more than 255", joints.len()));
+    }
+    let inverse_bind = joints.iter().map(|&n| world_now[n].inverse()).collect();
+    base.skins.push(SkinAsset { joints, inverse_bind });
+    let skin = base.skins.len() - 1;
+    let count = new_parts.len();
+    base.meshes.push(MeshAsset { name: "Costume (part)".into(), parts: new_parts, morphs: vec![Vec::new(); count] });
+    base.nodes.push(NodeAsset { name: "Costume part".into(), translation: Vec3::ZERO, rotation: glam::Quat::IDENTITY, scale: Vec3::ONE, mesh: Some(base.meshes.len() - 1), skin: Some(skin), light: None, children: Vec::new() });
+    base.roots.push(base.nodes.len() - 1);
+    base.springs.retain(|c| !c.joints.iter().any(|j| base.nodes.get(j.node).is_some_and(|n| is_clothing_bone(&n.name))));
+    for chain in &donor.springs {
+        if !chain.joints.iter().all(|j| moved.contains_key(&j.node)) {
+            continue;
+        }
+        let mut joints = chain.joints.clone();
+        for j in &mut joints {
+            j.node = moved[&j.node];
+        }
+        base.springs.push(SpringChain { joints, colliders: Vec::new() });
+    }
+    Ok(count)
+}
+
+/// Whether a model's outfit is a VRoid one (its clothing named "..._CLOTH").
+pub fn is_vroid_outfit(file: &ModelFile) -> bool {
+    has_outfit(file)
+}

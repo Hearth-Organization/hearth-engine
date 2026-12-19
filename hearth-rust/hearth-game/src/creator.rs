@@ -805,7 +805,19 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
     if let Some(o) = outfit {
         // a whole outfit for a whole outfit: if it can't be put on, she keeps her own
         let before = file.clone();
-        if let Err(e) = hearth_charmaker::outfits::transplant(&mut file, o) {
+        let done = if hearth_charmaker::outfits::is_vroid_outfit(o) {
+            hearth_charmaker::outfits::transplant(&mut file, o)
+        } else {
+            // another maker's character: everything but its body, face and hair is the costume (its cat ears too)
+            let keep = |mesh: &str, mat: &str| {
+                let (m, t) = (mesh.to_ascii_lowercase(), mat.to_ascii_lowercase());
+                let body = ["porcelain", "eye", "makeup", "smile", "body", "falling silk", "face"].iter().any(|w| m.contains(w));
+                let ears = m.contains("ear") && !m.contains("eye");
+                (ears || !body) && (ears || !(t.contains("skin") || t.contains("paint") || t.contains("hair")))
+            };
+            hearth_charmaker::outfits::transplant_costume(&mut file, o, &keep)
+        };
+        if let Err(e) = done {
             eprintln!("creator: outfit: {e}");
             file = before;
         }
