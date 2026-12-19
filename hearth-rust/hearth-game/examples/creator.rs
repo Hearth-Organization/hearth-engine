@@ -29,6 +29,13 @@ fn main() {
         thumbs(game, &base, args.iter().any(|a| a == "--force"));
         return;
     }
+    if args.get(1).map(String::as_str) == Some("--turn") {
+        // --turn OUT FRAMES SPEC: a full turn of her as pictures (Hearth Forge's drawn characters)
+        let out = PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "turn".into()));
+        let frames = args.get(3).and_then(|x| x.parse().ok()).unwrap_or(36);
+        turn(game, &base, &out, frames, args.get(4).map(String::as_str).unwrap_or(""));
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("--wear") {
         // a garment Hearth Forge's AI made, fitted on this base as a piece (top, bottom, legs, feet, neck, head) and
         // written out as a .vrm the creator wears as that piece of an outfit
@@ -113,71 +120,9 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
     let specs: Vec<String> = if specs.is_empty() { vec!["start".into()] } else { specs.to_vec() };
     for (i, spec) in specs.iter().enumerate() {
         if let Some(c) = game.world.resource_mut::<creator::Creator>() {
-            for part in spec.split('+') {
-                let (k, v) = part.split_once(':').unwrap_or((part, ""));
-                match k {
-                    "body" => c.body = hearth_charmaker::shape::Body::from_spec(v),
-                    "face" => c.face = hearth_charmaker::face::Face::from_spec(v),
-                    "hair" => c.hair = v.to_string(),
-                    "outfit" => c.outfit = v.to_string(),
-                    "hold" => c.held = v.to_string(),
-                    "extras" => c.extras = hearth_charmaker::extras::Extras::from_spec(v),
-            "makeup" => c.makeup = hearth_charmaker::makeup::Makeup::from_spec(&v.replace(';', ",")),
-                    "colors" => c.colors = hearth_charmaker::colors::Colors::from_spec(v),
-                    "tab" => {
-                        c.tab = match v {
-                            "face" => creator::Tab::Face,
-                            "hair" => creator::Tab::Hair,
-                            "colors" => creator::Tab::Colors,
-                            "save" | "cards" => creator::Tab::Save,
-                            "mods" => creator::Tab::Mods,
-                    "outfit" => creator::Tab::Outfit,
-                            _ => creator::Tab::Body,
-                        }
-                    }
-                    "close" => c.close_up = true,
-                    "far" => {
-                c.zoom = 0.0;
-                c.zoom_to = 0.0;
-            }
-                    "random" => c.randomize(),
-                    "off" => {
-                        let pieces = c.optional_pieces();
-                        for (l, m) in pieces {
-                            if l.to_ascii_lowercase().starts_with(&v.to_ascii_lowercase()) {
-                                c.hidden.insert(m);
-                            }
-                        }
-                    }
-                    "on" => c.hidden.clear(),
-                    "save" => {
-                        let _ = c.save();
-                    }
-                    "reset" => c.reset(),
-                    "spin" => {
-                        c.spin = v.parse().unwrap_or(0.0);
-                        c.spin_to = c.spin;
-                    }
-                    "name" => c.name = v.to_string(),
-                    "noui" => c.hide_ui = true,
-                    "portrait" => {
-                        c.hide_ui = true;
-                        c.centred = true;
-                    }
-            "look" => c.look = if v.starts_with("real") { creator::Look::Realistic } else if v.starts_with("mix") { creator::Look::Mix } else { creator::Look::Anime },
-                    "bounce" => c.bounce = v.parse().unwrap_or(0.0),
-                    "zoom" => {
-                        c.zoom_to = v.parse().unwrap_or(0.0);
-                        c.zoom = c.zoom_to;
-                    }
-                    "sub" => c.open_sub(v.parse().unwrap_or(0)),
-                    "undo" => creator::undo_step(c),
-                    "redo" => creator::redo_step(c),
-                    _ => {}
-                }
-            }
-            c.mark_changed();
+            apply(c, spec);
         }
+        scene_keys(&mut game.world, spec);
         // build, then draw a few frames (the model on screen, a card made if one was asked for)
         let mut shooter = hearth_game::ui::Shooter::new(&mut r);
         for _ in 0..4 {
@@ -199,6 +144,156 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
         image::save_buffer(&file, &rgba, w, h, image::ColorType::Rgba8).expect("saving the shot");
         println!("saved {}", file.display());
     }
+}
+
+/// Applies one shot's spec to the creator (every key --shot and --turn know).
+fn apply(c: &mut creator::Creator, spec: &str) {
+    for part in spec.split('+') {
+        let (k, v) = part.split_once(':').unwrap_or((part, ""));
+        match k {
+            "body" => c.body = hearth_charmaker::shape::Body::from_spec(v),
+            "face" => c.face = hearth_charmaker::face::Face::from_spec(v),
+            "hair" => c.hair = v.to_string(),
+            "outfit" => c.outfit = v.to_string(),
+            "hold" => c.held = v.to_string(),
+            "extras" => c.extras = hearth_charmaker::extras::Extras::from_spec(v),
+    "makeup" => c.makeup = hearth_charmaker::makeup::Makeup::from_spec(&v.replace(';', ",")),
+            "colors" => c.colors = hearth_charmaker::colors::Colors::from_spec(v),
+            "tab" => {
+                c.tab = match v {
+                    "face" => creator::Tab::Face,
+                    "hair" => creator::Tab::Hair,
+                    "colors" => creator::Tab::Colors,
+                    "save" | "cards" => creator::Tab::Save,
+                    "mods" => creator::Tab::Mods,
+            "outfit" => creator::Tab::Outfit,
+                    _ => creator::Tab::Body,
+                }
+            }
+            "close" => c.close_up = true,
+            "far" => {
+        c.zoom = 0.0;
+        c.zoom_to = 0.0;
+    }
+            "random" => c.randomize(),
+            "off" => {
+                let pieces = c.optional_pieces();
+                for (l, m) in pieces {
+                    if l.to_ascii_lowercase().starts_with(&v.to_ascii_lowercase()) {
+                        c.hidden.insert(m);
+                    }
+                }
+            }
+            "on" => c.hidden.clear(),
+            "save" => {
+                let _ = c.save();
+            }
+            "reset" => c.reset(),
+            "spin" => {
+                c.spin = v.parse().unwrap_or(0.0);
+                c.spin_to = c.spin;
+            }
+            "name" => c.name = v.to_string(),
+            "noui" => c.hide_ui = true,
+            "portrait" => {
+                c.hide_ui = true;
+                c.centred = true;
+            }
+    "look" => c.look = if v.starts_with("real") { creator::Look::Realistic } else if v.starts_with("mix") { creator::Look::Mix } else { creator::Look::Anime },
+            "bounce" => c.bounce = v.parse().unwrap_or(0.0),
+            "clay" => c.clay = true,
+            "still" => c.still = true,
+            "zoom" => {
+                c.zoom_to = v.parse().unwrap_or(0.0);
+                c.zoom = c.zoom_to;
+            }
+            "sub" => c.open_sub(v.parse().unwrap_or(0)),
+            "undo" => creator::undo_step(c),
+            "redo" => creator::redo_step(c),
+            _ => {}
+        }
+    }
+    c.mark_changed();
+}
+
+/// The keys that change the scene rather than her: "wire" (everything as its wires) and "light:NAME" (Hearth
+/// Forge's lights: workshop, daylight, studio, candle, stage).
+fn scene_keys(world: &mut hearth_world::World, spec: &str) {
+    let wire = spec.split('+').any(|p| p == "wire");
+    let light = spec.split('+').find_map(|p| p.strip_prefix("light:")).map(str::to_string);
+    if let Some(env) = world.resource_mut::<hearth_game::Environment>() {
+        env.wireframe = wire;
+    }
+    let Some(light) = light else { return };
+    // (key light, fill, how bright): the key is the sun, the fill the light from everywhere
+    let (key, fill, k): ([f32; 3], [f32; 3], f32) = match light.as_str() {
+        "workshop" => ([1.0, 0.84, 0.63], [0.36, 0.26, 0.2], 1.0),
+        "daylight" => ([1.0, 1.0, 0.98], [0.34, 0.37, 0.42], 1.05),
+        "studio" => ([0.92, 0.94, 1.0], [0.3, 0.32, 0.4], 1.1),
+        "candle" => ([1.0, 0.67, 0.35], [0.26, 0.15, 0.1], 0.75),
+        _ => ([0.92, 0.93, 1.0], [0.4, 0.3, 0.28], 1.05),
+    };
+    if let Some(env) = world.resource_mut::<hearth_game::Environment>() {
+        env.ambient = fill;
+    }
+    let suns: Vec<_> = world.query::<hearth_game::SunLight>().map(|(e, _)| e).collect();
+    for e in suns {
+        if let Some(sl) = world.get_mut::<hearth_game::SunLight>(e) {
+            sl.color = key;
+            sl.intensity = 3.0 * k;
+        }
+    }
+}
+
+/// A full turn of her, drawn by the creator into OUT/turn-00.png … (FRAMES of them, evenly round), turning all the
+/// while so her hair, clothes and body swing as they would ("still" holds them). Hearth Forge plays these for a
+/// drawn character's Turn it, dragging, Real/Clay/Wire and Light.
+fn turn(mut game: Game, base: &Path, out: &Path, frames: u32, spec: &str) {
+    std::fs::create_dir_all(out).expect("the turn folder");
+    let (w, h) = std::env::var("CREATOR_SHOT_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((600u32, 900u32));
+    let mut r = hearth_render::Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
+    creator::open(&mut game.world, base).expect("the base character");
+    let spec = format!("{spec}+portrait");
+    if let Some(c) = game.world.resource_mut::<creator::Creator>() {
+        apply(c, &spec);
+    }
+    let mut shooter = hearth_game::ui::Shooter::new(&mut r);
+    for _ in 0..6 {
+        game.update.run(&mut game.world, 1.0 / 30.0);
+        hearth_game::RendererJobs::run(&mut game.world, &mut r);
+        if !game.world.resource::<creator::Creator>().is_some_and(|c| c.busy()) {
+            break;
+        }
+    }
+    // the scene keys after open (it sets its own sun and light)
+    scene_keys(&mut game.world, &spec);
+    let frames = frames.clamp(4, 120);
+    let per = (180 / frames).max(1);
+    let total = per * frames;
+    let spin_at = |i: u32| i as f32 / total as f32 * std::f32::consts::TAU;
+    // a run-up (a quarter turn) so the swing has started by the first picture
+    let run_up = total / 4;
+    for i in 0..run_up {
+        if let Some(c) = game.world.resource_mut::<creator::Creator>() {
+            c.spin = spin_at(i) - spin_at(run_up);
+            c.spin_to = c.spin;
+        }
+        game.update.run(&mut game.world, 1.0 / 30.0);
+    }
+    for i in 0..total {
+        if let Some(c) = game.world.resource_mut::<creator::Creator>() {
+            c.spin = spin_at(i);
+            c.spin_to = c.spin;
+        }
+        game.update.run(&mut game.world, 1.0 / 30.0);
+        if i % per == 0 {
+            let rgba = shooter.shoot(&mut game, &mut r, 1).expect("a frame");
+            let (part, file) = (out.join(format!(".turn-{:02}.part.png", i / per)), out.join(format!("turn-{:02}.png", i / per)));
+            image::save_buffer(&part, &rgba, w, h, image::ColorType::Rgba8).expect("saving a frame");
+            std::fs::rename(&part, &file).expect("saving a frame");
+        }
+    }
+    println!("saved {} frames in {}", frames, out.display());
 }
 
 /// Applies one spec ("body:athletic+hair:bob+close") to the creator.

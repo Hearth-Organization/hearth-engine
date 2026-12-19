@@ -225,6 +225,8 @@ pub struct Environment {
     pub sky: Option<Sky>,
     /// Light from everywhere when there's no sky.
     pub ambient: [f32; 3],
+    /// Everything drawn as its wires (Hearth Forge's Wire view of a character).
+    pub wireframe: bool,
     /// The background where nothing is drawn (linear colour).
     pub clear: [f32; 4],
     pub exposure: f32,
@@ -266,7 +268,7 @@ fn on() -> bool {
 
 impl Default for Environment {
     fn default() -> Environment {
-        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3], weather: hearth_render::Weather::default(), lamp_shadows: hearth_render::LampShadows::Off, gi: hearth_render::GiVolume::Off, volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Off, distance: 120.0, forward: 0.5, brightness: 1.0, lamps: true }, sun_clipmap: hearth_render::SunClipmap::Off }
+        Environment { sky: Some(Sky::default()), ambient: [0.03; 3], wireframe: false, clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, shadows: true, god_rays: None, post: Post::default(), ray_tracing: true, fog: None, wind: [0.0; 3], weather: hearth_render::Weather::default(), lamp_shadows: hearth_render::LampShadows::Off, gi: hearth_render::GiVolume::Off, volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Off, distance: 120.0, forward: 0.5, brightness: 1.0, lamps: true }, sun_clipmap: hearth_render::SunClipmap::Off }
     }
 }
 
@@ -281,6 +283,7 @@ pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     let env = w.resource::<Environment>().copied().unwrap_or_default();
     scene.sky = env.sky;
     scene.ambient = env.ambient;
+    scene.wireframe = env.wireframe;
     scene.clear = env.clear;
     scene.exposure = env.exposure;
     scene.shadows = env.shadows;

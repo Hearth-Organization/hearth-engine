@@ -150,6 +150,10 @@ pub struct Creator {
     pub spin_to: f32,
     /// A little bounce on her toes (metres; 0 stands still): shows the body physics.
     pub bounce: f32,
+    /// Clay: every material plain light grey, no pictures (Hearth Forge's Clay view).
+    pub clay: bool,
+    /// Physics off: hair, clothes and body hold their shape (the springs stay at rest).
+    pub still: bool,
     /// Anime or realistic (rebuilds and changes the scene's finishing).
     pub look: Look,
     look_shown: Option<Look>,
@@ -283,6 +287,8 @@ impl Creator {
             spinning: false,
             spin_to: 0.0,
             bounce: 0.0,
+            clay: false,
+            still: false,
             look: Look::Anime,
             look_shown: None,
             close_up: false,
@@ -652,6 +658,7 @@ pub fn system(world: &mut World) {
         let makeup = c.makeup;
         let extras = c.extras.clone();
         let look = c.look;
+        let clay = c.clay;
         // only the hair and outfit in use stay loaded (each donor is a whole character with its pictures)
         let mut want: Vec<PathBuf> = c.hair.strip_prefix("file:").map(PathBuf::from).into_iter().collect();
         want.extend(outfit_parts(&c.outfit).into_iter().map(|(_, p)| p));
@@ -673,7 +680,7 @@ pub fn system(world: &mut World) {
         let (old, old_pictures) = c.built.as_ref().map(|b| b.gpu.clone()).unwrap_or_default();
         if let Some(jobs) = world.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
-                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &extras, &hidden, donor.as_deref(), &outfit, held, look);
+                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &extras, &hidden, donor.as_deref(), &outfit, held, look, clay);
                 for m in old {
                     r.remove_mesh(m);
                 }
@@ -725,6 +732,7 @@ pub fn system(world: &mut World) {
     // alive: breathing, a slow sway, and the turntable's turn made inside her (round her hips), so turning swings
     // her hair, clothes and body; the springs move every frame
     let bounce = world.resource::<Creator>().map(|c| c.bounce).unwrap_or(0.0);
+    let still = world.resource::<Creator>().is_some_and(|c| c.still);
     if let Some(b) = world.resource_mut::<Creator>().and_then(|c| c.built.as_mut()) {
         if let Some(live) = b.live.as_mut() {
             live.time += dt;
@@ -748,7 +756,7 @@ pub fn system(world: &mut World) {
                 l[n] *= Quat::from_rotation_y(side * (0.28 * beat - 0.1)) * Quat::from_rotation_z(side * 0.08 * beat);
             }
             crate::vrm::apply_constraints(&live.file, &live.rest, &mut l, live.moved);
-            if live.last_spin.is_none_or(|last| (spin - last).abs() > 0.25) {
+            if still || live.last_spin.is_none_or(|last| (spin - last).abs() > 0.25) {
                 live.springs = crate::vrm::Springs::new(&live.file, &l);
                 for _ in 0..45 {
                     live.springs.step_moved(&live.file, &mut l.clone(), live.moved, 1.0 / 30.0);
@@ -948,8 +956,11 @@ pub fn held_parts(spec: &str) -> Option<(PathBuf, glam::Vec3)> {
     Some((PathBuf::from(path), glam::Vec3::new(g.first().copied().unwrap_or(0.0), g.get(1).copied().unwrap_or(0.0), g.get(2).copied().unwrap_or(0.0))))
 }
 
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)], held: Option<(Arc<ModelFile>, glam::Vec3)>, look: Look) -> Built {
-    let file = assemble(base, body, fc, hr, cl, makeup, extras, donor, outfits, held.as_ref().map(|(m, g)| (m.as_ref(), *g)));
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)], held: Option<(Arc<ModelFile>, glam::Vec3)>, look: Look, clay: bool) -> Built {
+    let mut file = assemble(base, body, fc, hr, cl, makeup, extras, donor, outfits, held.as_ref().map(|(m, g)| (m.as_ref(), *g)));
+    if clay {
+        claymate(&mut file);
+    }
     let (up, _notes) = crate::models::upload(r, file);
     let file = &up.file;
     let upright = up.settings.upright().matrix();
@@ -1201,5 +1212,21 @@ mod tests {
     fn names_make_safe_file_names() {
         assert_eq!(file_name("Ayla the Elf!"), "ayla-the-elf");
         assert_eq!(file_name("../.."), "character");
+    }
+}
+
+/// Clay: every material a plain light grey with no pictures (its shape alone), keeping what's see-through cut out.
+pub fn claymate(file: &mut ModelFile) {
+    for m in &mut file.materials {
+        let a = m.color[3];
+        m.color = [0.62, 0.6, 0.58, a];
+        m.texture = None;
+        m.emissive = [0.0; 3];
+        m.emissive_map = None;
+        m.metallic = 0.0;
+        m.roughness = 0.8;
+        if let Some(t) = m.toon.as_mut() {
+            t.shade = [0.42, 0.4, 0.4];
+        }
     }
 }
