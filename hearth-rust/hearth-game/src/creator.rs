@@ -36,6 +36,9 @@ pub struct Character {
     /// Outfit: empty for the base's own, `file:<path>` for another VRoid character's whole outfit.
     #[serde(default)]
     pub outfit: String,
+    /// Makeup worn ("blush=#ff8fa8:0.50,lips=#c8283c:0.80"; empty for none).
+    #[serde(default)]
+    pub makeup: String,
     /// Shoes and accessories taken off (their material names; clothing never comes off).
     #[serde(default)]
     pub hidden: Vec<String>,
@@ -131,12 +134,15 @@ pub struct Creator {
     pub colors: colors::Colors,
     /// The outfit (as in [`Character::outfit`]).
     pub outfit: String,
+    pub makeup: hearth_charmaker::makeup::Makeup,
     /// Shoes and accessories taken off (material names).
     pub hidden: std::collections::BTreeSet<String>,
     pub tab: Tab,
     /// The turntable's angle (radians) and whether it turns by itself.
     pub spin: f32,
     pub spinning: bool,
+    /// Where the turntable is gliding to (the turn buttons): `spin` eases there.
+    pub spin_to: f32,
     /// Looking at the face instead of the whole body.
     pub close_up: bool,
     /// Where characters are saved.
@@ -186,6 +192,26 @@ struct Built {
     upright: Mat4,
     /// Everything it put on the graphics card (LODs included), freed when it's rebuilt.
     gpu: (Vec<MeshId>, Vec<hearth_render::TextureId>),
+    /// What keeps her alive on the turntable: breathing, a little sway, and the hair, clothes and body swinging.
+    live: Option<Live>,
+}
+
+/// The model's bones and springs, moved every frame (pictures left out: only the bones are needed).
+struct Live {
+    file: ModelFile,
+    rest: Vec<Quat>,
+    pose: Vec<Quat>,
+    moved: Option<(usize, Vec3)>,
+    springs: crate::vrm::Springs,
+    /// Each entry of `Built::parts`: its skin; each of `Built::still`: its node.
+    skins: Vec<usize>,
+    still_nodes: Vec<usize>,
+    hips: Option<usize>,
+    chest: Option<usize>,
+    spine: Option<usize>,
+    time: f32,
+    /// The turn last frame: a jump too big to be a real movement settles the springs afresh, so nothing whips.
+    last_spin: Option<f32>,
 }
 
 /// The creator's camera (moved for the close-up).
@@ -209,11 +235,13 @@ impl Creator {
             face: face::Face::default(),
             hair: String::new(),
             outfit: String::new(),
+            makeup: Default::default(),
             colors: colors::Colors::default(),
             hidden: Default::default(),
             tab: Tab::Body,
             spin: 0.0,
             spinning: false,
+            spin_to: 0.0,
             close_up: false,
             folder: PathBuf::from("characters"),
             said: String::new(),
@@ -291,7 +319,7 @@ impl Creator {
 
     /// The choices as a saved character.
     pub fn character(&self) -> Character {
-        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), outfit: self.outfit.clone(), hidden: self.hidden.iter().cloned().collect() }
+        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), outfit: self.outfit.clone(), makeup: self.makeup.to_spec(), hidden: self.hidden.iter().cloned().collect() }
     }
 
     /// Takes a saved character's choices (its base must be this creator's base).
@@ -301,6 +329,7 @@ impl Creator {
         self.face = face::Face::from_spec(&c.face);
         self.hair = c.hair.clone();
         self.outfit = c.outfit.clone();
+        self.makeup = hearth_charmaker::makeup::Makeup::from_spec(&c.makeup);
         self.colors = colors::Colors::from_spec(&c.colors);
         // only pieces this base lets come off
         let can: Vec<String> = self.optional_pieces().into_iter().map(|(_, m)| m).collect();
@@ -385,9 +414,15 @@ impl Creator {
         self.face = face::Face::default();
         self.hair.clear();
         self.outfit.clear();
+        self.makeup = Default::default();
         self.colors = colors::Colors::default();
         self.hidden.clear();
         self.dirty = true;
+    }
+
+    /// Opens a sub-tab of the open tab (0 is the first).
+    pub fn open_sub(&mut self, i: usize) {
+        self.sub.insert(self.tab, i);
     }
 
     /// Asks for the model to be rebuilt (after changing choices from code).
@@ -533,6 +568,9 @@ pub fn system(world: &mut World) {
     let Some(c) = world.resource_mut::<Creator>() else { return };
     if c.spinning {
         c.spin = (c.spin + dt * 0.6) % std::f32::consts::TAU;
+        c.spin_to = c.spin;
+    } else {
+        c.spin += (c.spin_to - c.spin) * (dt * 5.0).min(1.0);
     }
     if c.close_up {
         // asked for from code (screenshots): straight to the face
@@ -548,6 +586,7 @@ pub fn system(world: &mut World) {
         c.building = true;
         let (base, body, fc, hr, cl) = (c.base.clone(), c.body.clone(), c.face.clone(), c.hair.clone(), c.colors.clone());
         let hidden = c.hidden.clone();
+        let makeup = c.makeup;
         // only the hair and outfit in use stay loaded (each donor is a whole character with its pictures)
         let want: Vec<PathBuf> = [&c.hair, &c.outfit].iter().filter_map(|x| x.strip_prefix("file:")).map(PathBuf::from).collect();
         c.donors.retain(|k, _| want.contains(k));
@@ -566,7 +605,7 @@ pub fn system(world: &mut World) {
         let (old, old_pictures) = c.built.as_ref().map(|b| b.gpu.clone()).unwrap_or_default();
         if let Some(jobs) = world.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
-                let built = build(r, base, &body, &fc, &hr, &cl, &hidden, donor.as_deref(), outfit.as_deref());
+                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &hidden, donor.as_deref(), outfit.as_deref());
                 for m in old {
                     r.remove_mesh(m);
                 }
@@ -615,9 +654,42 @@ pub fn system(world: &mut World) {
             }));
         }
     }
-    // the turntable: turned round the up axis, standing at the middle
-    // VRMs stand facing along their own +z, which upright puts along +x here: a quarter turn faces the camera
-    let turn = Mat4::from_rotation_z(spin + std::f32::consts::FRAC_PI_2);
+    // alive: breathing, a slow sway, and the turntable's turn made inside her (round her hips), so turning swings
+    // her hair, clothes and body; the springs move every frame
+    if let Some(b) = world.resource_mut::<Creator>().and_then(|c| c.built.as_mut()) {
+        if let Some(live) = b.live.as_mut() {
+            live.time += dt;
+            let t = live.time;
+            let mut l = live.pose.clone();
+            if let Some(n) = live.chest {
+                l[n] *= Quat::from_rotation_x(0.022 * (t * 1.5).sin());
+            }
+            if let Some(n) = live.spine {
+                l[n] *= Quat::from_rotation_z(0.012 * (t * 0.55).sin());
+            }
+            if let Some(n) = live.hips {
+                l[n] = Quat::from_rotation_y(spin) * l[n];
+            }
+            crate::vrm::apply_constraints(&live.file, &live.rest, &mut l, live.moved);
+            if live.last_spin.is_none_or(|last| (spin - last).abs() > 0.25) {
+                live.springs = crate::vrm::Springs::new(&live.file, &l);
+                for _ in 0..45 {
+                    live.springs.step_moved(&live.file, &mut l.clone(), live.moved, 1.0 / 30.0);
+                }
+            }
+            live.last_spin = Some(spin);
+            let bones_now = live.springs.step_moved(&live.file, &mut l, live.moved, dt);
+            for (part, &s) in b.parts.iter_mut().zip(&live.skins) {
+                part.2 = crate::vrm::bones(&live.file, s, &bones_now);
+            }
+            for (part, &n) in b.still.iter_mut().zip(&live.still_nodes) {
+                part.2 = bones_now[n];
+            }
+        }
+    }
+    // the turntable: she turns herself (above); VRMs stand facing along their own +z, which upright puts along +x
+    // here: a quarter turn faces the camera
+    let turn = Mat4::from_rotation_z(std::f32::consts::FRAC_PI_2);
     let drawn: Vec<SkinnedObject> = world
         .resource::<Creator>()
         .and_then(|c| c.built.as_ref())
@@ -655,7 +727,7 @@ pub fn system(world: &mut World) {
 
 /// The base with every choice applied, put on the graphics card and stood in a relaxed pose.
 #[allow(clippy::too_many_arguments)]
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfit: Option<&ModelFile>) -> Built {
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfit: Option<&ModelFile>) -> Built {
     let mut file = base;
     face::apply(&mut file, fc);
     if let Some(o) = outfit {
@@ -678,6 +750,8 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
         None => {}
     }
     colors::apply(&mut file, cl);
+    hearth_charmaker::makeup::apply(&mut file, makeup);
+    hearth_charmaker::jiggle::add(&mut file, body.bust_soft, body.butt_soft);
     let file = shape::reshape(&file, body);
     let (up, _notes) = crate::models::upload(r, file);
     let file = &up.file;
@@ -719,6 +793,8 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
         }
     }
     let flat = up.flat_parts();
+    let mut skins = Vec::new();
+    let mut still_nodes = Vec::new();
     let mut parts = Vec::new();
     let mut still = Vec::new();
     for (i, (m, _)) in flat.into_iter().enumerate() {
@@ -740,11 +816,21 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
             let _ = r.update_mesh(m.mesh, &verts);
         }
         match file.nodes[node].skin {
-            Some(s) => parts.push((m.mesh, mat, crate::vrm::bones(file, s, &world))),
-            None => still.push((m.mesh, mat, world[node])),
+            Some(s) => {
+                skins.push(s);
+                parts.push((m.mesh, mat, crate::vrm::bones(file, s, &world)));
+            }
+            None => {
+                still_nodes.push(node);
+                still.push((m.mesh, mat, world[node]));
+            }
         }
     }
-    Built { parts, still, upright, gpu: up.gpu_ids() }
+    let bone = |name: &str| file.humanoid.iter().find(|(b, _)| b == name).map(|(_, n)| *n);
+    let mut light = file.clone();
+    light.images.clear();
+    let live = Live { hips: bone("hips"), chest: bone("upperChest").or(bone("chest")), spine: bone("spine"), file: light, rest, pose: locals, moved, springs, skins, still_nodes, time: 0.0, last_spin: None };
+    Built { parts, still, upright, gpu: up.gpu_ids(), live: Some(live) }
 }
 
 /// The creator's screen: tabs of sliders and choices on the left, the turntable's buttons along the bottom.
@@ -760,7 +846,7 @@ mod tests {
     fn a_character_saves_and_loads_the_same() {
         let body = shape::Body { height: 1.05, bust: 1.1, ..shape::Body::default() };
         let f = face::Face { ear_point: 1.0, ..face::Face::default() };
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec(), outfit: String::new(), hidden: Vec::new() };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec(), outfit: String::new(), makeup: String::new(), hidden: Vec::new() };
         let text = serde_json::to_string(&c).unwrap();
         let back: Character = serde_json::from_str(&text).unwrap();
         assert_eq!(back, c);
@@ -794,7 +880,7 @@ mod tests {
 
     #[test]
     fn a_card_carries_its_character() {
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into(), outfit: String::new(), hidden: vec!["Shoes".into()] };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into(), outfit: String::new(), makeup: String::new(), hidden: vec!["Shoes".into()] };
         let px = vec![200u8; 4 * 4 * 4];
         let bytes = card_bytes(&px, 4, 4, &c).unwrap();
         assert!(image::load_from_memory(&bytes).is_ok());

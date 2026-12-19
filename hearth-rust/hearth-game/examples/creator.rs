@@ -22,7 +22,7 @@ fn main() {
     game.add_ui("creator", creator::layer);
     if args.get(1).map(String::as_str) == Some("--video") {
         let out = PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "creator-video".into()));
-        video(game, &base, &out);
+        video(game, &base, &out, &args[3.min(args.len())..]);
         return;
     }
     if args.get(1).map(String::as_str) == Some("--thumbs") {
@@ -61,6 +61,7 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                     "face" => c.face = hearth_charmaker::face::Face::from_spec(v),
                     "hair" => c.hair = v.to_string(),
                     "outfit" => c.outfit = v.to_string(),
+                    "makeup" => c.makeup = hearth_charmaker::makeup::Makeup::from_spec(&v.replace(';', ",")),
                     "colors" => c.colors = hearth_charmaker::colors::Colors::from_spec(v),
                     "tab" => {
                         c.tab = match v {
@@ -92,9 +93,13 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                         let _ = c.save();
                     }
                     "reset" => c.reset(),
-                    "spin" => c.spin = v.parse().unwrap_or(0.0),
+                    "spin" => {
+                        c.spin = v.parse().unwrap_or(0.0);
+                        c.spin_to = c.spin;
+                    }
                     "name" => c.name = v.to_string(),
                     "noui" => c.hide_ui = true,
+                    "sub" => c.open_sub(v.parse().unwrap_or(0)),
                     "undo" => creator::undo_step(c),
                     "redo" => creator::redo_step(c),
                     _ => {}
@@ -161,7 +166,7 @@ fn set(c: &mut creator::Creator, spec: &str) {
 
 /// A short film of the creator: a script of choices, the turntable turning all the while; landscape (16:9) and
 /// vertical (9:16: the view above, the panel's top below).
-fn video(mut game: Game, base: &Path, out: &Path) {
+fn video(mut game: Game, base: &Path, out: &Path, custom: &[String]) {
     std::fs::create_dir_all(out).expect("the video folder");
     let (w, h) = (1600u32, 900u32);
     let (vw, vh) = (1080u32, 1920u32);
@@ -179,6 +184,18 @@ fn video(mut game: Game, base: &Path, out: &Path) {
         ("hair:twintails+colors:midnight", 2.5),
         ("far+face:cute+hair:bob+colors:crimson+body:petite+tab:body", 3.0),
     ];
+    // a script from the command line: "spec@seconds" or "spec@seconds@turn speed"
+    let owned: Vec<(String, f32, f32)> = custom
+        .iter()
+        .map(|a| {
+            let mut bits = a.split('@');
+            let spec = bits.next().unwrap_or("").to_string();
+            let secs = bits.next().and_then(|x| x.parse().ok()).unwrap_or(3.0);
+            let speed = bits.next().and_then(|x| x.parse().ok()).unwrap_or(0.55);
+            (spec, secs, speed)
+        })
+        .collect();
+    let script: Vec<(String, f32, f32)> = if owned.is_empty() { script.iter().map(|(s, t)| (s.to_string(), *t, 0.55)).collect() } else { owned };
     let fps = 30u32;
     let pipe = |file: &Path, size: (u32, u32)| {
         std::process::Command::new("ffmpeg")
@@ -195,7 +212,8 @@ fn video(mut game: Game, base: &Path, out: &Path) {
     let mut spin = 0.0f32;
     let mut shooter = hearth_game::ui::Shooter::new(&mut r);
     use std::io::Write;
-    for (spec, seconds) in script {
+    for (spec, seconds, speed) in &script {
+        let (spec, seconds) = (spec.as_str(), *seconds);
         if let Some(c) = game.world.resource_mut::<creator::Creator>() {
             set(c, spec);
         }
@@ -204,9 +222,10 @@ fn video(mut game: Game, base: &Path, out: &Path) {
         hearth_game::RendererJobs::run(&mut game.world, &mut r);
         let frames = (seconds * fps as f32) as u32;
         for _ in 0..frames {
-            spin += 0.55 / fps as f32;
+            spin += speed / fps as f32;
             if let Some(c) = game.world.resource_mut::<creator::Creator>() {
                 c.spin = (spin * 1.0).sin() * 0.9;
+                c.spin_to = c.spin;
             }
             game.update.run(&mut game.world, 1.0 / fps as f32);
             let rgba = shooter.shoot(&mut game, &mut r, 1).expect("a frame");
@@ -251,10 +270,10 @@ fn vertical(src: &[u8], w: u32, h: u32, vw: u32, vh: u32) -> Vec<u8> {
             }
         }
     };
-    // the view: x 520..1520 of the landscape (the model), 1000x900, scaled to 1080 wide
-    blit(520, 0, 1000, 900, 0, 0, 1080, 972);
-    // the panel's top (name, tabs, presets, the first sliders), large enough to read
-    blit(8, 8, 436, 440, 75, 977, 930, 938);
+    // the view: right of the panel (x 530..1600), scaled to 1080 wide
+    blit(530, 0, 1070, 900, 0, 0, 1080, 908);
+    // the panel's top (title, tabs, presets, the first sliders), large enough to read
+    blit(104, 16, 410, 430, 75, 935, 930, 975);
     out
 }
 

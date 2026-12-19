@@ -36,6 +36,9 @@ pub struct Body {
     pub shin_length: f32,
     pub neck_width: f32,
     pub bust: f32,
+    /// How soft the chest and the rear are when she moves (0 firm, 1 soft): the body physics.
+    pub bust_soft: f32,
+    pub butt_soft: f32,
 }
 
 impl Default for Body {
@@ -66,6 +69,8 @@ impl Default for Body {
             shin_length: 1.0,
             neck_width: 1.0,
             bust: 1.0,
+            bust_soft: 0.5,
+            butt_soft: 0.5,
         }
     }
 }
@@ -90,8 +95,8 @@ impl Body {
     }
 
     /// Every slider by name (the creator's screen, saving and loading all use this list).
-    pub fn sliders(&mut self) -> [(&'static str, &mut f32); 25] {
-        [("height", &mut self.height), ("head", &mut self.head), ("neck", &mut self.neck), ("shoulders", &mut self.shoulders), ("chest", &mut self.chest), ("waist", &mut self.waist), ("hips", &mut self.hips), ("torso", &mut self.torso), ("arms", &mut self.arms), ("arm_thickness", &mut self.arm_thickness), ("hands", &mut self.hands), ("legs", &mut self.legs), ("thighs", &mut self.thighs), ("calves", &mut self.calves), ("feet", &mut self.feet), ("weight", &mut self.weight), ("muscle", &mut self.muscle), ("upper_arms", &mut self.upper_arms), ("forearms", &mut self.forearms), ("upper_arm_size", &mut self.upper_arm_size), ("forearm_size", &mut self.forearm_size), ("thigh_length", &mut self.thigh_length), ("shin_length", &mut self.shin_length), ("neck_width", &mut self.neck_width), ("bust", &mut self.bust)]
+    pub fn sliders(&mut self) -> [(&'static str, &mut f32); 27] {
+        [("height", &mut self.height), ("head", &mut self.head), ("neck", &mut self.neck), ("shoulders", &mut self.shoulders), ("chest", &mut self.chest), ("waist", &mut self.waist), ("hips", &mut self.hips), ("torso", &mut self.torso), ("arms", &mut self.arms), ("arm_thickness", &mut self.arm_thickness), ("hands", &mut self.hands), ("legs", &mut self.legs), ("thighs", &mut self.thighs), ("calves", &mut self.calves), ("feet", &mut self.feet), ("weight", &mut self.weight), ("muscle", &mut self.muscle), ("upper_arms", &mut self.upper_arms), ("forearms", &mut self.forearms), ("upper_arm_size", &mut self.upper_arm_size), ("forearm_size", &mut self.forearm_size), ("thigh_length", &mut self.thigh_length), ("shin_length", &mut self.shin_length), ("neck_width", &mut self.neck_width), ("bust", &mut self.bust), ("bust_soft", &mut self.bust_soft), ("butt_soft", &mut self.butt_soft)]
     }
 
     /// The range a slider may take (kept to adult proportions: height never under 0.85, head never over 1.1).
@@ -101,6 +106,7 @@ impl Body {
             "head" => (0.9, 1.1),
             "weight" => (0.75, 1.5),
             "muscle" => (0.75, 1.5),
+            "bust_soft" | "butt_soft" => (0.0, 1.0),
             _ => (0.6, 1.5),
         }
     }

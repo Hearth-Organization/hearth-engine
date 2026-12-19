@@ -469,6 +469,7 @@ pub fn layer(ui: &mut egui::Ui, world: &mut World) {
     let drag = ui.interact(view, ui.scope_id().with("creator view"), Sense::drag());
     if drag.dragged() {
         c.spin += drag.drag_delta().x * 0.01;
+        c.spin_to = c.spin;
         c.spinning = false;
     }
     if drag.hovered() {
@@ -730,14 +731,14 @@ fn dock_ui(ui: &mut egui::Ui, c: &mut Creator, view: Rect, screen: Rect) {
         resp.clicked()
     };
     if cell(ui, cells[0], "left", "", Some(Icon::Left), false) {
-        c.spin -= 0.5;
+        c.spin_to -= 0.5;
         c.spinning = false;
     }
     if cell(ui, cells[1], "spin", "Spin", Some(Icon::Spin), c.spinning) {
         c.spinning = !c.spinning;
     }
     if cell(ui, cells[2], "right", "", Some(Icon::Right), false) {
-        c.spin += 0.5;
+        c.spin_to += 0.5;
         c.spinning = false;
     }
     let close = c.zoom_to > 0.5;
@@ -792,7 +793,7 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
     let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let (title, note, subs): (&str, String, &[&str]) = match c.tab {
         Tab::Body => ("Body", "Shape and size".into(), &["Overall", "Upper body", "Arms", "Legs"]),
-        Tab::Face => ("Face", "Features and shape".into(), &["Overall", "Eyes", "Brows", "Nose", "Mouth", "Ears"]),
+        Tab::Face => ("Face", "Features and shape".into(), &["Overall", "Eyes", "Brows", "Nose", "Mouth", "Ears", "Makeup"]),
         Tab::Hair => ("Hair", format!("{} \u{00B7} {}", plural(c.packs.hair.len(), "style", "styles"), plural(packs_with(&c.packs.hair), "pack", "packs")), &["Hairstyle", "Colour"]),
         Tab::Outfit => ("Outfit", format!("{} \u{00B7} {}", plural(c.packs.outfits.len(), "outfit", "outfits"), plural(packs_with(&c.packs.outfits), "pack", "packs")), &["Outfit", "Shoes & accessories"]),
         Tab::Colors => ("Colours", "Skin, hair, eyes and clothes".into(), &["Presets", "Each part"]),
@@ -830,7 +831,7 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
         match (c.tab, sub) {
             (Tab::Body, s) => {
                 let groups: &[(&str, &[&str])] = match s {
-                    0 => &[("Overall", &["height", "head", "weight", "muscle"]), ("Figure", &["shoulders", "bust", "waist", "hips", "thighs"])],
+                    0 => &[("Overall", &["height", "head", "weight", "muscle"]), ("Figure", &["shoulders", "bust", "waist", "hips", "thighs"]), ("Physics", &["bust_soft", "butt_soft"])],
                     1 => &[("Upper body", &["neck", "neck_width", "shoulders", "chest", "bust", "torso", "waist"])],
                     2 => &[("Arms", &["arms", "upper_arms", "forearms", "arm_thickness", "upper_arm_size", "forearm_size", "hands"])],
                     _ => &[("Legs", &["hips", "legs", "thigh_length", "shin_length", "thighs", "calves", "feet"])],
@@ -862,7 +863,7 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
                     let mut d = defaults.clone();
                     let dflt: Vec<(&str, f32)> = d.sliders().into_iter().map(|(k, v)| (k, *v)).collect();
                     for want in names.iter() {
-                        let names_map = [("head", "Head size")];
+                        let names_map = [("head", "Head size"), ("bust_soft", "Chest softness"), ("butt_soft", "Rear softness")];
                         let shown = names_map.iter().find(|(k, _)| k == want).map(|(_, v)| v.to_string()).unwrap_or_else(|| label(want));
                         let def = dflt.iter().find(|(k, _)| k == want).map(|(_, v)| *v).unwrap_or(1.0);
                         for (k, v) in c.body.sliders() {
@@ -875,6 +876,15 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
                     ui.add_space(10.0);
                 }
                 foot = vec![("Reset Body", 0), ("Random Body", 1)];
+            }
+            (Tab::Face, 6) => {
+                let kinds = [("blush", "Blush", BLUSH), ("lips", "Lipstick", LIPS), ("shadow", "Eyeshadow", SHADOWS), ("liner", "Eyeliner", LINERS)];
+                for (key, title, swatches) in kinds {
+                    heading(ui, title);
+                    *changed |= makeup_choice(ui, c, key, swatches);
+                    ui.add_space(8.0);
+                }
+                foot = vec![("No makeup", 5), ("Random Face", 1)];
             }
             (Tab::Face, s) => {
                 let groups: &[(&str, &[&str])] = match s {
@@ -1093,6 +1103,7 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
             let r = Rect::from_min_size(pos2(inner.left() + i as f32 * (w + 8.0), top), vec2(w, 40.0));
             if button_at(ui, r, &format!("foot{what}"), text, None, *what == 4, true).clicked() {
                 match what {
+                    5 => c.makeup = Default::default(),
                     0 if c.tab == Tab::Body => c.body = shape::Body::default(),
                     0 => c.face = face::Face::default(),
                     1 if c.tab == Tab::Body => c.body = random_body(&mut c.seed),
@@ -1271,5 +1282,45 @@ fn colour_choice(ui: &mut egui::Ui, c: &mut Creator, slot: &str) -> bool {
             changed = true;
         }
     });
+    changed
+}
+
+const BLUSH: &[[u8; 3]] = &[[255, 143, 168], [255, 120, 120], [255, 170, 140], [230, 110, 150], [200, 90, 110]];
+const LIPS: &[[u8; 3]] = &[[200, 40, 60], [230, 90, 110], [255, 140, 150], [150, 30, 60], [180, 70, 50], [110, 30, 70], [60, 30, 40]];
+const SHADOWS: &[[u8; 3]] = &[[180, 110, 90], [200, 120, 160], [140, 100, 200], [90, 120, 200], [210, 170, 100], [90, 60, 70], [40, 40, 50]];
+const LINERS: &[[u8; 3]] = &[[20, 20, 25], [80, 50, 40], [60, 40, 110], [40, 70, 140], [140, 30, 50]];
+
+/// One kind of makeup: None or a colour, and how strong. True when it changed.
+fn makeup_choice(ui: &mut egui::Ui, c: &mut Creator, key: &str, swatches: &[[u8; 3]]) -> bool {
+    let mut changed = false;
+    let mut slots = c.makeup.slots();
+    let Some((_, v)) = slots.iter_mut().find(|(k, _)| *k == key) else { return false };
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+        if pill(ui, "None", v.is_none()).clicked() {
+            **v = None;
+            changed = true;
+        }
+        for s in swatches {
+            let col = [s[0] as f32 / 255.0, s[1] as f32 / 255.0, s[2] as f32 / 255.0];
+            let (r, resp) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::click());
+            let on = v.is_some_and(|(x, _)| (0..3).all(|i| (x[i] - col[i]).abs() < 0.01));
+            if on {
+                ui.painter().circle_filled(r.center(), 17.0, PINK);
+                ui.painter().circle_filled(r.center(), 15.0, Color32::WHITE);
+            }
+            ui.painter().circle_filled(r.center(), 13.0, Color32::from_rgb(s[0], s[1], s[2]));
+            ui.painter().circle_stroke(r.center(), 13.0, Stroke::new(2.0, Color32::from_rgba_unmultiplied(255, 255, 255, 38)));
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                let strength = v.map(|(_, s)| s).unwrap_or(0.6);
+                **v = Some((col, strength));
+                changed = true;
+            }
+        }
+    });
+    if let Some((_, strength)) = v.as_mut() {
+        ui.add_space(4.0);
+        changed |= slider_row(ui, &format!("{key} strength"), "Strength", strength, 0.0, 1.0, 0.6);
+    }
     changed
 }

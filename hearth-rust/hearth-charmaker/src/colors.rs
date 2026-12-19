@@ -131,12 +131,12 @@ pub fn apply(file: &mut ModelFile, c: &Colors) {
     }
 }
 
-fn to_lin(v: u8) -> f32 {
+pub(crate) fn to_lin(v: u8) -> f32 {
     let s = v as f32 / 255.0;
     if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
 }
 
-fn to_srgb(l: f32) -> u8 {
+pub(crate) fn to_srgb(l: f32) -> u8 {
     let l = l.clamp(0.0, 1.0);
     let s = if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
     (s * 255.0 + 0.5) as u8
