@@ -517,7 +517,7 @@ mod tests {
 
     #[test]
     fn extras_save_and_load() {
-        let e = Extras { ears: true, tail: true, wings: true, hair2: Some([0.9, 0.9, 0.95]), stripes: true, fishnets: true };
+        let e = Extras { ears: true, tail: true, wings: true, hair2: Some([0.9, 0.9, 0.95]), stripes: true, fishnets: true, horns: true };
         let back = Extras::from_spec(&e.to_spec());
         assert_eq!(back.to_spec(), e.to_spec());
         assert!(back.ears && back.tail && back.wings && back.stripes && back.fishnets);
