@@ -1068,6 +1068,37 @@ mod tests {
     }
 
     #[test]
+    fn hair_and_outfit_parts_save_and_load() {
+        let c = Character {
+            name: "Ayla".into(),
+            base: "mods/vroid-samples/creator/bases/molly.vrm".into(),
+            hair: "file:mods/vroid-samples/creator/hair/AvatarSample_B.vrm".into(),
+            outfit: "file:mods/vroid-samples/creator/outfits/AvatarSample_D.vrm".into(),
+            colors: "hair=#d6d8e4".into(),
+            hidden: vec!["N00_008_01_Shoes_01_CLOTH".into()],
+            ..Default::default()
+        };
+        // in a save file
+        let back: Character = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+        // on a card
+        let px = vec![200u8; 4 * 4 * 4];
+        assert_eq!(read_card(&card_bytes(&px, 4, 4, &c).unwrap()).unwrap(), c);
+        // into the creator and out again
+        let mut cr = Creator::new_from(ModelFile::default(), Path::new("molly.vrm"));
+        cr.take(&c);
+        let out = cr.character();
+        assert_eq!((out.hair, out.outfit), (c.hair.clone(), c.outfit.clone()));
+    }
+
+    #[test]
+    fn saves_from_before_outfits_still_load() {
+        let old = r#"{"name":"Ayla","base":"molly.vrm","body":"","face":"","hair":"bob","colors":"silver"}"#;
+        let c: Character = serde_json::from_str(old).unwrap();
+        assert!(c.outfit.is_empty() && c.hidden.is_empty());
+    }
+
+    #[test]
     fn clothing_never_comes_off() {
         let mut base = ModelFile::default();
         for n in ["N00_002_03_Tops_01_CLOTH_01", "N00_010_01_Onepiece_00_CLOTH_01", "N00_008_01_Shoes_01_CLOTH", "N00_000_00_Body_00_SKIN"] {
