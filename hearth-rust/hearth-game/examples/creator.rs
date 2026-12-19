@@ -29,6 +29,26 @@ fn main() {
         thumbs(game, &base, args.iter().any(|a| a == "--force"));
         return;
     }
+    if args.get(1).map(String::as_str) == Some("--wear") {
+        // a garment Hearth Forge's AI made, fitted on this base as a piece (top, bottom, legs, feet, neck, head) and
+        // written out as a .vrm the creator wears as that piece of an outfit
+        let (out, garment, piece) = (args.get(2).cloned().unwrap_or_default(), args.get(3).cloned().unwrap_or_default(), args.get(4).cloned().unwrap_or_else(|| "top".into()));
+        let run = || -> Result<(), String> {
+            let mut file = hearth_assets::load(&base)?;
+            let g = hearth_assets::load(Path::new(&garment))?;
+            if !hearth_charmaker::wear::wear(&mut file, &g, &piece) {
+                return Err("it couldn't be fitted on her".into());
+            }
+            let bytes = hearth_assets::vrm_write::to_vrm(&file, "Forge garment")?;
+            std::fs::write(&out, bytes).map_err(|e| e.to_string())
+        };
+        if let Err(e) = run() {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        println!("{out}");
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("--fit") {
         // the fit check of a spec's outfit (Hearth Forge's Clothing), as JSON
         let mut c = creator::Creator::new(&base).unwrap_or_else(|e| {
