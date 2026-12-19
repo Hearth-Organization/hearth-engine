@@ -109,6 +109,41 @@ pub fn compact(data: &mut hearth_render::MeshData) {
     pick(&mut data.weights, &keep, n);
 }
 
+/// A picture's average colour where it's painted (sRGB 0..1) and how colourful it is (0 gray .. 1 full).
+fn average(img: &hearth_assets::Image) -> Option<([f32; 3], f32)> {
+    let (mut sum, mut n) = ([0.0f32; 3], 0.0f32);
+    for p in img.rgba.chunks(4).step_by(7).filter(|p| p[3] > 128) {
+        for k in 0..3 {
+            sum[k] += p[k] as f32 / 255.0;
+        }
+        n += 1.0;
+    }
+    if n < 1.0 {
+        return None;
+    }
+    let avg = sum.map(|s| s / n);
+    let (hi, lo) = (avg[0].max(avg[1]).max(avg[2]), avg[0].min(avg[1]).min(avg[2]));
+    Some((avg, if hi > 0.0 { (hi - lo) / hi } else { 0.0 }))
+}
+
+/// Some VRoid hair has a layer with a plain gray picture (its underside) that reads as an odd gray-green: it's
+/// tinted to the rest of the hair's colour.
+fn match_gray_layers(file: &mut ModelFile, mats: &[usize]) {
+    let pics: Vec<usize> = mats.iter().filter_map(|&m| file.materials.get(m).and_then(|m| m.texture)).collect();
+    let stats: Vec<(usize, [f32; 3], f32)> = pics.iter().filter_map(|&t| file.images.get(t).and_then(average).map(|(a, s)| (t, a, s))).collect();
+    let Some(&(_, main, main_sat)) = stats.iter().max_by(|a, b| a.2.total_cmp(&b.2)) else { return };
+    if main_sat < 0.15 {
+        return; // gray or white hair: nothing stands out
+    }
+    for &(t, _, sat) in &stats {
+        if sat < 0.08 {
+            if let Some(img) = file.images.get_mut(t) {
+                crate::colors::repaint(&mut img.rgba, main, crate::colors::How::Tint);
+            }
+        }
+    }
+}
+
 /// Takes the base's own hair off (its hair parts; its hair bones stay, they move nothing).
 pub fn remove_hair(file: &mut ModelFile) {
     let hair_mats: Vec<bool> = file.materials.iter().map(|m| is_hair_material(&m.name)).collect();
@@ -269,6 +304,7 @@ pub fn transplant(base: &mut ModelFile, donor: &ModelFile) -> Result<usize, Stri
         });
         new_parts.push((data, new_mat));
     }
+    match_gray_layers(base, &material_of.values().copied().collect::<Vec<_>>());
     if joints.len() > 255 {
         return Err(format!("the hair bends with {} bones, more than 255", joints.len()));
     }

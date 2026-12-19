@@ -74,7 +74,7 @@ impl Colors {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum How {
+pub(crate) enum How {
     /// Keep the picture's light and dark, change its colour (hair, eyes, clothes).
     Tint,
     /// Shift the whole colour by the ratio to the base's average (skin: blush and shading keep their warmth).
@@ -143,7 +143,7 @@ pub(crate) fn to_srgb(l: f32) -> u8 {
 }
 
 /// Repaints a picture; gives the picture's average colour before (linear), if it had any painted pixels.
-fn repaint(px: &mut [u8], target_srgb: [f32; 3], how: How) -> Option<[f32; 3]> {
+pub(crate) fn repaint(px: &mut [u8], target_srgb: [f32; 3], how: How) -> Option<[f32; 3]> {
     let target = target_srgb.map(|v| to_lin((v.clamp(0.0, 1.0) * 255.0) as u8));
     let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
     // the picture's average colour where it's painted
