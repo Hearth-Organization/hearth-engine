@@ -788,7 +788,8 @@ pub fn system(world: &mut World) {
     // right edge, on a 16:9 screen); the close-up eases in from the whole body
     let centred = world.resource::<Creator>().map(|c| c.centred).unwrap_or(false);
     let (fx, nx) = if centred { (0.0, 0.0) } else { (-0.56, -0.19) };
-    let (far_eye, far_target) = (Vec3::new(fx, -3.7, 1.0), Vec3::new(fx, 0.0, 0.84));
+    // a portrait (Hearth Forge's pictures, taller than wide) stands closer, so she fills it
+    let (far_eye, far_target) = if centred { (Vec3::new(0.0, -3.05, 0.95), Vec3::new(0.0, 0.0, 0.86)) } else { (Vec3::new(fx, -3.7, 1.0), Vec3::new(fx, 0.0, 0.84)) };
     let (near_eye, near_target) = (Vec3::new(nx, -1.25, 1.45), Vec3::new(nx, 0.0, 1.42));
     let t = zoom * zoom * (3.0 - 2.0 * zoom);
     let (eye, target) = (far_eye.lerp(near_eye, t), far_target.lerp(near_target, t));
