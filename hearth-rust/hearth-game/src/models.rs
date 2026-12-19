@@ -152,6 +152,8 @@ pub struct Uploaded {
     /// Each part's LODs (fewer triangles, for far away) and how big the part is (metres across).
     lods: Vec<Vec<(Vec<hearth_render::MeshId>, f32)>>,
     clips: std::sync::Arc<Vec<hearth_assets::AnimationAsset>>,
+    /// Each part drawn the Nanite-style way instead (a big still mesh: `DETAIL_FROM`), lined up with `parts`.
+    details: Vec<Vec<Option<hearth_render::DetailId>>>,
     /// How it's brought in (from the file's `.import.json`).
     pub settings: ImportSettings,
     /// Every picture it put on the graphics card.
@@ -233,6 +235,44 @@ fn data_kind(kind: u8) -> Option<hearth_render::DataKind> {
 /// and its size.
 type PartIds = Vec<Vec<Result<(hearth_render::MeshId, Vec<hearth_render::MeshId>, f32), String>>>;
 
+/// A still (not bending) part with at least this many triangles is drawn the Nanite-style way (hearth-detail): only
+/// the detail the camera can see, from any distance, without popping. Bending parts keep their LODs.
+pub const DETAIL_FROM: usize = 100_000;
+
+/// The part made into a detail model when it's worth it (built once: kept by its contents in the cache folder,
+/// `~/.cache/hearth-engine/detail`, so the next load reads it).
+fn detail_for(data: &hearth_render::MeshData) -> Option<Result<hearth_detail::Detail, String>> {
+    // HEARTH_DETAIL=off: drawn whole (for comparing)
+    if data.indices.len() / 3 < DETAIL_FROM || !data.joints.is_empty() || std::env::var("HEARTH_DETAIL").is_ok_and(|v| v == "off") {
+        return None;
+    }
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for v in &data.vertices {
+        for x in v.pos.iter().chain(&v.normal).chain(&v.uv) {
+            x.to_bits().hash(&mut h);
+        }
+    }
+    data.indices.hash(&mut h);
+    let dir = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("HOME").map(|x| std::path::PathBuf::from(x).join(".cache"))).map(|d| d.join("hearth-engine").join("detail"));
+    let file = dir.as_ref().map(|d| d.join(format!("{:016x}.hdetail", h.finish())));
+    if let Some(d) = file.as_ref().and_then(|f| std::fs::read(f).ok()).and_then(|b| hearth_detail::format::read(&b).ok()) {
+        return Some(Ok(d));
+    }
+    let mesh = hearth_detail::Mesh { vertices: data.vertices.iter().map(|v| hearth_detail::Vertex { pos: v.pos, normal: v.normal, uv: v.uv }).collect(), indices: data.indices.clone() };
+    let built = hearth_detail::build(&mesh);
+    if let (Ok(d), Some(f), Some(dir)) = (&built, &file, &dir) {
+        // kept for next time (a part file first, so a stopped write is never read)
+        if std::fs::create_dir_all(dir).is_ok() {
+            let part = f.with_extension("part");
+            if std::fs::write(&part, hearth_detail::format::write(d)).is_ok() {
+                let _ = std::fs::rename(&part, f);
+            }
+        }
+    }
+    Some(built)
+}
+
 /// Puts a model's meshes and textures on the graphics card.
 pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String>) {
     let mut pictures = HashMap::new();
@@ -245,9 +285,12 @@ pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String
         pictures.insert((i, kind), r);
     }
     let mut parts: PartIds = Vec::new();
+    let mut details: Details = Vec::new();
     for m in &file.meshes {
         let mut list = Vec::new();
+        let mut dl = Vec::new();
         for (data, _) in &m.parts {
+            dl.push(detail_for(data).map(|r| r.and_then(|d| renderer.add_detail(d))));
             let r: Result<(hearth_render::MeshId, Vec<hearth_render::MeshId>, f32), String> = renderer.add_mesh(data).map(|id| {
                 // Its LODs, made now (skinned meshes keep their bones' weights).
                 let made: Vec<hearth_render::MeshId> = hearth_assets::lod::lods(data).iter().filter_map(|l| renderer.add_mesh(l).ok()).collect();
@@ -256,9 +299,13 @@ pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String
             list.push(r);
         }
         parts.push(list);
+        details.push(dl);
     }
-    assemble(file, pictures, parts)
+    assemble(file, pictures, parts, details)
 }
+
+/// Each part's detail model, if it has one (or why it couldn't be made).
+type Details = Vec<Vec<Option<Result<hearth_render::DetailId, String>>>>;
 
 /// A model read and put on the graphics card on another thread (fast geometry streaming): its LODs made there too.
 /// `finish` files it on the window's thread, which is quick.
@@ -266,6 +313,7 @@ pub struct Prepared {
     file: ModelFile,
     pictures: HashMap<(usize, u8), Result<hearth_render::ReadyTexture, String>>,
     parts: Vec<Vec<Result<ReadyPart, String>>>,
+    details: Vec<Vec<Option<Result<hearth_detail::Detail, String>>>>,
 }
 
 /// A mesh part made ready off the window's thread: its full detail, its LODs and its size.
@@ -286,8 +334,10 @@ pub fn prepare(uploader: &hearth_render::Uploader, file: ModelFile) -> Prepared 
         pictures.insert((i, kind), uploader.texture(&img.rgba, img.width, img.height, data_kind(kind)));
     }
     let mut parts = Vec::new();
+    let mut details = Vec::new();
     for m in &file.meshes {
         let mut list = Vec::new();
+        details.push(m.parts.iter().map(|(data, _)| detail_for(data)).collect());
         for (data, _) in &m.parts {
             let r: Result<ReadyPart, String> = uploader.mesh(data).map(|full| {
                 let lods: Vec<hearth_render::ReadyMesh> = hearth_assets::lod::lods(data).iter().filter_map(|l| uploader.mesh(l).ok()).collect();
@@ -297,12 +347,13 @@ pub fn prepare(uploader: &hearth_render::Uploader, file: ModelFile) -> Prepared 
         }
         parts.push(list);
     }
-    Prepared { file, pictures, parts }
+    Prepared { file, pictures, parts, details }
 }
 
 /// Files a prepared model under the renderer's ids (no reading, no mipmaps, no LODs made here).
 pub fn finish(renderer: &mut Renderer, prepared: Prepared) -> (Uploaded, Vec<String>) {
-    let Prepared { file, pictures, parts } = prepared;
+    let Prepared { file, pictures, parts, details } = prepared;
+    let details: Details = details.into_iter().map(|l| l.into_iter().map(|d| d.map(|r| r.and_then(|d| renderer.add_detail(d)))).collect()).collect();
     let mut ids: HashMap<(usize, u8), Result<hearth_render::TextureId, String>> = HashMap::new();
     for (k, r) in pictures {
         ids.insert(k, r.and_then(|t| renderer.add_ready_texture(t)));
@@ -319,11 +370,11 @@ pub fn finish(renderer: &mut Renderer, prepared: Prepared) -> (Uploaded, Vec<Str
         }
         meshes.push(out);
     }
-    assemble(file, ids, meshes)
+    assemble(file, ids, meshes, details)
 }
 
 /// The model's materials and parts from what went on the graphics card.
-fn assemble(file: ModelFile, pictures: HashMap<(usize, u8), Result<hearth_render::TextureId, String>>, ids: PartIds) -> (Uploaded, Vec<String>) {
+fn assemble(file: ModelFile, pictures: HashMap<(usize, u8), Result<hearth_render::TextureId, String>>, ids: PartIds, details: Details) -> (Uploaded, Vec<String>) {
     let all_pictures: Vec<hearth_render::TextureId> = pictures.values().filter_map(|r| r.as_ref().ok().copied()).collect();
     let mut notes = file.notes.clone();
     let mut told: Vec<usize> = Vec::new();
@@ -363,23 +414,37 @@ fn assemble(file: ModelFile, pictures: HashMap<(usize, u8), Result<hearth_render
     }
     let mut parts = Vec::new();
     let mut lods = Vec::new();
+    let mut detailed = Vec::new();
+    let mut details = details.into_iter();
     for (m, made) in file.meshes.iter().zip(ids) {
         let mut list = Vec::new();
         let mut list_lods = Vec::new();
+        let mut list_details = Vec::new();
+        let mut dl = details.next().unwrap_or_default().into_iter();
         for (k, ((_, material), r)) in m.parts.iter().zip(made).enumerate() {
+            let d = dl.next().flatten();
             match r {
                 Ok((id, part_lods, size)) => {
                     list.push(Model { mesh: id, material: material.and_then(|i| materials.get(i).copied()).unwrap_or_default() });
                     list_lods.push((part_lods, size));
+                    list_details.push(match d {
+                        Some(Ok(id)) => Some(id),
+                        Some(Err(e)) => {
+                            notes.push(format!("mesh \"{}\" part {k} is drawn whole (its detail model couldn't be made: {e})", m.name));
+                            None
+                        }
+                        None => None,
+                    });
                 }
                 Err(e) => notes.push(format!("mesh \"{}\" part {k} wouldn't load: {e}", m.name)),
             }
         }
         parts.push(list);
         lods.push(list_lods);
+        detailed.push(list_details);
     }
     let clips = std::sync::Arc::new(file.animations.clone());
-    (Uploaded { file, parts, lods, clips, settings: ImportSettings::default(), pictures: all_pictures }, notes)
+    (Uploaded { file, parts, lods, clips, details: detailed, settings: ImportSettings::default(), pictures: all_pictures }, notes)
 }
 
 /// How big a mesh is: the longest side of its box (metres, before its entity's size).
@@ -447,6 +512,11 @@ pub fn instantiate(world: &mut World, model: &Uploaded, under: Entity) -> Result
                     world.set_parent(extra, Some(e))?;
                     extra
                 };
+                // a big still part: the Nanite-style way (only what the camera can see); otherwise the mesh and its LODs
+                if let Some(d) = node.mesh.and_then(|m| model.details.get(m)).and_then(|l| l.get(k).copied().flatten()).filter(|_| node.skin.is_none()) {
+                    world.insert(holder, crate::Detailed { detail: d, material: part.material, max_pixels: 1.0 });
+                    continue;
+                }
                 world.insert(holder, *part);
                 if let Some((meshes, size)) = node.mesh.and_then(|m| model.lods.get(m)).and_then(|l| l.get(k)).filter(|l| model.settings.lods && !l.0.is_empty()) {
                     world.insert(holder, Lods { meshes: meshes.clone(), size: *size });

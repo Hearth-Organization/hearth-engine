@@ -78,6 +78,12 @@ pub struct Simplified {
 /// Folds edges until `target` triangles are left (or nothing more can fold without moving a locked place or
 /// damaging the surface).
 pub fn simplify(tris: &[Tri], topo: &Topology, target: usize) -> Simplified {
+    simplify_with(tris, topo, target, true)
+}
+
+/// `simplify`, with texture seams free to move when `lock_seams` is off (for triangles already welded to one
+/// vertex per place: the coarse levels, where a seam can't be seen).
+pub fn simplify_with(tris: &[Tri], topo: &Topology, target: usize, lock_seams: bool) -> Simplified {
     // Local numbering for the vertices these triangles use.
     let mut local: HashMap<u32, u32> = HashMap::new();
     let mut global: Vec<u32> = Vec::new();
@@ -111,14 +117,18 @@ pub fn simplify(tris: &[Tri], topo: &Topology, target: usize) -> Simplified {
             border.insert(b);
         }
     }
-    let locked: Vec<bool> = (0..n).map(|v| topo.seam[pid[v] as usize] || border.contains(&pid[v])).collect();
+    let locked: Vec<bool> = (0..n).map(|v| (lock_seams && topo.seam[pid[v] as usize]) || border.contains(&pid[v])).collect();
 
     let mut quadric = vec![Quadric::default(); n];
+    // how many planes each point's quadric holds: its error over that is the mean squared distance (how far the
+    // surface moved there), not a sum that grows with every triangle folded in
+    let mut planes = vec![0f64; n];
     let mut around: Vec<Vec<usize>> = vec![Vec::new(); n];
     for (i, tri) in t.iter().enumerate() {
         let q = Quadric::plane(pos[tri[0] as usize], pos[tri[1] as usize], pos[tri[2] as usize]);
         for &v in tri {
             quadric[v as usize].add(&q);
+            planes[v as usize] += 1.0;
             around[v as usize].push(i);
         }
     }
@@ -151,6 +161,7 @@ pub fn simplify(tris: &[Tri], topo: &Topology, target: usize) -> Simplified {
     }
 
     let mut worst = 0f64;
+    let mut moved = 0f64;
     while alive > target {
         let Some(f) = heap.pop() else { break };
         let (u, v) = (f.from as usize, f.to as usize);
@@ -213,6 +224,8 @@ pub fn simplify(tris: &[Tri], topo: &Topology, target: usize) -> Simplified {
         }
         let qu = quadric[u];
         quadric[v].add(&qu);
+        moved = moved.max(f.cost / (planes[u] + planes[v]).max(1.0));
+        planes[v] += planes[u];
         alive_vert[u] = false;
         stamp[v] += 1;
         worst = worst.max(f.cost);
@@ -228,5 +241,6 @@ pub fn simplify(tris: &[Tri], topo: &Topology, target: usize) -> Simplified {
     }
 
     let out = t.iter().zip(&alive_tri).filter(|(_, a)| **a).map(|(tri, _)| tri.map(|v| global[v as usize])).collect();
-    Simplified { tris: out, error: worst.sqrt() as f32 }
+    let _ = worst;
+    Simplified { tris: out, error: moved.sqrt() as f32 }
 }

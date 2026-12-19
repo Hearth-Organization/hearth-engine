@@ -1,13 +1,15 @@
-//! Fewer-triangle copies of a mesh for far away (LODs), made on import: points close together are merged
-//! (vertex clustering on a grid sized to hit the wanted share of triangles), and triangles that collapse are left
-//! out. UVs, normals and bone weights follow the point kept for each cell.
+//! Fewer-triangle copies of a mesh for far away (LODs), made on import. Edge collapse by error (meshoptimizer's
+//! simplifier, MIT): the edges whose removal changes the shape least go first, and only the points kept are used, so
+//! their UVs, normals and bone weights are exactly the full mesh's (a character bends the same at every LOD). When
+//! that can't get small enough (a mesh of loose bits), points close together are merged on a grid instead.
 
 use std::collections::HashMap;
 
 use hearth_render::MeshData;
 
-/// The shares of the triangles each LOD keeps (after the full mesh).
-pub const SHARES: [f32; 2] = [0.5, 0.2];
+/// The shares of the triangles each LOD keeps (after the full mesh): each about half the one before, so a
+/// million-triangle model is a few thousand when it's small on screen.
+pub const SHARES: [f32; 5] = [0.5, 0.25, 0.12, 0.05, 0.02];
 /// Meshes smaller than this many triangles aren't worth a LOD.
 pub const MIN_TRIANGLES: usize = 64;
 
@@ -72,9 +74,59 @@ fn cluster(mesh: &MeshData, cells: f32) -> MeshData {
     out
 }
 
+/// Only the points the triangles use, in the order they're first used (fast for the graphics card), weights kept.
+fn compact(mesh: &MeshData, indices: &[u32]) -> MeshData {
+    let skinned = !mesh.joints.is_empty() && mesh.joints.len() == mesh.vertices.len();
+    let mut map = vec![u32::MAX; mesh.vertices.len()];
+    let mut out = MeshData::default();
+    for &i in indices {
+        let i = i as usize;
+        if map[i] == u32::MAX {
+            map[i] = out.vertices.len() as u32;
+            out.vertices.push(mesh.vertices[i]);
+            if skinned {
+                out.joints.push(mesh.joints[i]);
+                out.weights.push(mesh.weights.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 0.0]));
+            }
+        }
+        out.indices.push(map[i]);
+    }
+    out
+}
+
+/// About `share` of the triangles by edge collapse (None when it can't get to within half again of that).
+fn collapse(mesh: &MeshData, share: f32) -> Option<MeshData> {
+    let have = mesh.indices.len() / 3;
+    let want = ((have as f32) * share).max(1.0) as usize * 3;
+    let pos: Vec<[f32; 3]> = mesh.vertices.iter().map(|v| v.pos).collect();
+    let bytes: &[u8] = unsafe { std::slice::from_raw_parts(pos.as_ptr() as *const u8, pos.len() * 12) };
+    let adapter = meshopt::VertexDataAdapter::new(bytes, 12, 0).ok()?;
+    // UV seams split points, so a plain collapse would open cracks there: collapse on one point per place
+    // (a shadow index list), then draw with the real points.
+    let shadow = {
+        let mut first: std::collections::HashMap<[u32; 3], u32> = std::collections::HashMap::new();
+        let remap: Vec<u32> = pos.iter().enumerate().map(|(i, p)| *first.entry([p[0].to_bits(), p[1].to_bits(), p[2].to_bits()]).or_insert(i as u32)).collect();
+        mesh.indices.iter().map(|&i| remap[i as usize]).collect::<Vec<u32>>()
+    };
+    let kept = meshopt::simplify(&shadow, &adapter, want, 1.0, meshopt::SimplifyOptions::None, None);
+    if kept.len() >= mesh.indices.len() || kept.len() > want * 3 / 2 || kept.len() < 3 {
+        return None;
+    }
+    // Each shadow point is a real point (the first at its place), so it draws with that point's UV and weights:
+    // one side of each seam keeps its UVs, which far away can't be seen.
+    Some(compact(mesh, &kept))
+}
+
 /// A copy with about `share` of the triangles (never more than the mesh has); None when the mesh is too small to
 /// be worth it or nothing smaller can be made.
 pub fn simplify(mesh: &MeshData, share: f32) -> Option<MeshData> {
+    let have = mesh.indices.len() / 3;
+    if have < MIN_TRIANGLES || mesh.vertices.is_empty() {
+        return None;
+    }
+    if let Some(m) = collapse(mesh, share.clamp(0.005, 1.0)) {
+        return Some(m);
+    }
     let have = mesh.indices.len() / 3;
     if have < MIN_TRIANGLES || mesh.vertices.is_empty() {
         return None;
@@ -102,14 +154,33 @@ pub fn simplify(mesh: &MeshData, share: f32) -> Option<MeshData> {
     best.filter(|m| m.indices.len() / 3 < have && m.indices.len() >= 3)
 }
 
-/// The LODs for a mesh, smallest share last (empty when it isn't worth it).
+/// The LODs for a mesh, smallest share last (empty when it isn't worth it). A mesh gets as many as take it down to
+/// about `FEWEST` triangles; each is made from the one before (quicker, and the shape degrades smoothly).
 pub fn lods(mesh: &MeshData) -> Vec<MeshData> {
-    SHARES.iter().filter_map(|&s| simplify(mesh, s)).collect()
+    let have = mesh.indices.len() / 3;
+    let mut out: Vec<MeshData> = Vec::new();
+    for &s in SHARES.iter() {
+        let want = (have as f32 * s) as usize;
+        if want < FEWEST && !out.is_empty() {
+            break;
+        }
+        let from = out.last().unwrap_or(mesh);
+        let from_have = from.indices.len() / 3;
+        let Some(m) = simplify(from, (want as f32 / from_have.max(1) as f32).min(1.0)) else { break };
+        if m.indices.len() / 3 >= from_have {
+            break;
+        }
+        out.push(m);
+    }
+    out
 }
 
-/// Past how far (in multiples of the model's size) each LOD is used: the first LOD beyond 12 sizes, the second
-/// beyond 30.
-pub const SWITCH_AT: [f32; 2] = [12.0, 30.0];
+/// A LOD isn't made below this many triangles (except the first).
+pub const FEWEST: usize = 400;
+
+/// Past how far (in multiples of the model's size) each LOD is used: about twice as far for each half of the
+/// triangles (a part covers a quarter of the screen's height at about 2 sizes away).
+pub const SWITCH_AT: [f32; 5] = [6.0, 12.0, 24.0, 48.0, 96.0];
 
 #[cfg(test)]
 mod tests {
@@ -120,7 +191,7 @@ mod tests {
         let sphere = hearth_render::shapes::sphere(48, 64);
         let full = sphere.indices.len() / 3;
         let made = lods(&sphere);
-        assert_eq!(made.len(), 2, "two LODs for a big enough mesh");
+        assert!(made.len() >= 2, "LODs for a big enough mesh: {}", made.len());
         let (a, b) = (made[0].indices.len() / 3, made[1].indices.len() / 3);
         assert!(a < full && b < a, "fewer and fewer: {full} → {a} → {b}");
         assert!(a as f32 <= full as f32 * 0.6 && b as f32 <= full as f32 * 0.3, "about the shares asked: {full} → {a} → {b}");
@@ -134,5 +205,27 @@ mod tests {
         }
         // A small mesh isn't worth it.
         assert!(lods(&hearth_render::shapes::cube()).is_empty());
+    }
+
+    #[test]
+    fn a_heavy_mesh_goes_down_to_a_few_hundred_triangles_with_its_weights() {
+        // about 1.2 million triangles, every point weighted to a bone by its height
+        let mut ball = hearth_render::shapes::sphere(600, 1000);
+        ball.joints = ball.vertices.iter().map(|v| [if v.pos[1] > 0.0 { 1 } else { 0 }, 0, 0, 0]).collect();
+        ball.weights = ball.vertices.iter().map(|_| [1.0, 0.0, 0.0, 0.0]).collect();
+        let full = ball.indices.len() / 3;
+        let t = std::time::Instant::now();
+        let made = lods(&ball);
+        let took = t.elapsed().as_secs_f32();
+        let last = made.last().expect("LODs").indices.len() / 3;
+        assert!(full > 1_000_000 && last < full / 30, "{full} → {last}");
+        assert!(took < 60.0, "made in {took:.1} s");
+        for m in &made {
+            assert_eq!(m.joints.len(), m.vertices.len(), "weights kept");
+            for (v, j) in m.vertices.iter().zip(&m.joints) {
+                assert_eq!(j[0], if v.pos[1] > 0.0 { 1 } else { 0 }, "each point keeps its own bone");
+            }
+        }
+        eprintln!("{full} → {:?} in {took:.1} s", made.iter().map(|m| m.indices.len() / 3).collect::<Vec<_>>());
     }
 }

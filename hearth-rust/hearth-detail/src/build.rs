@@ -198,15 +198,34 @@ pub fn build(mesh: &Mesh) -> Result<Detail, String> {
         pieces.push(Piece { tris: c, level: 0, error: 0.0, lod_bounds: b, parent_error: f32::INFINITY, parent_bounds: b });
     }
 
+    // one vertex for each place: a group that can't get simpler for its texture seams is welded shut along them and
+    // tried again (one side's UVs kept: by then it's far enough away that no one can tell)
+    let mut canon: Vec<u32> = vec![u32::MAX; topo.pos.len()];
+    for (v, &p) in topo.pid.iter().enumerate() {
+        if canon[p as usize] == u32::MAX {
+            canon[p as usize] = v as u32;
+        }
+    }
     let mut level = 0;
     while current.len() > 1 && level < 64 {
         let mut next = Vec::new();
+        let mut carried: Vec<usize> = Vec::new();
+        let mut made_any = false;
         for members in group(&current, &pieces, &topo) {
             let tris: Vec<Tri> = members.iter().flat_map(|&m| pieces[m].tris.iter().copied()).collect();
-            let s = simplify(&tris, &topo, tris.len() / 2);
-            if s.tris.is_empty() || s.tris.len() as f32 > tris.len() as f32 * 0.85 {
-                continue; // can't get simpler: these pieces stay as they are, at every distance
+            let stuck = |s: &crate::simplify::Simplified| s.tris.is_empty() || s.tris.len() as f32 > tris.len() as f32 * 0.85;
+            let mut s = simplify(&tris, &topo, tris.len() / 2);
+            if stuck(&s) {
+                let welded: Vec<Tri> = tris.iter().map(|t| t.map(|v| canon[topo.pid[v as usize] as usize])).filter(|t| t[0] != t[1] && t[1] != t[2] && t[0] != t[2]).collect();
+                s = crate::simplify::simplify_with(&welded, &topo, tris.len() / 2, false);
             }
+            if stuck(&s) {
+                // can't get simpler with these neighbours (their shared edges are locked): carried on to be grouped
+                // again with others next round, where those edges are inside the group and free to move
+                carried.extend(members.iter().copied());
+                continue;
+            }
+            made_any = true;
             let child_error = members.iter().map(|&m| pieces[m].error).fold(0f32, f32::max);
             // Always above every child's error, even when simplifying moved nothing (a flat patch).
             let summed = child_error + s.error;
@@ -221,9 +240,10 @@ pub fn build(mesh: &Mesh) -> Result<Detail, String> {
                 pieces.push(Piece { tris: c, level: level + 1, error, lod_bounds, parent_error: f32::INFINITY, parent_bounds: lod_bounds });
             }
         }
-        if next.is_empty() {
+        if !made_any {
             break;
         }
+        next.extend(carried);
         current = next;
         level += 1;
     }
