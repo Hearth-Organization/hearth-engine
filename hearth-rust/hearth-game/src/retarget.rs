@@ -165,6 +165,11 @@ impl Bvh {
     }
 }
 
+/// A motion that comes with the engine: a relaxed standing pose, 25 frames from the CMU motion capture database (in
+/// CMU's joint names; see `assets/stances/README.md`). For trying a character's retargeting before the project has
+/// motions of its own.
+pub const STANDING_BVH: &str = include_str!("../assets/stances/stand.bvh");
+
 /// A motion to play on a character, from a motion capture file or from a model's animation (Mixamo's FBX, a glTF
 /// clip): its skeleton, its reference pose (BVH: the first frame, its T-pose; a model: its rest pose) and its frames.
 pub struct Motion {

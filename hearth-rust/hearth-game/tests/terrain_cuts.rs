@@ -105,3 +105,72 @@ fn a_tunnel_is_drawn_into_the_hillside() {
     let differ = before.iter().zip(&after).filter(|(a, b)| a.abs_diff(**b) > 20).count();
     assert!(differ > 1000, "the cuts change the picture ({differ} values)");
 }
+
+#[test]
+fn where_the_voxels_meet_the_height_terrain_no_seam_shows() {
+    // Not drawn twice: the grid leaves a hole exactly where it drops, and the cut part is drawn over just that.
+    let mut t = hill();
+    terrain_cuts::rail_tunnel(&mut t, None, Vec2::new(-60.0, 0.0), Vec2::new(60.0, 0.0), 0.0);
+    let hole = t.cut_hole().expect("the grid drops under the cut part");
+    let b = t.cut_box.unwrap();
+    assert!(hole[0] >= b[0] && hole[2] <= b[3] && hole[0] < -60.0 && hole[2] > 60.0, "{hole:?} inside {b:?}");
+    for chunk in t.chunks_with(None, 64) {
+        for tri in chunk.indices.chunks(3) {
+            for &i in tri {
+                let p = chunk.vertices[i as usize].pos;
+                assert!(p[2] > b[2], "a square of the grid that drops under the cut part is still drawn (at {p:?})");
+            }
+        }
+    }
+    let (positions, indices) = t.cut_mesh(None);
+    let drawn = terrain_cuts::drawn_triangles(&t, &positions, &indices);
+    assert!(drawn.len() < indices.len() && drawn.len() > indices.len() / 4, "{} of {} drawn", drawn.len(), indices.len());
+    // The rim's normals are the ground's own (on the flat plain: straight up), not tilted by the drop.
+    for chunk in t.chunks_with(None, 64) {
+        for v in &chunk.vertices {
+            if v.pos[2].abs() < 1e-3 && v.pos[0] < -66.0 && v.pos[0] > -75.0 && v.pos[1].abs() < 8.0 {
+                assert!(v.normal[2] > 0.999, "a plain point beside the cut at {:?} faces {:?}", v.pos, v.normal);
+            }
+        }
+    }
+
+    // Drawn: from above, the plain round the cut box's corner looks just as it did before the tunnel (the seam was
+    // a faint bright line along the box's edges), and so does the hillside along its edge.
+    let (w, h) = (320u32, 200u32);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    let shot = |t: Terrain, r: &mut Renderer, eye: Vec3| {
+        let mut g = Game::new("tunnel seam");
+        let e = g.world.spawn_named("Terrain", Transform::default());
+        g.world.insert(e, t);
+        // straight down, the top of the picture toward +y
+        let cam = g.world.spawn_named("Camera", Transform { translation: eye, rotation: Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2), ..Transform::default() });
+        g.world.insert(cam, View { fov: 50.0, near: 0.1, far: 400.0 });
+        let sun = g.world.spawn_named("Sun", Transform { rotation: Quat::from_rotation_x(0.7) * Quat::from_rotation_z(0.5), ..Transform::default() });
+        g.world.insert(sun, SunLight::default());
+        if let Some(env) = g.world.resource_mut::<Environment>() {
+            env.ambient = [0.3, 0.3, 0.32];
+        }
+        let notes = hearth_game::resolve(&mut g.world, r, std::path::Path::new("."));
+        assert!(notes.iter().all(|n| !n.contains("cut") && !n.contains("terrain")), "{notes:?}");
+        g.world.update_transforms();
+        let mut scene = Scene::default();
+        extract(&g.world, &mut scene);
+        r.render(&scene).unwrap()
+    };
+    let mut cut = hill();
+    terrain_cuts::rail_tunnel(&mut cut, None, Vec2::new(-60.0, 0.0), Vec2::new(60.0, 0.0), 0.0);
+    for (name, eye, most) in [("plain", Vec3::new(-66.0, 8.0, 26.0), 0.002f32), ("hillside", Vec3::new(-15.0, 14.0, 32.0), 0.06)] {
+        let before = shot(hill(), &mut r, eye);
+        let after = shot(cut.clone(), &mut r, eye);
+        hearth_render::save_png(&dir.join(format!("terrain-tunnel-seam-{name}-before.png")), &before, w, h).unwrap();
+        hearth_render::save_png(&dir.join(format!("terrain-tunnel-seam-{name}-after.png")), &after, w, h).unwrap();
+        let differ = before.chunks(4).zip(after.chunks(4)).filter(|(a, b)| a.iter().zip(b.iter()).take(3).any(|(x, y)| x.abs_diff(*y) > 12)).count();
+        let share = differ as f32 / (w * h) as f32;
+        println!("::notice title=Tunnel seam ({name})::{differ} of {} pixels differ from the terrain without the tunnel ({:.2}%)", w * h, share * 100.0);
+        assert!(share < most, "{name}: {differ} pixels differ where the cut part meets the height terrain ({:.2}%): a seam shows", share * 100.0);
+    }
+}

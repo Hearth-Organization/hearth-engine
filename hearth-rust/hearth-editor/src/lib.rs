@@ -8,6 +8,7 @@
 
 pub mod paint;
 pub mod anim_pane;
+pub mod pad;
 pub mod retarget_pane;
 pub mod processor_pane;
 pub mod coop_pane;
@@ -348,6 +349,8 @@ pub struct Editor {
     pub sound_graph: Option<sound_graph_pane::SoundGraphPane>,
     /// Destruction, open on the picked thing.
     pub fracture_pane: Option<fracture_pane::FracturePane>,
+    /// Retargeting (how motions fit a character, chain by chain), when open.
+    pub retarget: Option<retarget_pane::RetargetPane>,
     /// Abilities and combat, open on the project's abilities file.
     pub ability_pane: Option<ability_pane::AbilityPane>,
     /// Every collision shape drawn in the view (Physics › Show colliders in the viewport).
@@ -512,6 +515,7 @@ impl Editor {
             fx_pane: None,
             sound_graph: None,
             fracture_pane: None,
+            retarget: None,
             ability_pane: None,
             mixer_pane: None,
             level_dialog: None,
@@ -1627,6 +1631,7 @@ impl Editor {
         self.fx_box(ui);
         self.sound_graph_box(ui);
         self.fracture_box(ui);
+        self.retarget_box(ui, renderer);
         self.ability_box(ui);
         self.mixer_box(ui);
         self.script_console_box(ui);
@@ -2216,6 +2221,7 @@ impl Editor {
                 self.sound_graph = Some(sound_graph_pane::SoundGraphPane::new(&project));
             }
             Command::Destruction => self.open_destruction(),
+            Command::Retargeting => self.open_retargeting(),
             Command::Abilities => {
                 let project = hub::project_of(&self.folder).unwrap_or_else(|| self.folder.clone());
                 self.ability_pane = Some(ability_pane::AbilityPane::open(&project));
@@ -2533,6 +2539,7 @@ impl Editor {
             ui.separator();
             self.item(ui, Command::Animation, "Animation…", renderer);
             self.item(ui, Command::AnimGraph, "Animation graph…", renderer);
+            self.item(ui, Command::Retargeting, "Retargeting…", renderer);
             self.item(ui, Command::ParticleEditor, "Particle editor…", renderer);
             self.item(ui, Command::AudioControls, "Audio controls…", renderer);
         });

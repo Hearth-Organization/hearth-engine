@@ -190,7 +190,10 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   layout (MIT, notice in `hearth-assets/OPENRIGLOGIC-LICENSE.txt`), and writes them. Tests
   `a_model_without_a_skeleton_gets_one_where_its_joints_really_are`, `the_rigged_model_bends_with_its_new_bones_and_is_drawn`,
   `a_dna_rig_reads_back_as_it_was_written`, `a_damaged_or_wrong_file_is_said_in_plain_words`; picture
-  `autorig-posed.png`.
+  `autorig-posed.png`. Dressed models (Dec 18 follow-up): a long skirt, dress or coat that closes the gap between the
+  legs down near the floor is noticed (`autorig::legs_hidden`) and the hips and tops of the legs are then placed by
+  the character maker's skeleton proportions instead of at the hem (said in the model's notes); test
+  `a_long_skirt_hiding_the_legs_puts_the_hips_by_proportion_not_at_its_hem`.
 - [x] Skinned meshes (animated characters drawn): `hearth-render` bends meshes by up to 128 bones on the graphics
   card, shadows included (`hearth-game` test `skinned-bent.png`).
 - [x] Face sculpting and expressions (5.8's face sculpt tools; anime RPG, Dec 18): `hearth-charmaker::sculpt`: a sculpt
@@ -317,7 +320,12 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   9 m across with a flat floor at the rails. Editor: Terrain › Paint the ground › Caves and overhangs (drag digs,
   Ctrl adds rock; each stroke one Undo; Fill every cut in). Quality: `cut_cell` (voxel size). Tests
   `a_rail_tunnel_runs_through_a_hill_open_from_portal_to_portal_and_solid_round_it`,
-  `a_tunnel_is_drawn_into_the_hillside` (pictures `terrain-tunnel-before.png`, `terrain-tunnel-after.png`).
+  `a_tunnel_is_drawn_into_the_hillside` (pictures `terrain-tunnel-before.png`, `terrain-tunnel-after.png`). No seam
+  where the two meet (Dec 18 follow-up): the grid leaves a hole exactly where it drops (`Terrain::cut_hole`) instead
+  of drawing the drop, the cut part is drawn over just that hole (`terrain_cuts::drawn_triangles`) wearing the
+  grid's own ground picture, and the grid's normals and rock blend follow the ground itself, not the drop (they made a
+  bright line round the box); test `where_the_voxels_meet_the_height_terrain_no_seam_shows` (pictures
+  `terrain-tunnel-seam-*.png`, the plain round the box drawn as it was without the tunnel).
 - [x] Rule-based scatter (Unreal 5.8's PCG; Iron Horizon's rail-side, Dec 18): `hearth-game::pcg`. A graph of rules
   on an entity (`PcgGraph`): sources (on the ground, along a track, in a box), filters (slope, height, distance
   from a track, noise clumps, spacing), changes (turn, size, nudge, onto the ground), merge and without, and place (a
@@ -336,6 +344,10 @@ Count (Dec 7): 117 done, 1 started (the .deb: the owner's version), 1 not starte
   plants (`save_model`). Presets tree, bush, fir. Quality: `points`. Editor: Add › Grown tree and its box in the
   inspector. Tests `trees_grow_toward_the_light_thicken_by_what_they_carry_and_can_be_pruned_and_shaped`,
   `a_grown_tree_picture_before_and_after_light_pruning_and_lean` (pictures `trees-before.png`, `trees-after.png`).
+  Dec 18 follow-up: the bark is welded (each branch one continuous tube from its fork to a closed tip, rings shared
+  at the joints), so as a detail model it really simplifies far away (the test asks for at least a quarter fewer
+  triangles); pruning below a height keeps each low fork's main way on (raising the crown) instead of only cutting
+  branches off the bare trunk, which took the whole crown.
 - [x] Video playback (VideoPlaybackFramework): `hearth-video` (H.264 films, raw or in .mp4, played at their own
   speed, looping or not; pictures made into a film with `Recorder`; test `pictures_make_a_film_and_the_film_plays...`)
   and `hearth-game::video` (`VideoScreen`: a film on a model, glowing like a screen, in games and the editor; test
@@ -531,7 +543,12 @@ switch and a cheap setting for the i3/Intel laptop.
   exist, Reach and Planted feet switches, chains added and taken away). Tests
   `chains_are_made_checked_and_said_when_they_dont_fit`,
   `feet_land_where_the_motions_did_scaled_to_her_legs_and_planted_feet_never_slide`,
-  `the_chain_editor_shows_every_chain_and_says_what_doesnt_fit`.
+  `the_chain_editor_shows_every_chain_and_says_what_doesnt_fit`. Its own editor tab (Game › Retargeting…, Dec 18
+  follow-up): pick the character (models with humanoid bones) and the motion (the project's .bvh files or the
+  standing pose that comes with the engine), Fill the standard chains, Try it, Save (kept with the character's import
+  settings, never over a broken file); test `retargeting_has_its_own_tab_where_the_chains_are_set_tried_and_saved`
+  (picture `screen-retargeting.png`). Controllers move about every editor panel (`hearth-editor::pad`: D-pad moves the
+  focus, bumpers step through, A presses, B backs out).
 - [x] Tweens (ScriptedEntityTweener): `hearth-game::Tweens` (move, turn, size; six easings; once, loop, there and
   back; delays; saved in levels; test `tweens_states_and_popups`).
 

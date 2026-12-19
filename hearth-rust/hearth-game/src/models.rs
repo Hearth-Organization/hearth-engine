@@ -27,11 +27,14 @@ pub struct ImportSettings {
     pub lights: bool,
     /// Draws fewer-triangle copies far away (LODs, made on import).
     pub lods: bool,
+    /// How motions fit this character, chain by chain (the editor's Retargeting tab; None: the standard chains).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retarget: Option<crate::retarget_chains::ChainMap>,
 }
 
 impl Default for ImportSettings {
     fn default() -> ImportSettings {
-        ImportSettings { scale: 1.0, z_up: false, turn: 0.0, lights: true, lods: true }
+        ImportSettings { scale: 1.0, z_up: false, turn: 0.0, lights: true, lods: true, retarget: None }
     }
 }
 

@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       pictures:
-        description: "Pictures to share from a branch run as a draft release (a file pattern, e.g. crowd-*; empty: none)"
+        description: "Pictures to share from a branch run as a draft release (a file pattern, or several separated by spaces, e.g. crowd-* trees-*; empty: none)"
         required: false
         default: ""
 
@@ -108,7 +108,9 @@ jobs:
           PATTERN: ${{ inputs.pictures }}
         run: |
           shopt -s nullglob
-          files=(target/renders/$PATTERN.png)
+          files=()
+          set -f; read -ra patterns <<< "$PATTERN"; set +f
+          for p in "${patterns[@]}"; do files+=(target/renders/$p.png); done
           [ ${#files[@]} -gt 0 ] || exit 0
           tag="pictures-${GITHUB_REF_NAME//\//-}"
           gh release delete "$tag" --yes >/dev/null 2>&1 || true

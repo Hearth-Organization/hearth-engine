@@ -485,10 +485,13 @@ impl Terrain {
 
     /// The same chunks with every `stride`th point only (fewer triangles, for far away: huge terrains' distant
     /// detail), with a `skirt` (metres) hanging down round each chunk's edge so the joins to finer neighbours never
-    /// show a gap.
+    /// show a gap. Where the ground is cut into voxels (tunnels, caves) the squares that drop under them are left out
+    /// (the voxels' own mesh is drawn there), and the normals are the ground's own (never tilted by the drop, which
+    /// showed as a bright line round the cut).
     pub fn chunks_at(&self, picture: Option<&HeightPicture>, chunk: usize, stride: usize, skirt: f32) -> Vec<MeshData> {
         let stride = stride.max(1);
         let ground = |x: f32, y: f32| self.ground_at(picture, x, y);
+        let raw = |x: f32, y: f32| self.ground_raw(picture, x, y);
         let n = self.cells();
         let half = self.size * 0.5;
         let step = self.size / n as f32;
@@ -509,12 +512,14 @@ impl Terrain {
                 let (xs, ys) = (along(w), along(h));
                 let e = step * 0.5;
                 let mut m = MeshData::default();
+                let mut dropped = Vec::with_capacity(xs.len() * ys.len());
                 for &j in &ys {
                     for &i in &xs {
                         let (x, y) = (-half + (cx + i) as f32 * step, -half + (cy + j) as f32 * step);
                         let z = ground(x, y);
-                        let normal = Vec3::new(ground(x - e, y) - ground(x + e, y), ground(x, y - e) - ground(x, y + e), 2.0 * e).normalize();
+                        let normal = Vec3::new(raw(x - e, y) - raw(x + e, y), raw(x, y - e) - raw(x, y + e), 2.0 * e).normalize();
                         m.vertices.push(Vertex { pos: [x, y, z], normal: normal.to_array(), uv: [x / 4.0, y / 4.0] });
+                        dropped.push(self.cut_box.is_some() && self.cut_floor_at(x, y).is_some());
                     }
                 }
                 let cols = xs.len();
@@ -524,6 +529,9 @@ impl Terrain {
                         let b = a + 1;
                         let c = a + cols as u32;
                         let d = c + 1;
+                        if [a, b, c, d].iter().any(|&k| dropped[k as usize]) {
+                            continue;
+                        }
                         m.indices.extend([a, b, d, a, d, c]);
                     }
                 }
@@ -578,7 +586,8 @@ impl Terrain {
         // The rest is the ground's own, or rock where it's steep.
         if self.rock_slope < 90.0 {
             let e = step * 0.5;
-            let g = |x: f32, y: f32| self.ground_at(picture, x, y);
+            // the ground's own slope (not the drop under a cut part, which made a band of rock round it)
+            let g = |x: f32, y: f32| self.ground_raw(picture, x, y);
             let nz = Vec3::new(g(x - e, y) - g(x + e, y), g(x, y - e) - g(x, y + e), 2.0 * e).normalize().z;
             let steep = self.rock_slope.clamp(0.0, 90.0).to_radians().cos();
             let rock = ((steep - nz) / 0.06 + 0.5).clamp(0.0, 1.0);
@@ -743,14 +752,21 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
                 false
             }
         };
+        let mut cut_ground: Option<Material> = None;
         if let Ok((tex, rough_map)) = pictures {
             world.insert(e, GroundPictures(tex, rough_map));
+            // The cut part's ground wears the same picture, so the two meet without a seam.
+            cut_ground = Some(Material { color: [1.0; 4], roughness: 1.0, texture: Some(tex), metal_rough_map: Some(rough_map), virtual_texture: streamed, ..Material::default() });
             // Far away, each chunk with fewer points (every 2nd, then every 4th, with skirts): huge terrains' distance.
             // (64 points a side; more on very fine terrains so the count of chunks, each a draw, stays about 1,000)
             let chunk = (t.cells() / 32).max(64);
             let coarse: Vec<Vec<MeshData>> = [2usize, 4].iter().map(|&st| t.chunks_at(picture.as_deref(), chunk, st, t.height.max(1.0) * 0.05 + t.spacing)).collect();
             let chunk_size = chunk as f32 * t.size / t.cells().max(1) as f32;
             for (k, mut mesh) in t.chunks_with(picture.as_deref(), chunk).into_iter().enumerate() {
+                if mesh.indices.is_empty() {
+                    // all of it under a cut part (drawn by the voxels)
+                    continue;
+                }
                 // each chunk's entity sits at its middle (so far-away copies are picked by the chunk's own distance)
                 let (lo, hi) = mesh.vertices.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), v| (lo.min(Vec3::from(v.pos)), hi.max(Vec3::from(v.pos))));
                 let mid = Vec3::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5, 0.0);
@@ -814,7 +830,7 @@ pub fn build(world: &mut World, renderer: &mut Renderer, folder: &Path) -> Vec<S
             }
         }
         // The part cut into voxels: its own meshes (ground and rock) and its own solid mesh.
-        notes.extend(crate::terrain_cuts::build(world, renderer, e, &t, picture.as_deref(), at));
+        notes.extend(crate::terrain_cuts::build(world, renderer, e, &t, picture.as_deref(), at, cut_ground));
         // Solid ground: one grid of heights (physics bodies can't have parents, so it sits on its own, where the
         // terrain is). The same points as the drawn chunks.
         let solid = world.spawn_named("Terrain ground", Transform { translation: at.translation, rotation: at.rotation, scale: at.scale });

@@ -8,8 +8,9 @@
 //! shoulders), the hands and feet (the furthest points out and down). Each vertex is then bound to the nearest bones
 //! on its own side, more to the nearer.
 //!
-//! Known limit: a long skirt or coat hides where the legs meet, so the hips are placed at its hem (too low);
-//! rig the body before dressing it, or move the hips by hand afterwards.
+//! Clothing that hides where the legs meet (a long skirt, dress or coat) closes the gap between the legs right down
+//! near the floor, which would put the hips at its hem. That's noticed (`legs_hidden`), and the hips and the tops of
+//! the legs are then placed by the character maker's skeleton proportions instead (said in the rigged model's notes).
 
 use glam::{Mat4, Vec3};
 use hearth_assets::{MeshAsset, ModelFile, NodeAsset, SkinAsset};
@@ -75,6 +76,13 @@ pub fn find_joints(points: &[Vec3]) -> Result<Joints, String> {
     let cx = xs[xs.len() / 2];
     let band = h / 40.0;
     let slice = |t: f32| -> Vec<Vec3> { points.iter().filter(|p| (p.y - (lo.y + t * h)).abs() <= band).copied().collect() };
+    let hidden = legs_hidden(points);
+    // The character maker's skeleton, as shares of its height: where the hips and the tops of the legs go when
+    // clothing hides them.
+    let maker = hearth_charmaker::Settings::default();
+    let sk = hearth_charmaker::skeleton(&maker);
+    let share = |b: &str| sk.at(b).y / maker.height;
+    let (hips_share, leg_top_share, leg_x_share) = (share("hips"), share("leftUpperLeg"), sk.at("leftUpperLeg").x.abs() / maker.height);
     // The crotch: going up from the shins, the first slice with body right in the middle.
     let mut crotch = 0.47;
     for k in 10..60 {
@@ -86,8 +94,8 @@ pub fn find_joints(points: &[Vec3]) -> Result<Joints, String> {
         }
     }
     // Thighs that touch (full anime or muscular builds) fill the middle below the real crotch: never lower than
-    // people are built (the legs at least 47% of the height).
-    let crotch = crotch.max(0.47);
+    // people are built (the legs at least 47% of the height). Hidden by clothing: by the proportions.
+    let crotch = if hidden { leg_top_share - 0.02 } else { crotch.max(0.47) };
     let torso_half = |t: f32| {
         // the middle run of the slice: from the centre out to the first gap wider than a twentieth of the height
         let mut d: Vec<f32> = slice(t).iter().map(|p| (p.x - cx).abs()).collect();
@@ -119,7 +127,7 @@ pub fn find_joints(points: &[Vec3]) -> Result<Joints, String> {
     let at = |t: f32| lo.y + t * h;
     let side = |s: f32| move |p: &&Vec3| (p.x - cx) * s > 0.0;
     let mut joints: Joints = Vec::new();
-    let hips = Vec3::new(cx, at(crotch + 0.04), cz);
+    let hips = Vec3::new(cx, at(if hidden { hips_share } else { crotch + 0.04 }), cz);
     joints.push(("hips", hips));
     let sh_y = at(shoulder_t);
     joints.push(("spine", hips.lerp(Vec3::new(cx, sh_y, cz), 0.3)));
@@ -142,10 +150,11 @@ pub fn find_joints(points: &[Vec3]) -> Result<Joints, String> {
         joints.push(leak(name, "Hand", wrist));
         // The leg: the leg's middle just below the crotch, the ankle above the lowest points on this side.
         let thigh: Vec<Vec3> = slice(crotch - 0.05).into_iter().filter(|p| (p.x - cx) * s > 0.0).collect();
-        let lx = if thigh.is_empty() { cx + s * h * 0.06 } else { thigh.iter().map(|p| p.x).sum::<f32>() / thigh.len() as f32 };
+        // (under a skirt the slice is the skirt's: the legs go where the proportions put them)
+        let lx = if hidden { cx + s * h * leg_x_share } else if thigh.is_empty() { cx + s * h * 0.06 } else { thigh.iter().map(|p| p.x).sum::<f32>() / thigh.len() as f32 };
         let ankle_pts: Vec<Vec3> = slice(0.05).into_iter().filter(|p| (p.x - cx) * s > 0.0).collect();
         let (ax, az) = if ankle_pts.is_empty() { (lx, cz) } else { (ankle_pts.iter().map(|p| p.x).sum::<f32>() / ankle_pts.len() as f32, ankle_pts.iter().map(|p| p.z).sum::<f32>() / ankle_pts.len() as f32) };
-        let upper_leg = Vec3::new(lx, at(crotch + 0.02), cz);
+        let upper_leg = Vec3::new(lx, at(if hidden { leg_top_share } else { crotch + 0.02 }), cz);
         let ankle = Vec3::new(ax, at(0.045), az);
         let toe = points.iter().filter(side(s)).filter(|p| p.y < at(0.06)).map(|p| p.z).fold(f32::MIN, f32::max);
         joints.push(leak(name, "UpperLeg", upper_leg));
@@ -154,6 +163,35 @@ pub fn find_joints(points: &[Vec3]) -> Result<Joints, String> {
         joints.push(leak(name, "Toes", Vec3::new(ax, at(0.015), if toe > az { az + (toe - az) * 0.7 } else { az + h * 0.06 })));
     }
     Ok(joints)
+}
+
+/// Whether clothing hides where the legs meet: the middle between the legs is filled (body right in the middle,
+/// front or back) from low down (below a third of the height, where people's legs are always apart) all the way up
+/// to where the crotch can be. A long skirt, dress or coat does that; bare legs, trousers and touching thighs don't.
+pub fn legs_hidden(points: &[Vec3]) -> bool {
+    if points.len() < 50 {
+        return false;
+    }
+    let (lo, hi) = points.iter().fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(a, b), p| (a.min(*p), b.max(*p)));
+    let h = hi.y - lo.y;
+    if h <= 0.0 {
+        return false;
+    }
+    let mut xs: Vec<f32> = points.iter().map(|p| p.x).collect();
+    xs.sort_by(f32::total_cmp);
+    let cx = xs[xs.len() / 2];
+    let band = h / 40.0;
+    let filled = |t: f32| {
+        let y = lo.y + t * h;
+        points.iter().any(|p| (p.y - y).abs() <= band && (p.x - cx).abs() < h * 0.012)
+    };
+    let Some(first) = (10..60).map(|k| k as f32 / 100.0).find(|t| filled(*t)) else { return false };
+    if first >= 0.33 {
+        return false;
+    }
+    // filled most of the way up from there to 45% (a thing between the feet alone doesn't count)
+    let steps: Vec<f32> = (0..=20).map(|k| first + (0.45 - first) * k as f32 / 20.0).collect();
+    steps.iter().filter(|t| filled(**t)).count() * 5 >= steps.len() * 4
 }
 
 /// The static name for a side and part ("left" + "Hand" is "leftHand").
@@ -255,5 +293,8 @@ pub fn auto_rig(file: &ModelFile) -> Result<(ModelFile, Joints), String> {
     }
     out.meshes.push(body);
     out.notes.push(format!("rigged automatically: {} bones placed by the body's shape", names.len()));
+    if legs_hidden(&points) {
+        out.notes.push("clothing hides where the legs meet (a long skirt, dress or coat), so the hips and the tops of the legs were placed by usual proportions: check them, or rig the body before dressing it".into());
+    }
     Ok((out, joints))
 }

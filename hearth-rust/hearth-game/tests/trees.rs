@@ -41,15 +41,21 @@ fn trees_grow_toward_the_light_thicken_by_what_they_carry_and_can_be_pruned_and_
     }).count()).expect("a branch off the trunk");
     let pruned = GrownTree { pruned: vec![branch as u32], ..t.clone() }.make();
     assert!(pruned.nodes.len() + 10 < full, "{full} → {}", pruned.nodes.len());
-    // Pruning everything below 4 m: nothing leaves the trunk lower.
-    let high = GrownTree { prune_below: 4.0, trunk: 1.0, ..t.clone() }.make();
+    // Pruning below 2.5 m: every fork lower than that keeps only its main way on (the crown starts higher), and the
+    // tree is still there.
+    let high = GrownTree { prune_below: 2.5, trunk: 1.0, ..t.clone() }.make();
+    let tall = GrownTree { trunk: 1.0, ..t.clone() }.make();
+    let mut kids = vec![0u32; high.nodes.len()];
     for n in &high.nodes {
         if let Some(p) = n.parent {
-            let par = high.nodes[p].at;
-            let off_trunk = (n.at.x != 0.0 || n.at.y != 0.0) && par.x == 0.0 && par.y == 0.0;
-            assert!(!off_trunk || par.z >= 4.0, "a branch leaves the trunk at {}", par.z);
+            kids[p] += 1;
         }
     }
+    for (i, n) in high.nodes.iter().enumerate() {
+        assert!(n.at.z >= 2.5 || kids[i] <= 1, "a side branch forks off at {} m", n.at.z);
+    }
+    assert!(high.nodes.len() < tall.nodes.len() && high.nodes.len() > 30, "{} → {} nodes", tall.nodes.len(), high.nodes.len());
+    assert!(high.leaf_middle().z > tall.leaf_middle().z, "the crown is raised: leaves at {} m, were {} m", high.leaf_middle().z, tall.leaf_middle().z);
     // Twigs in the crown's shade drop off.
     let shady = GrownTree { shade_drop: 0.3, ..t.clone() }.make();
     assert!(shady.nodes.len() < made.nodes.len(), "{} nodes → {}", made.nodes.len(), shady.nodes.len());
@@ -61,8 +67,22 @@ fn trees_grow_toward_the_light_thicken_by_what_they_carry_and_can_be_pruned_and_
     let d = hearth_detail::build(&detail_mesh(&bark)).unwrap();
     let near = d.triangles(&d.cut(0.0)).len();
     let far = d.triangles(&d.cut(f32::MAX)).len();
-    // (each branch segment is its own short tube, so the bark can't get much simpler yet: welded tubes are next)
-    assert!(far <= near && !d.clusters.is_empty(), "detail: {near} triangles near, {far} far");
+    // The bark is welded (one tube a branch, rings shared at the joints, tips closed): no open edges but the
+    // branches' bases, so far away it simplifies.
+    println!("::notice title=Tree bark detail::{near} triangles near, {far} far");
+    assert!(!d.clusters.is_empty() && far * 4 < near * 3, "detail: {near} triangles near, {far} far (should be at least a quarter fewer)");
+    let open_edges = {
+        let mut uses: std::collections::HashMap<(u32, u32), u32> = std::collections::HashMap::new();
+        for tri in bark.indices.chunks(3) {
+            for (a, b) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                *uses.entry((a.min(b), a.max(b))).or_default() += 1;
+            }
+        }
+        uses.values().filter(|n| **n == 1).count()
+    };
+    // Open edges only round each branch's base ring (a tube of separate segments had two rings a segment).
+    let segments = made.nodes.len() - 1;
+    assert!(open_edges * 2 < segments * 3, "{open_edges} open edges for {segments} segments: the tubes aren't welded");
     // Saved for the foliage painter: a model with bark and leaves.
     let path = std::env::temp_dir().join(format!("hearth-tree-{}.glb", std::process::id()));
     hearth_game::trees::save_model(&t, &path).unwrap();
@@ -82,7 +102,7 @@ fn a_grown_tree_picture_before_and_after_light_pruning_and_lean() {
     };
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
     let mut shots = Vec::new();
-    for (name, tree) in [("trees-before.png", GrownTree::default()), ("trees-after.png", GrownTree { light: [1.0, 0.0, 0.5], reach_for_light: 0.8, prune_below: 4.0, lean: [1.0, 0.0], detail: true, ..GrownTree::default() })] {
+    for (name, tree) in [("trees-before.png", GrownTree::default()), ("trees-after.png", GrownTree { light: [1.0, 0.0, 0.5], reach_for_light: 0.8, prune_below: GrownTree::default().trunk + 1.0, lean: [1.0, 0.0], detail: true, ..GrownTree::default() })] {
         let mut g = Game::new("trees");
         let e = g.world.spawn_named("Tree", Transform::default());
         g.world.insert(e, tree);
@@ -102,6 +122,9 @@ fn a_grown_tree_picture_before_and_after_light_pruning_and_lean() {
         hearth_render::save_png(&dir.join(name), &img, w, h).unwrap();
         shots.push(img);
     }
+    // The pruned tree still has its crown: plenty of leaf-green in the picture (the old 4 m cut took all of it).
+    let green = |img: &[u8]| img.chunks(4).filter(|p| p[1] as i32 > p[0] as i32 + 25 && p[1] as i32 > p[2] as i32 + 10).count();
+    assert!(green(&shots[1]) * 3 > green(&shots[0]), "the pruned tree keeps its crown ({} green pixels, {} unpruned)", green(&shots[1]), green(&shots[0]));
     let differ = shots[0].iter().zip(&shots[1]).filter(|(a, b)| a.abs_diff(**b) > 20).count();
     assert!(differ > shots[0].len() / 30, "light, pruning and lean change the tree ({differ} values differ)");
 }

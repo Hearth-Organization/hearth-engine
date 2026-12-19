@@ -47,7 +47,13 @@ The whole engine in Hearth's own look, built from the approved mockups:
 - Scatter rules (Add › Scatter rules): trees, fences, poles and buildings placed by rules on the ground and along
   the rails; move or delete any of them by hand and that stays, whatever you change in the rules.
 - Grown trees and bushes (Add › Grown tree): they grow toward the light; prune branches, shape the crown, lean it,
-  and save it as a plant for the terrain brush.
+  and save it as a plant for the terrain brush. Pruning below a height now raises the crown (it used to cut the
+  whole crown away), and far-away trees drawn as detail models really get lighter.
+- No more faint bright line where a tunnel's or cave's ground meets the rest of the terrain.
+- Auto-rigging a dressed model: a long skirt or coat no longer puts the hips at its hem.
+- Retargeting has its own tab (Game › Retargeting…): pick a character and a motion, set the chains, try them, save.
+- The editor's panels work with a game controller: the D-pad moves between controls, the bumpers step through them,
+  A presses and B backs out.
 - Detail models (Nanite-style) are now picked by the graphics card each frame, and big ones stream in from their file
   a page at a time as you come close (the laptop keeps fewer pages; weak cards fall back to the processor).
 

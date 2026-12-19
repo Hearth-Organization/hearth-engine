@@ -67,6 +67,32 @@ impl Terrain {
         (x > b[0] + inset && x < b[3] - inset && y > b[1] + inset && y < b[4] - inset).then_some(b[2] - 1.0)
     }
 
+    /// The rectangle (x low, y low, x high, y high, relative to the terrain's middle) of the height grid's squares
+    /// that drop under the cut part: they aren't drawn, and the cut part's mesh is drawn over exactly this. None
+    /// without cuts, or when no point of the grid drops.
+    pub fn cut_hole(&self) -> Option<[f32; 4]> {
+        let b = self.cut_box?;
+        let n = self.cells();
+        let step = self.size / n as f32;
+        let half = self.size * 0.5;
+        let (mx, my) = ((b[0] + b[3]) * 0.5, (b[1] + b[4]) * 0.5);
+        let span = |along_x: bool| -> Option<(f32, f32)> {
+            let dropped: Vec<usize> = (0..=n)
+                .filter(|&i| {
+                    let v = -half + i as f32 * step;
+                    let floor = if along_x { self.cut_floor_at(v, my) } else { self.cut_floor_at(mx, v) };
+                    floor.is_some()
+                })
+                .collect();
+            let (first, last) = (*dropped.first()?, *dropped.last()?);
+            // the squares touching a dropped point: one step out on each side
+            Some((-half + first.saturating_sub(1) as f32 * step, -half + (last + 1).min(n) as f32 * step))
+        };
+        let (x0, x1) = span(true)?;
+        let (y0, y1) = span(false)?;
+        Some([x0, y0, x1, y1])
+    }
+
     /// Cuts the ground (a tunnel, a cave, an overhang): added after the others, and the box the voxels fill made to
     /// hold them all with room round them, from the ground as it is there.
     pub fn cut(&mut self, edit: CutEdit, picture: Option<&HeightPicture>) {
@@ -145,8 +171,19 @@ impl Terrain {
     }
 }
 
+/// The triangles of the cut part's mesh that are drawn: those reaching into the hole the height grid leaves for it
+/// (`Terrain::cut_hole`), so the two never lie over each other (they fought where they did: a faint dashed seam).
+/// All of them when the grid has no hole. The solid (physics) mesh keeps every triangle.
+pub fn drawn_triangles(t: &Terrain, positions: &[Vec3], indices: &[u32]) -> Vec<u32> {
+    let Some(h) = t.cut_hole() else { return indices.to_vec() };
+    let pad = t.cut_cell.max(0.1) * 0.25;
+    let inside = |p: Vec3| p.x > h[0] - pad && p.x < h[2] + pad && p.y > h[1] - pad && p.y < h[3] + pad;
+    indices.as_chunks::<3>().0.iter().filter(|tri| tri.iter().any(|&i| inside(positions[i as usize]))).flatten().copied().collect()
+}
+
 /// The cut part's mesh in two: ground (facing up, gentler than the rock slope) and rock (steep walls, tunnels' and
-/// caves' insides), with normals from the field.
+/// caves' insides), with normals from the field. The ground's uv is the terrain's ground picture's (`ground_uv`), so
+/// it can wear the same picture as the height grid round it.
 pub fn split_by_slope(t: &Terrain, picture: Option<&HeightPicture>, positions: &[Vec3], indices: &[u32]) -> (MeshData, MeshData) {
     let up_limit = t.rock_slope.to_radians().cos();
     let normal = |p: Vec3| {
@@ -164,10 +201,12 @@ pub fn split_by_slope(t: &Terrain, picture: Option<&HeightPicture>, positions: &
     for tri in indices.as_chunks::<3>().0 {
         let (a, b, c) = (positions[tri[0] as usize], positions[tri[1] as usize], positions[tri[2] as usize]);
         let facing = (b - a).cross(c - a).normalize_or_zero();
-        let into = if facing.z >= up_limit { &mut ground } else { &mut rock };
+        let is_ground = facing.z >= up_limit;
+        let into = if is_ground { &mut ground } else { &mut rock };
         for &i in tri {
             let p = positions[i as usize];
-            into.vertices.push(Vertex { pos: p.to_array(), normal: normals[i as usize].to_array(), uv: [p.x / t.picture_size.max(0.1), p.y / t.picture_size.max(0.1)] });
+            let uv = if is_ground { t.ground_uv(p.x, p.y) } else { [p.x / t.picture_size.max(0.1), p.y / t.picture_size.max(0.1)] };
+            into.vertices.push(Vertex { pos: p.to_array(), normal: normals[i as usize].to_array(), uv });
             into.indices.push(into.vertices.len() as u32 - 1);
         }
     }
@@ -175,8 +214,9 @@ pub fn split_by_slope(t: &Terrain, picture: Option<&HeightPicture>, positions: &
 }
 
 /// Makes a terrain's cut part: drawn (ground and rock, children of the terrain) and solid (a mesh body where the
-/// terrain is). Called by `terrain::build` whenever the terrain changes.
-pub(crate) fn build(world: &mut World, renderer: &mut Renderer, e: Entity, t: &Terrain, picture: Option<&HeightPicture>, at: Transform) -> Vec<String> {
+/// terrain is). Called by `terrain::build` whenever the terrain changes; `ground` is the material the height grid
+/// wears (its ground picture), for the cut part's ground too (None: plain colours).
+pub(crate) fn build(world: &mut World, renderer: &mut Renderer, e: Entity, t: &Terrain, picture: Option<&HeightPicture>, at: Transform, ground: Option<Material>) -> Vec<String> {
     let mut notes = Vec::new();
     if t.cuts.is_empty() || t.cut_box.is_none() {
         return notes;
@@ -189,8 +229,10 @@ pub(crate) fn build(world: &mut World, renderer: &mut Renderer, e: Entity, t: &T
     if indices.is_empty() {
         return notes;
     }
-    let (ground, rock) = split_by_slope(t, picture, &positions, &indices);
-    for (name, mesh, color) in [("Terrain cut ground", ground, t.color), ("Terrain cut rock", rock, t.slope_color)] {
+    let drawn = drawn_triangles(t, &positions, &indices);
+    let (ground_mesh, rock) = split_by_slope(t, picture, &positions, &drawn);
+    let plain = |color: [f32; 4]| Material { color, roughness: 0.95, ..Material::default() };
+    for (name, mesh, material) in [("Terrain cut ground", ground_mesh, ground.unwrap_or_else(|| plain(t.color))), ("Terrain cut rock", rock, plain(t.slope_color))] {
         if mesh.indices.is_empty() {
             continue;
         }
@@ -198,7 +240,7 @@ pub(crate) fn build(world: &mut World, renderer: &mut Renderer, e: Entity, t: &T
             Ok(id) => {
                 let c = world.spawn_named(name, Transform::default());
                 world.insert(c, FromModel);
-                world.insert(c, Model { mesh: id, material: Material { color, roughness: 0.95, ..Material::default() } });
+                world.insert(c, Model { mesh: id, material });
                 let _ = world.set_parent(c, Some(e));
             }
             Err(err) => notes.push(format!("the terrain's cut part: {err}")),
