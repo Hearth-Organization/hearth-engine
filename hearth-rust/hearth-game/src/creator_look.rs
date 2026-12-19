@@ -1036,6 +1036,7 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
                 any |= flip(ui, "x-ears", "Cat ears", &mut e.ears);
                 any |= flip(ui, "x-tail", "Striped tail", &mut e.tail);
                 any |= flip(ui, "x-wings", "Bat wings", &mut e.wings);
+                any |= flip(ui, "x-horns", "Horns", &mut e.horns);
                 any |= flip(ui, "x-stripes", "Stripes on dark cloth", &mut e.stripes);
                 any |= flip(ui, "x-fishnets", "Fishnet thigh-highs", &mut e.fishnets);
                 if any {

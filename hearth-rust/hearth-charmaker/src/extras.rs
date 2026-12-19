@@ -19,13 +19,15 @@ pub struct Extras {
     /// White stripes on the outfit's dark cloth.
     pub stripes: bool,
     pub fishnets: bool,
+    /// Two horns curving back from her temples (demons, dragonkin).
+    pub horns: bool,
 }
 
 impl Extras {
     /// As saved: "ears,tail,wings,stripes,fishnets,hair2=#eeeeee" (only what's on).
     pub fn to_spec(&self) -> String {
         let mut out: Vec<String> = Vec::new();
-        for (on, name) in [(self.ears, "ears"), (self.tail, "tail"), (self.wings, "wings"), (self.stripes, "stripes"), (self.fishnets, "fishnets")] {
+        for (on, name) in [(self.ears, "ears"), (self.tail, "tail"), (self.wings, "wings"), (self.stripes, "stripes"), (self.fishnets, "fishnets"), (self.horns, "horns")] {
             if on {
                 out.push(name.into());
             }
@@ -52,6 +54,7 @@ impl Extras {
                     "wings" => e.wings = true,
                     "stripes" => e.stripes = true,
                     "fishnets" => e.fishnets = true,
+                    "horns" => e.horns = true,
                     _ => {}
                 },
             }
@@ -158,6 +161,9 @@ pub fn apply(file: &mut ModelFile, e: &Extras) -> Vec<String> {
     }
     if e.wings && wings(file) {
         said.push("wings".into());
+    }
+    if e.horns && horns(file) {
+        said.push("horns".into());
     }
     said
 }
@@ -304,6 +310,54 @@ fn fishnets(file: &mut ModelFile) -> bool {
 }
 
 /// Cat ears on her head: black fur outside, pale pink inside, tilted out a little; bent with the head.
+/// Two horns from her temples, curving up and back, ridged and darker toward their tips.
+fn horns(file: &mut ModelFile) -> bool {
+    let (Some(head), Some((cl, cr, gap))) = (humanoid(file, "head"), eyes(file)) else { return false };
+    let hair_top = points(file, &["hair"]).iter().map(|p| p.y).fold(f32::MIN, f32::max);
+    let top_y = if hair_top > cl.y { hair_top } else { cl.y + gap * 2.2 };
+    let horn = add_material(file, "Horn_Dark", picture(4, 4, |_, _| [38, 30, 34, 255]), [0.55, 0.5, 0.55], true);
+    let mut tris = Vec::new();
+    let sides = 8;
+    let rings = 9;
+    for side in [1.0f32, -1.0] {
+        let eye = if side > 0.0 { cl } else { cr };
+        let base = Vec3::new(eye.x * 1.3, top_y - gap * 0.55, eye.z - gap * 0.55);
+        let at = |t: f32| base + Vec3::new(side * 0.35 * t, 1.1 * t - 0.25 * t * t, -0.9 * t * t) * gap * 1.7;
+        let radius = |t: f32| gap * 0.2 * (1.0 - t).max(0.04);
+        let mut ring_pts: Vec<Vec<Vec3>> = Vec::new();
+        for k in 0..=rings {
+            let t = k as f32 / rings as f32;
+            let c = at(t);
+            let d = (at((t + 0.02).min(1.0)) - at((t - 0.02).max(0.0))).normalize_or_zero();
+            let u = d.cross(Vec3::X).normalize_or_zero();
+            let u = if u.length_squared() < 0.5 { d.cross(Vec3::Z).normalize_or_zero() } else { u };
+            let v = d.cross(u);
+            // ridges: every other ring a touch wider
+            let r = radius(t) * if k % 2 == 0 { 1.0 } else { 1.08 };
+            ring_pts.push((0..sides).map(|i| {
+                let a = std::f32::consts::TAU * i as f32 / sides as f32;
+                c + (u * a.cos() + v * a.sin()) * r
+            }).collect());
+        }
+        let z = Vec2::ZERO;
+        for k in 0..rings {
+            for i in 0..sides {
+                let j = (i + 1) % sides;
+                let (a, b, c2, d2) = (ring_pts[k][i], ring_pts[k][j], ring_pts[k + 1][j], ring_pts[k + 1][i]);
+                if side > 0.0 {
+                    tris.push([(a, z), (b, z), (c2, z)]);
+                    tris.push([(a, z), (c2, z), (d2, z)]);
+                } else {
+                    tris.push([(a, z), (c2, z), (b, z)]);
+                    tris.push([(a, z), (d2, z), (c2, z)]);
+                }
+            }
+        }
+    }
+    add_skinned(file, "Horns", vec![(flat(&tris, 0), Some(horn))], vec![head]);
+    true
+}
+
 fn ears(file: &mut ModelFile) -> bool {
     let (Some(head), Some((cl, cr, gap))) = (humanoid(file, "head"), eyes(file)) else { return false };
     let hair_top = points(file, &["hair"]).iter().map(|p| p.y).fold(f32::MIN, f32::max);
