@@ -111,17 +111,35 @@ fn scatter_rules_picture_before_and_after() {
         return;
     };
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/renders");
+    // At eye height a few metres from the thickest clump of the scattered trees (found the same way every run),
+    // looking at it: the trees stand up against the ground and sky instead of being specks seen from high up.
+    let (eye, look) = {
+        let (mut g, _) = country();
+        pcg::build(&mut g.world);
+        let mut trees: Vec<Vec3> = placed(&g.world).values().filter(|(k, at)| *k == BasicShape::Cone && at.y < 0.0).map(|(_, at)| *at).collect();
+        trees.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+        let near = |p: Vec3, r: f32| trees.iter().filter(|b| p.truncate().distance(b.truncate()) < r).count();
+        let target = trees.iter().copied().max_by_key(|a| near(*a, 8.0)).expect("scattered trees");
+        let ground = |x: f32, y: f32| g.world.query::<Terrain>().next().unwrap().1.ground_at(None, x, y);
+        // back from it toward the area's edge, somewhere no tree stands
+        let from = [(0.0, -11.0), (-8.0, -8.0), (8.0, -8.0), (0.0, -15.0), (-11.0, 0.0), (11.0, 0.0)]
+            .iter()
+            .map(|(dx, dy)| Vec3::new(target.x + dx, target.y + dy, 0.0))
+            .find(|p| near(*p, 2.5) == 0)
+            .unwrap_or(Vec3::new(target.x, target.y - 11.0, 0.0));
+        let eye = Vec3::new(from.x, from.y, ground(from.x, from.y) + 2.2);
+        let to = Vec3::new(target.x, target.y, target.z + 0.6) - eye;
+        let yaw = (-to.x).atan2(to.y);
+        let pitch = to.z.atan2(to.truncate().length());
+        (eye, Quat::from_rotation_z(yaw) * Quat::from_rotation_x(pitch))
+    };
     let mut shots = Vec::new();
     for with_rules in [false, true] {
         let (mut g, rules) = country();
         if !with_rules {
             g.world.remove::<PcgGraph>(rules);
         }
-        // Low over the ground just past the trees' far side, looking along them toward the line: the scattered trees
-        // stand up against the ground and sky instead of being specks from high up.
-        let (x, y) = (-30.0f32, -72.0f32);
-        let ground = g.world.query::<Terrain>().next().unwrap().1.ground_at(None, x, y);
-        let cam = g.world.spawn_named("Camera", Transform { translation: Vec3::new(x, y, ground + 3.5), rotation: Quat::from_rotation_z(-0.35) * Quat::from_rotation_x(-0.12), ..Transform::default() });
+        let cam = g.world.spawn_named("Camera", Transform { translation: eye, rotation: look, ..Transform::default() });
         g.world.insert(cam, View { fov: 55.0, near: 0.1, far: 1000.0 });
         let sun = g.world.spawn_named("Sun", Transform { rotation: Quat::from_rotation_x(0.6) * Quat::from_rotation_z(0.4), ..Transform::default() });
         g.world.insert(sun, SunLight::default());
