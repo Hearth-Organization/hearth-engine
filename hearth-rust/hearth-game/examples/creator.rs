@@ -3,6 +3,9 @@
 //! Without a window: `-- base.vrm --shot OUT_FOLDER [SPECS...]` saves screenshots of the creator, one per spec
 //! ("body:athletic", "face:elf", "hair:bob", "colors:silver", "tab:face", "close", "random", "spin:1.2"; a spec may
 //! join several with '+'), to check the screen and the tools.
+//! `-- base.vrm --thumbs [--force]` makes the creator's pictures: each pack hairstyle's and outfit's (`<name>.png`
+//! beside its `.vrm`) and this base's body and face presets (`creator-thumbs/<base>/`). Missing ones only, unless
+//! `--force`.
 
 use std::path::{Path, PathBuf};
 
@@ -20,6 +23,10 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("--video") {
         let out = PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "creator-video".into()));
         video(game, &base, &out);
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("--thumbs") {
+        thumbs(game, &base, args.iter().any(|a| a == "--force"));
         return;
     }
     if args.get(1).map(String::as_str) == Some("--shot") {
@@ -60,13 +67,17 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                             "face" => creator::Tab::Face,
                             "hair" => creator::Tab::Hair,
                             "colors" => creator::Tab::Colors,
-                            "save" => creator::Tab::Save,
+                            "save" | "cards" => creator::Tab::Save,
+                            "mods" => creator::Tab::Mods,
                     "outfit" => creator::Tab::Outfit,
                             _ => creator::Tab::Body,
                         }
                     }
                     "close" => c.close_up = true,
-                    "far" => c.close_up = false,
+                    "far" => {
+                c.zoom = 0.0;
+                c.zoom_to = 0.0;
+            }
                     "random" => c.randomize(),
                     "off" => {
                         let pieces = c.optional_pieces();
@@ -83,6 +94,9 @@ fn shots(mut game: Game, base: &Path, out: &Path, specs: &[String]) {
                     "reset" => c.reset(),
                     "spin" => c.spin = v.parse().unwrap_or(0.0),
                     "name" => c.name = v.to_string(),
+                    "noui" => c.hide_ui = true,
+                    "undo" => creator::undo_step(c),
+                    "redo" => creator::redo_step(c),
                     _ => {}
                 }
             }
@@ -126,13 +140,17 @@ fn set(c: &mut creator::Creator, spec: &str) {
                     "face" => creator::Tab::Face,
                     "hair" => creator::Tab::Hair,
                     "colors" => creator::Tab::Colors,
-                    "save" => creator::Tab::Save,
+                    "save" | "cards" => creator::Tab::Save,
+                            "mods" => creator::Tab::Mods,
                     "outfit" => creator::Tab::Outfit,
                     _ => creator::Tab::Body,
                 }
             }
             "close" => c.close_up = true,
-            "far" => c.close_up = false,
+            "far" => {
+                c.zoom = 0.0;
+                c.zoom_to = 0.0;
+            }
             "reset" => c.reset(),
             "name" => c.name = v.to_string(),
             _ => {}
@@ -238,4 +256,85 @@ fn vertical(src: &[u8], w: u32, h: u32, vw: u32, vh: u32) -> Vec<u8> {
     // the panel's top (name, tabs, presets, the first sliders), large enough to read
     blit(8, 8, 436, 440, 75, 977, 930, 938);
     out
+}
+
+/// One picture to make: how to set the creator, where it goes, what part of the screen, and its size.
+struct Thumb {
+    set: Box<dyn Fn(&mut creator::Creator)>,
+    out: PathBuf,
+    crop: (u32, u32, u32, u32),
+    size: (u32, u32),
+}
+
+fn thumbs(mut game: Game, base: &Path, force: bool) {
+    let (w, h) = (1600u32, 900u32);
+    let mut r = hearth_render::Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
+    creator::open(&mut game.world, base).expect("the base character");
+    let Some(c) = game.world.resource_mut::<creator::Creator>() else { return };
+    c.hide_ui = true;
+    // where she is on a 1600x900 screen: the whole body, and the face close up
+    let face = (880, 140, 1280, 640);
+    let hair = (840, 140, 1320, 620);
+    let body = (885, 50, 1175, 812);
+    let outfit = (850, 60, 1210, 780);
+    let mut list: Vec<Thumb> = Vec::new();
+    for p in c.packs.hair.clone() {
+        let key = format!("file:{}", p.display());
+        list.push(Thumb { set: Box::new(move |c| c.hair = key.clone()), out: p.with_extension("png"), crop: hair, size: (240, 240) });
+    }
+    for p in c.packs.outfits.clone() {
+        let key = format!("file:{}", p.display());
+        list.push(Thumb { set: Box::new(move |c| c.outfit = key.clone()), out: p.with_extension("png"), crop: outfit, size: (180, 360) });
+    }
+    let close = |c: &mut creator::Creator, near: bool| {
+        c.zoom = if near { 1.0 } else { 0.0 };
+        c.zoom_to = c.zoom;
+    };
+    list.push(Thumb { set: Box::new(|_| {}), out: creator::picture_path("base", "as-made", base), crop: outfit, size: (180, 360) });
+    list.push(Thumb { set: Box::new(|_| {}), out: creator::picture_path("body", "as-made", base), crop: body, size: (160, 420) });
+    for p in hearth_charmaker::shape::PRESETS {
+        list.push(Thumb { set: Box::new(move |c| c.body = hearth_charmaker::shape::Body::preset(p)), out: creator::picture_path("body", p, base), crop: body, size: (160, 420) });
+    }
+    list.push(Thumb { set: Box::new(|_| {}), out: creator::picture_path("face", "as-made", base), crop: face, size: (160, 200) });
+    for p in hearth_charmaker::face::PRESETS {
+        list.push(Thumb { set: Box::new(move |c| c.face = hearth_charmaker::face::Face::preset(p)), out: creator::picture_path("face", p, base), crop: face, size: (160, 200) });
+    }
+    let mut shooter = hearth_game::ui::Shooter::new(&mut r);
+    for t in list {
+        if t.out.exists() && !force {
+            continue;
+        }
+        let near = t.crop == face || t.crop == hair;
+        if let Some(c) = game.world.resource_mut::<creator::Creator>() {
+            c.reset();
+            (t.set)(c);
+            close(c, near);
+            c.spin = 0.0;
+            c.spinning = false;
+            c.mark_changed();
+        }
+        for _ in 0..4 {
+            game.update.run(&mut game.world, 1.0 / 30.0);
+            hearth_game::RendererJobs::run(&mut game.world, &mut r);
+            if !game.world.resource::<creator::Creator>().is_some_and(|c| c.busy()) {
+                break;
+            }
+        }
+        let mut rgba = Vec::new();
+        for _ in 0..4 {
+            game.update.run(&mut game.world, 1.0 / 30.0);
+            rgba = shooter.shoot(&mut game, &mut r, 1).expect("the screenshot");
+        }
+        let Some(full) = image::RgbaImage::from_raw(w, h, rgba) else { continue };
+        let (x0, y0, x1, y1) = t.crop;
+        let part = image::imageops::crop_imm(&full, x0, y0, x1 - x0, y1 - y0).to_image();
+        let small = image::imageops::resize(&part, t.size.0, t.size.1, image::imageops::FilterType::Lanczos3);
+        if let Some(dir) = t.out.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        match small.save(&t.out) {
+            Ok(()) => println!("made {}", t.out.display()),
+            Err(e) => eprintln!("couldn't save {}: {e}", t.out.display()),
+        }
+    }
 }

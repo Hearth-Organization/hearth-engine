@@ -1,0 +1,3 @@
+# Inter is small: kept in git itself, not in the large-file store
+*.otf -filter -diff -merge -text
+*.txt text

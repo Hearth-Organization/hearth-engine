@@ -41,14 +41,17 @@ pub struct Character {
     pub hidden: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
     Body,
     Face,
     Hair,
     Colors,
     Outfit,
+    /// The cards (saved characters).
     Save,
+    /// The mod packs and base characters.
+    Mods,
 }
 
 /// What mod packs add to the creator (Skyrim-style: drop a pack in `mods/`, it shows up in the lists).
@@ -66,6 +69,8 @@ pub struct Packs {
     pub outfits: Vec<PathBuf>,
     /// Packs that couldn't be read, and why.
     pub problems: Vec<String>,
+    /// Every pack's name (its folder in `mods/`).
+    pub names: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -87,6 +92,7 @@ impl Packs {
         for pack in packs {
             let dir = pack.join("creator");
             let name = pack.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            out.names.push(name.clone());
             let presets = dir.join("presets.json");
             if presets.exists() {
                 match std::fs::read_to_string(&presets).map_err(|e| e.to_string()).and_then(|t| serde_json::from_str::<PackPresets>(&t).map_err(|e| e.to_string())) {
@@ -151,6 +157,25 @@ pub struct Creator {
     building: bool,
     built: Option<Built>,
     seed: u64,
+    /// How close the camera is: 0 the whole body, 1 the face; it eases to `zoom_to`.
+    pub zoom: f32,
+    pub zoom_to: f32,
+    /// No panels (for screenshots of the character alone: the thumbs tool).
+    pub hide_ui: bool,
+    /// The open sub-tab of each tab.
+    sub: HashMap<Tab, usize>,
+    /// Show only one pack's hairstyles and outfits.
+    pack_filter: Option<String>,
+    /// Undo and redo steps, and the choices as last stepped (names left out).
+    undo: Vec<Character>,
+    redo: Vec<Character>,
+    last: Option<Character>,
+    stepping: bool,
+    renaming: bool,
+    renamed_once: bool,
+    fonts_set: bool,
+    said_shown: String,
+    said_at: f64,
 }
 
 /// The model as last built: its parts on the graphics card, each with its bones in the creator's pose.
@@ -201,6 +226,20 @@ impl Creator {
             building: false,
             built: None,
             seed: 0x9e37_79b9_7f4a_7c15,
+            zoom: 0.0,
+            zoom_to: 0.0,
+            hide_ui: false,
+            sub: HashMap::new(),
+            pack_filter: None,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            last: None,
+            stepping: false,
+            renaming: false,
+            renamed_once: false,
+            fonts_set: false,
+            said_shown: String::new(),
+            said_at: 0.0,
         }
     }
 
@@ -495,7 +534,14 @@ pub fn system(world: &mut World) {
     if c.spinning {
         c.spin = (c.spin + dt * 0.6) % std::f32::consts::TAU;
     }
-    let (spin, close) = (c.spin, c.close_up);
+    if c.close_up {
+        // asked for from code (screenshots): straight to the face
+        c.close_up = false;
+        c.zoom_to = 1.0;
+        c.zoom = 1.0;
+    }
+    c.zoom += (c.zoom_to - c.zoom) * (dt * 8.0).min(1.0);
+    let (spin, zoom) = (c.spin, c.zoom);
     let rebuild = c.dirty && !c.building;
     if rebuild {
         c.dirty = false;
@@ -590,7 +636,12 @@ pub fn system(world: &mut World) {
     }
     // the camera: the whole body, or the face close up (she faces -y, the camera looks along +y)
     // (aimed a little left of her, so she stands in the middle of the space beside the panel)
-    let (eye, target) = if close { (Vec3::new(-0.12, -1.25, 1.45), Vec3::new(-0.12, 0.0, 1.42)) } else { (Vec3::new(-0.34, -3.7, 1.0), Vec3::new(-0.34, 0.0, 0.84)) };
+    // her middle sits in the middle of the space right of the panel (a third of the way from the centre to the
+    // right edge, on a 16:9 screen); the close-up eases in from the whole body
+    let (far_eye, far_target) = (Vec3::new(-0.56, -3.7, 1.0), Vec3::new(-0.56, 0.0, 0.84));
+    let (near_eye, near_target) = (Vec3::new(-0.19, -1.25, 1.45), Vec3::new(-0.19, 0.0, 1.42));
+    let t = zoom * zoom * (3.0 - 2.0 * zoom);
+    let (eye, target) = (far_eye.lerp(near_eye, t), far_target.lerp(near_target, t));
     let d = (target - eye).normalize();
     let rotation = Quat::from_rotation_z((-d.x).atan2(d.y)) * Quat::from_rotation_x(d.z.asin());
     let cams: Vec<hearth_world::Entity> = world.query::<CreatorCamera>().map(|(e, _)| e).collect();
@@ -697,325 +748,9 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
 }
 
 /// The creator's screen: tabs of sliders and choices on the left, the turntable's buttons along the bottom.
-pub fn layer(ui: &mut egui::Ui, world: &mut World) {
-    let Some(c) = world.resource_mut::<Creator>() else { return };
-    let ink = egui::Color32::from_rgb(236, 232, 246);
-    let accent = egui::Color32::from_rgb(232, 120, 160);
-    let panel = egui::Frame::new().fill(egui::Color32::from_rgba_unmultiplied(18, 16, 28, 228)).inner_margin(egui::Margin::same(14)).corner_radius(egui::CornerRadius::same(10));
-    let screen = ui.max_rect();
-    let width = (screen.width() * 0.3).clamp(300.0, 420.0);
-    let area = egui::Rect::from_min_size(screen.min + egui::vec2(16.0, 16.0), egui::vec2(width, screen.height() - 32.0));
-    let mut changed = false;
-    ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-        panel.show(ui, |ui| {
-            ui.set_min_size(area.size() - egui::vec2(28.0, 28.0));
-            ui.visuals_mut().override_text_color = Some(ink);
-            ui.label(egui::RichText::new("Character Creator").size(22.0).strong().color(accent));
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label("Name");
-                ui.text_edit_singleline(&mut c.name);
-            });
-            let bases = c.bases(&c.first_base.clone());
-            if bases.len() > 1 {
-                let now = c.base_path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                let mut pick = None;
-                ui.horizontal(|ui| {
-                    ui.label("Base");
-                    egui::ComboBox::from_id_salt("creator base").selected_text(now).show_ui(ui, |ui| {
-                        for b in &bases {
-                            let name = b.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                            if ui.selectable_label(*b == c.base_path, name).clicked() {
-                                pick = Some(b.clone());
-                            }
-                        }
-                    });
-                });
-                if let Some(b) = pick {
-                    if let Err(e) = c.switch_base(&b) {
-                        c.said = e;
-                    }
-                }
-            }
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                for (t, name) in [(Tab::Body, "Body"), (Tab::Face, "Face"), (Tab::Hair, "Hair"), (Tab::Colors, "Colours"), (Tab::Outfit, "Outfit"), (Tab::Save, "Save")] {
-                    let on = c.tab == t;
-                    let text = egui::RichText::new(name).size(15.0).color(if on { accent } else { ink });
-                    if ui.add(egui::Button::new(text).selected(on)).clicked() {
-                        c.tab = t;
-                    }
-                }
-            });
-            ui.separator();
-            egui::ScrollArea::vertical().auto_shrink([false, false]).max_height(area.height() - 170.0).show(ui, |ui| match c.tab {
-                Tab::Body => {
-                    ui.label(egui::RichText::new("Presets").strong());
-                    ui.horizontal_wrapped(|ui| {
-                        for p in shape::PRESETS {
-                            if ui.button(label(p)).clicked() {
-                                c.body = shape::Body::preset(p);
-                                changed = true;
-                            }
-                        }
-                        for (name, spec) in c.packs.body.clone() {
-                            if ui.button(egui::RichText::new(name).italics()).clicked() {
-                                c.body = shape::Body::from_spec(&spec);
-                                changed = true;
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    for (group, names) in BODY_GROUPS {
-                        ui.label(egui::RichText::new(*group).strong().color(accent));
-                        for (k, v) in c.body.sliders() {
-                            if names.contains(&k) {
-                                let (lo, hi) = shape::Body::range(k);
-                                changed |= slider(ui, &label(k), v, lo, hi);
-                            }
-                        }
-                        ui.add_space(4.0);
-                    }
-                }
-                Tab::Face => {
-                    ui.label(egui::RichText::new("Presets").strong());
-                    ui.horizontal_wrapped(|ui| {
-                        for p in face::PRESETS {
-                            if ui.button(label(p)).clicked() {
-                                c.face = face::Face::preset(p);
-                                changed = true;
-                            }
-                        }
-                        for (name, spec) in c.packs.face.clone() {
-                            if ui.button(egui::RichText::new(name).italics()).clicked() {
-                                c.face = face::Face::from_spec(&spec);
-                                changed = true;
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    for (group, names) in FACE_GROUPS {
-                        ui.label(egui::RichText::new(*group).strong().color(accent));
-                        for (k, v) in c.face.sliders() {
-                            if names.contains(&k) {
-                                let (lo, hi) = face::Face::range(k);
-                                changed |= slider(ui, &label(k), v, lo, hi);
-                            }
-                        }
-                        ui.add_space(4.0);
-                    }
-                }
-                Tab::Hair => {
-                    ui.label(egui::RichText::new("Hairstyle").strong());
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add(egui::Button::new("Her own").selected(c.hair.is_empty())).clicked() {
-                            c.hair.clear();
-                            changed = true;
-                        }
-                        for p in c.packs.hair.clone() {
-                            let key = format!("file:{}", p.display());
-                            let name = p.file_stem().map(|s| s.to_string_lossy().replace("AvatarSample_", "Style ")).unwrap_or_default();
-                            if ui.add(egui::Button::new(name).selected(c.hair == key)).clicked() {
-                                c.hair = key;
-                                changed = true;
-                            }
-                        }
-                    });
-                    if c.packs.hair.is_empty() {
-                        ui.label(egui::RichText::new("Add hair packs in mods/<pack>/creator/hair/").weak());
-                    }
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new("Colour the hair in Colours.").weak());
-                }
-                Tab::Colors => {
-                    ui.label(egui::RichText::new("Presets").strong());
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.button("As made").clicked() {
-                            c.colors = colors::Colors::default();
-                            changed = true;
-                        }
-                        for p in colors::PRESETS {
-                            if ui.button(label(p)).clicked() {
-                                c.colors = colors::Colors::preset(p);
-                                changed = true;
-                            }
-                        }
-                        for (name, spec) in c.packs.colors.clone() {
-                            if ui.button(egui::RichText::new(name).italics()).clicked() {
-                                c.colors = colors::Colors::from_spec(&spec);
-                                changed = true;
-                            }
-                        }
-                    });
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new("Each part").strong().color(accent));
-                    for (k, v) in c.colors.slots() {
-                        ui.horizontal(|ui| {
-                            let mut on = v.is_some();
-                            if ui.checkbox(&mut on, label(k)).changed() {
-                                *v = if on { Some([0.8, 0.8, 0.8]) } else { None };
-                                changed = true;
-                            }
-                            if let Some(rgb) = v.as_mut() {
-                                if egui::color_picker::color_edit_button_rgb(ui, rgb).changed() {
-                                    changed = true;
-                                }
-                            } else {
-                                ui.label(egui::RichText::new("as made").weak());
-                            }
-                        });
-                    }
-                }
-                Tab::Outfit => {
-                    ui.label(egui::RichText::new("Outfit").strong());
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.add(egui::Button::new("Her own").selected(c.outfit.is_empty())).clicked() {
-                            c.outfit.clear();
-                            changed = true;
-                        }
-                        for p in c.packs.outfits.clone() {
-                            let key = format!("file:{}", p.display());
-                            let name = p.file_stem().map(|s| s.to_string_lossy().replace("AvatarSample_", "Outfit ")).unwrap_or_default();
-                            if ui.add(egui::Button::new(name).selected(c.outfit == key)).clicked() {
-                                c.outfit = key;
-                                changed = true;
-                            }
-                        }
-                    });
-                    if c.packs.outfits.is_empty() {
-                        ui.label(egui::RichText::new("Add outfit packs in mods/<pack>/creator/outfits/").weak());
-                    }
-                    ui.add_space(8.0);
-                    ui.label(egui::RichText::new("Shoes and accessories").strong());
-                    let pieces = c.optional_pieces();
-                    if pieces.is_empty() {
-                        ui.label("This base has no pieces that come off.");
-                    }
-                    for (label_text, mat) in pieces {
-                        let mut on = !c.hidden.contains(&mat);
-                        if ui.checkbox(&mut on, label_text).changed() {
-                            if on {
-                                c.hidden.remove(&mat);
-                            } else {
-                                c.hidden.insert(mat);
-                            }
-                            changed = true;
-                        }
-                    }
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new("Clothing always stays on. Colour each piece in Colours.").weak());
-                }
-                Tab::Save => {
-                    if ui.button("Save this character").clicked() {
-                        c.said = match c.save() {
-                            Ok(p) => format!("Saved to {}", p.display()),
-                            Err(e) => format!("Couldn't save: {e}"),
-                        };
-                    }
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new("Saved characters").strong());
-                    let saved = c.saved();
-                    if saved.is_empty() {
-                        ui.label("None yet.");
-                    }
-                    // cards as portraits (three to a row), click to load; characters without a card as buttons
-                    let mut pick = None;
-                    ui.horizontal_wrapped(|ui| {
-                        for p in &saved {
-                            let name = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                            match thumb(ui.ctx(), &mut c.thumbs, p) {
-                                Some(tex) => {
-                                    ui.vertical(|ui| {
-                                        ui.set_width(100.0);
-                                        let img = egui::Image::new((tex.id(), egui::vec2(96.0, 128.0))).corner_radius(6.0);
-                                        if ui.add(egui::Button::image(img)).on_hover_text(format!("Load {name}")).clicked() {
-                                            pick = Some((p.clone(), name.clone()));
-                                        }
-                                        ui.label(egui::RichText::new(&name).small());
-                                    });
-                                }
-                                None => {
-                                    if ui.button(format!("Load {name}")).clicked() {
-                                        pick = Some((p.clone(), name.clone()));
-                                    }
-                                }
-                            }
-                        }
-                    });
-                    if let Some((p, name)) = pick {
-                        c.said = match c.load(&p) {
-                            Ok(()) => format!("Loaded {name}"),
-                            Err(e) => format!("Couldn't load: {e}"),
-                        };
-                    }
-                    if !c.said.is_empty() {
-                        ui.add_space(6.0);
-                        ui.label(c.said.clone());
-                    }
-                }
-            });
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Random").clicked() {
-                    c.randomize();
-                }
-                if ui.button("Reset").clicked() {
-                    c.reset();
-                }
-                if c.busy() {
-                    ui.label(egui::RichText::new("Building...").color(accent));
-                }
-            });
-        });
-    });
-    // the turntable's buttons, bottom middle of the view
-    let bar = egui::Rect::from_center_size(egui::pos2((area.right() + screen.right()) * 0.5, screen.bottom() - 40.0), egui::vec2(420.0, 44.0));
-    ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
-        panel.show(ui, |ui| {
-            ui.visuals_mut().override_text_color = Some(ink);
-            ui.horizontal(|ui| {
-                if ui.button("Turn left").clicked() {
-                    c.spin -= 0.5;
-                }
-                if ui.button(if c.spinning { "Stop" } else { "Spin" }).clicked() {
-                    c.spinning = !c.spinning;
-                }
-                if ui.button("Turn right").clicked() {
-                    c.spin += 0.5;
-                }
-                if ui.button(if c.close_up { "Whole body" } else { "Face" }).clicked() {
-                    c.close_up = !c.close_up;
-                }
-            });
-        });
-    });
-    if changed {
-        c.dirty = true;
-    }
-}
-
-const BODY_GROUPS: &[(&str, &[&str])] = &[
-    ("Overall", &["height", "weight", "muscle", "head"]),
-    ("Upper body", &["neck", "neck_width", "shoulders", "chest", "bust", "torso", "waist"]),
-    ("Arms", &["arms", "upper_arms", "forearms", "arm_thickness", "upper_arm_size", "forearm_size", "hands"]),
-    ("Lower body", &["hips", "legs", "thigh_length", "shin_length", "thighs", "calves", "feet"]),
-];
-
-const FACE_GROUPS: &[(&str, &[&str])] = &[
-    ("Eyes", &["eye_size", "eye_width", "eye_spacing", "eye_height", "eye_tilt"]),
-    ("Brows", &["brow_height", "brow_tilt", "brow_spacing"]),
-    ("Nose", &["nose_height", "nose_size", "nose_length"]),
-    ("Mouth", &["mouth_size", "mouth_width", "mouth_height"]),
-    ("Face shape", &["face_width", "cheeks", "jaw_width", "chin_length", "chin_width", "chin_forward"]),
-    ("Ears", &["ear_size", "ear_point"]),
-];
-
-/// A slider; true when it's let go after a change (or changed with the keyboard), so the model rebuilds once.
-fn slider(ui: &mut egui::Ui, name: &str, v: &mut f32, lo: f32, hi: f32) -> bool {
-    let r = ui.add(egui::Slider::new(v, lo..=hi).text(name).fixed_decimals(2));
-    (r.changed() && !r.dragged()) || r.drag_stopped()
-}
-
+#[path = "creator_look.rs"]
+mod look;
+pub use look::{layer, picture_path, redo_step, undo_step};
 
 #[cfg(test)]
 mod tests {
