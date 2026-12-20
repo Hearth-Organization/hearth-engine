@@ -156,6 +156,7 @@ pub struct Material {
     /// Toon materials: drawn with the scene's ink lines (`Post::ink`). Anime draws lines on characters and props,
     /// not on the painted background (ground, hills, trees, sky): turn it off for those.
     pub ink: bool,
+    /// (Toon materials use `clear_coat` as anime hair's shine band: 0 none, 1 the usual ring across the hair.)
     /// Toon materials: the colour the shadow side is painted (times the colour picture), as VRM models (VRoid
     /// Studio) give it; none: the scene's own cool shadow tone.
     pub shade: Option<[f32; 3]>,
@@ -2553,7 +2554,7 @@ impl Renderer {
             relief: [m.height_scale.max(0.0), if m.height_map.is_some() { 1.0 } else { 0.0 }, m.ground_blend.max(0.0), if self.ground_now.is_some() { 1.0 } else { 0.0 }],
             ground: self.ground_now.map(|g| [g.min[0], g.min[1], g.size[0].max(0.001), g.size[1].max(0.001)]).unwrap_or([0.0, 0.0, 1.0, 1.0]),
             // no height map: flat at the lowest (the white stand-in reads as 1)
-            motion: [m.sway.max(0.0), m.alpha_cutoff.clamp(0.0, 1.0), 0.0, 0.0],
+            motion: [m.sway.max(0.0), m.alpha_cutoff.clamp(0.0, 1.0), if m.kind == MaterialKind::Toon { m.clear_coat.clamp(0.0, 2.0) } else { 0.0 }, 0.0],
             prev_model: prev.to_cols_array_2d(),
             kind: [m.kind as u32 as f32, if m.kind == MaterialKind::Toon { if m.ink { 1.0 } else { 0.0 } } else { m.clear_coat.clamp(0.0, 1.0) }, if m.occlusion_map.is_some() { 1.0 } else { 0.0 }, if m.virtual_texture { 1.0 } else { 0.0 }],
             scatter: match (m.kind, m.shade) {

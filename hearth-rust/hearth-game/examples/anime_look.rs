@@ -463,6 +463,11 @@ fn main() {
             name.contains("face") && name.contains("skin")
         })
         .collect();
+    // anime hair gets its shine band
+    let hair_part: Vec<bool> = part_of
+        .iter()
+        .map(|&(k, pi)| file.meshes[k].parts[pi].1.and_then(|m| file.materials.get(m)).map(|m| m.name.to_ascii_lowercase().contains("hair")).unwrap_or(false))
+        .collect();
     let set_face = |r: &mut Renderer, model_mesh: hearth_render::MeshId, k: usize, pi: usize, weights: &[(usize, f32)], face: bool| {
         let mut verts = file.meshes[k].shaped(pi, weights);
         if face {
@@ -507,6 +512,7 @@ fn main() {
         }
         mat.roughness = mat.roughness.max(0.35);
         mat.metallic = 0.0;
+        mat.clear_coat = if hair_part.get(i).copied().unwrap_or(false) && std::env::var("SHINE").map(|v| v != "0").unwrap_or(true) { 1.0 } else { 0.0 };
         let skin = part_node.get(i).and_then(|&n| file.nodes[n].skin).and_then(|k| file.skins.get(k));
         match skin {
             Some(skin) => {

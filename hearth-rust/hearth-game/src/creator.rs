@@ -1039,6 +1039,8 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
                 mat.kind = MaterialKind::Toon;
                 mat.roughness = mat.roughness.max(0.35);
                 mat.metallic = 0.0;
+                // anime hair's shine band
+                mat.clear_coat = if is("hair") { 1.0 } else { 0.0 };
                 // Genshin-style painted shadows: warm and rosy on skin, deeper on hair, cool on clothes
                 mat.shade = Some(if is("skin") || is("face") && !is("eye") {
                     [1.0, 0.76, 0.74]

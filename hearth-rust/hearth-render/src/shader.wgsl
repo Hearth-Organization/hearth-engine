@@ -1072,6 +1072,18 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         // rim light round the edge (strongest on the lit side)
         let rim = smoothstep(0.66, 0.7, 1.0 - nv) * (0.3 + 0.7 * lit);
         c += albedo / PI * sun * rim * 0.45;
+        // anime hair's shine band (the "angel ring"): a bright ring across the hair where it turns from the top of the
+        // head towards the eye, its edges broken into strands; strength from the material (Toon hair's clear coat)
+        if (object.motion.z > 0.0) {
+            let up = vec3<f32>(0.0, 0.0, 1.0);
+            // a few wide strands, each its own length: a crisp zigzag edge, as it's painted
+            let strand = fract(sin(floor(suv.x * 36.0) * 12.9898) * 43758.547) - 0.5;
+            let hh = dot(n, normalize(v * 0.6 + up * 0.8));
+            let aa = max(fwidth(hh), 0.002);
+            let band = smoothstep(0.86 - aa, 0.86 + aa, hh + strand * 0.035) * (1.0 - smoothstep(0.925 - aa, 0.925 + aa, hh - strand * 0.02));
+            let shine = band * object.motion.z * (0.45 + 0.55 * lit);
+            c += (albedo * 1.3 + vec3<f32>(0.12)) * sun / PI * shine * 0.9;
+        }
         // a sharp highlight (glossier materials only)
         let hv = normalize(v + l);
         let spec = smoothstep(0.985, 0.99, dot(n, hv)) * (1.0 - rough) * lit;
