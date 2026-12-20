@@ -181,7 +181,7 @@ struct Piece {
     size: Vec3,
 }
 
-fn load(r: &mut Renderer, path: &Path, height_ft: f32) -> Option<Piece> {
+fn load(r: &mut Renderer, path: &Path, height_ft: f32, turn: f32) -> Option<Piece> {
     let file = hearth_assets::load(path).ok()?;
     let mut tex = std::collections::HashMap::new();
     for m in &file.materials {
@@ -204,7 +204,10 @@ fn load(r: &mut Renderer, path: &Path, height_ft: f32) -> Option<Piece> {
         }
     }
     let s = height_ft * 0.3048 / (hi.z - lo.z).max(1e-3);
-    let base = Mat4::from_scale(Vec3::splat(s)) * Mat4::from_translation(Vec3::new(-(lo.x + hi.x) / 2.0, -(lo.y + hi.y) / 2.0, -lo.z)) * up;
+    // turned so its front faces +X like the first kit's pieces (a picture's front can come out along another axis)
+    let base = Mat4::from_rotation_z(turn) * Mat4::from_scale(Vec3::splat(s)) * Mat4::from_translation(Vec3::new(-(lo.x + hi.x) / 2.0, -(lo.y + hi.y) / 2.0, -lo.z)) * up;
+    let ext = (hi - lo) * s;
+    let ext = Vec3::new((ext.x * turn.cos()).abs() + (ext.y * turn.sin()).abs(), (ext.x * turn.sin()).abs() + (ext.y * turn.cos()).abs(), ext.z);
     let mut parts = Vec::new();
     for mesh in &file.meshes {
         for (part, mi) in &mesh.parts {
@@ -223,7 +226,7 @@ fn load(r: &mut Renderer, path: &Path, height_ft: f32) -> Option<Piece> {
             parts.push((id, material));
         }
     }
-    Some(Piece { parts, base, size: (hi - lo) * s })
+    Some(Piece { parts, base, size: ext })
 }
 
 fn place(objs: &mut Vec<Object>, p: &Piece, at: Vec3, turn: f32, scale: f32) {
@@ -241,7 +244,8 @@ fn main() {
     std::fs::create_dir_all(&out).expect("the pictures' folder");
     let (w, ht) = std::env::var("SIZE").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((1920u32, 1080u32));
     let mut r = Renderer::headless(w, ht).expect("a graphics card (or lavapipe)");
-    let get = |r: &mut Renderer, name: &str, ft: f32| { let p = load(r, &kit.join(format!("{name}.glb")), ft); if p.is_none() { eprintln!("left out: {name}"); } p };
+    let turn_of = |name: &str| -> f32 { std::env::var("TURN").ok().and_then(|v| v.parse::<f32>().ok()).filter(|_| !name.starts_with("house-")).unwrap_or(if name.starts_with("house-") { 0.0f32 } else { 90.0f32 }).to_radians() };
+    let get = |r: &mut Renderer, name: &str, ft: f32| { let p = load(r, &kit.join(format!("{name}.glb")), ft, turn_of(name)); if p.is_none() { eprintln!("left out: {name}"); } p };
     // every house-like piece in the folder (the second kit: townhouses, rowhouses, corner houses), heights in feet
     let heights = [("townhouse-timber-1", 42.0), ("townhouse-timber-2", 38.0), ("townhouse-plaster-3", 36.0), ("townhouse-stone-3", 40.0), ("rowhouse-1", 38.0), ("corner-turret-2", 50.0), ("townhouse-stone-2", 40.0),
         ("house-blue-3", 32.0), ("house-red-1", 30.0), ("house-orange-2", 40.0), ("house-red-3", 30.0)];
