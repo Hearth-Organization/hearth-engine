@@ -937,7 +937,9 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         suv = relief_uv(suv0, normalize(frame.camera.xyz - i.world), normalize(i.normal), dp1, dp2, duv1, duv2, object.relief.x * fade);
     }
     let tex = textureSampleGrad(base_tex, base_sampler, suv, duv1, duv2);
-    if (object.motion.y > 0.0 && tex.a * object.color.a < object.motion.y) {
+    // a little kinder than the depth pass's cut: a pixel the depth pass kept but this pass threw away would leave a
+    // hole through to the sky (white specks in tree crowns), since what's behind it was already hidden
+    if (object.motion.y > 0.0 && tex.a * object.color.a < object.motion.y * 0.75) {
         discard;
     }
     let mr = textureSampleGrad(metal_rough_tex, base_sampler, suv, duv1, duv2);
@@ -1142,7 +1144,8 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         }
         // a sharp highlight (glossier materials only)
         let hv = normalize(v + l);
-        let spec = smoothstep(0.985, 0.99, dot(n, hv)) * (1.0 - rough) * lit;
+        // (none on cut-out leaves and petals: on hundreds of tiny cards it reads as white specks)
+        let spec = smoothstep(0.985, 0.99, dot(n, hv)) * (1.0 - rough) * lit * select(1.0, 0.0, object.motion.y > 0.0);
         c += sun / PI * spec * 0.35;
         let count_t = u32(frame.counts.x);
         for (var k = 0u; k < count_t; k++) {
