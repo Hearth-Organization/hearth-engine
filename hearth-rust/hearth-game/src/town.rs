@@ -561,6 +561,18 @@ fn noise(u: f32, v: f32, period: i32, k: u32) -> f32 {
     top + (bot - top) * sy
 }
 
+/// Like `noise`, with its own number of cells across (pu) and down (pv), so stretched grain still repeats seamlessly.
+fn noise2(u: f32, v: f32, pu: i32, pv: i32, k: u32) -> f32 {
+    let (x, y) = (u * pu as f32, v * pv as f32);
+    let (xi, yi) = (x.floor() as i32, y.floor() as i32);
+    let (fx, fy) = (x - xi as f32, y - yi as f32);
+    let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let at = |a: i32, b: i32| hash2(a.rem_euclid(pu), b.rem_euclid(pv), k);
+    let top = at(xi, yi) + (at(xi + 1, yi) - at(xi, yi)) * sx;
+    let bot = at(xi, yi + 1) + (at(xi + 1, yi + 1) - at(xi, yi + 1)) * sx;
+    top + (bot - top) * sy
+}
+
 fn fbm(u: f32, v: f32, k: u32) -> f32 {
     noise(u, v, 4, k) * 0.5 + noise(u, v, 8, k + 1) * 0.25 + noise(u, v, 16, k + 2) * 0.15 + noise(u, v, 32, k + 3) * 0.1
 }
@@ -608,9 +620,13 @@ fn colour(s: Surface, u: f32, v: f32) -> [f32; 3] {
         }
         Surface::Timber => {
             // dark oak: grain streaks along the beam, darker knots
-            let streak = noise(u * 0.25, v * 24.0, 8, 21) * 0.6 + noise(u, v * 64.0, 4, 22) * 0.4;
-            let knot = (1.0 - (noise(u, v, 8, 23) - 0.75).abs() * 12.0).max(0.0);
-            let k = 0.85 + (streak - 0.5) * 0.35 - knot * 0.25;
+            // (stretched noise with its own periods, so the grain meets itself at the picture's edges)
+            let streak = noise2(u, v, 2, 24, 21) * 0.55 + noise2(u, v, 4, 64, 22) * 0.3 + noise2(u, v, 3, 160, 24) * 0.15;
+            // a few soft, small, dark knots instead of hard rings
+            let kn = noise2(u, v, 5, 7, 23);
+            let knot = ((kn - 0.80) / 0.12).clamp(0.0, 1.0);
+            let knot = knot * knot * (3.0 - 2.0 * knot);
+            let k = 0.86 + (streak - 0.5) * 0.32 - knot * 0.18;
             [0.30 * k, 0.21 * k, 0.15 * k]
         }
         Surface::Stone => {
