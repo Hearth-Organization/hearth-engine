@@ -1036,6 +1036,17 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
                 any |= flip(ui, "x-ears", "Cat ears", &mut e.ears);
                 any |= flip(ui, "x-tail", "Striped tail", &mut e.tail);
                 any |= flip(ui, "x-wings", "Bat wings", &mut e.wings);
+                // feathered wings: black (a fallen angel's) or white (an angel's), in place of the bat wings
+                let mut black = e.feathers.is_some_and(|c| c[0] < 0.5);
+                let mut white = e.feathers.is_some_and(|c| c[0] >= 0.5);
+                if flip(ui, "x-feathers-black", "Black feathered wings", &mut black) {
+                    e.feathers = black.then_some([0.11, 0.1, 0.13]);
+                    any = true;
+                }
+                if flip(ui, "x-feathers-white", "White feathered wings", &mut white) {
+                    e.feathers = white.then_some([0.95, 0.94, 0.91]);
+                    any = true;
+                }
                 any |= flip(ui, "x-horns", "Horns", &mut e.horns);
                 any |= flip(ui, "x-stripes", "Stripes on dark cloth", &mut e.stripes);
                 any |= flip(ui, "x-fishnets", "Fishnet thigh-highs", &mut e.fishnets);

@@ -21,6 +21,9 @@ pub struct Extras {
     pub fishnets: bool,
     /// Two horns curving back from her temples (demons, dragonkin).
     pub horns: bool,
+    /// Feathered wings in this colour (sRGB 0..1): layered feathers like a fallen angel's (black) or an angel's (white),
+    /// in place of the bat wings.
+    pub feathers: Option<[f32; 3]>,
 }
 
 impl Extras {
@@ -32,8 +35,10 @@ impl Extras {
                 out.push(name.into());
             }
         }
-        if let Some(c) = self.hair2 {
-            out.push(format!("hair2=#{:02x}{:02x}{:02x}", (c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8));
+        for (key, col) in [("hair2", self.hair2), ("feathers", self.feathers)] {
+            if let Some(c) = col {
+                out.push(format!("{key}=#{:02x}{:02x}{:02x}", (c[0] * 255.0).round() as u8, (c[1] * 255.0).round() as u8, (c[2] * 255.0).round() as u8));
+            }
         }
         out.join(",")
     }
@@ -42,10 +47,15 @@ impl Extras {
         let mut e = Extras::default();
         for part in spec.split(',').map(str::trim) {
             match part.split_once('=') {
-                Some(("hair2", hex)) => {
+                Some((key @ ("hair2" | "feathers"), hex)) => {
                     let hex = hex.trim_start_matches('#');
                     if let (6, Ok(n)) = (hex.len(), u32::from_str_radix(hex, 16)) {
-                        e.hair2 = Some([((n >> 16) & 255) as f32 / 255.0, ((n >> 8) & 255) as f32 / 255.0, (n & 255) as f32 / 255.0]);
+                        let c = Some([((n >> 16) & 255) as f32 / 255.0, ((n >> 8) & 255) as f32 / 255.0, (n & 255) as f32 / 255.0]);
+                        if key == "hair2" {
+                            e.hair2 = c;
+                        } else {
+                            e.feathers = c;
+                        }
                     }
                 }
                 _ => match part {
@@ -159,7 +169,11 @@ pub fn apply(file: &mut ModelFile, e: &Extras) -> Vec<String> {
     if e.tail && tail(file) {
         said.push("tail".into());
     }
-    if e.wings && wings(file) {
+    if let Some(c) = e.feathers {
+        if feathered_wings(file, c) {
+            said.push("feathered wings".into());
+        }
+    } else if e.wings && wings(file) {
         said.push("wings".into());
     }
     if e.horns && horns(file) {
@@ -511,16 +525,116 @@ fn wings(file: &mut ModelFile) -> bool {
     true
 }
 
+/// Feathered wings: rows of tapered feathers fanned from each wing's arm (long primaries from the wrist, secondaries
+/// along the forearm, tertials by the body, two rows of short coverts over their roots), each feather its own shape
+/// with a shaft and barbs painted on, so it reads as feathers from the front, the back and the side.
+fn feathered_wings(file: &mut ModelFile, colour: [f32; 3]) -> bool {
+    let Some(chest) = humanoid(file, "upperChest").or_else(|| humanoid(file, "chest")) else { return false };
+    let world = rest_world(file);
+    let c = world[chest].w_axis.truncate();
+    let skin = points(file, &["body", "skin"]);
+    let back = skin.iter().filter(|p| p.x.abs() < 0.06 && (p.y - c.y).abs() < 0.06).map(|p| p.z).fold(f32::MAX, f32::min);
+    let back = if back == f32::MAX { c.z - 0.1 } else { back };
+    let lum = colour[0] * 0.3 + colour[1] * 0.59 + colour[2] * 0.11;
+    let to8 = |x: f32| (x.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
+    let lin = |x: f32| x.powf(2.2);
+    let base = [lin(colour[0]), lin(colour[1]), lin(colour[2])];
+    // the feather picture: across (u) and along (v); a pale shaft, barbs slanting out from it, lighter at the edges
+    let mat = add_material(file, "Wing_FEATHER", picture(64, 128, |x, y| {
+        let u = x as f32 / 63.0;
+        let v = y as f32 / 127.0;
+        let off = (u - 0.5).abs();
+        let shaft = off < 0.035;
+        let barb = ((off * 4.0 - v * 9.0).rem_euclid(1.0)) < 0.12;
+        // dark feathers keep a sheen towards their edges (so a black wing still shows each feather)
+        let edge = if lum < 0.3 { 1.0 + off * 2.4 } else { 0.8 + off * 0.5 };
+        let k = if shaft { if lum < 0.4 { 2.6 } else { 0.82 } } else { edge * if barb { 0.93 } else { 1.0 } };
+        // dark colours are lifted in their own (sRGB) terms, so the sheen shows; light ones shade in linear
+        if lum < 0.3 {
+            let lift = |x: f32| ((x * k + (k - 1.0) * 0.05).clamp(0.0, 1.0) * 255.0) as u8;
+            return [lift(colour[0]), lift(colour[1]), lift(colour[2]), 255];
+        }
+        [to8(base[0] * k), to8(base[1] * k), to8(base[2] * k), 255]
+    }), if lum < 0.3 { [0.6, 0.55, 0.75] } else { [0.78, 0.76, 0.9] }, true);
+    let mut parts = Vec::new();
+    let mut joints = Vec::new();
+    for side in [1.0f32, -1.0] {
+        let root = Vec3::new(side * 0.06, c.y + 0.03, back - 0.01);
+        let bone = add_bone(file, chest, if side > 0.0 { "J_Wing_L" } else { "J_Wing_R" }, root, &world);
+        joints.push(bone);
+        let j = (joints.len() - 1) as u8;
+        let s = |x: f32, y: f32, z: f32| root + Vec3::new(side * x, y, -z);
+        let elbow = s(0.25, 0.19, 0.09);
+        let wrist = s(0.55, 0.3, 0.15);
+        let mut tris: Vec<[(Vec3, Vec2); 3]> = Vec::new();
+        // one feather: from `at`, `len` long, at angle `deg` in the wing (0 straight out, -90 straight down), `wide`
+        // across, pushed back `behind` so rows overlap without fighting
+        let mut feather = |at: Vec3, deg: f32, len: f32, wide: f32, behind: f32| {
+            let a = deg.to_radians();
+            let dir = Vec3::new(side * a.cos(), a.sin(), -0.12).normalize();
+            let across = dir.cross(Vec3::Z).normalize_or(Vec3::X);
+            let at = at + Vec3::new(0.0, 0.0, -behind);
+            const N: usize = 7;
+            let mut left = Vec::new();
+            let mut right = Vec::new();
+            for k in 0..=N {
+                let t = k as f32 / N as f32;
+                // narrow at the quill, full by a fifth of the way, a rounded point at the tip; a slight curl back
+                let w = wide * (t * 5.0).min(1.0) * (1.0 - t * t).max(0.0).sqrt().max(if k == N { 0.0 } else { 0.08 });
+                let p = at + dir * (len * t) + Vec3::new(0.0, 0.0, -0.02 * t * t);
+                left.push((p - across * w * 0.5, Vec2::new(0.0, t)));
+                right.push((p + across * w * 0.5, Vec2::new(1.0, t)));
+            }
+            for k in 0..N {
+                tris.push([left[k], right[k], right[k + 1]]);
+                tris.push([left[k], right[k + 1], left[k + 1]]);
+            }
+        };
+        // primaries: fanned from the wrist, longest at the leading edge
+        for i in 0..12 {
+            let f = i as f32 / 11.0;
+            let at = wrist.lerp(elbow, f * 0.25);
+            feather(at, 22.0 - f * 78.0, 0.52 - f * 0.13, 0.11, 0.03 + f * 0.0015);
+        }
+        // secondaries: along the forearm, hanging down and out
+        for i in 0..12 {
+            let f = i as f32 / 11.0;
+            let at = wrist.lerp(elbow, 0.2 + f * 0.8);
+            feather(at, -62.0 - f * 18.0, 0.37 - f * 0.03, 0.12, 0.022 + f * 0.0015);
+        }
+        // tertials: by the body
+        for i in 0..6 {
+            let f = i as f32 / 5.0;
+            let at = elbow.lerp(root, f * 0.85);
+            feather(at, -84.0 - f * 10.0, 0.3 - f * 0.07, 0.11, 0.016 + f * 0.0015);
+        }
+        // coverts: two rows of short feathers over the roots (the wing's arm reads as a soft, full edge)
+        for row in 0..3 {
+            let n = 14;
+            for i in 0..n {
+                let f = i as f32 / (n - 1) as f32;
+                let along = if f < 0.5 { root.lerp(elbow, f * 2.0) } else { elbow.lerp(wrist, (f - 0.5) * 2.0) };
+                let down = Vec3::new(0.0, -0.035 * row as f32, 0.0);
+                feather(along + down, -70.0 + f * 40.0, 0.17 - row as f32 * 0.04, 0.09, 0.008 - row as f32 * 0.003);
+            }
+        }
+        parts.push((flat(&tris, j), Some(mat)));
+    }
+    add_skinned(file, "Wings", parts, joints);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn extras_save_and_load() {
-        let e = Extras { ears: true, tail: true, wings: true, hair2: Some([0.9, 0.9, 0.95]), stripes: true, fishnets: true, horns: true };
+        let e = Extras { ears: true, tail: true, wings: true, hair2: Some([0.9, 0.9, 0.95]), stripes: true, fishnets: true, horns: true, feathers: Some([0.1, 0.1, 0.12]) };
         let back = Extras::from_spec(&e.to_spec());
         assert_eq!(back.to_spec(), e.to_spec());
         assert!(back.ears && back.tail && back.wings && back.stripes && back.fishnets);
+        assert!(back.feathers.is_some());
         assert_eq!(Extras::from_spec(""), Extras::default());
     }
 }
