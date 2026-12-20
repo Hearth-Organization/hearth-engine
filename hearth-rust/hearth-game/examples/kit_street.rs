@@ -8,8 +8,171 @@
 //! gatehouse-2, tower-1, keep-3, wall-1 (any missing piece is left out).
 
 use glam::{Mat4, Quat, Vec3};
-use hearth_render::{Camera, Fog, Material, MaterialKind, MeshId, Object, Post, Renderer, Scene, Sky, Sun};
+use hearth_render::{Camera, Fog, Material, MaterialKind, MeshData, MeshId, Object, Post, Renderer, Scene, Sky, Sun, Vertex};
 use std::path::Path;
+
+fn rng(seed: &mut u64) -> f32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    (*seed % 100_000) as f32 / 100_000.0
+}
+
+/// An anime tree's crown: a few big rounded clumps with scalloped edges, lit as one round mass (every point faces
+/// out from the crown's middle), so the toon shading paints it in two or three big flat tones with a hard edge, the
+/// way anime backgrounds draw trees.
+fn anime_crown(seed: &mut u64, clumps: usize) -> MeshData {
+    let mut m = MeshData::default();
+    let (rows, cols) = (10usize, 16usize);
+    for c in 0..clumps {
+        let a = rng(seed) * std::f32::consts::TAU;
+        let up = if c == 0 { 0.15 } else { -0.15 + rng(seed) * 0.55 };
+        let out = if c == 0 { 0.0 } else { 0.42 + rng(seed) * 0.12 };
+        let centre = Vec3::new(a.cos() * out, a.sin() * out, up);
+        let r = if c == 0 { 0.72 } else { 0.42 + rng(seed) * 0.16 };
+        let phase = rng(seed) * 10.0;
+        let base = m.vertices.len() as u32;
+        for i in 0..=rows {
+            let th = i as f32 / rows as f32 * std::f32::consts::PI;
+            for j in 0..=cols {
+                let ph = j as f32 / cols as f32 * std::f32::consts::TAU;
+                let d = Vec3::new(th.sin() * ph.cos(), th.sin() * ph.sin(), th.cos());
+                // scallops: little bulges round the clump, like painted leaf masses
+                let bump = 1.0 + 0.09 * ((ph * 5.0 + phase).sin() * (th * 4.0 + phase).sin()).max(0.0);
+                let p = centre + d * r * bump * Vec3::new(1.0, 1.0, 0.85);
+                let n = (p * Vec3::new(1.0, 1.0, 1.25) + Vec3::Z * 0.15).normalize();
+                m.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: [j as f32 / cols as f32, i as f32 / rows as f32] });
+            }
+        }
+        for i in 0..rows as u32 {
+            for j in 0..cols as u32 {
+                let a = base + i * (cols as u32 + 1) + j;
+                let b = a + cols as u32 + 1;
+                m.indices.extend_from_slice(&[a, b, a + 1, a + 1, b, b + 1]);
+            }
+        }
+    }
+    m
+}
+
+/// A painted leaf-clump brush stamp: a scalloped blob with a ragged edge, cut out by its alpha (the brush strokes an
+/// anime background painter dabs round a tree's clumps).
+fn brush_picture(n: usize) -> Vec<u8> {
+    let mut v = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        for x in 0..n {
+            let (u, w) = (x as f32 / n as f32 * 2.0 - 1.0, y as f32 / n as f32 * 2.0 - 1.0);
+            let a = w.atan2(u);
+            let r = (u * u + w * w).sqrt();
+            // five or six rounded lobes, a leafy ragged rim
+            let edge = 0.72 + 0.16 * (a * 5.0).cos().abs() + 0.05 * (a * 23.0).sin();
+            let inside = r < edge;
+            let k = (0.92 + 0.08 * (1.0 - r)) * 255.0;
+            v.extend_from_slice(&[k as u8, k as u8, k as u8, if inside { 255 } else { 0 }]);
+        }
+    }
+    v
+}
+
+/// The brush strokes round an anime crown: cards set over the clumps' surfaces, facing out, every corner lit as the
+/// crown's one round mass (its facing taken from the crown's middle, the "transferred normals" of anime foliage).
+fn crown_strokes(seed: &mut u64, count: usize) -> MeshData {
+    let mut m = MeshData::default();
+    for _ in 0..count {
+        let th = (rng(seed) * 2.0 - 1.0).acos() * 0.9;
+        let ph = rng(seed) * std::f32::consts::TAU;
+        let d = Vec3::new(th.sin() * ph.cos(), th.sin() * ph.sin(), th.cos() * 0.85 - 0.05);
+        let centre = d * (0.80 + rng(seed) * 0.18);
+        let size = 0.22 + rng(seed) * 0.16;
+        let n = (centre * Vec3::new(1.0, 1.0, 1.25) + Vec3::Z * 0.15).normalize();
+        let t1 = n.cross(Vec3::Z).normalize_or(Vec3::X);
+        let t2 = n.cross(t1);
+        let spin = rng(seed) * std::f32::consts::TAU;
+        let (a, b) = (t1 * spin.cos() + t2 * spin.sin(), t2 * spin.cos() - t1 * spin.sin());
+        let base = m.vertices.len() as u32;
+        for (du, dv, uu, vv) in [(-1.0f32, -1.0f32, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (-1.0, 1.0, 0.0, 0.0), (1.0, 1.0, 1.0, 0.0)] {
+            let p = centre + (a * du + b * dv) * size + n * 0.04;
+            m.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: [uu, vv] });
+        }
+        m.indices.extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+    }
+    m
+}
+
+/// A painted picture made per pixel (RGBA).
+fn picture(n: usize, f: impl Fn(f32, f32) -> [f32; 3]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        for x in 0..n {
+            let c = f(x as f32 / n as f32, y as f32 / n as f32);
+            v.extend_from_slice(&[(c[0].clamp(0.0, 1.0) * 255.0) as u8, (c[1].clamp(0.0, 1.0) * 255.0) as u8, (c[2].clamp(0.0, 1.0) * 255.0) as u8, 255]);
+        }
+    }
+    v
+}
+
+/// Cobbles for streets and squares.
+fn cobble_picture(n: usize) -> Vec<u8> {
+    picture(n, |u, v| {
+        let (gu, gv) = (u * 8.0, v * 8.0);
+        let (fu, fv) = (gu.fract() - 0.5, gv.fract() - 0.5);
+        let d = (fu * fu + fv * fv).sqrt();
+        let k = 0.70 + 0.12 * ((gu.floor() * 3.1 + gv.floor() * 7.7).sin()) - if d > 0.42 { 0.2 } else { 0.0 };
+        [k, k * 0.96, k * 0.9]
+    })
+}
+
+/// Brick paving in running bond, worn reddish-grey (the anime town street reference).
+fn brick_picture(n: usize) -> Vec<u8> {
+    picture(n, |u, v| {
+        let rows = 16.0;
+        let r = (v * rows).floor();
+        let off = if r as i32 % 2 == 0 { 0.0 } else { 0.5 };
+        let bu = (u * 8.0 + off).fract();
+        let bv = (v * rows).fract();
+        let id = ((u * 8.0 + off).floor() * 17.3 + r * 7.1).sin() * 0.5 + 0.5;
+        if bu < 0.04 || bv < 0.08 {
+            return [0.36, 0.33, 0.32];
+        }
+        let k = 0.52 + 0.1 * id;
+        [k * 1.06, k * 0.88, k * 0.84]
+    })
+}
+
+/// Adds `part`, moved by `t`, to `m`.
+fn append(m: &mut MeshData, part: &MeshData, t: Mat4) {
+    let base = m.vertices.len() as u32;
+    let nt = t.inverse().transpose();
+    for v in &part.vertices {
+        m.vertices.push(Vertex { pos: t.transform_point3(Vec3::from(v.pos)).into(), normal: nt.transform_vector3(Vec3::from(v.normal)).normalize_or_zero().into(), uv: v.uv });
+    }
+    m.indices.extend(part.indices.iter().map(|i| i + base));
+}
+
+/// A bunch of flowers or leaves: little round blobs heaped in a mound about a metre across (one colour a mesh).
+fn bunch(seed: &mut u64, blobs: usize, spread: Vec3, size: f32) -> MeshData {
+    let ball = hearth_render::shapes::sphere(5, 8);
+    let mut m = MeshData::default();
+    for _ in 0..blobs {
+        let p = Vec3::new((rng(seed) - 0.5) * spread.x, (rng(seed) - 0.5) * spread.y, rng(seed) * spread.z);
+        let r = size * (0.6 + rng(seed) * 0.6);
+        append(&mut m, &ball, Mat4::from_scale_rotation_translation(Vec3::splat(r), Quat::IDENTITY, p));
+    }
+    m
+}
+
+/// Wisteria: drooping cones of blossom hanging from a line a metre and a half long.
+fn wisteria(seed: &mut u64) -> MeshData {
+    let cone = hearth_render::shapes::cone(8);
+    let mut m = MeshData::default();
+    for k in 0..9 {
+        let x = (k as f32 / 8.0 - 0.5) * 1.6 + (rng(seed) - 0.5) * 0.1;
+        let len = 0.5 + rng(seed) * 0.7;
+        // the cone stands on z 0..1 with its point up: turn it over so it hangs
+        append(&mut m, &cone, Mat4::from_scale_rotation_translation(Vec3::new(0.14, 0.14, len), Quat::from_rotation_x(std::f32::consts::PI), Vec3::new(x, (rng(seed) - 0.5) * 0.2, 0.0)));
+    }
+    m
+}
 
 struct Piece {
     parts: Vec<(MeshId, Material)>,
@@ -53,6 +216,8 @@ fn load(r: &mut Renderer, path: &Path, height_ft: f32) -> Option<Piece> {
                 kind: MaterialKind::Toon,
                 texture: ma.and_then(|m| m.texture).and_then(|i| tex.get(&i).copied()),
                 shade: Some([0.62, 0.62, 0.80]),
+                // anime backgrounds are painted without outlines (only characters are inked)
+                ink: false,
                 ..Material::default()
             };
             parts.push((id, material));
@@ -74,89 +239,195 @@ fn main() {
     let out = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "kit-street".into()));
     let shots: Vec<String> = args.get(3).map(|s| s.split(',').map(String::from).collect()).unwrap_or_else(|| vec!["street".into(), "high".into()]);
     std::fs::create_dir_all(&out).expect("the pictures' folder");
-    let (w, h) = std::env::var("SIZE").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((1920u32, 1080u32));
-    let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
+    let (w, ht) = std::env::var("SIZE").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((1920u32, 1080u32));
+    let mut r = Renderer::headless(w, ht).expect("a graphics card (or lavapipe)");
     let get = |r: &mut Renderer, name: &str, ft: f32| { let p = load(r, &kit.join(format!("{name}.glb")), ft); if p.is_none() { eprintln!("left out: {name}"); } p };
-    let houses: Vec<Piece> = [("house-blue-3", 32.0), ("house-red-1", 30.0), ("house-orange-2", 40.0), ("house-red-3", 30.0)]
-        .iter().filter_map(|(n, ft)| get(&mut r, n, *ft)).collect();
+    // every house-like piece in the folder (the second kit: townhouses, rowhouses, corner houses), heights in feet
+    let heights = [("townhouse-timber-1", 42.0), ("townhouse-timber-2", 38.0), ("townhouse-plaster-3", 36.0), ("townhouse-stone-3", 40.0), ("rowhouse-1", 38.0), ("corner-turret-2", 50.0), ("townhouse-stone-2", 40.0),
+        ("house-blue-3", 32.0), ("house-red-1", 30.0), ("house-orange-2", 40.0), ("house-red-3", 30.0)];
+    let use_old = std::env::var("OLD_KIT").is_ok();
+    let houses: Vec<Piece> = heights.iter().filter(|(n, _)| use_old == n.starts_with("house-")).filter_map(|(n, ft)| if kit.join(format!("{n}.glb")).exists() { get(&mut r, n, *ft) } else { None }).collect();
     let clock = get(&mut r, "clocktower-3", 70.0);
-    let gate = get(&mut r, "gatehouse-2", 60.0);
+    let gate = get(&mut r, "city-gate-3", 75.0).or_else(|| get(&mut r, "gatehouse-2", 60.0));
     let tower = get(&mut r, "tower-1", 70.0);
     let keep = get(&mut r, "keep-3", 120.0);
     let wall = get(&mut r, "wall-1", 40.0);
 
     let mut objs = Vec::new();
+    let mut seed = 0x5eedu64;
+    let toon = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], roughness: 0.9, kind: MaterialKind::Toon, ink: false, ..Material::default() };
+    let ground = |c: [f32; 3]| Material { ink: false, ..toon(c) };
+    // the street climbs toward the castle: flat by the gate, then about 1 in 11
+    let h = |y: f32| (y - 20.0).max(0.0) * 0.09;
+    // the street bends gently, so it runs out of sight between the houses
+    let mid = |y: f32| 7.0 * ((y - 30.0).max(0.0) / 70.0).powi(2).min(1.6);
     let plane = r.add_mesh(&hearth_render::shapes::plane(1.0)).expect("a plane");
-    let ground = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], roughness: 1.0, kind: MaterialKind::Toon, ink: false, ..Material::default() };
-    // grass all round, the cobbled street (36 ft wide, 400 ft long), the square by the clock tower
-    objs.push(Object { mesh: plane, transform: Mat4::from_scale_rotation_translation(Vec3::new(2000.0, 2000.0, 1.0), Quat::IDENTITY, Vec3::new(0.0, 300.0, -0.05)), material: ground([0.24, 0.50, 0.16]) });
-    objs.push(Object { mesh: plane, transform: Mat4::from_scale_rotation_translation(Vec3::new(11.0, 125.0, 1.0), Quat::IDENTITY, Vec3::new(0.0, 60.0, 0.0)), material: ground([0.62, 0.57, 0.50]) });
-    objs.push(Object { mesh: plane, transform: Mat4::from_scale_rotation_translation(Vec3::new(40.0, 30.0, 1.0), Quat::IDENTITY, Vec3::new(0.0, 130.0, 0.01)), material: ground([0.64, 0.59, 0.52]) });
-    // the hill the castle stands on
-    let hill = r.add_mesh(&hearth_render::shapes::sphere(48, 96)).expect("a hill");
-    objs.push(Object { mesh: hill, transform: Mat4::from_scale_rotation_translation(Vec3::new(90.0, 70.0, 28.0), Quat::IDENTITY, Vec3::new(0.0, 215.0, 0.0)), material: ground([0.30, 0.55, 0.22]) });
-    // houses down both sides, turned to face the street, each a little different in size
-    if !houses.is_empty() {
-        // each side packed tight: the next house starts where the last one's walls end (their props overlap a little)
-        let mut k = 0usize;
+    let cobble_tex = r.add_texture(&brick_picture(256), 256, 256).expect("bricks");
+    let cobbles = Material { texture: Some(cobble_tex), uv_scale: 3.0, ..ground([0.95, 0.92, 0.90]) };
+    let walk = ground([0.66, 0.64, 0.62]);
+    let cube0 = r.add_mesh(&hearth_render::shapes::cube()).expect("a cube");
+    objs.push(Object { mesh: plane, transform: Mat4::from_scale_rotation_translation(Vec3::new(2000.0, 2000.0, 1.0), Quat::IDENTITY, Vec3::new(0.0, 300.0, -0.05)), material: ground([0.26, 0.52, 0.18]) });
+    // the street in short pieces that follow the slope
+    let slope = 0.09f32.atan();
+    let mut y = -12.0f32;
+    while y < 150.0 {
+        let tilt = if y + 2.0 > 20.0 { slope } else { 0.0 };
+        objs.push(Object { mesh: plane, transform: Mat4::from_scale_rotation_translation(Vec3::new(8.0, 4.4, 1.0), Quat::from_rotation_x(tilt), Vec3::new(mid(y + 2.0), y + 2.0, h(y + 2.0) + 0.02)), material: cobbles.clone() });
+        // raised sidewalks with a curb either side
         for side in [-1.0f32, 1.0] {
-            let mut y = 4.0 + if side > 0.0 { 3.0 } else { 0.0 };
-            while y < 116.0 {
-                let p = &houses[(k * 7 + 3) % houses.len()];
-                k += 1;
-                let s = 0.92 + 0.16 * (((k * 37) % 11) as f32 / 10.0);
-                let half = p.size.y * s * 0.36;
-                y += half;
-                let x = side * (5.8 + p.size.x * s * 0.42);
-                // the model's front faces +X in Hearth after standing it up: turn it to the street
-                place(&mut objs, p, Vec3::new(x, y, 0.0), if side < 0.0 { 0.0 } else { std::f32::consts::PI }, s);
-                y += half + 0.3;
+            objs.push(Object { mesh: cube0, transform: Mat4::from_scale_rotation_translation(Vec3::new(2.0, 4.45, 0.3), Quat::from_rotation_x(tilt), Vec3::new(mid(y + 2.0) + side * 5.0, y + 2.0, h(y + 2.0))), material: walk.clone() });
+        }
+        y += 4.0;
+    }
+    // the square by the clock tower, and the castle hill
+    objs.push(Object { mesh: plane, transform: Mat4::from_scale_rotation_translation(Vec3::new(44.0, 32.0, 1.0), Quat::IDENTITY, Vec3::new(0.0, 145.0, h(145.0) + 0.03)), material: cobbles.clone() });
+    let hill = r.add_mesh(&hearth_render::shapes::sphere(48, 96)).expect("a hill");
+    objs.push(Object { mesh: hill, transform: Mat4::from_scale_rotation_translation(Vec3::new(110.0, 80.0, 46.0), Quat::IDENTITY, Vec3::new(0.0, 225.0, h(150.0) - 6.0)), material: ground([0.28, 0.54, 0.20]) });
+    // terraces either side, stepping up behind the street's houses
+    for side in [-1.0f32, 1.0] {
+        objs.push(Object { mesh: hill, transform: Mat4::from_scale_rotation_translation(Vec3::new(30.0, 120.0, 9.0), Quat::IDENTITY, Vec3::new(side * 44.0, 75.0, h(75.0) - 2.0)), material: ground([0.28, 0.54, 0.20]) });
+    }
+    // houses down both sides, packed tight, turned to face the street; a second row higher up behind
+    let mut fronts: Vec<(f32, f32, f32)> = Vec::new(); // (side, y, front's x) for the dressing
+    if !houses.is_empty() {
+        let mut k = 0usize;
+        for (row, (inset, lift)) in [(0.0f32, 0.0f32), (15.0, 5.5)].iter().enumerate() {
+            for side in [-1.0f32, 1.0] {
+                let mut y = 4.0 + if side > 0.0 { 3.0 } else { 0.0 } + row as f32 * 5.0;
+                while y < 128.0 {
+                    let p = &houses[(k * 7 + 3) % houses.len()];
+                    k += 1;
+                    let s = 0.95 + 0.2 * (((k * 37) % 11) as f32 / 10.0) + row as f32 * 0.1;
+                    let half = p.size.y * s * 0.36;
+                    y += half;
+                    let x = mid(y) + side * (5.8 + inset + p.size.x * s * 0.42);
+                    place(&mut objs, p, Vec3::new(x, y, h(y) + lift), if side < 0.0 { 0.0 } else { std::f32::consts::PI }, s);
+                    if row == 0 {
+                        fronts.push((side, y, mid(y) + side * (5.8 + p.size.x * s * 0.42 - p.size.x * s * 0.5)));
+                    }
+                    y += half + 0.3;
+                }
             }
         }
     }
+    // flowers: planters at the doors, boxes under the windows, wisteria from the eaves
+    let colours = [[0.78, 0.48, 0.56], [0.58, 0.50, 0.72], [0.74, 0.34, 0.32], [0.86, 0.80, 0.56], [0.90, 0.90, 0.88]];
+    let blooms: Vec<MeshId> = (0..colours.len()).map(|_| r.add_mesh(&bunch(&mut seed, 26, Vec3::new(1.1, 0.5, 0.5), 0.13)).unwrap()).collect();
+    let leaves = r.add_mesh(&bunch(&mut seed, 22, Vec3::new(1.2, 0.6, 0.45), 0.17)).unwrap();
+    let wist = r.add_mesh(&wisteria(&mut seed)).unwrap();
+    let pot = r.add_mesh(&hearth_render::shapes::cylinder(12)).unwrap();
+    let cube = r.add_mesh(&hearth_render::shapes::cube()).unwrap();
+    let leaf_mat = toon([0.20, 0.50, 0.16]);
+    for (i, &(side, y, fx)) in fronts.iter().enumerate() {
+        let z = h(y);
+        let turn = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let c = colours[i % colours.len()];
+        // two planters on the street side
+        for dy in [-2.2f32, 2.2] {
+            let at = Vec3::new(fx - side * 0.6, y + dy, z);
+            objs.push(Object { mesh: pot, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.35, 0.35, 0.5), Quat::IDENTITY, at), material: toon([0.62, 0.36, 0.24]) });
+            objs.push(Object { mesh: leaves, transform: Mat4::from_scale_rotation_translation(Vec3::splat(0.7), turn, at + Vec3::Z * 0.45), material: leaf_mat.clone() });
+            objs.push(Object { mesh: blooms[(i + dy as usize) % blooms.len()], transform: Mat4::from_scale_rotation_translation(Vec3::splat(0.7), turn, at + Vec3::Z * 0.6), material: toon(c) });
+        }
+        // window boxes on the upper floor
+        for (dy, dz) in [(-1.8f32, 3.6f32), (1.8, 3.6)] {
+            let at = Vec3::new(fx - side * 0.25, y + dy, z + dz);
+            objs.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.35, 1.2, 0.3), Quat::IDENTITY, at), material: toon([0.40, 0.26, 0.18]) });
+            objs.push(Object { mesh: leaves, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.5, 1.0, 0.6), turn, at + Vec3::Z * 0.1), material: leaf_mat.clone() });
+            objs.push(Object { mesh: blooms[(i + 2) % blooms.len()], transform: Mat4::from_scale_rotation_translation(Vec3::new(0.5, 1.0, 0.6), turn, at + Vec3::Z * 0.2), material: toon(colours[(i + 1) % colours.len()]) });
+        }
+        if false {
+            objs.push(Object { mesh: wist, transform: Mat4::from_scale_rotation_translation(Vec3::splat(1.3), turn, Vec3::new(fx - side * 0.4, y, z + 6.2)), material: toon([0.62, 0.48, 0.90]) });
+        }
+    }
+    // lanterns on posts along the street, glowing warm
+    for side in [-1.0f32, 1.0] {
+        let mut y = 6.0;
+        while y < 140.0 {
+            let at = Vec3::new(mid(y) + side * 5.2, y, h(y));
+            objs.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.14, 0.14, 3.2), Quat::IDENTITY, at + Vec3::Z * 1.6), material: toon([0.16, 0.14, 0.16]) });
+            objs.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.38, 0.38, 0.5), Quat::IDENTITY, at + Vec3::Z * 3.4), material: Material { emissive: [3.0, 2.0, 0.8], ..toon([1.0, 0.85, 0.45]) } });
+            y += 16.0;
+        }
+    }
+    // bunting across the street: little coloured flags hanging from a sagging line
+    let mut flag = MeshData::default();
+    for (a, b, c) in [(Vec3::new(-0.25, 0.0, 0.0), Vec3::new(0.25, 0.0, 0.0), Vec3::new(0.0, 0.0, -0.55))] {
+        for (p, uv) in [(a, [0.0, 0.0]), (b, [1.0, 0.0]), (c, [0.5, 1.0])] {
+            flag.vertices.push(Vertex { pos: p.into(), normal: [0.0, -1.0, 0.0], uv });
+        }
+        flag.indices.extend_from_slice(&[0, 1, 2]);
+    }
+    let flag = r.add_mesh(&flag).unwrap();
+    let flag_colours = [[0.92, 0.30, 0.36], [0.98, 0.82, 0.30], [0.30, 0.66, 0.86], [0.40, 0.76, 0.42], [0.96, 0.96, 0.96]];
+    for (n, yb) in [0.0f32; 0].iter().enumerate() {
+        let z0 = h(*yb) + 7.5;
+        for k in 0..18 {
+            let t = k as f32 / 17.0;
+            let x = (t - 0.5) * 11.0;
+            let sag = 1.2 * (1.0 - (2.0 * t - 1.0).powi(2));
+            objs.push(Object { mesh: flag, transform: Mat4::from_translation(Vec3::new(x, *yb, z0 - sag)), material: Material { double_sided: true, ink: false, ..toon(flag_colours[(k + n) % flag_colours.len()]) } });
+        }
+    }
+    // anime trees round the square and on the castle hill
+    let brush = r.add_texture(&brush_picture(128), 128, 128).unwrap();
+    let crowns: Vec<(MeshId, MeshId)> = (0..4).map(|_| (r.add_mesh(&anime_crown(&mut seed, 6)).unwrap(), r.add_mesh(&crown_strokes(&mut seed, 60)).unwrap())).collect();
+    let trunk = r.add_mesh(&hearth_render::shapes::cylinder(10)).unwrap();
+    let mut tree = |objs: &mut Vec<Object>, at: Vec3, size: f32, k: usize| {
+        let (crown, strokes) = crowns[k % crowns.len()];
+        let c = [[0.22, 0.56, 0.18], [0.30, 0.62, 0.16], [0.18, 0.48, 0.22]][k % 3];
+        objs.push(Object { mesh: trunk, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.25 * size / 5.0, 0.25 * size / 5.0, size * 0.55), Quat::IDENTITY, at), material: toon([0.42, 0.28, 0.18]) });
+        let t = Mat4::from_scale_rotation_translation(Vec3::splat(size * 0.5), Quat::IDENTITY, at + Vec3::Z * size * 0.7);
+        objs.push(Object { mesh: crown, transform: t, material: Material { shade: Some([0.30, 0.42, 0.58]), ..toon(c) } });
+        objs.push(Object { mesh: strokes, transform: t, material: Material { texture: Some(brush), alpha_cutoff: 0.5, double_sided: true, ink: false, shade: Some([0.30, 0.42, 0.58]), ..toon(c) } });
+    };
+    for (k, (x, y, s)) in [(-18.0f32, 140.0f32, 7.0f32), (18.0, 138.0, 8.0), (-30.0, 180.0, 9.0), (30.0, 185.0, 10.0), (-45.0, 205.0, 9.0), (45.0, 210.0, 11.0), (-20.0, 196.0, 7.0), (22.0, 200.0, 8.0), (-40.0, 30.0, 8.0), (42.0, 60.0, 9.0), (-38.0, 95.0, 8.0), (40.0, 110.0, 9.0)].iter().enumerate() {
+        tree(&mut objs, Vec3::new(*x, *y, h(y.min(150.0)) + if *y > 160.0 { (*y - 160.0) * 0.45 } else { 0.0 }), *s, k);
+    }
     if let Some(c) = &clock {
-        place(&mut objs, c, Vec3::new(0.0, 148.0, 0.0), 0.0, 1.0);
+        place(&mut objs, c, Vec3::new(0.0, 158.0, h(150.0)), 0.0, 1.0);
     }
     if let Some(g) = &gate {
-        place(&mut objs, g, Vec3::new(0.0, -6.0, 0.0), 0.0, 1.0);
+        place(&mut objs, g, Vec3::new(0.0, -8.0, 0.0), 0.0, 1.0);
     }
     if let Some(k) = &keep {
-        place(&mut objs, k, Vec3::new(0.0, 222.0, 20.0), 0.0, 1.0);
+        place(&mut objs, k, Vec3::new(0.0, 228.0, h(150.0) + 28.0), 0.0, 1.0);
     }
     if let Some(t) = &tower {
-        for (x, y, z) in [(-52.0f32, 196.0f32, 12.0f32), (52.0, 196.0, 12.0), (-70.0, 150.0, 0.0), (70.0, 150.0, 0.0)] {
-            place(&mut objs, t, Vec3::new(x, y, z), 0.0, 1.0);
+        for (x, y, z) in [(-46.0f32, 214.0f32, 22.0f32), (46.0, 214.0, 22.0), (-26.0, 245.0, 30.0), (26.0, 245.0, 30.0)] {
+            place(&mut objs, t, Vec3::new(x, y, h(150.0) + z), 0.0, 1.0);
         }
     }
     if let Some(wl) = &wall {
         for side in [-1.0f32, 1.0] {
-            for k in 0..3 {
-                place(&mut objs, wl, Vec3::new(side * 34.0, 172.0 + k as f32 * wl.size.x * 0.95, 4.0 + k as f32 * 3.0), if side < 0.0 { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 }, 1.0);
+            for k in 0..2 {
+                place(&mut objs, wl, Vec3::new(side * (14.0 + k as f32 * wl.size.x * 0.9), 200.0, h(150.0) + 14.0), 0.0, 1.0);
             }
         }
     }
     for shot in &shots {
         let (eye, target) = match shot.as_str() {
             "high" => (Vec3::new(-70.0, -60.0, 70.0), Vec3::new(0.0, 120.0, 10.0)),
-            "square" => (Vec3::new(-8.0, 100.0, 2.0), Vec3::new(4.0, 160.0, 18.0)),
-            _ => (Vec3::new(-1.5, 4.0, 1.75), Vec3::new(1.0, 120.0, 14.0)),
+            "square" => (Vec3::new(-8.0, 112.0, h(112.0) + 1.8), Vec3::new(4.0, 170.0, h(150.0) + 18.0)),
+            _ => (Vec3::new(-1.5, 6.0, 1.75), Vec3::new(0.5, 120.0, h(120.0) + 10.0)),
         };
         let scene = Scene {
             camera: Camera { eye, target, fov: 55.0, near: 0.1, far: 5000.0, ..Camera::default() },
-            sun: Some(Sun { direction: Vec3::new(-0.45, 0.55, -0.6), color: [1.0, 0.94, 0.84], intensity: 3.3 }),
-            ambient: [0.32, 0.34, 0.44],
-            sky: Some(Sky { zenith: [0.05, 0.34, 0.86], horizon: [0.76, 0.88, 1.0], ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.75, moon: 0.0 }),
-            fog: Some(Fog { color: [0.78, 0.88, 0.98], density: 0.0012, height_falloff: 0.01, base_height: 0.0, max: 0.35, sun_glow: 0.25 }),
+            // a warm late-afternoon sun, low over the left
+            sun: Some(Sun { direction: Vec3::new(0.55, 0.35, -0.62), color: [1.0, 0.95, 0.88], intensity: 3.2 }),
+            ambient: [0.30, 0.32, 0.46],
+            sky: Some(Sky { zenith: [0.06, 0.28, 0.80], horizon: [0.78, 0.86, 0.96], ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.8, moon: 0.0 }),
+            fog: Some(Fog { color: [0.80, 0.86, 0.94], density: 0.0018, height_falloff: 0.01, base_height: 0.0, max: 0.45, sun_glow: 0.2 }),
             shadows: true,
             ray_tracing: false,
             exposure: 1.0,
             objects: objs.clone(),
-            post: Post { ink: 1.6, flat_tone: true, bloom: 0.1, bloom_threshold: 0.8, saturation: 1.2, contrast: 1.06, smooth_edges: true, ..Post::default() },
+            post: Post { ink: 0.0, flat_tone: true, bloom: 0.08, bloom_threshold: 0.85, saturation: 1.05, contrast: 1.05, warmth: 0.06, light_wash: 0.15, light_wash_from: 300.0, vignette: 0.08, ao: 0.7, smooth_edges: true, ..Post::default() },
             ..Scene::default()
         };
         let img = r.render(&scene).expect("a frame");
         let f = out.join(format!("{shot}.png"));
-        image::save_buffer(&f, &img, w, h, image::ColorType::Rgba8).expect("saving");
+        image::save_buffer(&f, &img, w, ht, image::ColorType::Rgba8).expect("saving");
         println!("saved {}", f.display());
     }
 }
