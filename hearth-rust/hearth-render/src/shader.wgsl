@@ -1070,7 +1070,10 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         albedo = mix(albedo, min(mix(albedo, grey, 0.55) * 1.2, vec3<f32>(1.0)), faded * 0.7);
     }
     // The material's own shader (a game's WGSL, `Renderer::add_material_shader`): it changes the surface here.
-    var surf = Surface(albedo, object.color.a * tex.a, rough, metallic, object.emissive.rgb * glow, n, i.world, suv, frame.wind.w);
+    // a cut-out (leaves, grass) that survived the alpha test is solid: blending its edge pixels' partial alpha would
+    // mix in whatever was drawn behind them first (often the sky) as a pale fringe round every leaf
+    let cut = object.motion.y > 0.0;
+    var surf = Surface(albedo, select(object.color.a * tex.a, 1.0, cut), rough, metallic, object.emissive.rgb * glow, n, i.world, suv, frame.wind.w);
     surf = hearth_surface(surf);
     albedo = clamp(surf.albedo, vec3<f32>(0.0), vec3<f32>(1.0));
     rough = clamp(surf.rough, 0.04, 1.0);

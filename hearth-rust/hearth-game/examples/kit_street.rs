@@ -460,7 +460,15 @@ fn main() {
     let crowns: Vec<(MeshId, MeshId)> = (0..4).map(|_| (r.add_mesh(&anime_crown(&mut seed, 11)).unwrap(), r.add_mesh(&crown_strokes(&mut seed, 140)).unwrap())).collect();
     let trunk = r.add_mesh(&hearth_render::shapes::cylinder(10)).unwrap();
     // anime trees (hearth_game::anime_trees): ragged clusters, dark cores, warm lit tops, highlight flecks, branches
-    let leaf_tex = r.add_texture(&hearth_game::anime_trees::leaf_picture(256), 256, 256).unwrap();
+    let leaf_tex = {
+        let mut pic = hearth_game::anime_trees::leaf_picture(256);
+        if std::env::var("LEAFSOLID").is_ok() {
+            for c in pic.chunks_mut(4) {
+                c[3] = 255;
+            }
+        }
+        r.add_texture(&pic, 256, 256).unwrap()
+    };
     let variants: Vec<[MeshId; 5]> = (0..6u64).map(|k| {
         let t = hearth_game::anime_trees::anime_tree(k * 31 + 7, 1.0);
         [r.add_mesh(&t.bark).unwrap(), r.add_mesh(&t.cores).unwrap(), r.add_mesh(&t.leaves).unwrap(), r.add_mesh(&t.flecks).unwrap(), r.add_mesh(&t.shadow_leaves).unwrap()]
@@ -521,12 +529,12 @@ fn main() {
             sun: Some(Sun { direction: Vec3::new(0.55, 0.35, -0.62), color: [1.0, 0.95, 0.88], intensity: 3.2 }),
             ambient: [0.30, 0.32, 0.46],
             sky: Some(Sky { zenith: [0.06, 0.28, 0.80], horizon: [0.78, 0.86, 0.96], ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.8, moon: 0.0 }),
-            fog: Some(Fog { color: [0.80, 0.86, 0.94], density: 0.0018, height_falloff: 0.01, base_height: 0.0, max: 0.45, sun_glow: 0.2 }),
+            fog: if std::env::var("NOFOG").is_ok() { None } else { Some(Fog { color: [0.80, 0.86, 0.94], density: 0.0018, height_falloff: 0.01, base_height: 0.0, max: 0.45, sun_glow: 0.2 }) },
             shadows: true,
             ray_tracing: false,
             exposure: 1.0,
             objects: objs.clone(),
-            post: Post { ink: 0.0, flat_tone: true, bloom: 0.08, bloom_threshold: 0.85, saturation: 1.05, contrast: 1.05, warmth: 0.06, light_wash: 0.15, light_wash_from: 300.0, vignette: 0.08, ao: std::env::var("AO").ok().and_then(|v| v.parse().ok()).unwrap_or(0.7), smooth_edges: std::env::var("NOFXAA").is_err(), ..Post::default() },
+            post: Post { ink: 0.0, flat_tone: true, bloom: 0.08, bloom_threshold: 0.85, saturation: 1.05, contrast: 1.05, warmth: 0.06, light_wash: 0.15, light_wash_from: 300.0, vignette: 0.08, ao: std::env::var("AO").ok().and_then(|v| v.parse().ok()).unwrap_or(0.7), smooth_edges: std::env::var("NOFXAA").is_err(), reflections: std::env::var("REFL").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0), bounce: std::env::var("BOUNCE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0), ..Post::default() },
             ..Scene::default()
         };
         let img = r.render(&scene).expect("a frame");
