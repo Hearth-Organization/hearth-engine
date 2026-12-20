@@ -12,6 +12,12 @@ run-name: ${{ (github.event_name == 'pull_request' && github.event.pull_request.
 
 on:
   pull_request:
+    # Hearth: the full O3DE C++ build (Windows, Mac, iOS, Android, Linux) is skipped when a pull request only
+    # changes the Rust engine or notes; those are checked by hearth-rust.yml. It jammed the queue (Dec 18).
+    paths-ignore:
+      - "hearth-rust/**"
+      - "**/*.md"
+      - ".github/workflows/hearth-*.yml"
   workflow_dispatch:
     inputs:
       CLEAN_ARTIFACTS:
