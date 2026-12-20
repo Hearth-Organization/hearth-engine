@@ -155,10 +155,12 @@ fn fs_lens(i: Out) -> @location(0) vec4<f32> {
             if (here.w < -0.5) {
                 s_skip = true;
             }
-            e = max(e, ink_along(px, dc, vec2<i32>(s, 0)));
-            e = max(e, ink_along(px, dc, vec2<i32>(0, s)));
-            e = max(e, ink_along(px, dc, vec2<i32>(s, s)));
-            e = max(e, ink_along(px, dc, vec2<i32>(s, -s)));
+            // outlines drawn bolder than the lines inside (as an anime key artist draws them): half again as wide
+            let so = max(i32(round(w * 1.5)), s);
+            e = max(e, ink_along(px, dc, vec2<i32>(so, 0)));
+            e = max(e, ink_along(px, dc, vec2<i32>(0, so)));
+            e = max(e, ink_along(px, dc, vec2<i32>(so, so)));
+            e = max(e, ink_along(px, dc, vec2<i32>(so, -so)));
             // folds: the facing turns sharply between neighbours on the same thing
             let dims_s = vec2<i32>(textureDimensions(surface_tex)) - vec2<i32>(1);
             for (var k = 0; k < 4; k++) {
@@ -169,7 +171,8 @@ fn fs_lens(i: Out) -> @location(0) vec4<f32> {
                 let q = clamp(px + o, vec2<i32>(0), dims_s);
                 let there = textureLoad(surface_tex, q, 0);
                 if (abs(dist_at(q) - dc) < dc * 0.05 && length(there.xyz) > 0.5) {
-                    e = max(e, smoothstep(0.6, 0.35, dot(normalize(here.xyz), normalize(there.xyz))) * 0.85);
+                    // inner lines a little lighter than outlines
+                    e = max(e, smoothstep(0.6, 0.35, dot(normalize(here.xyz), normalize(there.xyz))) * 0.7);
                 }
             }
             if (s_skip) {
