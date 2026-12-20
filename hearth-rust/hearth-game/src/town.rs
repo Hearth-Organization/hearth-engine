@@ -226,6 +226,194 @@ impl Builder {
         }
         m.indices.extend([base, base + 1, base + 2]);
     }
+
+    /// An upright round tower: bottom centre, radius, height, sides; its picture wrapped round by the metre.
+    fn cyl(&mut self, s: Surface, c: Vec3, r: f32, h: f32, segs: u32, cap: bool) {
+        let tile = s.tile();
+        let m = self.mesh(s);
+        let base = m.vertices.len() as u32;
+        let circ = std::f32::consts::TAU * r;
+        for k in 0..=segs {
+            let a = k as f32 / segs as f32 * std::f32::consts::TAU;
+            let n = Vec3::new(a.cos(), a.sin(), 0.0);
+            for z in [0.0f32, h] {
+                let p = c + n * r + Vec3::Z * z;
+                m.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: [k as f32 / segs as f32 * circ / tile, -(c.z + z) / tile] });
+            }
+        }
+        for k in 0..segs {
+            let i = base + k * 2;
+            m.indices.extend([i, i + 2, i + 3, i, i + 3, i + 1]);
+        }
+        if cap {
+            let mid = m.vertices.len() as u32;
+            m.vertices.push(Vertex { pos: (c + Vec3::Z * h).into(), normal: [0.0, 0.0, 1.0], uv: [c.x / tile, c.y / tile] });
+            for k in 0..=segs {
+                let a = k as f32 / segs as f32 * std::f32::consts::TAU;
+                let p = c + Vec3::new(a.cos(), a.sin(), 0.0) * r + Vec3::Z * h;
+                m.vertices.push(Vertex { pos: p.into(), normal: [0.0, 0.0, 1.0], uv: [p.x / tile, p.y / tile] });
+            }
+            for k in 0..segs {
+                m.indices.extend([mid, mid + 1 + k, mid + 2 + k]);
+            }
+        }
+    }
+
+    /// A pointed round roof: base centre, radius, height; the tiles run down the slope.
+    fn cone(&mut self, s: Surface, c: Vec3, r: f32, h: f32, segs: u32) {
+        let tile = s.tile();
+        let m = self.mesh(s);
+        let slant = (r * r + h * h).sqrt();
+        let circ = std::f32::consts::TAU * r;
+        let base = m.vertices.len() as u32;
+        for k in 0..=segs {
+            let a = k as f32 / segs as f32 * std::f32::consts::TAU;
+            let d = Vec3::new(a.cos(), a.sin(), 0.0);
+            let n = (d * h + Vec3::Z * r).normalize();
+            let u = k as f32 / segs as f32 * circ / tile;
+            m.vertices.push(Vertex { pos: (c + d * r).into(), normal: n.into(), uv: [u, slant / tile] });
+            m.vertices.push(Vertex { pos: (c + Vec3::Z * h).into(), normal: n.into(), uv: [u * 0.02, 0.0] });
+        }
+        for k in 0..segs {
+            let i = base + k * 2;
+            m.indices.extend([i, i + 2, i + 1, i + 1, i + 2, i + 3]);
+        }
+    }
+}
+
+/// Battlements along a wall top: merlons from `a` to `b` (on the wall's top), `t` thick.
+fn battlements(b: &mut Builder, a: Vec3, bb: Vec3, t: f32) {
+    let len = (bb - a).length();
+    let dir = (bb - a) / len;
+    let n = (len / 1.6).floor().max(1.0) as i32;
+    let step = len / n as f32;
+    let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+    for k in 0..n {
+        let c = a + dir * (step * (k as f32 + 0.5)) + Vec3::Z * 0.55;
+        b.boxr(Surface::Stone, c, Vec3::new(step * 0.55, t, 1.1), rot);
+    }
+}
+
+/// The gate into a walled city (Jobless Reincarnation's style): a stone gatehouse with a round arch, its doors
+/// standing open, two round towers with tall pointed slate roofs, battlements, arrow slits, banners, and the town
+/// wall running off to both sides. Its front faces -Y; the road runs through along Y; the ground is z = 0.
+pub fn city_gate(seed: u64) -> Building {
+    let mut b = Builder { parts: Vec::new() };
+    let mut seed = seed | 1;
+    let (gw, gd, gh) = (13.0f32, 9.0f32, 15.0f32); // gatehouse
+    let (aw, spring) = (5.6f32, 5.0f32); // the arch's width and where it starts to curve
+    let ar = aw / 2.0;
+    let hw = gw / 2.0;
+    // the gatehouse: two piers, the stone above the arch filled in slices that follow the curve
+    b.boxa(Surface::Stone, Vec3::new(-hw, 0.0, 0.0), Vec3::new(-ar, gd, gh));
+    b.boxa(Surface::Stone, Vec3::new(ar, 0.0, 0.0), Vec3::new(hw, gd, gh));
+    b.boxa(Surface::Stone, Vec3::new(-ar, 0.0, spring + ar), Vec3::new(ar, gd, gh));
+    let slices = 14;
+    for k in 0..slices {
+        let z0 = spring + ar * k as f32 / slices as f32;
+        let z1 = spring + ar * (k + 1) as f32 / slices as f32;
+        let x = (ar * ar - (z0 - spring).powi(2)).max(0.0).sqrt();
+        b.boxa(Surface::Stone, Vec3::new(-ar, 0.0, z0), Vec3::new(-x, gd, z1));
+        b.boxa(Surface::Stone, Vec3::new(x, 0.0, z0), Vec3::new(ar, gd, z1));
+    }
+    // the arch's ring of wedge stones, standing proud of the wall front and back
+    let wedges = 15;
+    for y in [-0.25f32, gd + 0.25] {
+        for k in 0..wedges {
+            let a = std::f32::consts::PI * (k as f32 + 0.5) / wedges as f32;
+            let c = Vec3::new(a.cos() * (ar + 0.45), y, spring + a.sin() * (ar + 0.45));
+            b.boxr(Surface::Stone, c, Vec3::new(0.55, 0.5, 0.95), Quat::from_rotation_y(-(std::f32::consts::FRAC_PI_2 - a)));
+        }
+        // the keystone, bigger
+        b.boxa(Surface::Stone, Vec3::new(-0.45, y - 0.3, spring + ar), Vec3::new(0.45, y + 0.3, spring + ar + 1.3));
+    }
+    // jambs down to the ground
+    for side in [-1.0f32, 1.0] {
+        for y in [-0.25f32, gd + 0.25] {
+            b.boxa(Surface::Stone, Vec3::new(side * ar - 0.45, y - 0.25, 0.0), Vec3::new(side * ar + 0.45, y + 0.25, spring));
+        }
+    }
+    // the doors, standing open against the passage walls; iron straps
+    for side in [-1.0f32, 1.0] {
+        let x = side * (ar - 0.15);
+        b.boxa(Surface::Door, Vec3::new(x - 0.12, 1.0, 0.0), Vec3::new(x + 0.12, 1.0 + ar, spring + ar * 0.55));
+        for z in [1.2f32, 3.2, 5.2] {
+            b.boxa(Surface::Frame, Vec3::new(x - side * 0.16 - 0.03, 1.1, z), Vec3::new(x - side * 0.16 + 0.03, 0.9 + ar, z + 0.14));
+        }
+    }
+    // a string course and a corbelled parapet with battlements on top
+    b.boxa(Surface::Stone, Vec3::new(-hw - 0.2, -0.2, gh - 3.2), Vec3::new(hw + 0.2, gd + 0.2, gh - 2.9));
+    for k in 0..9 {
+        let x = -hw + gw * (k as f32 + 0.5) / 9.0;
+        for y in [-0.3f32, gd + 0.3] {
+            b.boxa(Surface::Stone, Vec3::new(x - 0.3, y - 0.3, gh - 0.9), Vec3::new(x + 0.3, y + 0.3, gh));
+        }
+    }
+    b.boxa(Surface::Stone, Vec3::new(-hw - 0.5, -0.6, gh), Vec3::new(hw + 0.5, gd + 0.6, gh + 0.5));
+    for (y0, y1) in [(-0.6f32, -0.1f32), (gd + 0.1, gd + 0.6)] {
+        battlements(&mut b, Vec3::new(-hw - 0.5, (y0 + y1) / 2.0, gh + 0.5), Vec3::new(hw + 0.5, (y0 + y1) / 2.0, gh + 0.5), y1 - y0);
+    }
+    // a small roofed lookout on the gatehouse
+    b.boxa(Surface::Stone, Vec3::new(-2.2, gd * 0.3, gh + 0.5), Vec3::new(2.2, gd * 0.7, gh + 3.3));
+    b.cone(Surface::Slate, Vec3::new(0.0, gd * 0.5, gh + 3.3), 2.8, 4.0, 4);
+    // windows over the arch: a pair of tall round-headed ones, and the city's coat (a stone panel)
+    for x in [-1.6f32, 1.6] {
+        b.boxa(Surface::Glass, Vec3::new(x - 0.45, -0.06, gh - 6.2), Vec3::new(x + 0.45, 0.0, gh - 4.2));
+        b.boxa(Surface::Stone, Vec3::new(x - 0.62, -0.18, gh - 6.35), Vec3::new(x + 0.62, 0.0, gh - 6.2));
+        b.cyl(Surface::Stone, Vec3::new(x, -0.05, gh - 4.25), 0.55, 0.12, 10, true);
+    }
+    // banners hanging from the parapet either side of the arch
+    for x in [-4.6f32, 4.6] {
+        b.boxa(Surface::Awning, Vec3::new(x - 0.75, -0.75, gh - 7.5), Vec3::new(x + 0.75, -0.68, gh - 0.4));
+        b.boxa(Surface::Frame, Vec3::new(x - 0.9, -0.8, gh - 0.5), Vec3::new(x + 0.9, -0.6, gh - 0.38));
+    }
+    // two round towers at the front corners, taller than the gatehouse, with tall pointed roofs
+    let (tr, th) = (3.3f32, gh + 5.0);
+    for side in [-1.0f32, 1.0] {
+        let c = Vec3::new(side * (hw + 1.4), gd * 0.35, 0.0);
+        b.cyl(Surface::Stone, c, tr + 0.35, 1.6, 24, false); // a sloped-out plinth
+        b.cyl(Surface::Stone, c, tr, th, 24, true);
+        // a band of corbels and an overhanging top under the roof
+        b.cyl(Surface::Stone, c + Vec3::Z * (th - 0.6), tr + 0.45, 0.6, 24, true);
+        b.cone(Surface::Slate, c + Vec3::Z * th, tr + 0.9, 8.5 + rnd(&mut seed) * 1.0, 24);
+        // a finial
+        b.boxa(Surface::Frame, c + Vec3::new(-0.06, -0.06, th + 8.0), c + Vec3::new(0.06, 0.06, th + 10.6));
+        // arrow slits round the tower, three high
+        for z in [4.0f32, 9.0, 14.0] {
+            for k in 0..4 {
+                let a = -std::f32::consts::FRAC_PI_2 + side * 0.5 + (k as f32 - 1.5) * 0.9 + if z > 8.0 { 0.45 } else { 0.0 };
+                let d = Vec3::new(a.cos(), a.sin(), 0.0);
+                b.boxr(Surface::Glass, c + d * (tr - 0.02) + Vec3::Z * z, Vec3::new(0.12, 0.3, 1.3), Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2));
+                b.boxr(Surface::Stone, c + d * (tr + 0.02) + Vec3::Z * (z - 0.75), Vec3::new(0.6, 0.18, 0.15), Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2));
+            }
+        }
+        // a window high up, with a little roof
+        let a = -std::f32::consts::FRAC_PI_2 + side * 0.15;
+        let d = Vec3::new(a.cos(), a.sin(), 0.0);
+        b.boxr(Surface::Glass, c + d * (tr - 0.02) + Vec3::Z * (th - 3.2), Vec3::new(1.0, 0.3, 1.6), Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2));
+        b.boxr(Surface::Frame, c + d * (tr + 0.02) + Vec3::Z * (th - 4.05), Vec3::new(1.3, 0.25, 0.14), Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2));
+        // the town wall running off to the side, with a walk and battlements on the outer edge
+        let (wl, wh, wt) = (26.0f32, 10.5f32, 2.6f32);
+        let x0 = side * (hw + 1.4 + tr * 0.6);
+        let x1 = side * (hw + 1.4 + tr * 0.6 + wl);
+        let (xa, xb) = if side < 0.0 { (x1, x0) } else { (x0, x1) };
+        b.boxa(Surface::Stone, Vec3::new(xa, gd * 0.35 - wt / 2.0, 0.0), Vec3::new(xb, gd * 0.35 + wt / 2.0, wh));
+        b.boxa(Surface::Stone, Vec3::new(xa, gd * 0.35 - wt / 2.0 - 0.3, 0.0), Vec3::new(xb, gd * 0.35 + wt / 2.0 + 0.3, 1.2));
+        b.boxa(Surface::Stone, Vec3::new(xa, gd * 0.35 - wt / 2.0 - 0.25, wh - 0.35), Vec3::new(xb, gd * 0.35 - wt / 2.0 + 0.35, wh + 0.15));
+        battlements(&mut b, Vec3::new(xa, gd * 0.35 - wt / 2.0 + 0.05, wh + 0.15), Vec3::new(xb, gd * 0.35 - wt / 2.0 + 0.05, wh + 0.15), 0.6);
+        // buttresses along the wall's face
+        let mut x = x0 + side * 6.0;
+        while (x - x1) * side < -2.0 {
+            b.boxa(Surface::Stone, Vec3::new(x - 0.7, gd * 0.35 - wt / 2.0 - 1.4, 0.0), Vec3::new(x + 0.7, gd * 0.35 - wt / 2.0, wh * 0.55));
+            x += side * 7.0;
+        }
+        // a smaller round tower at the wall's end
+        let ce = Vec3::new(x1 + side * 1.2, gd * 0.35, 0.0);
+        b.cyl(Surface::Stone, ce, 2.4, wh + 3.5, 20, true);
+        b.cyl(Surface::Stone, ce + Vec3::Z * (wh + 3.0), 2.75, 0.5, 20, true);
+        b.cone(Surface::Slate, ce + Vec3::Z * (wh + 3.5), 3.1, 6.0, 20);
+    }
+    Building { parts: b.parts }
 }
 
 /// Builds a house.
@@ -734,6 +922,16 @@ mod tests {
                 assert!(m.indices.len() % 3 == 0 && m.indices.iter().all(|&i| (i as usize) < m.vertices.len()));
                 assert!(m.vertices.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
             }
+        }
+    }
+
+    #[test]
+    fn the_city_gate_is_whole() {
+        let g = city_gate(3);
+        for (_, m) in &g.parts {
+            assert!(!m.indices.is_empty());
+            assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()));
+            assert!(m.vertices.iter().all(|v| v.pos.iter().all(|c| c.is_finite() && c.abs() < 80.0)));
         }
     }
 

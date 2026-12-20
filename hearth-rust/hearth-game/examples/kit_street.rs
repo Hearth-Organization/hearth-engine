@@ -366,6 +366,19 @@ fn main() {
                 }
             }
         }
+        // the city gate at the foot of the street (hearth_game::town::city_gate)
+        if std::env::var("GATE").is_ok() {
+            let g = hearth_game::town::city_gate(std::env::var("GATE").ok().and_then(|v| v.parse().ok()).unwrap_or(1));
+            let t = Mat4::from_translation(Vec3::new(mid(-6.0), -14.0, 0.0));
+            for (surf, mesh) in &g.parts {
+                let id = r.add_mesh(mesh).expect("a gate part");
+                let mut m = mats[surf].clone();
+                if *surf == Surface::Awning {
+                    m.color = [0.22, 0.30, 0.62, 1.0];
+                }
+                objs.push(Object { mesh: id, transform: t, material: m });
+            }
+        }
     } else if !houses.is_empty() {
         let mut k = 0usize;
         for (row, (inset, lift)) in [(0.0f32, 0.0f32), (15.0, 5.5)].iter().enumerate() {
@@ -550,6 +563,8 @@ fn main() {
     for shot in &shots {
         let (eye, target) = match shot.as_str() {
             "high" => (Vec3::new(-70.0, -60.0, 70.0), Vec3::new(0.0, 120.0, 10.0)),
+            "gate" => (Vec3::new(6.0, 30.0, 3.0), Vec3::new(0.0, -10.0, 9.0)),
+            "gatewide" => (Vec3::new(-26.0, -60.0, 6.0), Vec3::new(0.0, -10.0, 9.0)),
             "close" => (Vec3::new(0.5, 10.0, 1.7), Vec3::new(-8.0, 22.0, 4.5)),
             "tree" => (Vec3::new(3.0, 4.0, 2.0), Vec3::new(-4.0, 13.0, 6.0)),
             "dapple" => (Vec3::new(1.5, 30.0, 4.5), Vec3::new(-6.0, 37.0, 0.5)),
