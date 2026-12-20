@@ -230,6 +230,7 @@ impl MaterialCache {
             alpha_cutoff: f.alpha_cutoff,
             double_sided: f.double_sided,
             ink: true,
+            painted_detail: 0.0,
             shade: None,
         }
     }

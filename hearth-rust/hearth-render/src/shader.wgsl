@@ -953,6 +953,54 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
     }
     let v = normalize(frame.camera.xyz - i.world);
     var albedo = object.color.rgb * tex.rgb;
+    // Painted detail (toon, `Material::painted_detail`): a picture stretched over a whole building blurs up close,
+    // so where it's magnified it's sharpened against its neighbouring texels, and fine painted grain is laid on in the
+    // world's metres by what the colour is (light plaster, dark timber, reddish sloping roof tiles).
+    if (u32(object.kind.x + 0.5) == 6u && object.motion.w > 0.0) {
+        let amt = object.motion.w;
+        let size = vec2<f32>(textureDimensions(base_tex));
+        let texel = 1.0 / size;
+        // how many screen pixels a texel covers: above 1 the picture is magnified (blurry)
+        let px = 1.0 / max(max(length(duv1 * size), length(duv2 * size)), 1e-4);
+        let mag = smoothstep(0.8, 2.5, px);
+        if (mag > 0.0) {
+            // two rings of neighbours (1.5 and 3 texels): an unsharp mask that crisps edges a few texels wide
+            var b = vec3<f32>(0.0);
+            for (var k = 0; k < 8; k++) {
+                let a = f32(k) * 0.785398;
+                let r = select(1.5, 3.0, k % 2 == 1);
+                b += textureSampleGrad(base_tex, base_sampler, suv + vec2<f32>(cos(a), sin(a)) * texel * r, duv1, duv2).rgb;
+            }
+            b *= 0.125;
+            let sharp = clamp(tex.rgb + (tex.rgb - b) * 2.6 * mag * amt, vec3<f32>(0.0), vec3<f32>(1.0));
+            albedo = object.color.rgb * sharp;
+        }
+        // the grain, in world metres along the way the surface faces, fading out with distance
+        let near = 1.0 - smoothstep(25.0, 60.0, to_eye);
+        if (near > 0.0) {
+            let nn = normalize(i.normal);
+            let an = abs(nn);
+            let w = i.world;
+            let along = select(select(w.xz, w.yz, an.x >= an.y), w.xy, an.z >= an.x && an.z >= an.y);
+            let lum = dot(albedo, vec3<f32>(0.3, 0.59, 0.11));
+            let reddish = smoothstep(0.04, 0.14, albedo.r - albedo.b);
+            let slope = smoothstep(0.25, 0.45, an.z) * (1.0 - smoothstep(0.92, 0.99, an.z));
+            // plaster: soft mottling and fine stipple
+            let mottle = damp_noise(w * 1.3) - 0.5;
+            let stipple = wear_hash(floor(w * 40.0)) - 0.5;
+            let plaster = smoothstep(0.45, 0.7, lum) * (1.0 - reddish * slope);
+            // timber: grain streaks running along the beam
+            let grain = sin((along.x + along.y) * 60.0 + damp_noise(w * 6.0) * 8.0) * 0.5;
+            let timber = (1.0 - smoothstep(0.18, 0.35, lum)) * (1.0 - slope);
+            // roof tiles: rows down the slope, each tile's edge a little darker, tiles staggered
+            let row = fract(w.z * 3.2);
+            let col = fract((w.x + w.y) * 2.6 + floor(w.z * 3.2) * 0.5);
+            let tile = -0.5 * (1.0 - smoothstep(0.0, 0.12, row)) - 0.25 * (1.0 - smoothstep(0.0, 0.06, col)) + (wear_hash(floor(vec3<f32>(w.z * 3.2, (w.x + w.y) * 2.6, 0.0))) - 0.5) * 0.4;
+            let roof = reddish * slope;
+            let d = plaster * (mottle * 0.16 + stipple * 0.06) + timber * grain * 0.18 + roof * tile * 0.3;
+            albedo = albedo * (1.0 + d * amt * near);
+        }
+    }
     // A huge ground picture streamed in pages, by where this is on the ground.
     if (object.kind.w > 0.5 && frame.vt_more.z > 0.5) {
         let vuv = (i.world.xy - frame.vt.xy) / max(frame.vt.zw, vec2<f32>(0.001));

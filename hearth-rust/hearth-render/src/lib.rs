@@ -156,6 +156,11 @@ pub struct Material {
     /// Toon materials: drawn with the scene's ink lines (`Post::ink`). Anime draws lines on characters and props,
     /// not on the painted background (ground, hills, trees, sky): turn it off for those.
     pub ink: bool,
+    /// Toon materials: painted detail for blurry pictures (a model made from one picture, its texture stretched over
+    /// a whole building): the picture sharpened where it's seen up close, and fine painted grain laid on in the
+    /// world's metres by what the colour is (plaster, timber, roof tiles), so walls stay crisp near the camera
+    /// (0 off, 1 full).
+    pub painted_detail: f32,
     /// (Toon materials use `clear_coat` as anime hair's shine band: 0 none, 1 the usual ring across the hair.)
     /// Toon materials: the colour the shadow side is painted (times the colour picture), as VRM models (VRoid
     /// Studio) give it; none: the scene's own cool shadow tone.
@@ -223,7 +228,7 @@ impl MaterialKind {
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false, ink: true, shade: None }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false, ink: true, painted_detail: 0.0, shade: None }
     }
 }
 
@@ -2554,7 +2559,7 @@ impl Renderer {
             relief: [m.height_scale.max(0.0), if m.height_map.is_some() { 1.0 } else { 0.0 }, m.ground_blend.max(0.0), if self.ground_now.is_some() { 1.0 } else { 0.0 }],
             ground: self.ground_now.map(|g| [g.min[0], g.min[1], g.size[0].max(0.001), g.size[1].max(0.001)]).unwrap_or([0.0, 0.0, 1.0, 1.0]),
             // no height map: flat at the lowest (the white stand-in reads as 1)
-            motion: [m.sway.max(0.0), m.alpha_cutoff.clamp(0.0, 1.0), if m.kind == MaterialKind::Toon { m.clear_coat.clamp(0.0, 2.0) } else { 0.0 }, 0.0],
+            motion: [m.sway.max(0.0), m.alpha_cutoff.clamp(0.0, 1.0), if m.kind == MaterialKind::Toon { m.clear_coat.clamp(0.0, 2.0) } else { 0.0 }, if m.kind == MaterialKind::Toon { m.painted_detail.clamp(0.0, 1.0) } else { 0.0 }],
             prev_model: prev.to_cols_array_2d(),
             kind: [m.kind as u32 as f32, if m.kind == MaterialKind::Toon { if m.ink { 1.0 } else { 0.0 } } else { m.clear_coat.clamp(0.0, 1.0) }, if m.occlusion_map.is_some() { 1.0 } else { 0.0 }, if m.virtual_texture { 1.0 } else { 0.0 }],
             scatter: match (m.kind, m.shade) {

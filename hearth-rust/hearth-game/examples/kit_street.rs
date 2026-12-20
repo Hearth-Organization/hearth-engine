@@ -228,6 +228,7 @@ fn load(r: &mut Renderer, path: &Path, height_ft: f32, turn: f32) -> Option<Piec
                 texture: ma.and_then(|m| m.texture).and_then(|i| tex.get(&i).copied()),
                 normal_map: ma.and_then(|m| m.normal_map).and_then(|i| bumps.get(&i).copied()),
                 normal_strength: 0.8,
+                painted_detail: std::env::var("DETAIL").ok().and_then(|v| v.parse().ok()).unwrap_or(1.0),
                 shade: Some([0.62, 0.62, 0.80]),
                 // anime backgrounds are painted without outlines (only characters are inked)
                 ink: false,
@@ -436,6 +437,7 @@ fn main() {
     for shot in &shots {
         let (eye, target) = match shot.as_str() {
             "high" => (Vec3::new(-70.0, -60.0, 70.0), Vec3::new(0.0, 120.0, 10.0)),
+            "close" => (Vec3::new(0.5, 10.0, 1.7), Vec3::new(-8.0, 22.0, 4.5)),
             "square" => (Vec3::new(-8.0, 112.0, h(112.0) + 1.8), Vec3::new(4.0, 170.0, h(150.0) + 18.0)),
             _ => (Vec3::new(-1.5, 6.0, 1.75), Vec3::new(0.5, 120.0, h(120.0) + 10.0)),
         };
