@@ -459,17 +459,27 @@ fn main() {
     let brush = r.add_texture(&brush_picture(128), 128, 128).unwrap();
     let crowns: Vec<(MeshId, MeshId)> = (0..4).map(|_| (r.add_mesh(&anime_crown(&mut seed, 11)).unwrap(), r.add_mesh(&crown_strokes(&mut seed, 140)).unwrap())).collect();
     let trunk = r.add_mesh(&hearth_render::shapes::cylinder(10)).unwrap();
-    let mut tree = |objs: &mut Vec<Object>, at: Vec3, size: f32, k: usize| {
-        let (crown, strokes) = crowns[k % crowns.len()];
-        let c = [[0.20, 0.34, 0.14], [0.26, 0.38, 0.16], [0.18, 0.30, 0.16]][k % 3];
-        objs.push(Object { mesh: trunk, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.25 * size / 5.0, 0.25 * size / 5.0, size * 0.55), Quat::IDENTITY, at), material: toon([0.42, 0.28, 0.18]) });
-        let t = Mat4::from_scale_rotation_translation(Vec3::splat(size * 0.5), Quat::IDENTITY, at + Vec3::Z * size * 0.7);
-        objs.push(Object { mesh: crown, transform: t, material: Material { shade: Some([0.30, 0.38, 0.48]), ..toon(c) } });
-        objs.push(Object { mesh: strokes, transform: t, material: Material { texture: Some(brush), alpha_cutoff: 0.5, double_sided: true, ink: false, shade: Some([0.30, 0.38, 0.48]), ..toon([c[0] * 1.15, c[1] * 1.12, c[2] * 1.05]) } });
+    // anime trees (hearth_game::anime_trees): ragged clusters, dark cores, warm lit tops, highlight flecks, branches
+    let leaf_tex = r.add_texture(&hearth_game::anime_trees::leaf_picture(256), 256, 256).unwrap();
+    let variants: Vec<[MeshId; 5]> = (0..6u64).map(|k| {
+        let t = hearth_game::anime_trees::anime_tree(k * 31 + 7, 1.0);
+        [r.add_mesh(&t.bark).unwrap(), r.add_mesh(&t.cores).unwrap(), r.add_mesh(&t.leaves).unwrap(), r.add_mesh(&t.flecks).unwrap(), r.add_mesh(&t.shadow_leaves).unwrap()]
+    }).collect();
+    let _ = (&crowns, brush, trunk);
+    let tree = |objs: &mut Vec<Object>, at: Vec3, size: f32, k: usize| {
+        let [bark, cores, leaves, flecks, dark] = variants[k % variants.len()];
+        let t = Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_z(k as f32 * 1.7), at);
+        let shade = Some([0.24, 0.40, 0.66]);
+        let lit = [[0.36, 0.52, 0.16], [0.40, 0.55, 0.18], [0.33, 0.49, 0.18]][k % 3];
+        objs.push(Object { mesh: bark, transform: t, material: Material { shade: Some([0.5, 0.5, 0.65]), ..toon([0.30, 0.22, 0.17]) } });
+        objs.push(Object { mesh: cores, transform: t, material: Material { shade: Some([0.55, 0.65, 0.85]), ..toon([0.06, 0.15, 0.10]) } });
+        objs.push(Object { mesh: leaves, transform: t, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade, ..toon(lit) } });
+        objs.push(Object { mesh: dark, transform: t, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: Some([0.6, 0.7, 0.85]), ..toon([0.11, 0.24, 0.15]) } });
+        objs.push(Object { mesh: flecks, transform: t, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade, ..toon([0.74, 0.84, 0.34]) } });
     };
     for (n, &(side, y, fx)) in fronts.iter().enumerate() {
         if n % 4 == 2 {
-            tree(&mut objs, Vec3::new(fx - side * 0.9, y + 3.0, h(y)), 5.2, n);
+            tree(&mut objs, Vec3::new(fx - side * 1.0, y + 3.0, h(y)), 8.5, n);
         }
     }
     for (k, (x, y, s)) in [(-18.0f32, 140.0f32, 7.0f32), (18.0, 138.0, 8.0), (-30.0, 180.0, 9.0), (30.0, 185.0, 10.0), (-45.0, 205.0, 9.0), (45.0, 210.0, 11.0), (-20.0, 196.0, 7.0), (22.0, 200.0, 8.0), (-40.0, 30.0, 8.0), (42.0, 60.0, 9.0), (-38.0, 95.0, 8.0), (40.0, 110.0, 9.0)].iter().enumerate() {
@@ -500,6 +510,7 @@ fn main() {
         let (eye, target) = match shot.as_str() {
             "high" => (Vec3::new(-70.0, -60.0, 70.0), Vec3::new(0.0, 120.0, 10.0)),
             "close" => (Vec3::new(0.5, 10.0, 1.7), Vec3::new(-8.0, 22.0, 4.5)),
+            "tree" => (Vec3::new(3.0, 4.0, 2.0), Vec3::new(-4.0, 13.0, 6.0)),
             "roofs" => (Vec3::new(14.0, 0.0, 30.0), Vec3::new(-6.0, 30.0, 8.0)),
             "square" => (Vec3::new(-8.0, 112.0, h(112.0) + 1.8), Vec3::new(4.0, 170.0, h(150.0) + 18.0)),
             _ => (Vec3::new(-1.5, 6.0, 1.75), Vec3::new(0.5, 120.0, h(120.0) + 10.0)),

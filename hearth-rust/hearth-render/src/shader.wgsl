@@ -1122,7 +1122,8 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
             c += lit_tone * lit;
         }
         // rim light round the edge (strongest on the lit side)
-        let rim = smoothstep(0.66, 0.7, 1.0 - nv) * (0.3 + 0.7 * lit);
+        // (none on cut-out leaves and grass: their cards turn edge-on everywhere and would all glow)
+        let rim = smoothstep(0.66, 0.7, 1.0 - nv) * (0.3 + 0.7 * lit) * select(1.0, 0.0, object.motion.y > 0.0);
         c += albedo / PI * sun * rim * 0.45;
         // anime hair's shine band (the "angel ring"): a bright ring across the hair where it turns from the top of the
         // head towards the eye, its edges broken into strands; strength from the material (Toon hair's clear coat)
