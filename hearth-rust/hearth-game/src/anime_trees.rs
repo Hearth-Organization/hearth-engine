@@ -161,7 +161,7 @@ pub fn anime_tree(seed: u64, height: f32) -> AnimeTree {
             let ph = rnd(&mut s) * std::f32::consts::TAU;
             let d = Vec3::new(th.sin() * ph.cos(), th.sin() * ph.sin(), th.cos());
             let at = c + d * r * 1.02;
-            card(&mut flecks, at, d, r * (0.1 + rnd(&mut s) * 0.08), rnd(&mut s) * std::f32::consts::TAU);
+            card(&mut flecks, at, d, r * (0.06 + rnd(&mut s) * 0.05), rnd(&mut s) * std::f32::consts::TAU);
         }
     }
     let _ = Quat::IDENTITY;

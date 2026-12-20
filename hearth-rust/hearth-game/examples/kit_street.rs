@@ -477,13 +477,13 @@ fn main() {
     let tree = |objs: &mut Vec<Object>, at: Vec3, size: f32, k: usize| {
         let [bark, cores, leaves, flecks, dark] = variants[k % variants.len()];
         let t = Mat4::from_scale_rotation_translation(Vec3::splat(size), Quat::from_rotation_z(k as f32 * 1.7), at);
-        let shade = Some([0.24, 0.40, 0.66]);
-        let lit = [[0.36, 0.52, 0.16], [0.40, 0.55, 0.18], [0.33, 0.49, 0.18]][k % 3];
+        let shade = Some([0.18, 0.32, 0.58]);
+        let lit = [[0.40, 0.58, 0.14], [0.45, 0.60, 0.16], [0.36, 0.54, 0.15]][k % 3];
         objs.push(Object { mesh: bark, transform: t, material: Material { shade: Some([0.5, 0.5, 0.65]), ..toon([0.30, 0.22, 0.17]) } });
         objs.push(Object { mesh: cores, transform: t, material: Material { shade: Some([0.55, 0.65, 0.85]), ..toon([0.06, 0.15, 0.10]) } });
         objs.push(Object { mesh: leaves, transform: t, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade, ..toon(lit) } });
-        objs.push(Object { mesh: dark, transform: t, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: Some([0.6, 0.7, 0.85]), ..toon([0.11, 0.24, 0.15]) } });
-        objs.push(Object { mesh: flecks, transform: t, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade, ..toon([0.74, 0.84, 0.34]) } });
+        objs.push(Object { mesh: dark, transform: t, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: Some([0.6, 0.7, 0.85]), ..toon([0.07, 0.17, 0.11]) } });
+        objs.push(Object { mesh: flecks, transform: t, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade, ..toon([0.56, 0.70, 0.22]) } });
     };
     for (n, &(side, y, fx)) in fronts.iter().enumerate() {
         if n % 4 == 2 {
@@ -519,6 +519,7 @@ fn main() {
             "high" => (Vec3::new(-70.0, -60.0, 70.0), Vec3::new(0.0, 120.0, 10.0)),
             "close" => (Vec3::new(0.5, 10.0, 1.7), Vec3::new(-8.0, 22.0, 4.5)),
             "tree" => (Vec3::new(3.0, 4.0, 2.0), Vec3::new(-4.0, 13.0, 6.0)),
+            "dapple" => (Vec3::new(1.5, 30.0, 4.5), Vec3::new(-6.0, 37.0, 0.5)),
             "roofs" => (Vec3::new(14.0, 0.0, 30.0), Vec3::new(-6.0, 30.0, 8.0)),
             "square" => (Vec3::new(-8.0, 112.0, h(112.0) + 1.8), Vec3::new(4.0, 170.0, h(150.0) + 18.0)),
             _ => (Vec3::new(-1.5, 6.0, 1.75), Vec3::new(0.5, 120.0, h(120.0) + 10.0)),
