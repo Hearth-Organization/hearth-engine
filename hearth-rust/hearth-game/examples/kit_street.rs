@@ -526,7 +526,7 @@ fn main() {
             ray_tracing: false,
             exposure: 1.0,
             objects: objs.clone(),
-            post: Post { ink: 0.0, flat_tone: true, bloom: 0.08, bloom_threshold: 0.85, saturation: 1.05, contrast: 1.05, warmth: 0.06, light_wash: 0.15, light_wash_from: 300.0, vignette: 0.08, ao: 0.7, smooth_edges: true, ..Post::default() },
+            post: Post { ink: 0.0, flat_tone: true, bloom: 0.08, bloom_threshold: 0.85, saturation: 1.05, contrast: 1.05, warmth: 0.06, light_wash: 0.15, light_wash_from: 300.0, vignette: 0.08, ao: std::env::var("AO").ok().and_then(|v| v.parse().ok()).unwrap_or(0.7), smooth_edges: std::env::var("NOFXAA").is_err(), ..Post::default() },
             ..Scene::default()
         };
         let img = r.render(&scene).expect("a frame");

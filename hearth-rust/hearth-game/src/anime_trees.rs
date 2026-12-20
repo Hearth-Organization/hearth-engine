@@ -171,7 +171,9 @@ pub fn anime_tree(seed: u64, height: f32) -> AnimeTree {
 /// A leaf-cluster brush stamp (RGBA, alpha cut out): a dozen small pointed leaves fanned into a clump with a
 /// ragged edge, slightly lighter toward the tips; a painter's foliage brush.
 pub fn leaf_picture(n: usize) -> Vec<u8> {
-    let mut img = vec![0u8; n * n * 4];
+    // the colour everywhere is leaf grey (only the alpha cuts the shape), so filtering never pulls a pale or dark
+    // fringe in from outside the leaves
+    let mut img: Vec<u8> = (0..n * n).flat_map(|_| [214u8, 214, 214, 0]).collect();
     let mut s = 0x1eafu64;
     let leaves: Vec<(f32, f32, f32, f32)> = (0..34)
         .map(|_| {
