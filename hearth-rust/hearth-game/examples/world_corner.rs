@@ -180,6 +180,50 @@ fn anime_crown(seed: &mut u64, clumps: usize) -> MeshData {
     m
 }
 
+/// A painted leaf-clump brush stamp: a scalloped blob with a ragged edge, cut out by its alpha (the brush strokes an
+/// anime background painter dabs round a tree's clumps).
+fn brush_picture(n: usize) -> Vec<u8> {
+    let mut v = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        for x in 0..n {
+            let (u, w) = (x as f32 / n as f32 * 2.0 - 1.0, y as f32 / n as f32 * 2.0 - 1.0);
+            let a = w.atan2(u);
+            let r = (u * u + w * w).sqrt();
+            // five or six rounded lobes, a leafy ragged rim
+            let edge = 0.72 + 0.16 * (a * 5.0).cos().abs() + 0.05 * (a * 23.0).sin();
+            let inside = r < edge;
+            let k = (0.92 + 0.08 * (1.0 - r)) * 255.0;
+            v.extend_from_slice(&[k as u8, k as u8, k as u8, if inside { 255 } else { 0 }]);
+        }
+    }
+    v
+}
+
+/// The brush strokes round an anime crown: cards set over the clumps' surfaces, facing out, every corner lit as the
+/// crown's one round mass (its facing taken from the crown's middle, the "transferred normals" of anime foliage).
+fn crown_strokes(seed: &mut u64, count: usize) -> MeshData {
+    let mut m = MeshData::default();
+    for _ in 0..count {
+        let th = (rng(seed) * 2.0 - 1.0).acos() * 0.9;
+        let ph = rng(seed) * std::f32::consts::TAU;
+        let d = Vec3::new(th.sin() * ph.cos(), th.sin() * ph.sin(), th.cos() * 0.85 - 0.05);
+        let centre = d * (0.80 + rng(seed) * 0.18);
+        let size = 0.22 + rng(seed) * 0.16;
+        let n = (centre * Vec3::new(1.0, 1.0, 1.25) + Vec3::Z * 0.15).normalize();
+        let t1 = n.cross(Vec3::Z).normalize_or(Vec3::X);
+        let t2 = n.cross(t1);
+        let spin = rng(seed) * std::f32::consts::TAU;
+        let (a, b) = (t1 * spin.cos() + t2 * spin.sin(), t2 * spin.cos() - t1 * spin.sin());
+        let base = m.vertices.len() as u32;
+        for (du, dv, uu, vv) in [(-1.0f32, -1.0f32, 0.0, 1.0), (1.0, -1.0, 1.0, 1.0), (-1.0, 1.0, 0.0, 0.0), (1.0, 1.0, 1.0, 0.0)] {
+            let p = centre + (a * du + b * dv) * size + n * 0.04;
+            m.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: [uu, vv] });
+        }
+        m.indices.extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+    }
+    m
+}
+
 /// An anime pine: three stacked tiers, each a cone with a soft round shading, slightly drooping edges.
 fn anime_pine() -> MeshData {
     let mut m = MeshData::default();
@@ -200,6 +244,348 @@ fn anime_pine() -> MeshData {
         }
     }
     m
+}
+
+// ---------------------------------------------------------------- anime towns
+// The towns of these shows (Overlord's fortress cities, Jobless Reincarnation's painted villages and stone cities,
+// So I'm a Spider's kingdoms): European-style half-timbered houses (cream plaster, dark beams, windows with white
+// frames, steep gable roofs in orange, red, blue and teal, chimneys, upper floors jutting out), cobbled streets from
+// the gates to a square with a fountain, fortress cities ringed by more than one wall of white stone with round
+// towers under pointed slate spires, and a white castle of tall towers and very steep blue roofs. Ours, made from
+// parts: nothing copied from any show.
+
+/// A painted picture made per pixel (RGBA).
+fn picture(n: usize, f: impl Fn(f32, f32) -> [f32; 3]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        for x in 0..n {
+            let c = f(x as f32 / n as f32, y as f32 / n as f32);
+            v.extend_from_slice(&[(c[0].clamp(0.0, 1.0) * 255.0) as u8, (c[1].clamp(0.0, 1.0) * 255.0) as u8, (c[2].clamp(0.0, 1.0) * 255.0) as u8, 255]);
+        }
+    }
+    v
+}
+
+/// One bay of a half-timbered wall (2.5 m wide, one 3 m storey): plaster, the dark frame, a brace, a window.
+fn timber_picture(n: usize) -> Vec<u8> {
+    picture(n, |u, v| {
+        let plaster = [0.96, 0.92, 0.82];
+        let beam = [0.30, 0.20, 0.14];
+        let b = 0.045;
+        if u < b || u > 1.0 - b || v < b * 1.2 || v > 1.0 - b * 1.2 || (v - 0.55).abs() < b * 0.5 {
+            return beam;
+        }
+        // a window: white frame, blue-grey glass, a cross
+        let (wu, wv) = ((u - 0.5) / 0.22, (v - 0.36) / 0.2);
+        if wu.abs() < 1.0 && wv.abs() < 1.0 {
+            if wu.abs() > 0.82 || wv.abs() > 0.8 || wu.abs() < 0.08 || wv.abs() < 0.08 {
+                return [0.97, 0.96, 0.93];
+            }
+            return [0.38 + v * 0.2, 0.52 + v * 0.15, 0.64];
+        }
+        // a flower box under it
+        if (u - 0.5).abs() < 0.25 && (v - 0.6).abs() < 0.035 {
+            return if ((u * 40.0).sin() > 0.3) { [0.86, 0.30, 0.36] } else { [0.30, 0.58, 0.26] };
+        }
+        // braces in the lower half
+        let d = ((u - (v - 0.55) / 0.45 * 0.9)).abs();
+        if v > 0.6 && d < b * 0.7 && (u < 0.24 || u > 0.76) {
+            return beam;
+        }
+        let speck = ((u * 91.0).sin() * (v * 73.0).sin()) * 0.015;
+        [plaster[0] + speck, plaster[1] + speck, plaster[2] + speck]
+    })
+}
+
+/// Roof tiles in rows (greyish white: the material's colour tints it).
+fn tile_picture(n: usize) -> Vec<u8> {
+    picture(n, |u, v| {
+        let row = (v * 8.0).fract();
+        let col = (u * 6.0 + if ((v * 8.0) as i32) % 2 == 0 { 0.0 } else { 0.5 }).fract();
+        let k = 0.78 + 0.22 * row.powf(0.6) - if row > 0.9 { 0.25 } else { 0.0 } - if col < 0.05 { 0.12 } else { 0.0 };
+        [k, k, k]
+    })
+}
+
+/// Pale stone blocks (walls, towers, the castle).
+fn stone_picture(n: usize) -> Vec<u8> {
+    picture(n, |u, v| {
+        let rows = 6.0;
+        let r = (v * rows) as i32;
+        let off = if r % 2 == 0 { 0.0 } else { 0.5 };
+        let cu = (u * 3.0 + off).fract();
+        let cv = (v * rows).fract();
+        let mortar = cu < 0.03 || cv < 0.06;
+        let shade = 0.93 + 0.05 * (((u * 3.0 + off).floor() * 12.9 + r as f32 * 78.2).sin());
+        if mortar { [0.72, 0.70, 0.66] } else { [shade, shade * 0.98, shade * 0.93] }
+    })
+}
+
+/// Cobbles for streets and squares.
+fn cobble_picture(n: usize) -> Vec<u8> {
+    picture(n, |u, v| {
+        let (gu, gv) = (u * 8.0, v * 8.0);
+        let (fu, fv) = (gu.fract() - 0.5, gv.fract() - 0.5);
+        let d = (fu * fu + fv * fv).sqrt();
+        let k = 0.70 + 0.12 * ((gu.floor() * 3.1 + gv.floor() * 7.7).sin()) - if d > 0.42 { 0.2 } else { 0.0 };
+        [k, k * 0.96, k * 0.9]
+    })
+}
+
+/// A box with its sides' pictures laid by the metre (`tile_w` across, `tile_h` up), no top or bottom.
+fn walls_box(w: f32, d: f32, z0: f32, z1: f32, tile_w: f32, tile_h: f32) -> MeshData {
+    let mut m = MeshData::default();
+    let (x, y) = (w / 2.0, d / 2.0);
+    let sides = [([-x, -y], [x, -y], [0.0, -1.0]), ([x, -y], [x, y], [1.0, 0.0]), ([x, y], [-x, y], [0.0, 1.0]), ([-x, y], [-x, -y], [-1.0, 0.0])];
+    for (a, b, n) in sides {
+        let len = ((b[0] - a[0]) as f32).hypot(b[1] - a[1]);
+        let base = m.vertices.len() as u32;
+        for (p, uu) in [(a, 0.0), (b, len / tile_w)] {
+            for (z, vv) in [(z0, (z1 - z0) / tile_h), (z1, 0.0)] {
+                m.vertices.push(Vertex { pos: [p[0], p[1], z], normal: [n[0], n[1], 0.0], uv: [uu, vv] });
+            }
+        }
+        m.indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
+    }
+    m
+}
+
+/// A gable roof over a w x d house (ridge along x), eaves at z0, overhanging by `o`; and its two gable triangles.
+fn gable(w: f32, d: f32, z0: f32, rise: f32, o: f32) -> (MeshData, MeshData) {
+    let mut roof = MeshData::default();
+    let (x, y) = (w / 2.0 + o, d / 2.0 + o);
+    let slope = (rise * rise + y * y).sqrt();
+    for side in [-1.0f32, 1.0] {
+        let n = Vec3::new(0.0, side * rise, y).normalize();
+        let base = roof.vertices.len() as u32;
+        for (px, uu) in [(-x, 0.0), (x, 2.0 * x / 2.0)] {
+            for (py, pz, vv) in [(side * y, z0 - o * rise / y, slope / 2.0), (0.0, z0 + rise, 0.0)] {
+                roof.vertices.push(Vertex { pos: [px, py, pz], normal: n.into(), uv: [uu, vv] });
+            }
+        }
+        if side < 0.0 {
+            roof.indices.extend_from_slice(&[base, base + 2, base + 1, base + 1, base + 2, base + 3]);
+        } else {
+            roof.indices.extend_from_slice(&[base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+        }
+    }
+    let mut ends = MeshData::default();
+    for side in [-1.0f32, 1.0] {
+        let base = ends.vertices.len() as u32;
+        let px = side * w / 2.0;
+        for (py, pz, uu, vv) in [(-d / 2.0, z0, 0.0, 1.0), (d / 2.0, z0, d / 2.5, 1.0), (0.0, z0 + rise * (d / 2.0) / y, d / 5.0, 1.0 - rise / 3.0)] {
+            ends.vertices.push(Vertex { pos: [px, py, pz], normal: [side, 0.0, 0.0], uv: [uu, vv] });
+        }
+        if side > 0.0 {
+            ends.indices.extend_from_slice(&[base, base + 1, base + 2]);
+        } else {
+            ends.indices.extend_from_slice(&[base, base + 2, base + 1]);
+        }
+    }
+    (roof, ends)
+}
+
+/// A round tower's wall (stone, laid by the metre).
+fn tower_mesh(r: f32, h: f32) -> MeshData {
+    let mut m = MeshData::default();
+    let sides = 16;
+    let around = std::f32::consts::TAU * r;
+    for i in 0..=sides {
+        let a = i as f32 / sides as f32 * std::f32::consts::TAU;
+        let (c, s) = (a.cos(), a.sin());
+        for (z, vv) in [(0.0, h / 4.0), (h, 0.0)] {
+            m.vertices.push(Vertex { pos: [c * r, s * r, z], normal: [c, s, 0.0], uv: [i as f32 / sides as f32 * around / 4.0, vv] });
+        }
+    }
+    for i in 0..sides as u32 {
+        let a = i * 2;
+        m.indices.extend_from_slice(&[a, a + 2, a + 1, a + 1, a + 2, a + 3]);
+    }
+    m
+}
+
+/// A pointed spire (tiles laid along it), a little wider than the tower it caps.
+fn spire_mesh(r: f32, h: f32) -> MeshData {
+    let mut m = MeshData::default();
+    let sides = 16;
+    for i in 0..=sides {
+        let a = i as f32 / sides as f32 * std::f32::consts::TAU;
+        let (c, s) = (a.cos(), a.sin());
+        let n = Vec3::new(c * h, s * h, r).normalize();
+        m.vertices.push(Vertex { pos: [c * r, s * r, 0.0], normal: n.into(), uv: [i as f32 / sides as f32 * 4.0, h / 3.0] });
+        m.vertices.push(Vertex { pos: [0.0, 0.0, h], normal: n.into(), uv: [i as f32 / sides as f32 * 4.0, 0.0] });
+    }
+    for i in 0..sides as u32 {
+        let a = i * 2;
+        m.indices.extend_from_slice(&[a, a + 2, a + 1]);
+    }
+    m
+}
+
+struct TownKit {
+    timber: hearth_render::TextureId,
+    tiles: hearth_render::TextureId,
+    stone: hearth_render::TextureId,
+    cobble: hearth_render::TextureId,
+    cube: hearth_render::MeshId,
+}
+
+/// A fortress city round `centre`: three rings of white walls with round towers and spired gatehouses, cobbled
+/// streets from the gates to a fountain square, half-timbered houses along the streets, a castle in the middle.
+/// `ground` gives the land's height, `wet` says where water is (no house there).
+fn fortress_city(r: &mut Renderer, kit: &TownKit, centre: Vec3, radius: f32, gates: &[f32], ground: &dyn Fn(f32, f32) -> f32, wet: &dyn Fn(f32, f32) -> bool, seed: &mut u64) -> Vec<Object> {
+    let mut objs = Vec::new();
+    let roofs = [[0.86, 0.40, 0.24], [0.80, 0.26, 0.22], [0.32, 0.46, 0.72], [0.26, 0.56, 0.58], [0.58, 0.36, 0.26]];
+    let wall_mat = |c: [f32; 3]| Material { texture: Some(kit.timber), ..toon(c, 0.9) };
+    let stone = Material { texture: Some(kit.stone), ..toon([1.0, 0.99, 0.96], 0.9) };
+    let slate = |c: [f32; 3]| Material { texture: Some(kit.tiles), shade: Some([0.5, 0.55, 0.75]), ..toon(c, 0.8) };
+    let at = |x: f32, y: f32| Vec3::new(x, y, ground(x, y));
+    // streets: from each gate to the middle, and two ring streets inside the walls
+    let rings = [radius * 0.38, radius * 0.68, radius];
+    let street_w = 9.0;
+    let near_street = |p: Vec3| -> Option<(f32, Vec3)> {
+        // the nearest street and the way it runs there
+        let d = p - centre;
+        let dist = d.truncate().length();
+        let ang = d.y.atan2(d.x);
+        let mut best: Option<(f32, Vec3)> = None;
+        for &g in gates {
+            let diff = ((ang - g + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI).abs();
+            let off = (diff.sin() * dist).abs();
+            if diff < 1.2 && best.map_or(true, |b| off < b.0) {
+                best = Some((off, Vec3::new(g.cos(), g.sin(), 0.0)));
+            }
+        }
+        for &rr in &rings[..2] {
+            let off = (dist - (rr - 30.0)).abs();
+            if best.map_or(true, |b| off < b.0) {
+                best = Some((off, Vec3::new(-ang.sin(), ang.cos(), 0.0)));
+            }
+        }
+        best
+    };
+    // cobbled streets, laid in short pieces that follow the ground
+    let cobble_mesh = r.add_mesh(&shapes::subdivide(&shapes::plane(1.0), 0)).unwrap();
+    let cobble = Material { texture: Some(kit.cobble), uv_scale: 0.25, ..toon_bg([0.92, 0.88, 0.80]) };
+    for &g in gates {
+        let dir = Vec3::new(g.cos(), g.sin(), 0.0);
+        let mut t = 26.0;
+        while t < radius + 20.0 {
+            let p = centre + dir * t;
+            objs.push(Object { mesh: cobble_mesh, transform: Mat4::from_scale_rotation_translation(Vec3::new(10.0, street_w, 1.0), Quat::from_rotation_z(g), Vec3::new(p.x, p.y, ground(p.x, p.y) + 0.25)), material: cobble.clone() });
+            t += 8.0;
+        }
+    }
+    for &rr in &rings[..2] {
+        let n = (std::f32::consts::TAU * (rr - 30.0) / 8.0) as usize;
+        for k in 0..n {
+            let a = k as f32 / n as f32 * std::f32::consts::TAU;
+            let p = centre + Vec3::new(a.cos(), a.sin(), 0.0) * (rr - 30.0);
+            objs.push(Object { mesh: cobble_mesh, transform: Mat4::from_scale_rotation_translation(Vec3::new(10.0, street_w, 1.0), Quat::from_rotation_z(a + 1.5708), Vec3::new(p.x, p.y, ground(p.x, p.y) + 0.25)), material: cobble.clone() });
+        }
+    }
+    // the square with its fountain, on the main street halfway out
+    let sq = centre + Vec3::new(gates[0].cos(), gates[0].sin(), 0.0) * rings[0] * 1.2;
+    let sqz = ground(sq.x, sq.y);
+    objs.push(Object { mesh: cobble_mesh, transform: Mat4::from_scale_rotation_translation(Vec3::new(46.0, 46.0, 1.0), Quat::IDENTITY, Vec3::new(sq.x, sq.y, sqz + 0.3)), material: cobble.clone() });
+    let basin = r.add_mesh(&tower_mesh(5.0, 1.0)).unwrap();
+    objs.push(Object { mesh: basin, transform: Mat4::from_translation(Vec3::new(sq.x, sq.y, sqz)), material: stone.clone() });
+    objs.push(Object { mesh: kit.cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(9.6, 9.6, 0.2), Quat::IDENTITY, Vec3::new(sq.x, sq.y, sqz + 0.8)), material: toon_bg([0.40, 0.70, 0.92]) });
+    let pillar = r.add_mesh(&tower_mesh(0.7, 3.2)).unwrap();
+    objs.push(Object { mesh: pillar, transform: Mat4::from_translation(Vec3::new(sq.x, sq.y, sqz)), material: stone.clone() });
+    // the walls: stone with battlements, a round tower every so often, spired gatehouses where streets meet them
+    let tower = r.add_mesh(&tower_mesh(1.0, 1.0)).unwrap();
+    let spire = r.add_mesh(&spire_mesh(1.0, 1.0)).unwrap();
+    for (ri, &rr) in rings.iter().enumerate() {
+        let wall_h = 9.0 + ri as f32 * 3.0;
+        let segs = (std::f32::consts::TAU * rr / 12.0) as usize;
+        for k in 0..segs {
+            let a = (k as f32 + 0.5) / segs as f32 * std::f32::consts::TAU;
+            if gates.iter().any(|&g| ((a - g + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI).abs() < 10.0 / rr) {
+                continue; // the gateway
+            }
+            let p = at(centre.x + a.cos() * rr, centre.y + a.sin() * rr);
+            let len = std::f32::consts::TAU * rr / segs as f32 + 0.6;
+            objs.push(Object { mesh: kit.cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(len, 3.4, wall_h + 4.0), Quat::from_rotation_z(a + 1.5708), p + Vec3::Z * (wall_h / 2.0 - 2.0)), material: stone.clone() });
+            // battlements: a merlon every other piece
+            for m in 0..3 {
+                let t = (m as f32 - 1.0) / 3.0 * len;
+                let q = p + Vec3::new(-a.sin(), a.cos(), 0.0) * t + Vec3::new(a.cos(), a.sin(), 0.0) * 1.3;
+                objs.push(Object { mesh: kit.cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(1.6, 0.9, 1.6), Quat::from_rotation_z(a + 1.5708), q + Vec3::Z * (wall_h + 0.8)), material: stone.clone() });
+            }
+        }
+        let towers = (std::f32::consts::TAU * rr / 70.0).max(6.0) as usize;
+        for k in 0..towers {
+            let a = k as f32 / towers as f32 * std::f32::consts::TAU;
+            let p = at(centre.x + a.cos() * rr, centre.y + a.sin() * rr);
+            let (tr, th) = (4.5 + ri as f32 * 0.8, wall_h + 8.0);
+            objs.push(Object { mesh: tower, transform: Mat4::from_scale_rotation_translation(Vec3::new(tr, tr, th + 4.0), Quat::IDENTITY, p - Vec3::Z * 4.0), material: stone.clone() });
+            objs.push(Object { mesh: spire, transform: Mat4::from_scale_rotation_translation(Vec3::new(tr * 1.18, tr * 1.18, tr * 2.6), Quat::IDENTITY, p + Vec3::Z * th), material: slate([0.30, 0.42, 0.70]) });
+        }
+        for &g in gates {
+            for side in [-1.0f32, 1.0] {
+                let a = g + side * 13.0 / rr;
+                let p = at(centre.x + a.cos() * rr, centre.y + a.sin() * rr);
+                let (tr, th) = (6.0 + ri as f32, wall_h + 14.0);
+                objs.push(Object { mesh: tower, transform: Mat4::from_scale_rotation_translation(Vec3::new(tr, tr, th + 4.0), Quat::IDENTITY, p - Vec3::Z * 4.0), material: stone.clone() });
+                objs.push(Object { mesh: spire, transform: Mat4::from_scale_rotation_translation(Vec3::new(tr * 1.18, tr * 1.18, tr * 3.0), Quat::IDENTITY, p + Vec3::Z * th), material: slate([0.30, 0.42, 0.70]) });
+            }
+        }
+    }
+    // the castle: a curtain of white stone, a keep, tall towers with very steep blue spires, a hall with a steep roof
+    let cz = ground(centre.x, centre.y);
+    let keep = Vec3::new(centre.x, centre.y, cz);
+    for (dx, dy, tr, th) in [(0.0f32, 0.0f32, 11.0f32, 58.0f32), (-24.0, -18.0, 6.0, 46.0), (24.0, -18.0, 6.0, 46.0), (-24.0, 20.0, 6.5, 50.0), (24.0, 20.0, 6.5, 50.0), (0.0, 30.0, 5.0, 64.0), (-10.0, -30.0, 4.5, 38.0), (12.0, -32.0, 4.5, 36.0)] {
+        let p = keep + Vec3::new(dx, dy, 0.0);
+        objs.push(Object { mesh: tower, transform: Mat4::from_scale_rotation_translation(Vec3::new(tr, tr, th + 6.0), Quat::IDENTITY, p - Vec3::Z * 6.0), material: stone.clone() });
+        objs.push(Object { mesh: spire, transform: Mat4::from_scale_rotation_translation(Vec3::new(tr * 1.2, tr * 1.2, tr * 3.4), Quat::IDENTITY, p + Vec3::Z * th), material: slate([0.24, 0.36, 0.72]) });
+    }
+    let hall = (r.add_mesh(&walls_box(44.0, 22.0, -6.0, 26.0, 4.0, 4.0)).unwrap(), gable(44.0, 22.0, 26.0, 18.0, 1.5));
+    let (hroof, hends) = (r.add_mesh(&hall.1 .0).unwrap(), r.add_mesh(&hall.1 .1).unwrap());
+    objs.push(Object { mesh: hall.0, transform: Mat4::from_translation(keep + Vec3::new(0.0, 4.0, 0.0)), material: stone.clone() });
+    objs.push(Object { mesh: hroof, transform: Mat4::from_translation(keep + Vec3::new(0.0, 4.0, 0.0)), material: slate([0.24, 0.36, 0.72]) });
+    objs.push(Object { mesh: hends, transform: Mat4::from_translation(keep + Vec3::new(0.0, 4.0, 0.0)), material: stone.clone() });
+    // the houses: rows along the streets, each turned to face its street, two or three storeys with the upper floor
+    // jutting out, a steep gable roof and a chimney
+    let mut placed: Vec<Vec3> = Vec::new();
+    let mut tries = 0;
+    while placed.len() < 900 && tries < 30000 {
+        tries += 1;
+        let a = rng(seed) * std::f32::consts::TAU;
+        let dist = 70.0 + rng(seed).sqrt() * (radius - 80.0);
+        let p = centre + Vec3::new(a.cos(), a.sin(), 0.0) * dist;
+        if wet(p.x, p.y) || (p - sq).truncate().length() < 34.0 || rings.iter().any(|&rr| ((p - centre).truncate().length() - rr).abs() < 10.0) {
+            continue;
+        }
+        let Some((off, run)) = near_street(p) else { continue };
+        if off < street_w / 2.0 + 5.0 || off > 34.0 {
+            continue;
+        }
+        if placed.iter().any(|q| (*q - p).truncate().length() < 10.5) {
+            continue;
+        }
+        placed.push(p);
+        let z = ground(p.x, p.y);
+        let turn = run.y.atan2(run.x);
+        let (w, d) = (7.5 + rng(seed) * 5.0, 7.5 + rng(seed) * 3.0);
+        let floors = if dist < radius * 0.5 { 3 } else { 2 + (rng(seed) < 0.4) as i32 };
+        let wall_h = 3.0 * floors as f32;
+        let tint = [[1.0, 0.98, 0.94], [0.98, 0.94, 0.86], [1.0, 0.92, 0.88], [0.94, 0.96, 1.0]][(rng(seed) * 4.0) as usize % 4];
+        let place = Mat4::from_rotation_translation(Quat::from_rotation_z(turn), Vec3::new(p.x, p.y, z));
+        let lower = r.add_mesh(&walls_box(w, d, -2.0, 3.0, 2.5, 3.0)).unwrap();
+        let upper = r.add_mesh(&walls_box(w + 0.8, d + 0.8, 3.0, wall_h, 2.5, 3.0)).unwrap();
+        let rise = d * (0.75 + rng(seed) * 0.35);
+        let (roof, ends) = gable(w + 0.8, d + 0.8, wall_h, rise, 0.7);
+        let (roof, ends) = (r.add_mesh(&roof).unwrap(), r.add_mesh(&ends).unwrap());
+        let rc = roofs[(rng(seed) * roofs.len() as f32) as usize % roofs.len()];
+        objs.push(Object { mesh: lower, transform: place, material: wall_mat(tint) });
+        objs.push(Object { mesh: upper, transform: place, material: wall_mat(tint) });
+        objs.push(Object { mesh: roof, transform: place, material: Material { texture: Some(kit.tiles), shade: Some([0.62, 0.55, 0.70]), ..toon(rc, 0.8) } });
+        objs.push(Object { mesh: ends, transform: place, material: wall_mat(tint) });
+        let chim = place * Mat4::from_translation(Vec3::new(w * 0.25, d * 0.18, wall_h + rise * 0.55));
+        objs.push(Object { mesh: kit.cube, transform: chim * Mat4::from_scale(Vec3::new(1.1, 1.1, rise * 0.9)), material: stone.clone() });
+    }
+    objs
 }
 
 fn read_f32(p: &Path) -> Vec<f32> {
@@ -313,6 +699,8 @@ fn main() {
     let mut seed = 0x51ed27u64;
     let crowns: Vec<_> = (0..6).map(|k| r.add_mesh(&anime_crown(&mut seed, 4 + k % 3)).unwrap()).collect();
     let pine_mesh = r.add_mesh(&anime_pine()).unwrap();
+    let strokes: Vec<_> = (0..crowns.len()).map(|_| r.add_mesh(&crown_strokes(&mut seed, 46)).unwrap()).collect();
+    let brush = r.add_texture(&brush_picture(128), 128, 128).unwrap();
     let mut planted = 0usize;
     let mut pine_at: Vec<Mat4> = Vec::new();
     let mut trunk_at: Vec<Mat4> = Vec::new();
@@ -347,39 +735,22 @@ fn main() {
             }
         }
     }
-    // the capital: a walled town of houses with steep roofs around a keep
-    let mut houses = 0;
-    for k in 0..340 {
-        let a = hash(k, 1, 3) * std::f32::consts::TAU;
-        let d = 18.0 + hash(k, 2, 5).sqrt() * 230.0;
-        let p = cap + Vec3::new(a.cos() * d, a.sin() * d, 0.0);
-        let z = ground_at(p.x, p.y);
-        // not in the river
-        let (wi, wj) = (((size / 2.0 - p.y) / step).round() as usize, ((p.x + size / 2.0) / step).round() as usize);
-        if water.get(wi.min(g - 1) * g + wj.min(g - 1)).copied().unwrap_or(0) != 0 {
-            continue;
-        }
-        let turn = (a + if hash(k, 3, 1) < 0.5 { 0.0 } else { 1.57 }).round();
-        let (wx, wy, wz) = (7.0 + hash(k, 4, 2) * 6.0, 6.0 + hash(k, 5, 2) * 4.0, 5.0 + hash(k, 6, 2) * 4.0);
-        let walls = [[0.95, 0.92, 0.84], [0.92, 0.86, 0.74], [0.85, 0.82, 0.78]][(k % 3) as usize];
-        let roof = [[0.70, 0.28, 0.22], [0.30, 0.38, 0.55], [0.48, 0.32, 0.22]][(k as usize / 3) % 3];
-        objs.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(wx, wy, wz), Quat::from_rotation_z(turn), Vec3::new(p.x, p.y, z + wz / 2.0 - 0.5)), material: toon(walls, 0.9) });
-        objs.push(Object { mesh: cone, transform: Mat4::from_scale_rotation_translation(Vec3::new(wx * 0.75, wy * 0.75, wz * 0.75), Quat::from_rotation_z(turn + 0.785), Vec3::new(p.x, p.y, z + wz + wz * 0.3)), material: toon(roof, 0.8) });
-        houses += 1;
-    }
-    // the keep and its towers, and the town wall
-    let keep_z = ground_at(cap.x, cap.y);
-    objs.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(26.0, 26.0, 34.0), Quat::IDENTITY, Vec3::new(cap.x, cap.y, keep_z + 16.0)), material: toon([0.90, 0.88, 0.82], 0.9) });
-    for (dx, dy) in [(-15.0, -15.0), (15.0, -15.0), (-15.0, 15.0), (15.0, 15.0)] {
-        objs.push(Object { mesh: cyl, transform: Mat4::from_scale_rotation_translation(Vec3::new(5.0, 5.0, 46.0), Quat::IDENTITY, Vec3::new(cap.x + dx, cap.y + dy, keep_z + 22.0)), material: toon([0.92, 0.90, 0.84], 0.9) });
-        objs.push(Object { mesh: cone, transform: Mat4::from_scale_rotation_translation(Vec3::new(6.0, 6.0, 14.0), Quat::IDENTITY, Vec3::new(cap.x + dx, cap.y + dy, keep_z + 52.0)), material: toon([0.30, 0.38, 0.62], 0.7) });
-    }
-    for k in 0..72 {
-        let a = k as f32 / 72.0 * std::f32::consts::TAU;
-        let p = cap + Vec3::new(a.cos() * 262.0, a.sin() * 262.0, 0.0);
-        let z = ground_at(p.x, p.y);
-        objs.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(24.0, 3.0, 9.0), Quat::from_rotation_z(a + 1.5708), Vec3::new(p.x, p.y, z + 3.5)), material: toon([0.86, 0.84, 0.78], 0.95) });
-    }
+    // the capital: a fortress city with three rings of walls, its gates toward the roads
+    let kit = TownKit {
+        timber: r.add_texture(&timber_picture(256), 256, 256).unwrap(),
+        tiles: r.add_texture(&tile_picture(128), 128, 128).unwrap(),
+        stone: r.add_texture(&stone_picture(256), 256, 256).unwrap(),
+        cobble: r.add_texture(&cobble_picture(256), 256, 256).unwrap(),
+        cube,
+    };
+    let wet = |x: f32, y: f32| {
+        let (wi, wj) = (((size / 2.0 - y) / step).round() as usize, ((x + size / 2.0) / step).round() as usize);
+        water.get(wi.min(g - 1) * g + wj.min(g - 1)).copied().unwrap_or(0) != 0
+    };
+    let mut tseed = 0xc17eu64;
+    let city = fortress_city(&mut r, &kit, cap, 262.0, &[0.35, 1.95, 3.5, 4.9], &ground_at, &wet, &mut tseed);
+    let houses = city.len();
+    objs.extend(city);
     // the trees go to the card once, as sets of copies (only the ones in view are drawn)
     let mut instanced: Vec<Instanced> = Vec::new();
     let pine_set = r.add_instances(&pine_at).unwrap();
@@ -394,8 +765,10 @@ fn main() {
         // rich anime greens, a cool painted shadow side, and ink round the crowns
         let c = if k % 2 == 0 { [0.10, 0.40, 0.12] } else { [0.17, 0.48, 0.10] };
         instanced.push(Instanced { mesh: crowns[k / 2], material: Material { shade: Some([0.30, 0.42, 0.58]), ..toon(c, 0.9) }, set, max_distance: 0.0, min_distance: 0.0, crowd: None });
+        // the brush-stroke edge, near trees only (far off, the clumps alone read as painted masses)
+        instanced.push(Instanced { mesh: strokes[k / 2], material: Material { texture: Some(brush), alpha_cutoff: 0.5, double_sided: true, ink: false, shade: Some([0.30, 0.42, 0.58]), ..toon(c, 0.9) }, set, max_distance: 900.0, min_distance: 0.0, crowd: None });
     }
-    println!("{} trees, {} houses, {} objects", planted, houses, objs.len());
+    println!("{} trees, {} town parts, {} objects", planted, houses, objs.len());
 
     for shot in &shots {
         let (eye, target) = match shot.as_str() {
