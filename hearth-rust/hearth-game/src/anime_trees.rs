@@ -236,3 +236,74 @@ mod tests {
         assert!(solid > total / 5 && solid < total * 9 / 10, "solid {solid} of {total}");
     }
 }
+
+/// A planted flower bush (geraniums, petunias, hydrangeas in a box or tub), painted like the trees: leaf cards round
+/// a dark core in sunlit and shadow greens, and clusters of five-petal flower cards on its top and sunny side.
+/// About 1 m across before scaling; `wide` stretches it along X for a window box. Its foot is at z = 0.
+pub struct FlowerBush {
+    pub core: MeshData,
+    pub leaves: MeshData,
+    pub shadow_leaves: MeshData,
+    pub flowers: MeshData,
+}
+
+pub fn flower_bush(seed: u64, wide: f32) -> FlowerBush {
+    let mut s = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1;
+    let (mut core, mut leaves, mut shadow_leaves, mut flowers) = (MeshData::default(), MeshData::default(), MeshData::default(), MeshData::default());
+    let mounds = (2.0 * wide).ceil().max(1.0) as usize;
+    for m in 0..mounds {
+        let x = if mounds == 1 { 0.0 } else { (m as f32 / (mounds - 1) as f32 - 0.5) * (wide - 0.5) };
+        let c = Vec3::new(x + (rnd(&mut s) - 0.5) * 0.1, (rnd(&mut s) - 0.5) * 0.1, 0.22 + rnd(&mut s) * 0.06);
+        let r = 0.3 + rnd(&mut s) * 0.06;
+        ball(&mut core, c, Vec3::new(r * 0.7, r * 0.6, r * 0.5));
+        for _ in 0..40 {
+            let th = (rnd(&mut s) * 2.0 - 1.0).acos() * 0.85;
+            let ph = rnd(&mut s) * std::f32::consts::TAU;
+            let d = Vec3::new(th.sin() * ph.cos(), th.sin() * ph.sin(), th.cos() * 0.7);
+            let depth = 0.6 + rnd(&mut s) * 0.4;
+            let n = (d + Vec3::Z * 0.2).normalize();
+            let shaded = depth < 0.75 || d.z < -0.05;
+            card(if shaded { &mut shadow_leaves } else { &mut leaves }, c + d * r * depth, n, r * (0.28 + rnd(&mut s) * 0.14), rnd(&mut s) * std::f32::consts::TAU);
+        }
+        // flower heads: clusters of small flowers on the top half, spilling a little over the front
+        for _ in 0..13 {
+            let th = rnd(&mut s).sqrt() * 1.35;
+            let ph = rnd(&mut s) * std::f32::consts::TAU;
+            let head = c + Vec3::new(th.sin() * ph.cos(), th.sin() * ph.sin(), th.cos()) * r * 0.95;
+            for _ in 0..7 {
+                let off = Vec3::new(rnd(&mut s) - 0.5, rnd(&mut s) - 0.5, rnd(&mut s) - 0.3) * r * 0.4;
+                let n = ((head - c).normalize() + Vec3::Z * 0.4).normalize();
+                card(&mut flowers, head + off * 1.0 + (head - c).normalize() * r * 0.06, n, r * (0.11 + rnd(&mut s) * 0.05), rnd(&mut s) * std::f32::consts::TAU);
+            }
+        }
+    }
+    FlowerBush { core, leaves, shadow_leaves, flowers }
+}
+
+/// A flower (RGBA, alpha cut out): five rounded petals, pale toward the middle, a small yellow-ish centre (white:
+/// the material's colour tints the petals; the centre stays warm).
+pub fn flower_picture(n: usize) -> Vec<u8> {
+    let mut img: Vec<u8> = (0..n * n).flat_map(|_| [236u8, 236, 236, 0]).collect();
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = (x as f32 / n as f32 * 2.0 - 1.0, y as f32 / n as f32 * 2.0 - 1.0);
+            let r = (u * u + v * v).sqrt();
+            let a = v.atan2(u);
+            // five rounded petals: the edge swells out five times round
+            let edge = 0.62 + 0.3 * (0.5 + 0.5 * (a * 5.0).cos()).powf(0.6);
+            if r < edge {
+                let i = (y * n + x) * 4;
+                let c = if r < 0.17 {
+                    [250u8, 214, 120]
+                } else {
+                    // a darker vein line down each petal, paler near the middle
+                    let vein = (1.0 - ((a * 5.0).sin().abs() * 6.0).min(1.0)) * 0.12;
+                    let k = (0.82 + 0.18 * (1.0 - r / edge) - vein) * 255.0;
+                    [k as u8, k as u8, k as u8]
+                };
+                img[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+        }
+    }
+    img
+}

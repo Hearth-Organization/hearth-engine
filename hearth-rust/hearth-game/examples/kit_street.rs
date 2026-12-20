@@ -388,13 +388,19 @@ fn main() {
         }
     }
     // flowers: planters at the doors, boxes under the windows, wisteria from the eaves
-    let colours = [[0.78, 0.48, 0.56], [0.58, 0.50, 0.72], [0.74, 0.34, 0.32], [0.86, 0.80, 0.56], [0.90, 0.90, 0.88]];
+    let colours = [[0.86, 0.20, 0.22], [0.92, 0.46, 0.66], [0.62, 0.44, 0.86], [0.96, 0.95, 0.92], [0.96, 0.78, 0.30]];
     let blooms: Vec<MeshId> = (0..colours.len()).map(|_| r.add_mesh(&bunch(&mut seed, 26, Vec3::new(1.1, 0.5, 0.5), 0.13)).unwrap()).collect();
     let leaves = r.add_mesh(&bunch(&mut seed, 22, Vec3::new(1.2, 0.6, 0.45), 0.17)).unwrap();
     let wist = r.add_mesh(&wisteria(&mut seed)).unwrap();
     let pot = r.add_mesh(&hearth_render::shapes::cylinder(12)).unwrap();
     let cube = r.add_mesh(&hearth_render::shapes::cube()).unwrap();
     let leaf_mat = toon([0.20, 0.50, 0.16]);
+    let leaf_pic = r.add_texture(&hearth_game::anime_trees::leaf_picture(256), 256, 256).unwrap();
+    let flower_pic = r.add_texture(&hearth_game::anime_trees::flower_picture(128), 128, 128).unwrap();
+    let bushes: Vec<[MeshId; 4]> = (0..4u64).map(|k| {
+        let b = hearth_game::anime_trees::flower_bush(k * 13 + 5, 1.6);
+        [r.add_mesh(&b.core).unwrap(), r.add_mesh(&b.leaves).unwrap(), r.add_mesh(&b.shadow_leaves).unwrap(), r.add_mesh(&b.flowers).unwrap()]
+    }).collect();
     for (i, &(side, y, fx)) in fronts.iter().enumerate() {
         let z = h(y);
         let turn = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
@@ -410,10 +416,17 @@ fn main() {
             continue;
         }
         for dy in [-2.2f32] {
-            let at = Vec3::new(fx - side * 0.6, y + dy, z);
-            objs.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.6, 1.4, 0.5), Quat::IDENTITY, at + Vec3::Z * 0.25), material: toon([0.52, 0.48, 0.44]) });
-            objs.push(Object { mesh: leaves, transform: Mat4::from_scale_rotation_translation(Vec3::splat(0.7), turn, at + Vec3::Z * 0.45), material: leaf_mat.clone() });
-            objs.push(Object { mesh: blooms[(i + dy as usize) % blooms.len()], transform: Mat4::from_scale_rotation_translation(Vec3::splat(0.7), turn, at + Vec3::Z * 0.6), material: toon(c) });
+            // a long wooden planter against the wall, planted with a painted flower bush
+            let at = Vec3::new(fx - side * 0.5, y + dy, z);
+            let box_t = Mat4::from_scale_rotation_translation(Vec3::new(0.5, 1.5, 0.48), Quat::IDENTITY, at + Vec3::Z * 0.24);
+            objs.push(Object { mesh: cube, transform: box_t, material: Material { shade: Some([0.55, 0.55, 0.7]), ..toon([0.26, 0.18, 0.13]) } });
+            objs.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.58, 1.58, 0.06), Quat::IDENTITY, at + Vec3::Z * 0.49), material: toon([0.30, 0.21, 0.15]) });
+            let [core, lv, dark, fl] = bushes[i % bushes.len()];
+            let t = Mat4::from_scale_rotation_translation(Vec3::new(1.05, 1.15, 1.05), turn, at + Vec3::Z * 0.36);
+            objs.push(Object { mesh: core, transform: t, material: Material { shade: Some([0.55, 0.65, 0.85]), ..toon([0.06, 0.15, 0.09]) } });
+            objs.push(Object { mesh: dark, transform: t, material: Material { texture: Some(leaf_pic), alpha_cutoff: 0.5, double_sided: true, shade: Some([0.6, 0.7, 0.85]), ..toon([0.08, 0.19, 0.11]) } });
+            objs.push(Object { mesh: lv, transform: t, material: Material { texture: Some(leaf_pic), alpha_cutoff: 0.5, double_sided: true, shade: Some([0.18, 0.32, 0.58]), ..toon([0.34, 0.54, 0.16]) } });
+            objs.push(Object { mesh: fl, transform: t, material: Material { texture: Some(flower_pic), alpha_cutoff: 0.5, double_sided: true, shade: Some([0.55, 0.55, 0.75]), ..toon(c) } });
         }
         // window boxes on the upper floor
         for (dy, dz) in [(0.0f32, 0.0f32); 0] {
@@ -520,6 +533,7 @@ fn main() {
             "close" => (Vec3::new(0.5, 10.0, 1.7), Vec3::new(-8.0, 22.0, 4.5)),
             "tree" => (Vec3::new(3.0, 4.0, 2.0), Vec3::new(-4.0, 13.0, 6.0)),
             "dapple" => (Vec3::new(1.5, 30.0, 4.5), Vec3::new(-6.0, 37.0, 0.5)),
+            "flowers" => (Vec3::new(-2.0, 16.0, 1.9), Vec3::new(-6.2, 20.5, 0.6)),
             "roofs" => (Vec3::new(14.0, 0.0, 30.0), Vec3::new(-6.0, 30.0, 8.0)),
             "square" => (Vec3::new(-8.0, 112.0, h(112.0) + 1.8), Vec3::new(4.0, 170.0, h(150.0) + 18.0)),
             _ => (Vec3::new(-1.5, 6.0, 1.75), Vec3::new(0.5, 120.0, h(120.0) + 10.0)),
