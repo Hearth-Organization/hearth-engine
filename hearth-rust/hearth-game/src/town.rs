@@ -1,0 +1,639 @@
+//! Town buildings made from real parts: every beam, window frame, sill, shutter, door, roof slab, dormer and chimney
+//! is geometry, and every surface gets a high-resolution painted picture laid on by the metre, so a house stays sharp
+//! at any distance (a model made from one picture smears up close). The look is the owner's anime town references
+//! (Neverdeep, Dec 2026): tall narrow European townhouses, plaster and dark timber, stone plinths, recessed windows
+//! with frames, sills and shutters, steep terracotta or slate roofs with dormers and chimneys, upper floors jutting
+//! out over the street. Painted, semi-realistic, muted colours.
+//!
+//! A house is built with its front at y = 0 facing -Y, its width along X (centred), its depth toward +Y, standing on
+//! z = 0. Each `Building` is a mesh per surface (plaster, timber, stone, roof, ...), so a whole town draws in a few
+//! calls per house; `Pictures::make` paints each surface's picture once.
+
+use glam::{Quat, Vec3};
+use hearth_render::{MeshData, Vertex};
+
+/// What a part of a house is made of: each has its own painted picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Surface {
+    Plaster,
+    Timber,
+    Stone,
+    Terracotta,
+    Slate,
+    Brick,
+    /// Window frames, sills and trim (painted wood, off-white).
+    Frame,
+    Glass,
+    /// Doors (wood planks).
+    Door,
+    /// Shutters (painted planks; their colour comes from the material).
+    Shutter,
+}
+
+impl Surface {
+    pub const ALL: [Surface; 10] = [Surface::Plaster, Surface::Timber, Surface::Stone, Surface::Terracotta, Surface::Slate, Surface::Brick, Surface::Frame, Surface::Glass, Surface::Door, Surface::Shutter];
+    /// How many metres one repeat of its picture covers.
+    pub fn tile(self) -> f32 {
+        match self {
+            Surface::Plaster => 3.0,
+            Surface::Timber => 1.5,
+            Surface::Stone => 2.0,
+            Surface::Terracotta | Surface::Slate => 1.2,
+            Surface::Brick => 1.0,
+            Surface::Frame => 1.0,
+            Surface::Glass => 1.0,
+            Surface::Door | Surface::Shutter => 1.0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Roof {
+    /// The gable faces the street (ridge running back).
+    FrontGable,
+    /// The ridge runs along the street (the long slope faces it), usually with dormers.
+    SideRidge,
+}
+
+/// One house.
+#[derive(Clone, Debug)]
+pub struct HouseSpec {
+    /// Metres.
+    pub width: f32,
+    pub depth: f32,
+    /// Storeys above the ground floor's.
+    pub floors: u32,
+    pub ground_height: f32,
+    pub floor_height: f32,
+    /// How far each upper floor juts out over the one below (metres).
+    pub jetty: f32,
+    /// Upper floors framed in dark timber (else plain plaster with stone trim).
+    pub timbered: bool,
+    /// The ground floor in stone (else plaster).
+    pub stone_ground: bool,
+    pub roof: Roof,
+    pub slate: bool,
+    /// Roof pitch in degrees.
+    pub pitch: f32,
+    pub dormers: u32,
+    pub chimneys: u32,
+    pub shutters: bool,
+    pub arched_door: bool,
+    /// Where the door is across the front (0 left, 1 right).
+    pub door_at: f32,
+    pub seed: u64,
+}
+
+fn rnd(seed: &mut u64) -> f32 {
+    *seed ^= *seed << 13;
+    *seed ^= *seed >> 7;
+    *seed ^= *seed << 17;
+    (*seed % 100_000) as f32 / 100_000.0
+}
+
+impl HouseSpec {
+    /// A townhouse in the references' range: 20 to 30 ft wide, two to four storeys, mostly timbered.
+    pub fn random(seed: u64) -> HouseSpec {
+        let mut s = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1;
+        let roof = if rnd(&mut s) < 0.6 { Roof::FrontGable } else { Roof::SideRidge };
+        let floors = 1 + (rnd(&mut s) * 2.6) as u32;
+        HouseSpec {
+            width: 6.2 + rnd(&mut s) * 2.8,
+            depth: 9.0 + rnd(&mut s) * 3.0,
+            floors,
+            ground_height: 3.3,
+            floor_height: 2.9 + rnd(&mut s) * 0.3,
+            jetty: if rnd(&mut s) < 0.6 { 0.3 + rnd(&mut s) * 0.25 } else { 0.0 },
+            timbered: rnd(&mut s) < 0.65,
+            stone_ground: rnd(&mut s) < 0.45,
+            roof,
+            slate: rnd(&mut s) < 0.35,
+            pitch: 48.0 + rnd(&mut s) * 10.0,
+            dormers: if roof == Roof::SideRidge { 1 + (rnd(&mut s) * 2.9) as u32 } else { 0 },
+            chimneys: 1 + (rnd(&mut s) < 0.4) as u32,
+            shutters: rnd(&mut s) < 0.5,
+            arched_door: rnd(&mut s) < 0.45,
+            door_at: 0.25 + rnd(&mut s) * 0.5,
+            seed: s,
+        }
+    }
+
+    /// Its height to the ridge (metres).
+    pub fn height(&self) -> f32 {
+        let walls = self.ground_height + self.floors as f32 * self.floor_height;
+        let span = match self.roof {
+            Roof::FrontGable => self.width,
+            Roof::SideRidge => self.depth,
+        };
+        walls + span / 2.0 * self.pitch.to_radians().tan()
+    }
+}
+
+/// A house's meshes, one per surface.
+pub struct Building {
+    pub parts: Vec<(Surface, MeshData)>,
+}
+
+struct Builder {
+    parts: Vec<(Surface, MeshData)>,
+}
+
+impl Builder {
+    fn mesh(&mut self, s: Surface) -> &mut MeshData {
+        if let Some(i) = self.parts.iter().position(|(k, _)| *k == s) {
+            return &mut self.parts[i].1;
+        }
+        self.parts.push((s, MeshData::default()));
+        &mut self.parts.last_mut().unwrap().1
+    }
+
+    /// A box: centre, full size, turned; its faces' picture coordinates in metres over the surface's repeat.
+    fn boxr(&mut self, s: Surface, c: Vec3, size: Vec3, rot: Quat) {
+        let tile = s.tile();
+        let h = size * 0.5;
+        let m = self.mesh(s);
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        for (ai, a) in axes.iter().enumerate() {
+            for sign in [-1.0f32, 1.0] {
+                let n = *a * sign;
+                // the face's two directions: for walls, u across and v up; for tops, u along x and v along y
+                let (u, v) = match ai {
+                    0 => (Vec3::Y * sign, Vec3::Z),
+                    1 => (-Vec3::X * sign, Vec3::Z),
+                    _ => (Vec3::X, Vec3::Y * sign),
+                };
+                let (hu, hv) = (u.abs().dot(h), v.abs().dot(h));
+                let centre = n * n.abs().dot(h);
+                let base = m.vertices.len() as u32;
+                for (a2, b2) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    let p = centre + u * hu * a2 + v * hv * b2;
+                    let world = c + rot * p;
+                    // picture coordinates by where the corner is in the world, so neighbouring parts line up
+                    let wu = rot * u;
+                    let wv = rot * v;
+                    let uv = [world.dot(wu) / tile, -world.dot(wv) / tile];
+                    m.vertices.push(Vertex { pos: world.into(), normal: (rot * n).into(), uv });
+                }
+                m.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+        }
+    }
+
+    fn boxa(&mut self, s: Surface, lo: Vec3, hi: Vec3) {
+        self.boxr(s, (lo + hi) * 0.5, hi - lo, Quat::IDENTITY);
+    }
+
+    /// A flat triangle (a gable end), its picture laid on by the metre along `u` and up.
+    fn tri(&mut self, s: Surface, a: Vec3, b: Vec3, c: Vec3, n: Vec3) {
+        let tile = s.tile();
+        let u = (b - a).normalize();
+        let m = self.mesh(s);
+        let base = m.vertices.len() as u32;
+        for p in [a, b, c] {
+            m.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: [p.dot(u) / tile, -p.z / tile] });
+        }
+        m.indices.extend([base, base + 1, base + 2]);
+    }
+}
+
+/// Builds a house.
+pub fn house(spec: &HouseSpec) -> Building {
+    let mut b = Builder { parts: Vec::new() };
+    let mut seed = spec.seed | 1;
+    let (w, d) = (spec.width, spec.depth);
+    let hw = w / 2.0;
+    let beam = 0.2;
+    // the stone plinth
+    b.boxa(Surface::Stone, Vec3::new(-hw - 0.08, -0.08, 0.0), Vec3::new(hw + 0.08, d + 0.08, 0.55));
+    // floors: the ground floor, then each upper one jutting out a little more toward the street
+    let mut z = 0.0f32;
+    let mut front = 0.0f32;
+    let total = 1 + spec.floors;
+    for f in 0..total {
+        let fh = if f == 0 { spec.ground_height } else { spec.floor_height };
+        if f > 0 {
+            front -= spec.jetty;
+        }
+        let wall = if f == 0 && spec.stone_ground { Surface::Stone } else { Surface::Plaster };
+        b.boxa(wall, Vec3::new(-hw, front, z.max(0.4)), Vec3::new(hw, d, z + fh));
+        // windows across the front
+        let n = ((w / 2.3).floor() as i32).max(1);
+        let (ww, wh) = if f == 0 { (1.0, 1.5) } else { (0.95, 1.45) };
+        let sill_z = z + if f == 0 { 0.95 } else { 0.8 };
+        let door_slot = if f == 0 { ((spec.door_at * n as f32) as i32).clamp(0, n - 1) } else { -1 };
+        let fy = front;
+        for k in 0..n {
+            let x = -hw + w * (k as f32 + 0.5) / n as f32;
+            if k == door_slot {
+                // the door: a frame, the planks set back, a step
+                let (dw, dh) = (1.15, 2.35);
+                b.boxa(Surface::Door, Vec3::new(x - dw / 2.0, fy - 0.03, z + 0.1), Vec3::new(x + dw / 2.0, fy + 0.02, z + dh));
+                b.boxa(Surface::Frame, Vec3::new(x - dw / 2.0 - 0.14, fy - 0.1, z + 0.1), Vec3::new(x - dw / 2.0, fy + 0.02, z + dh + 0.14));
+                b.boxa(Surface::Frame, Vec3::new(x + dw / 2.0, fy - 0.1, z + 0.1), Vec3::new(x + dw / 2.0 + 0.14, fy + 0.02, z + dh + 0.14));
+                if spec.arched_door {
+                    // an arch of stone blocks over the door
+                    for j in 0..9 {
+                        let a = std::f32::consts::PI * j as f32 / 8.0;
+                        let p = Vec3::new(x + a.cos() * (dw / 2.0 + 0.07), fy - 0.06, z + dh + a.sin() * 0.45);
+                        b.boxr(Surface::Stone, p, Vec3::new(0.24, 0.14, 0.3), Quat::from_rotation_y(-(a - std::f32::consts::FRAC_PI_2)));
+                    }
+                } else {
+                    b.boxa(Surface::Frame, Vec3::new(x - dw / 2.0 - 0.14, fy - 0.12, z + dh), Vec3::new(x + dw / 2.0 + 0.14, fy + 0.02, z + dh + 0.18));
+                }
+                b.boxa(Surface::Stone, Vec3::new(x - dw / 2.0 - 0.2, fy - 0.45, 0.0), Vec3::new(x + dw / 2.0 + 0.2, fy, 0.62));
+                continue;
+            }
+            window(&mut b, Vec3::new(x, fy, sill_z), ww, wh, spec.shutters && f > 0, &mut seed);
+        }
+        // windows down the side walls too (they show along a bending street)
+        let ns = ((d / 3.2).floor() as i32).max(1);
+        for side in [-1.0f32, 1.0] {
+            for k in 0..ns {
+                if f == 0 && k == 0 {
+                    continue;
+                }
+                let y = front + (d - front) * (k as f32 + 0.5) / ns as f32;
+                side_window(&mut b, Vec3::new(side * hw, y, sill_z), side, 0.85, 1.3);
+            }
+        }
+        // timber framing on the upper floors (and the plates between floors on every house)
+        if f > 0 {
+            b.boxa(Surface::Timber, Vec3::new(-hw - 0.03, front - 0.06, z - 0.12), Vec3::new(hw + 0.03, front + 0.05, z + 0.16));
+            if spec.jetty > 0.0 {
+                // the joist ends that carry the jutting floor
+                let joists = (w / 0.55) as i32;
+                for k in 0..=joists {
+                    let x = -hw + w * k as f32 / joists as f32;
+                    b.boxa(Surface::Timber, Vec3::new(x - 0.07, front, z - 0.26), Vec3::new(x + 0.07, front + spec.jetty + 0.05, z - 0.1));
+                }
+            }
+            if spec.timbered {
+                timber_front(&mut b, front, z, w, fh, n, beam, &mut seed);
+                for side in [-1.0f32, 1.0] {
+                    timber_side(&mut b, side * hw, front, d, z, fh, beam);
+                }
+            } else {
+                // plain plaster: stone quoins at the corners
+                for side in [-1.0f32, 1.0] {
+                    let mut q = z;
+                    let mut k = 0;
+                    while q < z + fh - 0.1 {
+                        let wide = if k % 2 == 0 { 0.55 } else { 0.35 };
+                        b.boxa(Surface::Stone, Vec3::new(side * hw - if side > 0.0 { wide } else { -wide } - 0.0, front - 0.04, q), Vec3::new(side * hw + 0.04 * side, front + wide, q + 0.32));
+                        q += 0.34;
+                        k += 1;
+                    }
+                }
+            }
+        }
+        z += fh;
+    }
+    // the roof
+    let tan = spec.pitch.to_radians().tan();
+    let over = 0.45;
+    let roofs = if spec.slate { Surface::Slate } else { Surface::Terracotta };
+    let thick = 0.14;
+    match spec.roof {
+        Roof::FrontGable => {
+            let rise = hw * tan;
+            let slope_len = (hw + over) / spec.pitch.to_radians().cos();
+            let (y0, y1) = (front - over, d + over * 0.6);
+            for side in [-1.0f32, 1.0] {
+                // a slab from the eave to the ridge, along the depth
+                let ang = side * spec.pitch.to_radians();
+                let mid = Vec3::new(side * (hw + over) / 2.0, (y0 + y1) / 2.0, z + rise - (hw + over) / 2.0 * tan + thick * 0.5);
+                b.boxr(roofs, mid, Vec3::new(slope_len, y1 - y0, thick), Quat::from_rotation_y(ang));
+                // barge boards along the gable's edge
+                b.boxr(Surface::Timber, mid + Vec3::new(0.0, y0 - mid.y + 0.04, -0.12), Vec3::new(slope_len, 0.08, 0.3), Quat::from_rotation_y(ang));
+            }
+            b.boxa(roofs, Vec3::new(-0.16, y0, z + rise - 0.02), Vec3::new(0.16, y1, z + rise + 0.2));
+            // the gable ends: plaster triangles, the front one framed in timber
+            for (yy, n) in [(front, -Vec3::Y), (d, Vec3::Y)] {
+                let (l, r, top) = (Vec3::new(-hw, yy, z), Vec3::new(hw, yy, z), Vec3::new(0.0, yy, z + rise));
+                if n.y < 0.0 {
+                    b.tri(Surface::Plaster, l, top, r, n);
+                } else {
+                    b.tri(Surface::Plaster, r, top, l, n);
+                }
+            }
+            if spec.timbered {
+                let y = front - 0.05;
+                b.boxa(Surface::Timber, Vec3::new(-0.1, y, z), Vec3::new(0.1, y + 0.06, z + rise - 0.1));
+                b.boxa(Surface::Timber, Vec3::new(-hw * 0.55, y, z + rise * 0.42), Vec3::new(hw * 0.55, y + 0.06, z + rise * 0.42 + 0.18));
+                for side in [-1.0f32, 1.0] {
+                    let a = Vec3::new(side * hw * 0.85, y, z + 0.1);
+                    let c = Vec3::new(side * 0.15, y, z + rise * 0.42);
+                    b.boxr(Surface::Timber, (a + c) * 0.5 + Vec3::Y * 0.03, Vec3::new((c - a).length(), 0.06, 0.17), Quat::from_rotation_y(-((c.z - a.z) / (c.x - a.x)).atan()));
+                }
+            }
+            // a small attic window in the gable
+            window(&mut b, Vec3::new(0.0, front, z + rise * 0.48), 0.7, 0.9, false, &mut seed);
+        }
+        Roof::SideRidge => {
+            let depth_span = d - front;
+            let hd = depth_span / 2.0;
+            let rise = hd * tan;
+            let slope_len = (hd + over) / spec.pitch.to_radians().cos();
+            let ymid = front + hd;
+            for side in [-1.0f32, 1.0] {
+                let ang = side * spec.pitch.to_radians();
+                let mid = Vec3::new(0.0, ymid + side * (hd + over) / 2.0, z + rise - (hd + over) / 2.0 * tan + thick * 0.5);
+                b.boxr(roofs, mid, Vec3::new(w + over * 1.2, slope_len, thick), Quat::from_rotation_x(-ang));
+            }
+            b.boxa(roofs, Vec3::new(-hw - over * 0.6, ymid - 0.16, z + rise - 0.02), Vec3::new(hw + over * 0.6, ymid + 0.16, z + rise + 0.2));
+            for (xx, n) in [(-hw, -Vec3::X), (hw, Vec3::X)] {
+                let (a, c, top) = (Vec3::new(xx, front, z), Vec3::new(xx, d, z), Vec3::new(xx, ymid, z + rise));
+                if n.x < 0.0 {
+                    b.tri(Surface::Plaster, c, top, a, n);
+                } else {
+                    b.tri(Surface::Plaster, a, top, c, n);
+                }
+            }
+            // the eave board along the front
+            b.boxa(Surface::Timber, Vec3::new(-hw - over * 0.6, front - over - 0.05, z - over * tan - 0.1), Vec3::new(hw + over * 0.6, front - over + 0.05, z - over * tan + 0.15));
+            // dormers on the front slope
+            for k in 0..spec.dormers {
+                let x = -hw + w * (k as f32 + 0.5) / spec.dormers as f32;
+                let dz = z + rise * 0.28;
+                let dy = front + (dz - z) / tan;
+                let (dw, dh, dd) = (1.4, 1.5, 1.6);
+                b.boxa(Surface::Plaster, Vec3::new(x - dw / 2.0, dy - 0.2, dz), Vec3::new(x + dw / 2.0, dy + dd, dz + dh));
+                window(&mut b, Vec3::new(x, dy - 0.2, dz + 0.25), 0.8, 0.95, false, &mut seed);
+                let r2 = dw / 2.0 * tan;
+                for side in [-1.0f32, 1.0] {
+                    let ang = side * spec.pitch.to_radians();
+                    let l = (dw / 2.0 + 0.2) / spec.pitch.to_radians().cos();
+                    b.boxr(roofs, Vec3::new(x + side * (dw / 2.0 + 0.2) / 2.0, dy + dd / 2.0 - 0.1, dz + dh + r2 - (dw / 2.0 + 0.2) / 2.0 * tan + 0.06), Vec3::new(l, dd + 0.3, 0.1), Quat::from_rotation_y(ang));
+                }
+                b.tri(Surface::Plaster, Vec3::new(x - dw / 2.0, dy - 0.2, dz + dh), Vec3::new(x, dy - 0.2, dz + dh + r2), Vec3::new(x + dw / 2.0, dy - 0.2, dz + dh), -Vec3::Y);
+            }
+        }
+    }
+    // chimneys: brick stacks above the ridge, with a cap
+    for k in 0..spec.chimneys {
+        let x = (if k == 0 { 0.3 } else { -0.3 }) * w * (0.6 + rnd(&mut seed) * 0.4);
+        let y = front + (d - front) * (0.3 + 0.4 * rnd(&mut seed));
+        let top = spec.height() + 0.9 + rnd(&mut seed) * 0.6;
+        b.boxa(Surface::Brick, Vec3::new(x - 0.4, y - 0.35, z), Vec3::new(x + 0.4, y + 0.35, top));
+        b.boxa(Surface::Stone, Vec3::new(x - 0.5, y - 0.45, top), Vec3::new(x + 0.5, y + 0.45, top + 0.15));
+        b.boxa(Surface::Brick, Vec3::new(x - 0.12, y - 0.12, top + 0.15), Vec3::new(x + 0.12, y + 0.12, top + 0.45));
+    }
+    Building { parts: b.parts }
+}
+
+/// A window on a front wall at y = `fy`: the glass set back, a frame with a cross, a sill, maybe shutters.
+fn window(b: &mut Builder, at: Vec3, w: f32, h: f32, shutters: bool, seed: &mut u64) {
+    let (x, fy, z) = (at.x, at.y, at.z);
+    let t = 0.09;
+    b.boxa(Surface::Glass, Vec3::new(x - w / 2.0, fy - 0.02, z), Vec3::new(x + w / 2.0, fy + 0.01, z + h));
+    // the frame round it, standing out of the wall
+    b.boxa(Surface::Frame, Vec3::new(x - w / 2.0 - t, fy - 0.1, z), Vec3::new(x - w / 2.0, fy + 0.01, z + h));
+    b.boxa(Surface::Frame, Vec3::new(x + w / 2.0, fy - 0.1, z), Vec3::new(x + w / 2.0 + t, fy + 0.01, z + h));
+    b.boxa(Surface::Frame, Vec3::new(x - w / 2.0 - t, fy - 0.12, z + h), Vec3::new(x + w / 2.0 + t, fy + 0.01, z + h + 0.13));
+    // the cross: one upright, one bar
+    b.boxa(Surface::Frame, Vec3::new(x - 0.03, fy - 0.06, z), Vec3::new(x + 0.03, fy + 0.0, z + h));
+    b.boxa(Surface::Frame, Vec3::new(x - w / 2.0, fy - 0.06, z + h * 0.62), Vec3::new(x + w / 2.0, fy, z + h * 0.62 + 0.06));
+    // the sill sticks out further
+    b.boxa(Surface::Frame, Vec3::new(x - w / 2.0 - 0.15, fy - 0.2, z - 0.1), Vec3::new(x + w / 2.0 + 0.15, fy + 0.01, z));
+    if shutters {
+        let open = 0.12 + rnd(seed) * 0.08;
+        for side in [-1.0f32, 1.0] {
+            let sx = x + side * (w / 2.0 + t + w / 4.0 + 0.02);
+            b.boxa(Surface::Shutter, Vec3::new(sx - w / 4.0, fy - open, z), Vec3::new(sx + w / 4.0, fy - open + 0.05, z + h));
+        }
+    }
+}
+
+/// A plainer window on a side wall at x = `x` (facing `side`).
+fn side_window(b: &mut Builder, at: Vec3, side: f32, w: f32, h: f32) {
+    let (x, y, z) = (at.x, at.y, at.z);
+    let o = side * 0.02;
+    b.boxa(Surface::Glass, Vec3::new(x.min(x + o), y - w / 2.0, z), Vec3::new(x.max(x + o), y + w / 2.0, z + h));
+    let f = |b: &mut Builder, y0: f32, y1: f32, z0: f32, z1: f32, out: f32| {
+        b.boxa(Surface::Frame, Vec3::new(x.min(x + side * out), y0, z0), Vec3::new(x.max(x + side * out), y1, z1));
+    };
+    f(b, y - w / 2.0 - 0.08, y - w / 2.0, z, z + h, 0.09);
+    f(b, y + w / 2.0, y + w / 2.0 + 0.08, z, z + h, 0.09);
+    f(b, y - w / 2.0 - 0.08, y + w / 2.0 + 0.08, z + h, z + h + 0.12, 0.1);
+    f(b, y - w / 2.0 - 0.14, y + w / 2.0 + 0.14, z - 0.09, z, 0.18);
+}
+
+/// Dark timber framing over a front wall's floor: posts between the windows, a rail under them, braces.
+fn timber_front(b: &mut Builder, fy: f32, z: f32, w: f32, fh: f32, n: i32, beam: f32, seed: &mut u64) {
+    let hw = w / 2.0;
+    let y = fy - 0.05;
+    b.boxa(Surface::Timber, Vec3::new(-hw - 0.02, y, z + fh - 0.16), Vec3::new(hw + 0.02, y + 0.06, z + fh));
+    b.boxa(Surface::Timber, Vec3::new(-hw, y, z + 0.62), Vec3::new(hw, y + 0.06, z + 0.62 + beam * 0.8));
+    for k in 0..=n {
+        let x = -hw + w * k as f32 / n as f32;
+        let x = x.clamp(-hw + beam / 2.0, hw - beam / 2.0);
+        b.boxa(Surface::Timber, Vec3::new(x - beam / 2.0, y, z), Vec3::new(x + beam / 2.0, y + 0.06, z + fh));
+        // braces down from each post (the curved "man" figure is drawn as two straight ones)
+        if k < n && rnd(seed) < 0.7 {
+            let x1 = -hw + w * (k as f32 + 0.5) / n as f32 - 0.62;
+            let a = Vec3::new(x + beam / 2.0, y + 0.03, z + 0.62);
+            let c = Vec3::new(x1, y + 0.03, z + 0.1);
+            let len = (c - a).length();
+            if x1 > a.x + 0.15 {
+                b.boxr(Surface::Timber, (a + c) * 0.5, Vec3::new(len, 0.06, 0.15), Quat::from_rotation_y(((a.z - c.z) / (c.x - a.x)).atan()));
+            }
+        }
+    }
+}
+
+/// Timber over a side wall's floor: corner and middle posts, the top plate, a rail.
+fn timber_side(b: &mut Builder, x: f32, front: f32, d: f32, z: f32, fh: f32, beam: f32) {
+    let o = x.signum() * 0.05;
+    let (x0, x1) = (x.min(x + o), x.max(x + o));
+    b.boxa(Surface::Timber, Vec3::new(x0, front, z + fh - 0.16), Vec3::new(x1, d, z + fh));
+    b.boxa(Surface::Timber, Vec3::new(x0, front, z + 0.62), Vec3::new(x1, d, z + 0.62 + beam * 0.8));
+    let posts = ((d - front) / 1.8) as i32;
+    for k in 0..=posts {
+        let y = (front + (d - front) * k as f32 / posts as f32).clamp(front + beam / 2.0, d - beam / 2.0);
+        b.boxa(Surface::Timber, Vec3::new(x0, y - beam / 2.0, z), Vec3::new(x1, y + beam / 2.0, z + fh));
+    }
+}
+
+// ---------------------------------------------------------------- the painted pictures
+
+fn hash2(x: i32, y: i32, k: u32) -> f32 {
+    let mut h = (x as u32).wrapping_mul(374761393) ^ (y as u32).wrapping_mul(668265263) ^ k.wrapping_mul(2246822519);
+    h = (h ^ (h >> 13)).wrapping_mul(1274126177);
+    ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
+}
+
+/// Smooth value noise that repeats every `period` cells (0 to 1).
+fn noise(u: f32, v: f32, period: i32, k: u32) -> f32 {
+    let (x, y) = (u * period as f32, v * period as f32);
+    let (xi, yi) = (x.floor() as i32, y.floor() as i32);
+    let (fx, fy) = (x - xi as f32, y - yi as f32);
+    let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let at = |a: i32, b: i32| hash2(a.rem_euclid(period), b.rem_euclid(period), k);
+    let top = at(xi, yi) + (at(xi + 1, yi) - at(xi, yi)) * sx;
+    let bot = at(xi, yi + 1) + (at(xi + 1, yi + 1) - at(xi, yi + 1)) * sx;
+    top + (bot - top) * sy
+}
+
+fn fbm(u: f32, v: f32, k: u32) -> f32 {
+    noise(u, v, 4, k) * 0.5 + noise(u, v, 8, k + 1) * 0.25 + noise(u, v, 16, k + 2) * 0.15 + noise(u, v, 32, k + 3) * 0.1
+}
+
+/// Every surface's picture (RGBA, sRGB), painted once at `size` pixels square; it repeats seamlessly.
+pub struct Pictures {
+    pub size: u32,
+    pub pictures: Vec<(Surface, Vec<u8>)>,
+}
+
+impl Pictures {
+    pub fn make(size: u32) -> Pictures {
+        let pictures = Surface::ALL.iter().map(|&s| (s, paint(s, size))).collect();
+        Pictures { size, pictures }
+    }
+}
+
+fn paint(s: Surface, n: u32) -> Vec<u8> {
+    let mut out = Vec::with_capacity((n * n * 4) as usize);
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = (x as f32 / n as f32, y as f32 / n as f32);
+            let c = colour(s, u, v);
+            out.extend_from_slice(&[(c[0].clamp(0.0, 1.0) * 255.0) as u8, (c[1].clamp(0.0, 1.0) * 255.0) as u8, (c[2].clamp(0.0, 1.0) * 255.0) as u8, 255]);
+        }
+    }
+    out
+}
+
+fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+}
+
+fn colour(s: Surface, u: f32, v: f32) -> [f32; 3] {
+    match s {
+        Surface::Plaster => {
+            // warm off-white lime plaster: big soft patches, brush strokes, a faint grain
+            let base = [0.90, 0.88, 0.83];
+            let patch = fbm(u, v, 11);
+            let stroke = noise(u * 0.5, v * 6.0, 16, 12) * 0.5 + noise(u, v * 3.0, 32, 13) * 0.5;
+            let grain = hash2((u * 1024.0) as i32, (v * 1024.0) as i32, 14);
+            let k = 0.93 + (patch - 0.5) * 0.12 + (stroke - 0.5) * 0.05 + (grain - 0.5) * 0.025;
+            let warm = (noise(u, v, 4, 15) - 0.5) * 0.04;
+            [base[0] * k + warm, base[1] * k, base[2] * k - warm]
+        }
+        Surface::Timber => {
+            // dark oak: grain streaks along the beam, darker knots
+            let streak = noise(u * 0.25, v * 24.0, 8, 21) * 0.6 + noise(u, v * 64.0, 4, 22) * 0.4;
+            let knot = (1.0 - (noise(u, v, 8, 23) - 0.75).abs() * 12.0).max(0.0);
+            let k = 0.85 + (streak - 0.5) * 0.35 - knot * 0.25;
+            [0.30 * k, 0.21 * k, 0.15 * k]
+        }
+        Surface::Stone => {
+            // dressed stone blocks, 0.5 m high, staggered, pale grey-beige with mortar
+            let rows = 4.0;
+            let r = (v * rows).floor();
+            let off = if r as i32 % 2 == 0 { 0.0 } else { 0.5 };
+            let cols = 2.0 + (hash2(r as i32, 0, 31) * 1.5).floor();
+            let cu = (u * cols + off).fract();
+            let cv = (v * rows).fract();
+            let id = hash2((u * cols + off).floor() as i32, r as i32, 32);
+            let mortar = cu < 0.025 || cv < 0.05;
+            let edge = (cu.min(1.0 - cu) * 20.0).min(cv.min(1.0 - cv) * 12.0).min(1.0);
+            if mortar {
+                return [0.55, 0.53, 0.50];
+            }
+            let k = 0.78 + id * 0.12 + (fbm(u, v, 33) - 0.5) * 0.14 - (1.0 - edge) * 0.08;
+            [0.80 * k, 0.77 * k, 0.72 * k]
+        }
+        Surface::Terracotta | Surface::Slate => {
+            // overlapping rows down the slope (v), each tile's lower edge shadowed; tiles staggered row by row
+            let rows = 5.0;
+            let r = (v * rows).floor();
+            let rv = (v * rows).fract();
+            let per = if s == Surface::Slate { 4.0 } else { 6.0 };
+            let off = if r as i32 % 2 == 0 { 0.0 } else { 0.5 };
+            let cu = (u * per + off).fract();
+            let id = hash2((u * per + off).floor() as i32, r as i32, 41);
+            let lip = (1.0 - rv).powf(0.6);
+            let gap = if cu < 0.04 { 0.7 } else { 1.0 };
+            let curve = if s == Surface::Terracotta { 0.92 + 0.08 * (cu * std::f32::consts::PI).sin() } else { 1.0 };
+            let weather = (fbm(u, v, 42) - 0.5) * 0.2;
+            let k = (0.72 + 0.28 * lip) * gap * curve * (0.9 + id * 0.18) + weather;
+            let base = if s == Surface::Terracotta { mix3([0.64, 0.36, 0.25], [0.52, 0.32, 0.26], id) } else { mix3([0.34, 0.36, 0.41], [0.29, 0.31, 0.36], id) };
+            [base[0] * k, base[1] * k, base[2] * k]
+        }
+        Surface::Brick => {
+            let rows = 13.0;
+            let r = (v * rows).floor();
+            let off = if r as i32 % 2 == 0 { 0.0 } else { 0.5 };
+            let cu = (u * 4.0 + off).fract();
+            let cv = (v * rows).fract();
+            if cu < 0.04 || cv < 0.12 {
+                return [0.62, 0.60, 0.56];
+            }
+            let id = hash2((u * 4.0 + off).floor() as i32, r as i32, 51);
+            let k = 0.8 + id * 0.25 + (fbm(u, v, 52) - 0.5) * 0.1;
+            [0.56 * k, 0.32 * k, 0.26 * k]
+        }
+        Surface::Frame => {
+            let k = 0.95 + (noise(u * 0.5, v * 20.0, 8, 61) - 0.5) * 0.06;
+            [0.93 * k, 0.92 * k, 0.88 * k]
+        }
+        Surface::Glass => {
+            // dark panes with a pale sky reflection across the top
+            let sky = (1.0 - v).powf(3.0) * 0.25;
+            [0.16 + sky, 0.20 + sky, 0.26 + sky * 1.1]
+        }
+        Surface::Door | Surface::Shutter => {
+            // vertical planks with dark gaps and grain
+            let planks = 6.0;
+            let pu = (u * planks).fract();
+            if pu < 0.04 {
+                return if s == Surface::Door { [0.16, 0.11, 0.08] } else { [0.35, 0.35, 0.35] };
+            }
+            let id = hash2((u * planks).floor() as i32, 0, 71);
+            let grain = noise(u * 2.0, v * 30.0, 8, 72) - 0.5;
+            let k = 0.85 + id * 0.15 + grain * 0.2;
+            if s == Surface::Door {
+                [0.42 * k, 0.28 * k, 0.18 * k]
+            } else {
+                // shutters are painted: near white here, tinted by their material
+                [0.86 * k, 0.86 * k, 0.86 * k]
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn houses_are_whole_and_in_range() {
+        for seed in 0..50 {
+            let spec = HouseSpec::random(seed);
+            let h = spec.height();
+            // 20 to 30 ft wide, two to four storeys, under about 75 ft to the ridge
+            assert!(spec.width >= 6.0 && spec.width <= 9.1, "width {}", spec.width);
+            assert!(h > 7.0 && h < 23.0, "height {h}");
+            let b = house(&spec);
+            let surfaces: Vec<Surface> = b.parts.iter().map(|(s, _)| *s).collect();
+            for need in [Surface::Plaster, Surface::Glass, Surface::Frame, Surface::Door, Surface::Brick] {
+                assert!(surfaces.contains(&need), "seed {seed} has no {need:?}");
+            }
+            for (_, m) in &b.parts {
+                assert!(m.indices.len() % 3 == 0 && m.indices.iter().all(|&i| (i as usize) < m.vertices.len()));
+                assert!(m.vertices.iter().all(|v| v.pos.iter().all(|c| c.is_finite())));
+            }
+        }
+    }
+
+    #[test]
+    fn pictures_repeat_without_a_seam() {
+        // the left and right edges (and top and bottom) of each picture nearly match, so walls show no seams
+        for s in [Surface::Plaster, Surface::Timber, Surface::Terracotta] {
+            let a = colour(s, 0.0, 0.37);
+            let b = colour(s, 0.99999, 0.37);
+            let d: f32 = (0..3).map(|i| (a[i] - b[i]).abs()).sum();
+            assert!(d < 0.08, "{s:?} seam {d}");
+        }
+    }
+}

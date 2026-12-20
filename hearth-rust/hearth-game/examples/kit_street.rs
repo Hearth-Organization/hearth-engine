@@ -304,7 +304,47 @@ fn main() {
     }
     // houses down both sides, packed tight, turned to face the street; a second row higher up behind
     let mut fronts: Vec<(f32, f32, f32)> = Vec::new(); // (side, y, front's x) for the dressing
-    if !houses.is_empty() {
+    if std::env::var("TOWN").is_ok() {
+        // houses built from real parts (hearth_game::town): sharp at any distance
+        use hearth_game::town::{house, HouseSpec, Pictures, Surface};
+        let pics = Pictures::make(1024);
+        let mut mats = std::collections::HashMap::new();
+        for (surf, rgba) in &pics.pictures {
+            let t = r.add_texture(rgba, pics.size, pics.size).expect("a picture");
+            let glass = *surf == Surface::Glass;
+            mats.insert(*surf, Material { texture: Some(t), shade: Some([0.62, 0.64, 0.80]), roughness: if glass { 0.3 } else { 0.9 }, ..toon([1.0, 1.0, 1.0]) });
+        }
+        let shutter_colours = [[0.36, 0.48, 0.42], [0.34, 0.42, 0.56], [0.52, 0.34, 0.28], [0.40, 0.40, 0.42]];
+        let mut k = 0u64;
+        for (row, (inset, lift)) in [(0.0f32, 0.0f32), (16.0, 5.5)].iter().enumerate() {
+            for side in [-1.0f32, 1.0] {
+                let mut y = 2.0 + if side > 0.0 { 2.5 } else { 0.0 } + row as f32 * 4.0;
+                while y < 128.0 {
+                    k += 1;
+                    let spec = HouseSpec::random(k * 7919 + row as u64);
+                    let bld = house(&spec);
+                    let yc = y + spec.width / 2.0;
+                    let at = Vec3::new(mid(yc) + side * (5.95 + inset), yc, h(yc) + lift);
+                    // the front faces -Y in the house's own frame: turn it to face the street
+                    let turn = Quat::from_rotation_z(if side < 0.0 { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 });
+                    let t = Mat4::from_rotation_translation(turn, at);
+                    let shutter = shutter_colours[(k % 4) as usize];
+                    for (surf, mesh) in &bld.parts {
+                        let id = r.add_mesh(mesh).expect("a house part");
+                        let mut m = mats[surf].clone();
+                        if *surf == Surface::Shutter {
+                            m.color = [shutter[0], shutter[1], shutter[2], 1.0];
+                        }
+                        objs.push(Object { mesh: id, transform: t, material: m });
+                    }
+                    if row == 0 {
+                        fronts.push((side, yc, mid(yc) + side * 5.95));
+                    }
+                    y += spec.width + 0.05;
+                }
+            }
+        }
+    } else if !houses.is_empty() {
         let mut k = 0usize;
         for (row, (inset, lift)) in [(0.0f32, 0.0f32), (15.0, 5.5)].iter().enumerate() {
             for side in [-1.0f32, 1.0] {
@@ -438,6 +478,7 @@ fn main() {
         let (eye, target) = match shot.as_str() {
             "high" => (Vec3::new(-70.0, -60.0, 70.0), Vec3::new(0.0, 120.0, 10.0)),
             "close" => (Vec3::new(0.5, 10.0, 1.7), Vec3::new(-8.0, 22.0, 4.5)),
+            "roofs" => (Vec3::new(14.0, 0.0, 30.0), Vec3::new(-6.0, 30.0, 8.0)),
             "square" => (Vec3::new(-8.0, 112.0, h(112.0) + 1.8), Vec3::new(4.0, 170.0, h(150.0) + 18.0)),
             _ => (Vec3::new(-1.5, 6.0, 1.75), Vec3::new(0.5, 120.0, h(120.0) + 10.0)),
         };
