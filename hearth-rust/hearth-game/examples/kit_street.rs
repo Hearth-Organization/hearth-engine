@@ -418,9 +418,29 @@ fn main() {
         for dy in [-2.2f32] {
             // a long wooden planter against the wall, planted with a painted flower bush
             let at = Vec3::new(fx - side * 0.5, y + dy, z);
-            let box_t = Mat4::from_scale_rotation_translation(Vec3::new(0.5, 1.5, 0.48), Quat::IDENTITY, at + Vec3::Z * 0.24);
-            objs.push(Object { mesh: cube, transform: box_t, material: Material { shade: Some([0.55, 0.55, 0.7]), ..toon([0.26, 0.18, 0.13]) } });
-            objs.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.58, 1.58, 0.06), Quat::IDENTITY, at + Vec3::Z * 0.49), material: toon([0.30, 0.21, 0.15]) });
+            // the box: a dark inside, three planks a side with small gaps, corner posts and a top rim
+            let bx = |objs: &mut Vec<Object>, size: Vec3, c: Vec3, col: [f32; 3]| {
+                objs.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(size, Quat::IDENTITY, at + c), material: Material { shade: Some([0.55, 0.55, 0.7]), ..toon(col) } });
+            };
+            let woods = [[0.36, 0.23, 0.14], [0.31, 0.20, 0.12], [0.40, 0.27, 0.16], [0.33, 0.22, 0.15]];
+            let (hw, hl) = (0.25f32, 0.75f32);
+            bx(&mut objs, Vec3::new(hw * 2.0 - 0.06, hl * 2.0 - 0.06, 0.44), Vec3::Z * 0.24, [0.10, 0.07, 0.05]);
+            for k in 0..3 {
+                let zc = 0.10 + k as f32 * 0.15;
+                let w = |n: usize| woods[(n + k + i) % woods.len()];
+                bx(&mut objs, Vec3::new(0.035, hl * 2.0, 0.135), Vec3::new(hw, 0.0, zc), w(0));
+                bx(&mut objs, Vec3::new(0.035, hl * 2.0, 0.135), Vec3::new(-hw, 0.0, zc), w(1));
+                bx(&mut objs, Vec3::new(hw * 2.0, 0.035, 0.135), Vec3::new(0.0, hl, zc), w(2));
+                bx(&mut objs, Vec3::new(hw * 2.0, 0.035, 0.135), Vec3::new(0.0, -hl, zc), w(3));
+            }
+            for (sx, sy) in [(1.0f32, 1.0f32), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)] {
+                bx(&mut objs, Vec3::new(0.08, 0.08, 0.56), Vec3::new(sx * hw, sy * hl, 0.26), [0.22, 0.14, 0.09]);
+            }
+            bx(&mut objs, Vec3::new(0.07, hl * 2.0 + 0.1, 0.04), Vec3::new(hw, 0.0, 0.54), [0.42, 0.29, 0.18]);
+            bx(&mut objs, Vec3::new(0.07, hl * 2.0 + 0.1, 0.04), Vec3::new(-hw, 0.0, 0.54), [0.42, 0.29, 0.18]);
+            bx(&mut objs, Vec3::new(hw * 2.0 + 0.1, 0.07, 0.04), Vec3::new(0.0, hl, 0.54), [0.42, 0.29, 0.18]);
+            bx(&mut objs, Vec3::new(hw * 2.0 + 0.1, 0.07, 0.04), Vec3::new(0.0, -hl, 0.54), [0.42, 0.29, 0.18]);
+            bx(&mut objs, Vec3::new(hw * 2.0 - 0.04, hl * 2.0 - 0.04, 0.03), Vec3::Z * 0.50, [0.13, 0.09, 0.06]);
             let [core, lv, dark, fl] = bushes[i % bushes.len()];
             let t = Mat4::from_scale_rotation_translation(Vec3::new(1.05, 1.15, 1.05), turn, at + Vec3::Z * 0.36);
             objs.push(Object { mesh: core, transform: t, material: Material { shade: Some([0.55, 0.65, 0.85]), ..toon([0.06, 0.15, 0.09]) } });
