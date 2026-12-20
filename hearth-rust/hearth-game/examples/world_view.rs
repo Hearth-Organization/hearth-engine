@@ -3,6 +3,9 @@
 //! flown over. Units are kilometres; mountains are raised EXAG times (default 12) so they read from high up.
 //!
 //! `world_view <land folder> <pictures folder> [shots]`, shots: over, spine, coast, top (comma separated).
+//!
+//! PLANET=1 wraps the land round a ball the size of the Earth (radius 6,371 km; the whole world's export, or any
+//! part of it), so the horizon curves and the sea goes all the way round. Shots then: space, orbit, high, low.
 
 use glam::Vec3;
 use hearth_render::{Camera, Fog, Material, MaterialKind, MeshData, Object, Post, Renderer, Scene, Sky, Sun, Vertex};
@@ -46,6 +49,13 @@ fn main() {
     };
     // height in km: the shore at 0, peaks about 5 km (raised EXAG times); the sea floor flattened to the water
     let z_of = |v: f32| -> f32 { if v >= 0.25 { (v - 0.25) / 0.75 * 5.0 * exag } else { 0.0 } };
+    let planet = std::env::var("PLANET").is_ok();
+    const R_KM: f32 = 6371.0;
+    // a point on the ball from longitude, latitude (degrees) and height above the sea (km)
+    let ball = |lon: f32, lat: f32, up: f32| -> Vec3 {
+        let (lo, la) = (lon.to_radians(), lat.to_radians());
+        Vec3::new(la.cos() * lo.cos(), la.cos() * lo.sin(), la.sin()) * (R_KM + up)
+    };
     let mut verts = Vec::with_capacity((nx + 1) * (ny + 1));
     for j in 0..=ny {
         for i in 0..=nx {
@@ -56,7 +66,18 @@ fn main() {
             let zy = z_of(sample(u, (vv + d).min(1.0))) - z_of(sample(u, (vv - d).max(0.0)));
             let step = 2.0 * width_km / nx as f32;
             let n = Vec3::new(-zx / step, zy / step, 1.0).normalize();
-            verts.push(Vertex { pos: [u * width_km, (1.0 - vv) * height_km, z], normal: n.into(), uv: [u, vv] });
+            if planet {
+                let (lon, lat) = (lon0 + u * (lon1 - lon0), lat1 - vv * (lat1 - lat0));
+                let p = ball(lon, lat, z);
+                // the slope turned onto the ball: east, north and up at this point
+                let up = p.normalize();
+                let east = Vec3::Z.cross(up).normalize_or(Vec3::X);
+                let north = up.cross(east);
+                let nb = (east * n.x + north * n.y + up * n.z).normalize();
+                verts.push(Vertex { pos: p.into(), normal: nb.into(), uv: [u, vv] });
+            } else {
+                verts.push(Vertex { pos: [u * width_km, (1.0 - vv) * height_km, z], normal: n.into(), uv: [u, vv] });
+            }
         }
     }
     let mut idx = Vec::with_capacity(nx * ny * 6);
@@ -78,9 +99,17 @@ fn main() {
     let objs = vec![Object { mesh: land_mesh, transform: glam::Mat4::IDENTITY, material }];
 
     // places by longitude and latitude, in km on this land
-    let at = |lon: f32, lat: f32, up: f32| Vec3::new((lon - lon0) * KM_PER_DEG, (lat - lat0) * KM_PER_DEG, up);
+    let at = |lon: f32, lat: f32, up: f32| if planet { ball(lon, lat, up) } else { Vec3::new((lon - lon0) * KM_PER_DEG, (lat - lat0) * KM_PER_DEG, up) };
     for shot in &shots {
         let (eye, target, fov) = match shot.as_str() {
+            // the whole planet from far out, Valdmere facing
+            "space" => (ball(-12.0, 22.0, 26000.0), Vec3::ZERO, 32.0),
+            // from orbit over the Strait of Kings, the curve of the world across the view
+            "orbit" => (ball(-6.0, -18.0, 3200.0), ball(-14.0, 40.0, 0.0), 55.0),
+            // high over the Crownwater, the horizon curving away toward Mordessa
+            "high" => (ball(-8.0, 30.0, 900.0), ball(-60.0, 36.0, 0.0), 60.0),
+            // low over the Golden Fields toward the Crown Spine
+            "low" => (ball(-16.0, 16.0, 40.0), ball(-28.0, 50.0, 0.0), 60.0),
             // from over the southern sea, looking north across the whole continent
             "over" => (at(-14.0, -30.0, 2600.0), at(-12.0, 34.0, 0.0), 50.0),
             // along the Crown Spine toward the Crownwater
@@ -90,16 +119,35 @@ fn main() {
             // straight down
             _ => (at((lon0 + lon1) / 2.0, (lat0 + lat1) / 2.0 - 0.1, 14000.0), at((lon0 + lon1) / 2.0, (lat0 + lat1) / 2.0, 0.0), 50.0),
         };
+        // on the planet, the whole ball is turned so the spot under the camera is on top: the sky, the fog and the
+        // sun then work as they do on flat land
+        let (eye, target, turn, up) = if planet {
+            let q = glam::Quat::from_rotation_arc(eye.normalize(), Vec3::Z);
+            // north stays up on the screen
+            let n = eye.normalize();
+            let north = (Vec3::Z - n * n.z).normalize_or(Vec3::Y);
+            let up = if (target - eye).normalize().dot(-n) > 0.95 { q * north } else { Vec3::Z };
+            (q * eye, q * target, glam::Mat4::from_quat(q), up)
+        } else {
+            (eye, target, glam::Mat4::IDENTITY, Vec3::Z)
+        };
+        let alt = if planet { eye.length() - R_KM } else { eye.z };
+        let objects: Vec<Object> = objs.iter().map(|o| Object { transform: turn * o.transform, ..o.clone() }).collect();
+        let in_space = planet && alt > 1500.0;
         let scene = Scene {
-            camera: Camera { eye, target, fov, near: 5.0, far: 40000.0, ..Camera::default() },
+            camera: Camera { eye, target, fov, near: if planet { (alt * 0.02).clamp(0.5, 500.0) } else { 5.0 }, far: if planet { 80000.0 } else { 40000.0 }, up, ..Camera::default() },
             sun: Some(Sun { direction: Vec3::new(0.45, 0.30, -0.55).normalize(), color: [1.0, 0.96, 0.9], intensity: 2.6 }),
             ambient: [0.36, 0.40, 0.52],
-            sky: Some(Sky { zenith: [0.05, 0.24, 0.72], horizon: [0.72, 0.84, 0.96], ground: [0.2, 0.3, 0.4], physical: false, stars: 0.0, clouds: 0.6, moon: 0.0 }),
-            fog: Some(Fog { color: [0.74, 0.84, 0.96], density: 0.00004, height_falloff: 0.0004, base_height: 0.0, max: 0.35, sun_glow: 0.15 }),
+            sky: Some(if in_space {
+                Sky { zenith: [0.0, 0.0, 0.01], horizon: [0.01, 0.015, 0.04], ground: [0.0, 0.0, 0.01], physical: false, stars: 1.0, clouds: 0.0, moon: 0.0 }
+            } else {
+                Sky { zenith: [0.05, 0.24, 0.72], horizon: [0.72, 0.84, 0.96], ground: [0.2, 0.3, 0.4], physical: false, stars: 0.0, clouds: 0.6, moon: 0.0 }
+            }),
+            fog: if in_space { None } else { Some(Fog { color: [0.74, 0.84, 0.96], density: 0.00004, height_falloff: 0.0004, base_height: if planet { R_KM } else { 0.0 }, max: 0.35, sun_glow: 0.15 }) },
             shadows: true,
             ray_tracing: false,
             exposure: 1.0,
-            objects: objs.clone(),
+            objects,
             post: Post { ink: 0.0, flat_tone: true, bloom: 0.05, bloom_threshold: 0.9, saturation: 1.05, contrast: 1.04, warmth: 0.04, vignette: 0.08, ao: 0.0, smooth_edges: true, reflections: 0.0, bounce: 0.0, ..Post::default() },
             ..Scene::default()
         };

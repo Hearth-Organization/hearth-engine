@@ -19,7 +19,7 @@ pub const MAX_CLUSTERED: usize = 4096;
 /// The depth slices' range (metres from the camera).
 pub fn depth_range(cam: &Camera) -> (f32, f32) {
     let near = cam.near.max(0.1);
-    (near, cam.far.clamp(near * 2.0, 400.0))
+    (near, cam.far.clamp(near * 2.0, 400.0f32.max(near * 2.0)))
 }
 
 /// Which slice a view depth falls in (logarithmic: near slices thin, far ones thick).
