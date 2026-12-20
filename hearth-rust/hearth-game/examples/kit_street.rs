@@ -279,7 +279,25 @@ fn main() {
     let plane = r.add_mesh(&hearth_render::shapes::plane(1.0)).expect("a plane");
     let cobble_tex = r.add_texture(&brick_picture(256), 256, 256).expect("bricks");
     let cobbles = Material { texture: Some(cobble_tex), uv_scale: 3.0, ..ground([0.95, 0.92, 0.90]) };
-    let walk = ground([0.66, 0.64, 0.62]);
+    let paving = {
+        // big worn paving slabs, grey-beige with dark joints
+        let n = 512usize;
+        let mut v = Vec::with_capacity(n * n * 4);
+        for y in 0..n {
+            for x in 0..n {
+                let (u, w) = (x as f32 / n as f32, y as f32 / n as f32);
+                let r = (w * 3.0).floor();
+                let off = if r as i32 % 2 == 0 { 0.0 } else { 0.33 };
+                let cu = (u * 2.0 + off).fract();
+                let cv = (w * 3.0).fract();
+                let id = (((u * 2.0 + off).floor() * 12.9898 + r * 78.233).sin() * 43758.5453).fract();
+                let k = if cu < 0.02 || cv < 0.03 { 0.55 } else { 0.78 + id * 0.12 + (((u * 37.0).sin() * (w * 41.0).cos()) * 0.02) };
+                v.extend_from_slice(&[(k * 0.86 * 255.0) as u8, (k * 0.84 * 255.0) as u8, (k * 0.80 * 255.0) as u8, 255]);
+            }
+        }
+        r.add_texture(&v, n as u32, n as u32).expect("paving")
+    };
+    let walk = Material { texture: Some(paving), uv_scale: 2.0, ..ground([1.0, 1.0, 1.0]) };
     let cube0 = r.add_mesh(&hearth_render::shapes::cube()).expect("a cube");
     objs.push(Object { mesh: plane, transform: Mat4::from_scale_rotation_translation(Vec3::new(2000.0, 2000.0, 1.0), Quat::IDENTITY, Vec3::new(0.0, 300.0, -0.05)), material: ground([0.26, 0.52, 0.18]) });
     // the street in short pieces that follow the slope
@@ -314,7 +332,6 @@ fn main() {
             let glass = *surf == Surface::Glass;
             mats.insert(*surf, Material { texture: Some(t), shade: Some([0.62, 0.64, 0.80]), roughness: if glass { 0.3 } else { 0.9 }, ..toon([1.0, 1.0, 1.0]) });
         }
-        let shutter_colours = [[0.36, 0.48, 0.42], [0.34, 0.42, 0.56], [0.52, 0.34, 0.28], [0.40, 0.40, 0.42]];
         let mut k = 0u64;
         for (row, (inset, lift)) in [(0.0f32, 0.0f32), (16.0, 5.5)].iter().enumerate() {
             for side in [-1.0f32, 1.0] {
@@ -328,12 +345,17 @@ fn main() {
                     // the front faces -Y in the house's own frame: turn it to face the street
                     let turn = Quat::from_rotation_z(if side < 0.0 { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 });
                     let t = Mat4::from_rotation_translation(turn, at);
-                    let shutter = shutter_colours[(k % 4) as usize];
                     for (surf, mesh) in &bld.parts {
                         let id = r.add_mesh(mesh).expect("a house part");
                         let mut m = mats[surf].clone();
-                        if *surf == Surface::Shutter {
-                            m.color = [shutter[0], shutter[1], shutter[2], 1.0];
+                        let tint = match surf {
+                            Surface::Plaster => Some(spec.plaster_tint),
+                            Surface::Shutter => Some(spec.shutter_tint),
+                            Surface::Awning => Some(spec.awning_tint),
+                            _ => None,
+                        };
+                        if let Some(c) = tint {
+                            m.color = [c[0], c[1], c[2], 1.0];
                         }
                         objs.push(Object { mesh: id, transform: t, material: m });
                     }
@@ -435,15 +457,15 @@ fn main() {
     }
     // anime trees round the square and on the castle hill
     let brush = r.add_texture(&brush_picture(128), 128, 128).unwrap();
-    let crowns: Vec<(MeshId, MeshId)> = (0..4).map(|_| (r.add_mesh(&anime_crown(&mut seed, 6)).unwrap(), r.add_mesh(&crown_strokes(&mut seed, 60)).unwrap())).collect();
+    let crowns: Vec<(MeshId, MeshId)> = (0..4).map(|_| (r.add_mesh(&anime_crown(&mut seed, 11)).unwrap(), r.add_mesh(&crown_strokes(&mut seed, 140)).unwrap())).collect();
     let trunk = r.add_mesh(&hearth_render::shapes::cylinder(10)).unwrap();
     let mut tree = |objs: &mut Vec<Object>, at: Vec3, size: f32, k: usize| {
         let (crown, strokes) = crowns[k % crowns.len()];
-        let c = [[0.26, 0.40, 0.22], [0.32, 0.44, 0.24], [0.24, 0.36, 0.24]][k % 3];
+        let c = [[0.20, 0.34, 0.14], [0.26, 0.38, 0.16], [0.18, 0.30, 0.16]][k % 3];
         objs.push(Object { mesh: trunk, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.25 * size / 5.0, 0.25 * size / 5.0, size * 0.55), Quat::IDENTITY, at), material: toon([0.42, 0.28, 0.18]) });
         let t = Mat4::from_scale_rotation_translation(Vec3::splat(size * 0.5), Quat::IDENTITY, at + Vec3::Z * size * 0.7);
-        objs.push(Object { mesh: crown, transform: t, material: Material { shade: Some([0.42, 0.50, 0.60]), ..toon(c) } });
-        objs.push(Object { mesh: strokes, transform: t, material: Material { texture: Some(brush), alpha_cutoff: 0.5, double_sided: true, ink: false, shade: Some([0.30, 0.42, 0.58]), ..toon(c) } });
+        objs.push(Object { mesh: crown, transform: t, material: Material { shade: Some([0.30, 0.38, 0.48]), ..toon(c) } });
+        objs.push(Object { mesh: strokes, transform: t, material: Material { texture: Some(brush), alpha_cutoff: 0.5, double_sided: true, ink: false, shade: Some([0.30, 0.38, 0.48]), ..toon([c[0] * 1.15, c[1] * 1.12, c[2] * 1.05]) } });
     };
     for (n, &(side, y, fx)) in fronts.iter().enumerate() {
         if n % 4 == 2 {

@@ -28,10 +28,12 @@ pub enum Surface {
     Door,
     /// Shutters (painted planks; their colour comes from the material).
     Shutter,
+    /// A shop's cloth awning (stripes; their colour comes from the material).
+    Awning,
 }
 
 impl Surface {
-    pub const ALL: [Surface; 10] = [Surface::Plaster, Surface::Timber, Surface::Stone, Surface::Terracotta, Surface::Slate, Surface::Brick, Surface::Frame, Surface::Glass, Surface::Door, Surface::Shutter];
+    pub const ALL: [Surface; 11] = [Surface::Plaster, Surface::Timber, Surface::Stone, Surface::Terracotta, Surface::Slate, Surface::Brick, Surface::Frame, Surface::Glass, Surface::Door, Surface::Shutter, Surface::Awning];
     /// How many metres one repeat of its picture covers.
     pub fn tile(self) -> f32 {
         match self {
@@ -43,6 +45,7 @@ impl Surface {
             Surface::Frame => 1.0,
             Surface::Glass => 1.0,
             Surface::Door | Surface::Shutter => 1.0,
+            Surface::Awning => 1.0,
         }
     }
 }
@@ -81,6 +84,15 @@ pub struct HouseSpec {
     pub arched_door: bool,
     /// Where the door is across the front (0 left, 1 right).
     pub door_at: f32,
+    /// The plaster's colour (times its picture): cream, grey, pale ochre, rose...
+    pub plaster_tint: [f32; 3],
+    /// A shop on the ground floor: wide display windows and a cloth awning.
+    pub shop: bool,
+    /// Built all of stone with a stepped gable to the street (the northern townhouses of the city gate reference).
+    pub stepped: bool,
+    /// The shutters' and awning's colours.
+    pub shutter_tint: [f32; 3],
+    pub awning_tint: [f32; 3],
     pub seed: u64,
 }
 
@@ -94,6 +106,21 @@ fn rnd(seed: &mut u64) -> f32 {
 impl HouseSpec {
     /// A townhouse in the references' range: 20 to 30 ft wide, two to four storeys, mostly timbered.
     pub fn random(seed: u64) -> HouseSpec {
+        let mut h = HouseSpec::random_base(seed);
+        let mut s = h.seed;
+        if h.roof == Roof::FrontGable && rnd(&mut s) < 0.22 {
+            h.stepped = true;
+            h.timbered = false;
+            h.stone_ground = true;
+            h.jetty = 0.0;
+            h.slate = true;
+            h.pitch = 52.0;
+        }
+        h.seed = s;
+        h
+    }
+
+    fn random_base(seed: u64) -> HouseSpec {
         let mut s = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1;
         let roof = if rnd(&mut s) < 0.6 { Roof::FrontGable } else { Roof::SideRidge };
         let floors = 1 + (rnd(&mut s) * 2.6) as u32;
@@ -114,6 +141,11 @@ impl HouseSpec {
             shutters: rnd(&mut s) < 0.5,
             arched_door: rnd(&mut s) < 0.45,
             door_at: 0.25 + rnd(&mut s) * 0.5,
+            plaster_tint: [[1.0, 0.98, 0.94], [0.96, 0.95, 0.93], [0.98, 0.92, 0.80], [0.90, 0.90, 0.90], [0.98, 0.90, 0.86], [0.92, 0.94, 0.96]][(rnd(&mut s) * 6.0) as usize % 6],
+            shop: rnd(&mut s) < 0.35,
+            stepped: false,
+            shutter_tint: [[0.36, 0.48, 0.42], [0.34, 0.42, 0.56], [0.52, 0.34, 0.28], [0.40, 0.40, 0.42], [0.30, 0.36, 0.30]][(rnd(&mut s) * 5.0) as usize % 5],
+            awning_tint: [[0.62, 0.22, 0.20], [0.24, 0.42, 0.36], [0.24, 0.32, 0.52], [0.70, 0.56, 0.24]][(rnd(&mut s) * 4.0) as usize % 4],
             seed: s,
         }
     }
@@ -214,7 +246,7 @@ pub fn house(spec: &HouseSpec) -> Building {
         if f > 0 {
             front -= spec.jetty;
         }
-        let wall = if f == 0 && spec.stone_ground { Surface::Stone } else { Surface::Plaster };
+        let wall = if (f == 0 && spec.stone_ground) || spec.stepped { Surface::Stone } else { Surface::Plaster };
         b.boxa(wall, Vec3::new(-hw, front, z.max(0.4)), Vec3::new(hw, d, z + fh));
         // windows across the front
         let n = ((w / 2.3).floor() as i32).max(1);
@@ -243,7 +275,41 @@ pub fn house(spec: &HouseSpec) -> Building {
                 b.boxa(Surface::Stone, Vec3::new(x - dw / 2.0 - 0.2, fy - 0.45, 0.0), Vec3::new(x + dw / 2.0 + 0.2, fy, 0.62));
                 continue;
             }
+            if f == 0 && spec.shop {
+                // a wide display window, many small panes, low to the street
+                let sw = w / n as f32 - 0.5;
+                let (sz, sh) = (z + 0.55, 2.0);
+                b.boxa(Surface::Glass, Vec3::new(x - sw / 2.0, fy - 0.02, sz), Vec3::new(x + sw / 2.0, fy + 0.01, sz + sh));
+                b.boxa(Surface::Timber, Vec3::new(x - sw / 2.0 - 0.12, fy - 0.12, sz - 0.12), Vec3::new(x + sw / 2.0 + 0.12, fy + 0.01, sz));
+                b.boxa(Surface::Timber, Vec3::new(x - sw / 2.0 - 0.12, fy - 0.12, sz + sh), Vec3::new(x + sw / 2.0 + 0.12, fy + 0.01, sz + sh + 0.16));
+                for side in [-1.0f32, 1.0] {
+                    b.boxa(Surface::Timber, Vec3::new(x + side * sw / 2.0 - 0.06, fy - 0.12, sz), Vec3::new(x + side * sw / 2.0 + 0.06, fy + 0.01, sz + sh));
+                }
+                let panes = (sw / 0.45).max(2.0) as i32;
+                for j in 1..panes {
+                    let px = x - sw / 2.0 + sw * j as f32 / panes as f32;
+                    b.boxa(Surface::Frame, Vec3::new(px - 0.025, fy - 0.05, sz), Vec3::new(px + 0.025, fy, sz + sh));
+                }
+                for j in 1..3 {
+                    let pz = sz + sh * j as f32 / 3.0;
+                    b.boxa(Surface::Frame, Vec3::new(x - sw / 2.0, fy - 0.05, pz - 0.025), Vec3::new(x + sw / 2.0, fy, pz + 0.025));
+                }
+                continue;
+            }
             window(&mut b, Vec3::new(x, fy, sill_z), ww, wh, spec.shutters && f > 0, &mut seed);
+        }
+        if f == 0 && spec.shop {
+            // the awning: cloth sloping out over the whole front, on two iron arms
+            let az = z + spec.ground_height - 0.15;
+            let out = 1.4f32;
+            let drop = 0.75f32;
+            let len = (out * out + drop * drop).sqrt();
+            b.boxr(Surface::Awning, Vec3::new(0.0, fy - out / 2.0, az - drop / 2.0), Vec3::new(w - 0.3, len, 0.04), Quat::from_rotation_x(-(drop / out).atan()));
+            b.boxa(Surface::Awning, Vec3::new(-(w - 0.3) / 2.0, fy - out - 0.02, az - drop - 0.3), Vec3::new((w - 0.3) / 2.0, fy - out + 0.02, az - drop));
+            for side in [-1.0f32, 1.0] {
+                let ax = side * (w / 2.0 - 0.3);
+                b.boxr(Surface::Timber, Vec3::new(ax, fy - out / 2.0, az - drop / 2.0 - 0.08), Vec3::new(0.04, len, 0.04), Quat::from_rotation_x(-(drop / out).atan()));
+            }
         }
         // windows down the side walls too (they show along a bending street)
         let ns = ((d / 3.2).floor() as i32).max(1);
@@ -308,6 +374,25 @@ pub fn house(spec: &HouseSpec) -> Building {
             }
             b.boxa(roofs, Vec3::new(-0.16, y0, z + rise - 0.02), Vec3::new(0.16, y1, z + rise + 0.2));
             // the gable ends: plaster triangles, the front one framed in timber
+            if spec.stepped {
+                // a stepped stone gable standing above the roof line, each step capped
+                let steps = 6;
+                for k in 0..steps {
+                    let t0 = k as f32 / steps as f32;
+                    let half = hw * (1.0 - t0) + 0.05;
+                    let z0 = z + rise * t0;
+                    let z1 = z + rise * (k + 1) as f32 / steps as f32 + 0.35;
+                    b.boxa(Surface::Stone, Vec3::new(-half, front - 0.15, z0), Vec3::new(half, front + 0.35, z1));
+                    for side in [-1.0f32, 1.0] {
+                        let x0 = side * half;
+                        let (xa, xb) = if side < 0.0 { (x0 - 0.05, x0 + hw / steps as f32 + 0.05) } else { (x0 - hw / steps as f32 - 0.05, x0 + 0.05) };
+                        b.boxa(Surface::Frame, Vec3::new(xa, front - 0.2, z1), Vec3::new(xb, front + 0.4, z1 + 0.1));
+                    }
+                }
+                // a round window high in the gable
+                b.boxa(Surface::Glass, Vec3::new(-0.35, front - 0.17, z + rise * 0.42), Vec3::new(0.35, front - 0.15, z + rise * 0.42 + 0.7));
+                b.boxa(Surface::Frame, Vec3::new(-0.45, front - 0.22, z + rise * 0.42 - 0.1), Vec3::new(0.45, front - 0.16, z + rise * 0.42));
+            }
             for (yy, n) in [(front, -Vec3::Y), (d, Vec3::Y)] {
                 let (l, r, top) = (Vec3::new(-hw, yy, z), Vec3::new(hw, yy, z), Vec3::new(0.0, yy, z + rise));
                 if n.y < 0.0 {
@@ -316,7 +401,7 @@ pub fn house(spec: &HouseSpec) -> Building {
                     b.tri(Surface::Plaster, r, top, l, n);
                 }
             }
-            if spec.timbered {
+            if spec.timbered && !spec.stepped {
                 let y = front - 0.05;
                 b.boxa(Surface::Timber, Vec3::new(-0.1, y, z), Vec3::new(0.1, y + 0.06, z + rise - 0.1));
                 b.boxa(Surface::Timber, Vec3::new(-hw * 0.55, y, z + rise * 0.42), Vec3::new(hw * 0.55, y + 0.06, z + rise * 0.42 + 0.18));
@@ -327,7 +412,9 @@ pub fn house(spec: &HouseSpec) -> Building {
                 }
             }
             // a small attic window in the gable
+            if !spec.stepped {
             window(&mut b, Vec3::new(0.0, front, z + rise * 0.48), 0.7, 0.9, false, &mut seed);
+            }
         }
         Roof::SideRidge => {
             let depth_span = d - front;
@@ -581,6 +668,14 @@ fn colour(s: Surface, u: f32, v: f32) -> [f32; 3] {
             // dark panes with a pale sky reflection across the top
             let sky = (1.0 - v).powf(3.0) * 0.25;
             [0.16 + sky, 0.20 + sky, 0.26 + sky * 1.1]
+        }
+        Surface::Awning => {
+            // canvas in wide stripes (white and the awning's colour), a little faded
+            let stripe = ((u * 8.0).floor() as i32) % 2 == 0;
+            let weave = 0.96 + (hash2((u * 512.0) as i32, (v * 512.0) as i32, 81) - 0.5) * 0.05;
+            let fade = 0.94 + (fbm(u, v, 82) - 0.5) * 0.08;
+            let k = weave * fade;
+            if stripe { [0.95 * k, 0.94 * k, 0.90 * k] } else { [0.55 * k, 0.55 * k, 0.55 * k] }
         }
         Surface::Door | Surface::Shutter => {
             // vertical planks with dark gaps and grain
