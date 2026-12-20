@@ -178,6 +178,25 @@ fn fs_lens(i: Out) -> @location(0) vec4<f32> {
             if (s_skip) {
                 e = 0.0;
             }
+            // anime cast shadows close up (the bangs' shadow on the forehead, the chin's on the neck, a collar's):
+            // something just above, a finger's width in front, paints a hard-edged shadow tone here
+            if (!s_skip && dc < 6.0) {
+                let fh = f32(textureDimensions(depth_tex).y);
+                let reach = fh * 0.04 / max(dc, 0.2);
+                // only under an edge of something else (a jump in depth on the way up), never the face's own curve
+                var under = 0.0;
+                var prev = dc;
+                for (var k = 1; k <= 16; k++) {
+                    let q = px - vec2<i32>(0, i32(round(reach * f32(k) / 16.0)));
+                    let d = dist_at(q);
+                    if (prev - d > 0.008 && dc - d < 0.09) {
+                        under = 1.0;
+                    }
+                    prev = d;
+                }
+                // a warm, rosy shadow tone (as painted on anime skin), never grey
+                col = mix(col, col * vec3<f32>(0.9, 0.74, 0.76), under * (1.0 - smoothstep(3.0, 6.0, dc)));
+            }
             e *= 1.0 - smoothstep(60.0, 220.0, dc);
             let line = col * 0.12 + post.ink_color.rgb;
             col = mix(col, line, e);
