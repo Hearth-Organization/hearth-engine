@@ -184,11 +184,19 @@ struct Piece {
 fn load(r: &mut Renderer, path: &Path, height_ft: f32, turn: f32) -> Option<Piece> {
     let file = hearth_assets::load(path).ok()?;
     let mut tex = std::collections::HashMap::new();
+    let mut bumps = std::collections::HashMap::new();
     for m in &file.materials {
         if let Some(i) = m.texture {
             if let std::collections::hash_map::Entry::Vacant(e) = tex.entry(i) {
                 let img = &file.images[i];
                 e.insert(r.add_texture(&img.rgba, img.width, img.height).ok()?);
+            }
+        }
+        // the model's bump map: the fine relief of timber, plaster and tiles
+        if let Some(i) = m.normal_map {
+            if let std::collections::hash_map::Entry::Vacant(e) = bumps.entry(i) {
+                let img = &file.images[i];
+                e.insert(r.add_data_texture(&img.rgba, img.width, img.height, hearth_render::DataKind::Normal).ok()?);
             }
         }
     }
@@ -218,6 +226,8 @@ fn load(r: &mut Renderer, path: &Path, height_ft: f32, turn: f32) -> Option<Piec
                 roughness: 0.9,
                 kind: MaterialKind::Toon,
                 texture: ma.and_then(|m| m.texture).and_then(|i| tex.get(&i).copied()),
+                normal_map: ma.and_then(|m| m.normal_map).and_then(|i| bumps.get(&i).copied()),
+                normal_strength: 0.8,
                 shade: Some([0.62, 0.62, 0.80]),
                 // anime backgrounds are painted without outlines (only characters are inked)
                 ink: false,
@@ -327,14 +337,23 @@ fn main() {
         let turn = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
         let c = colours[i % colours.len()];
         // two planters on the street side
-        for dy in [-2.2f32, 2.2] {
+        if i % 2 == 1 {
+            // a barrel or two by the door
+            for (k, dy) in [-2.4f32, -1.6].iter().enumerate().take(1 + i % 2) {
+                let at = Vec3::new(fx - side * 0.7, y + dy, z);
+                objs.push(Object { mesh: pot, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.4, 0.4, 0.95), Quat::IDENTITY, at), material: toon([0.46, 0.32, 0.22]) });
+                let _ = k;
+            }
+            continue;
+        }
+        for dy in [-2.2f32] {
             let at = Vec3::new(fx - side * 0.6, y + dy, z);
-            objs.push(Object { mesh: pot, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.35, 0.35, 0.5), Quat::IDENTITY, at), material: toon([0.62, 0.36, 0.24]) });
+            objs.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.6, 1.4, 0.5), Quat::IDENTITY, at + Vec3::Z * 0.25), material: toon([0.52, 0.48, 0.44]) });
             objs.push(Object { mesh: leaves, transform: Mat4::from_scale_rotation_translation(Vec3::splat(0.7), turn, at + Vec3::Z * 0.45), material: leaf_mat.clone() });
             objs.push(Object { mesh: blooms[(i + dy as usize) % blooms.len()], transform: Mat4::from_scale_rotation_translation(Vec3::splat(0.7), turn, at + Vec3::Z * 0.6), material: toon(c) });
         }
         // window boxes on the upper floor
-        for (dy, dz) in [(-1.8f32, 3.6f32), (1.8, 3.6)] {
+        for (dy, dz) in [(0.0f32, 0.0f32); 0] {
             let at = Vec3::new(fx - side * 0.25, y + dy, z + dz);
             objs.push(Object { mesh: cube, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.35, 1.2, 0.3), Quat::IDENTITY, at), material: toon([0.40, 0.26, 0.18]) });
             objs.push(Object { mesh: leaves, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.5, 1.0, 0.6), turn, at + Vec3::Z * 0.1), material: leaf_mat.clone() });
@@ -379,12 +398,17 @@ fn main() {
     let trunk = r.add_mesh(&hearth_render::shapes::cylinder(10)).unwrap();
     let mut tree = |objs: &mut Vec<Object>, at: Vec3, size: f32, k: usize| {
         let (crown, strokes) = crowns[k % crowns.len()];
-        let c = [[0.22, 0.56, 0.18], [0.30, 0.62, 0.16], [0.18, 0.48, 0.22]][k % 3];
+        let c = [[0.26, 0.40, 0.22], [0.32, 0.44, 0.24], [0.24, 0.36, 0.24]][k % 3];
         objs.push(Object { mesh: trunk, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.25 * size / 5.0, 0.25 * size / 5.0, size * 0.55), Quat::IDENTITY, at), material: toon([0.42, 0.28, 0.18]) });
         let t = Mat4::from_scale_rotation_translation(Vec3::splat(size * 0.5), Quat::IDENTITY, at + Vec3::Z * size * 0.7);
-        objs.push(Object { mesh: crown, transform: t, material: Material { shade: Some([0.30, 0.42, 0.58]), ..toon(c) } });
+        objs.push(Object { mesh: crown, transform: t, material: Material { shade: Some([0.42, 0.50, 0.60]), ..toon(c) } });
         objs.push(Object { mesh: strokes, transform: t, material: Material { texture: Some(brush), alpha_cutoff: 0.5, double_sided: true, ink: false, shade: Some([0.30, 0.42, 0.58]), ..toon(c) } });
     };
+    for (n, &(side, y, fx)) in fronts.iter().enumerate() {
+        if n % 4 == 2 {
+            tree(&mut objs, Vec3::new(fx - side * 0.9, y + 3.0, h(y)), 5.2, n);
+        }
+    }
     for (k, (x, y, s)) in [(-18.0f32, 140.0f32, 7.0f32), (18.0, 138.0, 8.0), (-30.0, 180.0, 9.0), (30.0, 185.0, 10.0), (-45.0, 205.0, 9.0), (45.0, 210.0, 11.0), (-20.0, 196.0, 7.0), (22.0, 200.0, 8.0), (-40.0, 30.0, 8.0), (42.0, 60.0, 9.0), (-38.0, 95.0, 8.0), (40.0, 110.0, 9.0)].iter().enumerate() {
         tree(&mut objs, Vec3::new(*x, *y, h(y.min(150.0)) + if *y > 160.0 { (*y - 160.0) * 0.45 } else { 0.0 }), *s, k);
     }
