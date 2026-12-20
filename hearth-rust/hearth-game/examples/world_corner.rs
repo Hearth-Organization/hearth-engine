@@ -784,11 +784,14 @@ fn main() {
             ambient: [0.25, 0.30, 0.40],
             sky: Some(Sky { zenith: [0.04, 0.38, 0.85], horizon: [0.72, 0.92, 1.0], ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.6, moon: 0.0 }),
             fog: Some(Fog { color: [0.70, 0.86, 0.96], density: 0.00010, height_falloff: 0.0015, base_height: low, max: 0.45, sun_glow: 0.2 }),
-            shadows: true,
+            shadows: std::env::var("NOSHADOW").is_err(),
+            // one noisy ray per pixel speckles a still frame; the shadow maps give clean painted shadow shapes
+            ray_tracing: false,
+            sun_clipmap: if std::env::var("CLIP").is_ok() { hearth_render::SunClipmap::Max } else { hearth_render::SunClipmap::Off },
             exposure: 1.0,
             objects: objs.clone(),
             instanced: instanced.clone(),
-            post: Post { ink: 2.0, flat_tone: true, bloom: 0.08, bloom_threshold: 0.8, light_wash: 0.1, light_wash_from: 20.0, saturation: 1.22, contrast: 1.1, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..Post::default() },
+            post: Post { ink: std::env::var("INK").ok().and_then(|v| v.parse().ok()).unwrap_or(2.0), flat_tone: true, bloom: 0.08, bloom_threshold: 0.8, light_wash: 0.1, light_wash_from: 20.0, saturation: 1.22, contrast: 1.1, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..Post::default() },
             ..Scene::default()
         };
         let img = r.render(&scene).unwrap();

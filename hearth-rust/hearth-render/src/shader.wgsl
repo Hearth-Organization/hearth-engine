@@ -802,7 +802,11 @@ fn sun_visible(world: vec3<f32>, n: vec3<f32>, px: vec2<f32>) -> f32 {
             return c;
         }
     }
-    let lifted = vec4<f32>(world + n * 0.02, 1.0);
+    // lift the point off its surface toward the light by about a shadow texel (they grow with distance), more at grazing
+    // angles: stops a surface shadowing itself in stripes and specks ("shadow acne")
+    let l_dir = normalize(-frame.sun_dir.xyz);
+    let graze = 1.0 - clamp(dot(n, l_dir), 0.0, 1.0);
+    let lifted = vec4<f32>(world + n * (0.02 + distance(world, frame.camera.xyz) * 0.004 * (0.5 + graze)), 1.0);
     var p = frame.light_view_proj * lifted;
     var layer = 0;
     var bias = frame.shadow.y;
