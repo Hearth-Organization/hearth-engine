@@ -216,6 +216,8 @@ fn main() {
     let expr = args.get(4).cloned().unwrap_or_default();
     let court = shot == "courtyard" || shot == "face" || shot.starts_with("clip");
     let (w, h) = if shot == "clipv" { (720u32, 1280u32) } else { (1280u32, 720u32) };
+    // SIZE=WxH for big stills (e.g. 1800x2700 for a tall, sharp picture of one character)
+    let (w, h) = std::env::var("SIZE").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((w, h));
     std::fs::create_dir_all(&out).unwrap();
     let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
     println!("drawing with {}", r.adapter_name);
@@ -527,7 +529,7 @@ fn main() {
         _ => (Vec3::new(1.2, -3.8, 1.35), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.45, 0.55, -0.6), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
     };
     let base = Scene {
-        camera: Camera { eye, target, fov: if shot == "courtyard" { 48.0 } else if shot == "face" { 30.0 } else if shot == "clip" { 36.0 } else if shot == "clipv" { 52.0 } else { 42.0 }, far: 2000.0, ..Camera::default() },
+        camera: Camera { eye, target, fov: if let Some(f) = std::env::var("FOV").ok().and_then(|v| v.parse::<f32>().ok()) { f } else if shot == "courtyard" { 48.0 } else if shot == "face" { 30.0 } else if shot == "clip" { 36.0 } else if shot == "clipv" { 52.0 } else { 42.0 }, far: 2000.0, ..Camera::default() },
         sun: Some(Sun { direction: sun_dir, color: sun_col, intensity: sun_k }),
         ambient: [0.25, 0.30, 0.40],
         sky: Some(Sky { zenith: zen, horizon: hor, ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.6, moon: 0.0 }),
