@@ -420,6 +420,60 @@ fn main() {
     let t0 = std::time::Instant::now();
     let s = cuts.surface(&ground, 20.0).expect("the floor fits (fewer than 16 million voxels)");
     eprintln!("{}: {} triangles in {:.1?}", floor.name, s.indices.len() / 3, t0.elapsed());
+    if let Ok(map) = std::env::var("MAP") {
+        // a plan from above: every floor you can stand on (surface facing up with rock under it), its height per
+        // half-metre square, the highest where floors lie over each other; rock left empty (NaN). Writes <MAP>.f32 (rows
+        // from the south, little-endian) and <MAP>.json (where it lies).
+        let res = 0.5f32;
+        let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
+        for p in &s.positions {
+            if p.z < -0.3 {
+                lo = lo.min(Vec2::new(p.x, p.y));
+                hi = hi.max(Vec2::new(p.x, p.y));
+            }
+        }
+        let (nx, ny) = (((hi.x - lo.x) / res).ceil() as usize + 1, ((hi.y - lo.y) / res).ceil() as usize + 1);
+        let mut grid = vec![f32::NAN; nx * ny];
+        for t in s.indices.chunks(3) {
+            let (a, b, c) = (s.positions[t[0] as usize], s.positions[t[1] as usize], s.positions[t[2] as usize]);
+            let n = (b - a).cross(c - a).normalize_or_zero();
+            let m = (a + b + c) / 3.0;
+            if n.z.abs() < 0.55 || m.z > -0.3 {
+                continue;
+            }
+            if !(cuts.field_at(&ground, m + Vec3::Z * 0.4) > 0.0 && cuts.field_at(&ground, m - Vec3::Z * 0.4) <= 0.0) {
+                continue;
+            }
+            let to = |p: Vec3| Vec2::new((p.x - lo.x) / res, (p.y - lo.y) / res);
+            let (pa, pb, pc) = (to(a), to(b), to(c));
+            let (x0, x1) = (pa.x.min(pb.x).min(pc.x).floor().max(0.0) as usize, (pa.x.max(pb.x).max(pc.x).ceil() as usize).min(nx - 1));
+            let (y0, y1) = (pa.y.min(pb.y).min(pc.y).floor().max(0.0) as usize, (pa.y.max(pb.y).max(pc.y).ceil() as usize).min(ny - 1));
+            let area = (pb - pa).perp_dot(pc - pa);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let q = Vec2::new(x as f32, y as f32);
+                    let (w0, w1) = ((pc - pb).perp_dot(q - pb) / area, (pa - pc).perp_dot(q - pc) / area);
+                    let w2 = 1.0 - w0 - w1;
+                    if w0 < -0.02 || w1 < -0.02 || w2 < -0.02 {
+                        continue;
+                    }
+                    let z = a.z * w0 + b.z * w1 + c.z * w2;
+                    let g = &mut grid[y * nx + x];
+                    if g.is_nan() || z > *g {
+                        *g = z;
+                    }
+                }
+            }
+        }
+        let bytes: Vec<u8> = grid.iter().flat_map(|v| v.to_le_bytes()).collect();
+        std::fs::write(format!("{map}.f32"), bytes).expect("the map");
+        std::fs::write(format!("{map}.json"), format!("{{\"nx\": {nx}, \"ny\": {ny}, \"x0\": {}, \"y0\": {}, \"res\": {res}}}", lo.x, lo.y)).expect("the map's place");
+        eprintln!("map {nx}x{ny} written to {map}.f32");
+        return;
+    }
 
     // walls, roof and floor in stone; only what's underground
     let mut nrm = vec![Vec3::ZERO; s.positions.len()];
