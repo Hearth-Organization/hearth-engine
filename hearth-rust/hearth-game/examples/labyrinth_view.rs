@@ -168,6 +168,12 @@ struct Floor {
     /// What's left of earlier adventurers (x, y, z above the floor): bones, a skull, a rusted blade, a shield.
     #[serde(default)]
     remains: Vec<[f32; 3]>,
+    /// Stone coffins (x, y, z above the floor, turn in degrees): a carved box with its lid, some lids pushed aside.
+    #[serde(default)]
+    coffins: Vec<[f32; 4]>,
+    /// Iron fire bowls on legs (x, y, z above the floor; red, green, blue of the fire).
+    #[serde(default)]
+    braziers: Vec<[f32; 6]>,
     /// Carved stairs: from `from` (the top step's floor) down to `to` (the bottom step's floor), this wide and high.
     #[serde(default)]
     stairs: Vec<Stair>,
@@ -488,7 +494,7 @@ fn main() {
         lights.push(PointLight { position: p, color: [1.0, 0.62 * warm, 0.30], intensity: 22.0, range: 26.0, spot: None, shadows: false, size: 0.2, along: Vec3::ZERO, across: Vec3::ZERO });
     }
 
-    let glow_ball = r.add_mesh(&ball(1.2)).unwrap();
+    let glow_ball = r.add_mesh(&ball(0.45)).unwrap();
     if !holders.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&holders).unwrap(), transform: Mat4::IDENTITY, material: Material { metallic: 0.6, ..toon([0.16, 0.15, 0.15]) } });
         objs.push(Object { mesh: r.add_mesh(&handles).unwrap(), transform: Mat4::IDENTITY, material: toon([0.30, 0.20, 0.12]) });
@@ -519,6 +525,23 @@ fn main() {
             let big = if k == n / 2 { 1.35 } else { 1.0 };
             add_box(&mut arch_m, c, tangent * (r * std::f32::consts::PI / n as f32 * 0.47), f * 0.42 * big, out * 0.35 * big);
         }
+    }
+    for (k, cf) in floor.coffins.iter().enumerate() {
+        let mut p = Vec3::new(cf[0], cf[1], cf[2]);
+        while cuts.field_at(&ground, p) > 0.0 && p.z > cf[2] - 20.0 {
+            p.z -= 0.05;
+        }
+        let q = glam::Quat::from_rotation_z(cf[3].to_radians());
+        let (ax, ay) = (q * Vec3::X, q * Vec3::Y);
+        let p = p - Vec3::Z * 0.15; // sunk a little into the floor
+        add_box(&mut arch_m, p + Vec3::Z * 0.12, ax * 1.2, ay * 0.55, Vec3::Z * 0.12); // footing
+        add_box(&mut arch_m, p + Vec3::Z * 0.55, ax * 1.1, ay * 0.48, Vec3::Z * 0.33); // the chest
+        // the lid: on, or shoved half off by whatever came out
+        let open = hash(k as i64, 3, 9) > 0.6;
+        let lid_at = p + Vec3::Z * 0.94 + if open { ax * 0.5 + ay * 0.35 } else { Vec3::ZERO };
+        let lq = if open { glam::Quat::from_rotation_z(0.35) } else { glam::Quat::IDENTITY };
+        add_box(&mut arch_m, lid_at, lq * ax * 1.16, lq * ay * 0.54, Vec3::Z * 0.07);
+        add_box(&mut arch_m, lid_at + Vec3::Z * 0.1, lq * ax * 0.9, lq * ay * 0.3, Vec3::Z * 0.04);
     }
     if !arch_m.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&arch_m).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(wall_tex), uv_scale: 1.2, shade, ..toon([1.0, 0.97, 0.94]) } });
@@ -622,6 +645,26 @@ fn main() {
     if !sticks.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&sticks).unwrap(), transform: Mat4::IDENTITY, material: toon([0.30, 0.20, 0.12]) });
     }
+    let mut iron = MeshData::default();
+    for br in &floor.braziers {
+        let mut p = Vec3::new(br[0], br[1], br[2]);
+        while cuts.field_at(&ground, p) > 0.0 && p.z > br[2] - 20.0 {
+            p.z -= 0.05;
+        }
+        for k in 0..3 {
+            let a = k as f32 / 3.0 * std::f32::consts::TAU;
+            let foot = p + Vec3::new(a.cos(), a.sin(), 0.0) * 0.4;
+            let top = p + Vec3::new(a.cos(), a.sin(), 0.0) * 0.25 + Vec3::Z * 0.95;
+            bone(&mut iron, foot, top, 0.03, false);
+        }
+        add_box(&mut iron, p + Vec3::Z * 1.02, Vec3::X * 0.42, Vec3::Y * 0.42, Vec3::Z * 0.1);
+        let fire = p + Vec3::Z * 1.3;
+        objs.push(Object { mesh: flame, transform: Mat4::from_scale_rotation_translation(Vec3::new(3.0, 3.0, 3.6), glam::Quat::IDENTITY, fire), material: Material { emissive: [br[3] * 7.0, br[4] * 7.0, br[5] * 7.0], ..toon([br[3], br[4], br[5]]) } });
+        lights.push(PointLight { position: fire + Vec3::Z * 0.3, color: [br[3], br[4], br[5]], intensity: 45.0, range: 30.0, spot: None, shadows: false, size: 0.4, along: Vec3::ZERO, across: Vec3::ZERO });
+    }
+    if !iron.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&iron).unwrap(), transform: Mat4::IDENTITY, material: Material { metallic: 0.6, ..toon([0.14, 0.13, 0.13]) } });
+    }
     for g in &floor.glows {
         objs.push(Object { mesh: glow_ball, transform: Mat4::from_translation(Vec3::new(g[0], g[1], g[2])), material: Material { emissive: [g[3] * 8.0, g[4] * 8.0, g[5] * 8.0], ..toon([g[3], g[4], g[5]]) } });
         lights.push(PointLight { position: Vec3::new(g[0], g[1], g[2]), color: [g[3], g[4], g[5]], intensity: 400.0, range: 120.0, spot: None, shadows: false, size: 2.0, along: Vec3::ZERO, across: Vec3::ZERO });
@@ -653,7 +696,7 @@ fn main() {
             Some("magic") => {
                 let p = eye - right * 0.8 + fwd * 2.2 + Vec3::Z * 0.4;
                 lights_here.push(PointLight { position: p, color: [0.55, 0.75, 1.0], intensity: 30.0, range: 26.0, spot: None, shadows: false, size: 0.3, along: Vec3::ZERO, across: Vec3::ZERO });
-                objs_here.push(Object { mesh: flame, transform: Mat4::from_scale_rotation_translation(Vec3::splat(1.6), glam::Quat::IDENTITY, p), material: Material { emissive: [3.0, 5.0, 8.0], ..toon([0.7, 0.85, 1.0]) } });
+                objs_here.push(Object { mesh: flame, transform: Mat4::from_scale_rotation_translation(Vec3::splat(1.0), glam::Quat::IDENTITY, p), material: Material { emissive: [3.0, 5.0, 8.0], ..toon([0.7, 0.85, 1.0]) } });
             }
             _ => {}
         }
