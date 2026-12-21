@@ -389,6 +389,20 @@ pub const ROOFS: [[f32; 3]; 6] = [[0.66, 0.3, 0.2], [0.34, 0.4, 0.55], [0.36, 0.
 pub const PAINTS: [[f32; 3]; 6] = [[0.2, 0.45, 0.48], [0.62, 0.2, 0.18], [0.28, 0.45, 0.24], [0.22, 0.32, 0.6], [0.72, 0.55, 0.18], [0.45, 0.25, 0.5]];
 pub const BLOOMS: [[f32; 3]; 5] = [[0.95, 0.3, 0.35], [0.98, 0.8, 0.25], [0.95, 0.55, 0.8], [0.6, 0.45, 0.95], [1.0, 0.98, 0.95]];
 
+/// A rectangular ring of beams round `c`: outer half-sizes `hx`, `hy`, each beam `width` in from the outside, `half_h`
+/// up and down.
+fn ring(m: &mut MeshData, c: Vec3, hx: f32, hy: f32, width: f32, half_h: f32) {
+    let w = width * 0.5;
+    for e in [-1.0f32, 1.0] {
+        add_box_raw(m, c + Vec3::Y * e * (hy - w), Vec3::X * hx, Vec3::Y * w, Vec3::Z * half_h);
+        add_box_raw(m, c + Vec3::X * e * (hx - w), Vec3::X * w, Vec3::Y * (hy - width), Vec3::Z * half_h);
+    }
+}
+
+fn add_box_raw(m: &mut MeshData, c: Vec3, a: Vec3, b: Vec3, h: Vec3) {
+    hearth_game::interiors::add_box(m, c, a, b, h);
+}
+
 /// A triangle facing `out`.
 fn tri(m: &mut MeshData, a: Vec3, b: Vec3, c: Vec3, out: Vec3) {
     let n = out.normalize_or_zero();
@@ -436,12 +450,17 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
             add_box(&mut plas, Vec3::new(c.x, c.y, z0 + storey_h * 0.5), Vec3::X * hw, Vec3::Y * hl, Vec3::Z * storey_h * 0.5);
         }
         // the jetty: joists' ends showing under the upper storey
+        // (a ring round the walls, not a slab through the house, so rooms inside stay clear)
         if s == 1 {
-            add_box(tm, Vec3::new(c.x, c.y, z0 - 0.12), Vec3::X * (hw + 0.05), Vec3::Y * (hl + 0.05), Vec3::Z * 0.14);
+            ring(tm, Vec3::new(c.x, c.y, z0 - 0.12), hw + 0.05, hl + 0.05, 0.75, 0.14);
+        }
+        // a square post up each corner, over the corner's edge, so the two walls' frames meet
+        for (ex, ey) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            add_box(tm, Vec3::new(c.x + ex * (hw + 0.01), c.y + ey * (hl + 0.01), z0 + storey_h * 0.5), Vec3::X * 0.15, Vec3::Y * 0.15, Vec3::Z * storey_h * 0.5);
         }
         // sills and plates: beams round the bottom and top of the storey
         for zz in [z0 + 0.1, z0 + storey_h - 0.1] {
-            add_box(tm, Vec3::new(c.x, c.y, zz), Vec3::X * (hw + 0.06), Vec3::Y * (hl + 0.06), Vec3::Z * 0.11);
+            ring(tm, Vec3::new(c.x, c.y, zz), hw + 0.06, hl + 0.06, 0.24, 0.11);
         }
         // the four walls: posts, a brace at each end, windows between
         for (side, len, along, out) in [("y-", 2.0 * hw, Vec3::X, -Vec3::Y), ("y+", 2.0 * hw, Vec3::X, Vec3::Y), ("x-", 2.0 * hl, Vec3::Y, -Vec3::X), ("x+", 2.0 * hl, Vec3::Y, Vec3::X)] {
@@ -480,7 +499,7 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
                     add_box(&mut parts.stone, mid + Vec3::Z * (z0 - 0.15) + out * 0.45, along * 0.9, out * 0.45, Vec3::Z * 0.15);
                     let hood = dc + Vec3::Z * 1.55 + out * 0.45;
                     add_box(&mut roof, hood, along * 1.1, (out * 0.5 + Vec3::Z * 0.22).normalize() * 0.55, (Vec3::Z - out * 0.4).normalize() * 0.05);
-                    parts.lights.push((dc + Vec3::Z * 1.0 + out * 0.6 + along * 0.95, [1.0, 0.66, 0.32], 1.8));
+                    parts.lights.push((dc + Vec3::Z * 0.9 + out * 0.9 + along * 0.95, [1.0, 0.66, 0.32], 0.9));
                     // a lantern on a bracket beside the door
                     add_box(tm, dc + Vec3::Z * 0.75 + out * 0.25 + along * 0.95, out * 0.25, along * 0.03, Vec3::Z * 0.03);
                     add_box(&mut parts.windows, dc + Vec3::Z * 0.55 + out * 0.45 + along * 0.95, Vec3::X * 0.1, Vec3::Y * 0.1, Vec3::Z * 0.15);
@@ -535,6 +554,11 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
                     }
                     continue;
                 }
+                // a house you can walk into has its stair along the back wall downstairs: no windows behind it
+                let back_side = match door_side { "x-" => "x+", "x+" => "x-", "y-" => "y+", _ => "y-" };
+                if h.open && s == 0 && side == back_side {
+                    continue;
+                }
                 // a window: frame, panes (lit or dark), shutters open against the wall, sometimes a box of flowers
                 let wz = z0 + (storey_h * 0.55).min(1.65);
                 let (ww, wh) = (0.55, 0.62);
@@ -577,7 +601,7 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
                     parts.flowers.push((hearts, [0.95, 0.78, 0.25]));
                     // leaves spilling over the box's edge
                     for q in 0..3 {
-                        fern(&mut flower, bx + along * (q as f32 - 1.0) * ww * 0.6 + Vec3::Z * 0.1, 0.45, s as i64 * 31 + k as i64 * 7 + q as i64 + h.seed as i64 * 101, add_box);
+                        fern(&mut flower, bx + out * 0.06 + along * (q as f32 - 1.0) * ww * 0.6 + Vec3::Z * 0.1, 0.27, s as i64 * 31 + k as i64 * 7 + q as i64 + h.seed as i64 * 101, add_box);
                     }
                 }
             }
@@ -1371,9 +1395,22 @@ fn bloom_head(petals: &mut MeshData, heart: &mut MeshData, at: Vec3, size: f32, 
         let a = p as f32 / 5.0 * std::f32::consts::TAU + turn * 6.0;
         let d = a0 * a.cos() + b0 * a.sin();
         let w = d.cross(face);
-        add_box(petals, at + d * size * 0.55 - face * size * 0.08, d * size * 0.45, w * size * 0.28, face * size * 0.05);
+        // an oval petal, cupped up a little at its tip, both faces drawn
+        let base = petals.vertices.len() as u32;
+        let centre = at + d * size * 0.5;
+        petals.vertices.push(Vertex { pos: centre.to_array(), normal: face.to_array(), uv: [0.5, 0.5] });
+        let segs = 10;
+        for k in 0..segs {
+            let t = k as f32 / segs as f32 * std::f32::consts::TAU;
+            let q = centre + d * t.cos() * size * 0.48 + w * t.sin() * size * 0.24 + face * (t.cos().max(0.0) * size * 0.15);
+            petals.vertices.push(Vertex { pos: q.to_array(), normal: face.to_array(), uv: [0.5, 0.5] });
+        }
+        for k in 0..segs {
+            let (i1, i2) = (base + 1 + k, base + 1 + (k + 1) % segs);
+            petals.indices.extend([base, i1, i2, base, i2, i1]);
+        }
     }
-    add_box(heart, at + face * size * 0.02, a0 * size * 0.18, b0 * size * 0.18, face * size * 0.08);
+    add_box(heart, at + face * size * 0.04, a0 * size * 0.14, b0 * size * 0.14, face * size * 0.08);
 }
 
 /// A fern: fronds arching out from the middle, each a chain of thin leaf boxes narrowing to its tip.

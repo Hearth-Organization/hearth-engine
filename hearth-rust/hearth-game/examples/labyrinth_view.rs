@@ -1301,7 +1301,8 @@ fn main() {
         put(&parts.glass, Material { color: [0.75, 0.82, 0.85, 0.22], roughness: 0.05, kind: MaterialKind::Glass, ..Material::default() });
         for (rooms, out_c, in_c) in &parts.interiors {
             put(&rooms.outer_walls, Material { texture: Some(plaster_tex), uv_scale: 2.5, painted_detail: 0.5, damp: 0.45, damp_height: 1.6, damp_softness: 0.3, ..toon(*out_c) });
-            put(&rooms.inner_walls, Material { texture: Some(plaster_tex), uv_scale: 2.5, painted_detail: 0.3, ..toon(*in_c) });
+            // plain lime-washed walls inside: no grain or specks on them
+            put(&rooms.inner_walls, toon(*in_c));
             put(&rooms.floors, Material { texture: Some(timber_tex), uv_scale: 1.1, ..toon([0.72, 0.58, 0.46]) });
             put(&rooms.timber, Material { texture: Some(timber_tex), uv_scale: 1.6, ..toon([0.5, 0.42, 0.38]) });
             put(&rooms.furniture, Material { texture: Some(timber_tex), uv_scale: 1.3, ..toon([0.68, 0.52, 0.4]) });
