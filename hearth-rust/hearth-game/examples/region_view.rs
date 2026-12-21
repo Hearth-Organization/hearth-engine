@@ -53,6 +53,8 @@ struct River {
     depth: f64,
     /// Feet of flat meadow along each bank.
     plain: f64,
+    /// Molten rock, not water (the demon lands).
+    lava: bool,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -62,6 +64,7 @@ struct Lake {
     outline: Vec<[f64; 2]>,
     level: f64,
     depth: f64,
+    lava: bool,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -433,7 +436,7 @@ impl Land {
         // rivers: a channel below the water, flat meadows along the banks, nothing lower than the banks nearby
         for (l, r) in &self.rivers {
             let plain = r.plain * FT;
-            if !l.near_box(x, y, plain + 400.0) {
+            if !l.near_box(x, y, plain + if r.lava { 1000.0 } else { 400.0 }) {
                 continue;
             }
             let (d, s) = l.dist(x, y);
@@ -443,7 +446,13 @@ impl Land {
             if d < hw {
                 let f = d / hw;
                 h = level - r.depth * FT * (1.0 - f * f) - 0.4;
-            } else if d < hw + plain + 400.0 {
+            } else if r.lava && d < hw + 950.0 {
+                // molten rock runs in a gorge: black rock walls rising steeply from the flow, opening into a
+                // wider valley where it cuts through high ground (no slot through the mountains)
+                let e = d - hw;
+                let wall = level + 1.5 + e * 0.45 + (e / 110.0).powi(2) * 38.0 + (fbm(x / 18.0, y / 18.0, 69, 3) as f64 - 0.5) * 3.0;
+                h = h.min(wall).max(level + 0.8);
+            } else if d < hw + plain + 400.0 && !r.lava {
                 let bank = level + 1.1 + (d - hw) * 0.012 + (fbm(x / 70.0, y / 70.0, 67, 2) as f64 - 0.5) * 0.5;
                 let w = 1.0 - smooth(hw, hw + plain, d);
                 h = h + (bank - h) * w;
@@ -458,7 +467,12 @@ impl Land {
             let level = lk.level * FT;
             if sd > 0.0 {
                 h = level - (0.6 + sd * 0.05).min(lk.depth * FT);
-            } else if sd > -300.0 {
+            } else if lk.lava && sd > -90.0 {
+                // a lava lake's shore: a rim of black rock standing up round it
+                let rim = level + 1.2 + (-sd) * 0.3 + (fbm(x / 20.0, y / 20.0, 73, 3) as f64 - 0.5) * 3.0;
+                let w = 1.0 - smooth(40.0, 90.0, -sd);
+                h = (h + (rim - h) * w).max(level + 0.8);
+            } else if sd > -300.0 && !lk.lava {
                 let shore = level + 0.6 + (-sd) * 0.02;
                 let w = 1.0 - smooth(0.0, 300.0, -sd);
                 h = h + (shore - h) * w;
@@ -661,21 +675,37 @@ fn fill(cov: &mut Cover, sh: &Shape, mut f: impl FnMut(&mut Cover, usize, f64, f
 
 // ------------------------------------------------------------------------------------------------ the look
 
-/// Each continent's colours: its ground's kinds, its trees, its sky.
+/// Each continent's colours: its ground's kinds, its trees, its buildings, its sky.
 struct Look {
     /// (base, dark, light) per ground kind, as stored (sRGB 0-1).
     kinds: Vec<([f32; 3], [f32; 3], [f32; 3])>,
     leaf: [[f32; 3]; 3],
     leaf_dark: [f32; 3],
+    /// Red-leaved trees (the demon lands' blood-bark woods).
+    blood: [f32; 3],
     pine: [f32; 3],
+    trunk: [f32; 3],
     water: [f32; 3],
     absorb: [f32; 3],
     sky: Sky,
     fog: Fog,
     sun: Sun,
     ambient: [f32; 3],
+    /// Metres above the sea.
     snow_line: f64,
     tree_line: f64,
+    /// The plants up close (grass, wheat, crop, flowers, dry grass): their (root, tip) colours.
+    plants: [([f32; 3], [f32; 3]); 5],
+    /// The buildings' surfaces tinted (stone, plaster, terracotta, slate, timber).
+    stone: [f32; 3],
+    plaster: [f32; 3],
+    terracotta: [f32; 3],
+    slate: [f32; 3],
+    timber: [f32; 3],
+    /// Window frames and trim.
+    frame: [f32; 3],
+    /// The lava's glow (linear, bright).
+    lava: [f32; 3],
 }
 
 // the ground kinds
@@ -697,7 +727,7 @@ const KINDS: usize = 14;
 
 fn look(name: &str, time: &str) -> Look {
     let evening = time == "evening";
-    let kinds = vec![
+    let mut kinds = vec![
         ([0.37, 0.45, 0.22], [0.23, 0.31, 0.13], [0.55, 0.60, 0.31]), // grass
         ([0.46, 0.35, 0.24], [0.30, 0.22, 0.15], [0.62, 0.50, 0.36]), // dirt
         ([0.52, 0.51, 0.52], [0.30, 0.30, 0.34], [0.72, 0.72, 0.73]), // rock
@@ -713,12 +743,13 @@ fn look(name: &str, time: &str) -> Look {
         ([0.22, 0.24, 0.13], [0.12, 0.13, 0.08], [0.36, 0.34, 0.18]), // the woods' floor
         ([0.44, 0.55, 0.24], [0.28, 0.38, 0.14], [0.62, 0.70, 0.34]), // lush meadow with flowers
     ];
-    let _ = name;
-    Look {
-        kinds,
+    let mut lk = Look {
+        kinds: Vec::new(),
         leaf: [[0.40, 0.58, 0.14], [0.45, 0.60, 0.16], [0.34, 0.52, 0.16]],
         leaf_dark: [0.07, 0.17, 0.11],
+        blood: [0.62, 0.10, 0.10],
         pine: [0.13, 0.30, 0.13],
+        trunk: [0.20, 0.15, 0.11],
         water: [0.02, 0.10, 0.12],
         absorb: [0.40, 0.10, 0.08],
         sky: Sky { zenith: if evening { [0.10, 0.18, 0.46] } else { [0.06, 0.28, 0.80] }, horizon: if evening { [0.98, 0.72, 0.52] } else { [0.78, 0.86, 0.96] }, ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.85, moon: 0.0 },
@@ -727,7 +758,58 @@ fn look(name: &str, time: &str) -> Look {
         ambient: if evening { [0.36, 0.32, 0.40] } else { [0.32, 0.36, 0.48] },
         snow_line: 3800.0,
         tree_line: 3200.0,
+        plants: [([0.16, 0.28, 0.08], [0.58, 0.70, 0.26]), ([0.55, 0.42, 0.18], [0.95, 0.82, 0.46]), ([0.16, 0.30, 0.08], [0.50, 0.68, 0.24]), ([0.16, 0.28, 0.08], [0.58, 0.70, 0.26]), ([0.46, 0.40, 0.20], [0.86, 0.78, 0.50])],
+        stone: [1.0, 1.0, 1.0],
+        plaster: [1.0, 1.0, 1.0],
+        terracotta: [1.0, 1.0, 1.0],
+        slate: [1.0, 1.0, 1.0],
+        timber: [1.0, 1.0, 1.0],
+        frame: [1.0, 1.0, 1.0],
+        lava: [9.0, 2.6, 0.5],
+    };
+    match name {
+        // the demon continent: black volcanic ground, ash, dead rust grass, blood-red crops, snow on the peaks,
+        // a smoky red sky
+        "mordessa" => {
+            kinds[0] = ([0.30, 0.25, 0.25], [0.17, 0.14, 0.14], [0.44, 0.37, 0.35]);
+            kinds[1] = ([0.18, 0.16, 0.16], [0.10, 0.09, 0.09], [0.28, 0.25, 0.24]);
+            kinds[2] = ([0.22, 0.21, 0.24], [0.11, 0.10, 0.12], [0.36, 0.34, 0.38]);
+            kinds[4] = ([0.40, 0.24, 0.17], [0.26, 0.14, 0.10], [0.54, 0.34, 0.24]);
+            kinds[5] = ([0.17, 0.13, 0.15], [0.09, 0.07, 0.08], [0.28, 0.21, 0.24]);
+            kinds[6] = ([0.32, 0.10, 0.10], [0.19, 0.05, 0.06], [0.44, 0.16, 0.14]);
+            kinds[7] = ([0.30, 0.16, 0.27], [0.18, 0.08, 0.16], [0.44, 0.24, 0.40]);
+            kinds[8] = ([0.15, 0.12, 0.11], [0.08, 0.06, 0.06], [0.24, 0.20, 0.18]);
+            kinds[9] = ([0.30, 0.28, 0.31], [0.16, 0.15, 0.17], [0.42, 0.40, 0.44]);
+            kinds[10] = ([0.32, 0.27, 0.25], [0.20, 0.16, 0.15], [0.44, 0.38, 0.35]);
+            kinds[11] = ([0.26, 0.24, 0.25], [0.14, 0.13, 0.14], [0.38, 0.36, 0.37]);
+            kinds[3] = ([0.66, 0.64, 0.68], [0.46, 0.44, 0.50], [0.80, 0.78, 0.82]); // snow greyed with ash
+            kinds[12] = ([0.10, 0.08, 0.08], [0.05, 0.04, 0.04], [0.20, 0.14, 0.12]);
+            kinds[13] = ([0.27, 0.18, 0.26], [0.15, 0.09, 0.14], [0.40, 0.28, 0.38]);
+            lk.leaf = [[0.40, 0.08, 0.08], [0.46, 0.10, 0.12], [0.34, 0.06, 0.10]];
+            lk.leaf_dark = [0.08, 0.02, 0.03];
+            lk.blood = [0.55, 0.06, 0.07];
+            lk.pine = [0.06, 0.06, 0.07];
+            lk.trunk = [0.07, 0.06, 0.06];
+            lk.water = [0.04, 0.02, 0.03];
+            lk.sky = Sky { zenith: [0.035, 0.008, 0.025], horizon: [0.42, 0.11, 0.07], ground: [0.1, 0.05, 0.05], physical: false, stars: 0.0, clouds: 0.0, moon: 0.0 };
+            lk.lava = [3.2, 0.95, 0.2];
+            lk.fog = Fog { color: [0.24, 0.08, 0.08], density: 0.000040, height_falloff: 0.00035, base_height: 0.0, max: 0.50, sun_glow: 0.6 };
+            lk.sun = Sun { direction: Vec3::new(0.7, 0.45, -0.3).normalize(), color: [1.0, 0.55, 0.35], intensity: 2.4 };
+            lk.ambient = [0.34, 0.20, 0.22];
+            lk.snow_line = 2900.0;
+            lk.tree_line = 1500.0;
+            lk.plants = [([0.12, 0.09, 0.09], [0.38, 0.30, 0.28]), ([0.18, 0.04, 0.03], [0.40, 0.09, 0.07]), ([0.14, 0.05, 0.12], [0.40, 0.18, 0.36]), ([0.10, 0.08, 0.09], [0.34, 0.27, 0.26]), ([0.24, 0.12, 0.08], [0.52, 0.30, 0.20])];
+            lk.stone = [0.24, 0.22, 0.27];
+            lk.plaster = [0.19, 0.15, 0.18];
+            lk.terracotta = [0.50, 0.20, 0.18];
+            lk.slate = [0.22, 0.19, 0.26];
+            lk.timber = [0.22, 0.14, 0.14];
+            lk.frame = [0.50, 0.14, 0.12];
+        }
+        _ => {}
     }
+    lk.kinds = kinds;
+    lk
 }
 
 /// A painted ground picture (seamless, n x n, sRGB RGBA) of one kind: flat colour in soft patches, then its marks.
@@ -900,7 +982,9 @@ impl Ground {
         let ew = e + (fbm(x / 700.0, y / 700.0, 61, 4) as f64 - 0.5) * 600.0;
         let d = 6.0;
         let slope = ((l.height(x + d, y) - l.height(x - d, y)).powi(2) + (l.height(x, y + d) - l.height(x, y - d)).powi(2)).sqrt() / (2.0 * d);
-        let snow = ((ew - self.look.snow_line) / 250.0).clamp(0.0, 1.0) as f32;
+        // snow lies on the gentler slopes; the steep faces stay bare rock (the anime mountains' dark crags)
+        let steep = ((slope - 0.9) / 0.4).clamp(0.0, 1.0);
+        let snow = (((ew - self.look.snow_line) / 250.0).clamp(0.0, 1.0) * (1.0 - steep)) as f32;
         let rock = (((ew - (self.look.snow_line - 800.0)) / 600.0).clamp(0.0, 1.0).max(((slope - 0.5) / 0.25).clamp(0.0, 1.0))) as f32 * (1.0 - snow);
         let dirt = ((fbm(x / 35.0, y / 35.0, 77, 4) - 0.66) * 5.0).clamp(0.0, 1.0) * (1.0 - rock) * (1.0 - snow);
         let mut rest = (1.0 - snow - rock - dirt).max(0.0);
@@ -1113,16 +1197,11 @@ fn append(dst: &mut MeshData, m: &MeshData, t: Mat4) {
 
 /// A painted card of plants (sRGB RGBA, cut out by alpha, the bottom at v = 1): 0 grass blades, 1 wheat stalks with
 /// their ears, 2 a low leafy crop, 3 grass with flowers, 4 dry golden grass.
-fn plants_picture(kind: usize, n: usize) -> Vec<u8> {
+fn plants_picture(kind: usize, n: usize, colours: ([f32; 3], [f32; 3])) -> Vec<u8> {
     let mut img = vec![[0f32; 4]; n * n];
     let mut seed = 0xA11CEu64 + kind as u64 * 977;
     let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as f32) / (1u64 << 31) as f32 };
-    let (dark, lite): ([f32; 3], [f32; 3]) = match kind {
-        1 => ([0.55, 0.42, 0.18], [0.95, 0.82, 0.46]),
-        2 => ([0.16, 0.30, 0.08], [0.50, 0.68, 0.24]),
-        4 => ([0.46, 0.40, 0.20], [0.86, 0.78, 0.50]),
-        _ => ([0.16, 0.28, 0.08], [0.58, 0.70, 0.26]),
-    };
+    let (dark, lite) = colours;
     let blades = match kind { 1 => 70, 2 => 26, _ => 90 };
     for b in 0..blades {
         let x0 = 0.04 + rnd() * 0.92;
@@ -1158,7 +1237,7 @@ fn plants_picture(kind: usize, n: usize) -> Vec<u8> {
                 for i in ((x - 0.022) * n as f32) as i64..((x + 0.022) * n as f32) as i64 {
                     if i >= 0 && j >= 0 && (i as usize) < n && (j as usize) < n {
                         let grain = if (j / 3 + i / 2) % 2 == 0 { 1.0 } else { 0.86 };
-                        img[j as usize * n + i as usize] = [0.96 * grain, 0.80 * grain, 0.40 * grain, 1.0];
+                        img[j as usize * n + i as usize] = [(lite[0] * 1.05).min(1.0) * grain, lite[1] * 0.98 * grain, lite[2] * 0.9 * grain, 1.0];
                     }
                 }
             }
@@ -1215,12 +1294,36 @@ fn main() {
     let land = std::sync::Arc::new(land);
     let gz = |x: f64, y: f64| -> f32 { (land.height(x, y) - Land::drop(x, y)) as f32 };
 
-    // the ground's meshes: the detailed square at 8 m, the far land out to 190 miles at 1.2 km round it
+    // the ground's meshes: the detailed square at 8 m, the far land out to 190 miles at about 500 m round it. The
+    // far grid's lines fall on the square's edge, and the square's edge band eases onto the far land's coarser
+    // shape, so the two meet without a step.
+    let far_step = half / (half / 500.0).round().max(1.0);
+    let far_n = 1200usize;
+    let far_half = far_step * far_n as f64 / 2.0;
+    let far_z = |x: f64, y: f64| -> f32 {
+        let (gx, gy) = (x / far_step, y / far_step);
+        let (x0, y0) = (gx.floor(), gy.floor());
+        let (fx, fy) = ((gx - x0) as f32, (gy - y0) as f32);
+        let g = |i: f64, j: f64| gz(i * far_step, j * far_step) - 2.0;
+        let (a, b, c, d) = (g(x0, y0), g(x0 + 1.0, y0), g(x0, y0 + 1.0), g(x0 + 1.0, y0 + 1.0));
+        (a * (1.0 - fx) + b * fx) * (1.0 - fy) + (c * (1.0 - fx) + d * fx) * fy
+    };
     let make = |half_m: f64, n: usize, hole: f64, sink: f32| -> MeshData {
         let step = 2.0 * half_m / n as f64;
         let hs: Vec<f32> = (0..(n + 1) * (n + 1)).map(|k| {
             let (i, j) = (k % (n + 1), k / (n + 1));
-            gz(-half_m + i as f64 * step, -half_m + j as f64 * step)
+            let (x, y) = (-half_m + i as f64 * step, -half_m + j as f64 * step);
+            let z = gz(x, y);
+            if hole > 0.0 {
+                return z;
+            }
+            let inn = half_m - x.abs().max(y.abs());
+            let t = (1.0 - inn / 900.0).clamp(0.0, 1.0) as f32;
+            if t <= 0.0 {
+                return z;
+            }
+            let t = t * t * (3.0 - 2.0 * t);
+            z + (far_z(x, y) - z) * t
         }).collect();
         let mut verts = Vec::with_capacity((n + 1) * (n + 1));
         for j in 0..=n {
@@ -1236,12 +1339,29 @@ fn main() {
         for j in 0..n {
             for i in 0..n {
                 let (x, y) = (-half_m + (i as f64 + 0.5) * step, -half_m + (j as f64 + 0.5) * step);
-                if hole > 0.0 && x.abs() < hole && y.abs() < hole {
+                // only a square wholly under the near ground is left out (else a crack opens along the region's edge)
+                if hole > 0.0 && x.abs() + step * 0.5 <= hole + 1.0 && y.abs() + step * 0.5 <= hole + 1.0 {
                     continue;
                 }
                 let a = (j * (n + 1) + i) as u32;
                 let (b, c) = (a + 1, a + (n + 1) as u32);
                 idx.extend([a, b, c, b, c + 1, c]);
+            }
+        }
+        // the detailed square hangs a skirt down its edge, so no gap shows where it meets the coarser far land
+        if hole == 0.0 {
+            let edge: Vec<usize> = (0..n).map(|i| i).chain((0..n).map(|j| j * (n + 1) + n)).chain((0..n).map(|i| n * (n + 1) + n - i)).chain((0..n).map(|j| (n - j) * (n + 1))).collect();
+            let start = verts.len() as u32;
+            for &k in &edge {
+                let mut v = verts[k];
+                v.pos[2] -= 400.0;
+                verts.push(v);
+            }
+            let m = edge.len();
+            for e in 0..m {
+                let (a, b) = (edge[e] as u32, edge[(e + 1) % m] as u32);
+                let (c, d) = (start + e as u32, start + ((e + 1) % m) as u32);
+                idx.extend([a, c, b, b, c, d, a, b, c, b, d, c]);
             }
         }
         MeshData { vertices: verts, indices: idx, ..MeshData::default() }
@@ -1259,8 +1379,7 @@ fn main() {
         let (za, zb, zc, zd) = (c(0, 0), c(1, 0), c(0, 1), c(1, 1));
         if fx + fy <= 1.0 { za + (zb - za) * fx + (zc - za) * fy } else { zd + (zc - zd) * (1.0 - fx) + (zb - zd) * (1.0 - fy) }
     };
-    let far_half = 300_000.0;
-    let far_mesh = make(far_half, 600, half - 400.0, 2.0);
+    let far_mesh = make(far_half, far_n, half, 2.0);
     eprintln!("ground built ({:.0} s)", t0.elapsed().as_secs_f32());
 
     let pics: Vec<(Vec<u8>, usize, f32, [f32; 3])> = (0..KINDS).map(|k| {
@@ -1542,7 +1661,8 @@ fn main() {
     let mut mats = HashMap::new();
     for (surf, rgba) in &tpics.pictures {
         let t = r.add_texture(rgba, tpics.size, tpics.size).expect("a picture");
-        mats.insert(*surf, Material { texture: Some(t), shade: Some([0.62, 0.64, 0.80]), roughness: if *surf == Surface::Glass { 0.3 } else { 0.9 }, ..toon([1.0, 1.0, 1.0]) });
+        let tint = match surf { Surface::Stone => lk.stone, Surface::Plaster => lk.plaster, Surface::Terracotta => lk.terracotta, Surface::Slate => lk.slate, Surface::Timber | Surface::Door => lk.timber, Surface::Frame => lk.frame, _ => [1.0, 1.0, 1.0] };
+        mats.insert(*surf, Material { texture: Some(t), shade: Some([0.62, 0.64, 0.80]), roughness: if *surf == Surface::Glass { 0.3 } else { 0.9 }, ..toon(tint) });
     }
     for (surf, mesh) in &built.parts {
         if mesh.indices.is_empty() {
@@ -1573,6 +1693,9 @@ fn main() {
         size: f32,
         pine: bool,
         k: usize,
+        /// Dead and charred (bare branches) or red-leaved (the demon lands' blood-bark woods).
+        dead: bool,
+        blood: bool,
     }
     let mut trees: Vec<Tree> = Vec::new();
     let mut hedges: Vec<Mat4> = Vec::new();
@@ -1603,10 +1726,16 @@ fn main() {
             let field = cov.field[at];
             let mut p = 0.0f32;
             let mut pine = false;
+            let (mut dead, mut blood) = (false, false);
             if wood > 0 {
                 let a = &land.woods[wood as usize - 1].1;
                 p = (a.density as f32).clamp(0.05, 1.0) * (0.75 + 0.5 * fbm(x / 120.0, y / 120.0, 193, 3));
-                pine = a.kind == "pine" || (a.kind == "mixed" && fbm(x / 300.0, y / 300.0, 197, 3) > 0.55) || e > lk.tree_line - 600.0;
+                pine = a.kind == "pine" || (a.kind == "mixed" && fbm(x / 300.0, y / 300.0, 197, 3) > 0.55) || (e > lk.tree_line - 600.0 && a.kind != "dead");
+                dead = a.kind == "dead" || (a.kind == "blood" && hash(x as i64, y as i64, 201) < 0.25);
+                blood = a.kind == "blood" && !dead;
+                if dead || blood {
+                    pine = false;
+                }
             } else if field > 0 {
                 let edge = cov.field_edge[at] as f32 / 10.0;
                 if edge < 1.4 {
@@ -1620,7 +1749,7 @@ fn main() {
                 let z = mz(x, y);
                 let k = (hash(x as i64, y as i64, 13) * 997.0) as usize;
                 let size = if pine { 14.0 + hash(x as i64, y as i64, 17) * 10.0 } else { 9.0 + hash(x as i64, y as i64, 17) * 7.0 };
-                trees.push(Tree { p: Vec3::new(x as f32, y as f32, z - 0.3), size, pine, k });
+                trees.push(Tree { p: Vec3::new(x as f32, y as f32, z - 0.3), size, pine, k, dead, blood });
             }
         }
         gy += step;
@@ -1652,11 +1781,18 @@ fn main() {
     let (pine_crown, pine_trunk) = hearth_game::landmarks::pine(3, 1.0);
     let pine_c = r.add_mesh(&pine_crown).unwrap();
     let pine_t = r.add_mesh(&pine_trunk).unwrap();
-    let leaf_far = |c: [f32; 3]| Material { shade: Some([0.28, 0.38, 0.60]), ..toon([c[0] * 0.42, c[1] * 0.52, c[2] * 0.55]) };
+    // far crowns: darker and bluer than the near trees' lit leaves, so the woods read as woods from far off
+    let leaf_far = |c: [f32; 3]| Material { shade: Some([0.30, 0.42, 0.66]), ..toon([c[0] * 0.20, c[1] * 0.30, c[2] * 0.42]) };
     let mut broad_places: [Vec<Mat4>; 2] = [Vec::new(), Vec::new()];
     let mut pine_places = Vec::new();
+    let mut dead_places = Vec::new();
+    let mut blood_places = Vec::new();
     for t in &trees {
-        if t.pine {
+        if t.dead {
+            dead_places.push(Mat4::from_scale_rotation_translation(Vec3::new(t.size * 1.6, t.size * 1.6, t.size * 1.5), Quat::from_rotation_z(t.k as f32), t.p));
+        } else if t.blood {
+            blood_places.push(Mat4::from_scale_rotation_translation(Vec3::new(t.size * 0.42, t.size * 0.42, t.size * 0.36), Quat::from_rotation_z(t.k as f32), t.p + Vec3::Z * t.size * 0.36));
+        } else if t.pine {
             pine_places.push(Mat4::from_scale_rotation_translation(Vec3::splat(t.size), Quat::from_rotation_z(t.k as f32), t.p));
         } else {
             // the crown sits up on its trunk
@@ -1675,11 +1811,19 @@ fn main() {
     if !pine_places.is_empty() {
         let set = r.add_instances(&pine_places).unwrap();
         instanced.push(Instanced { mesh: pine_c, material: leaf_far(lk.pine), set, max_distance: 9000.0, min_distance: 0.0, crowd: None });
-        instanced.push(Instanced { mesh: pine_t, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon([0.20, 0.15, 0.11]) }, set, max_distance: 1500.0, min_distance: 0.0, crowd: None });
+        instanced.push(Instanced { mesh: pine_t, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) }, set, max_distance: 1500.0, min_distance: 0.0, crowd: None });
+    }
+    if !dead_places.is_empty() {
+        let set = r.add_instances(&dead_places).unwrap();
+        instanced.push(Instanced { mesh: pine_t, material: Material { shade: Some([0.55, 0.45, 0.45]), ..toon(lk.trunk) }, set, max_distance: 6000.0, min_distance: near_reach, crowd: None });
+    }
+    if !blood_places.is_empty() {
+        let set = r.add_instances(&blood_places).unwrap();
+        instanced.push(Instanced { mesh: crown, material: Material { shade: Some([0.35, 0.25, 0.45]), ..toon([lk.blood[0] * 0.55, lk.blood[1] * 0.5, lk.blood[2] * 0.6]) }, set, max_distance: 9000.0, min_distance: near_reach, crowd: None });
     }
     if !hedges.is_empty() {
         let set = r.add_instances(&hedges).unwrap();
-        instanced.push(Instanced { mesh: crown_b, material: leaf_far([0.26, 0.40, 0.12]), set, max_distance: 4000.0, min_distance: 0.0, crowd: None });
+        instanced.push(Instanced { mesh: crown_b, material: leaf_far([lk.leaf[0][0] * 0.65, lk.leaf[0][1] * 0.68, lk.leaf[0][2] * 0.8]), set, max_distance: 4000.0, min_distance: 0.0, crowd: None });
     }
     // near broadleaf trees: the full anime trees (bark, dark cores, painted leaf clumps)
     let leaf_tex = r.add_texture(&hearth_game::anime_trees::leaf_picture(256), 256, 256).unwrap();
@@ -1689,7 +1833,7 @@ fn main() {
     }).collect();
     // the water: each river in short reaches, each lake, the sea
     let mut waters = Vec::new();
-    for (l, river) in &land.rivers {
+    for (l, river) in land.rivers.iter().filter(|(_, r)| !r.lava) {
         let len = l.len();
         let mut s = 0.0;
         while s < len {
@@ -1705,7 +1849,7 @@ fn main() {
             s = s1;
         }
     }
-    for (sh, lake) in &land.lakes {
+    for (sh, lake) in land.lakes.iter().filter(|(_, l)| !l.lava) {
         let (lo, hi) = (sh.line.lo, sh.line.hi);
         let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (lake.level * FT - Land::drop(c[0], c[1])) as f32), size: [(hi[0] - lo[0]) as f32 + 40.0, (hi[1] - lo[1]) as f32 + 40.0], color: lk.water, absorb: lk.absorb, reflections: 0.9, ripples: 0.6, foam: 0.3, ..Water::default() });
@@ -1717,9 +1861,79 @@ fn main() {
         waters.push(Water { center: Vec3::new(0.0, 0.0, (c.level * FT) as f32), size: [400_000.0, 400_000.0], color: [0.01, 0.07, 0.14], absorb: [0.45, 0.08, 0.05], reflections: 0.9, waves: 0.5, wave_length: 30.0, foam: 0.6, ..Water::default() });
     }
 
+    // lava: a glowing surface over the channels and lakes of molten rock (crust floating on it, bright cracks),
+    // and lamps along it so it lights the rock round it
+    let mut lights: Vec<hearth_render::PointLight> = Vec::new();
+    {
+        let mut lava = MeshData::default();
+        let mut add = |lo: [f64; 2], hi: [f64; 2], level: f64, inside: &dyn Fn(f64, f64) -> bool, lights: &mut Vec<hearth_render::PointLight>| {
+            let cell = 6.0;
+            let (nx, ny) = (((hi[0] - lo[0]) / cell).ceil() as usize + 1, ((hi[1] - lo[1]) / cell).ceil() as usize + 1);
+            for j in 0..ny {
+                for i in 0..nx {
+                    let (x, y) = (lo[0] + i as f64 * cell, lo[1] + j as f64 * cell);
+                    if !inside(x + cell / 2.0, y + cell / 2.0) || land.height(x + cell / 2.0, y + cell / 2.0) > level + 0.5 {
+                        continue;
+                    }
+                    let base = lava.vertices.len() as u32;
+                    for (dx, dy) in [(0.0, 0.0), (cell, 0.0), (cell, cell), (0.0, cell)] {
+                        let (px, py) = (x + dx, y + dy);
+                        lava.vertices.push(Vertex { pos: [px as f32, py as f32, (level - Land::drop(px, py)) as f32], normal: [0.0, 0.0, 1.0], uv: [(px / 24.0) as f32, (py / 24.0) as f32] });
+                    }
+                    lava.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                    if (i % 22 == 0) && (j % 22 == 0) {
+                        lights.push(hearth_render::PointLight { position: Vec3::new(x as f32, y as f32, (level - Land::drop(x, y)) as f32 + 12.0), color: [1.0, 0.42, 0.14], intensity: 220.0, range: 260.0, spot: None, shadows: false, size: 30.0, along: Vec3::ZERO, across: Vec3::ZERO });
+                    }
+                }
+            }
+        };
+        for (l, river) in land.rivers.iter().filter(|(_, r)| r.lava) {
+            let w = river.width[0].max(river.width[1]) * FT;
+            add([l.lo[0] - w, l.lo[1] - w], [l.hi[0] + w, l.hi[1] + w], river.level * FT, &|x, y| {
+                let (d, s) = l.dist(x, y);
+                let t = s / l.len().max(1.0);
+                d < (river.width[0] + (river.width[1] - river.width[0]) * t) * FT * 0.62
+            }, &mut lights);
+        }
+        for (sh, lake) in land.lakes.iter().filter(|(_, l)| l.lava) {
+            add(sh.line.lo, sh.line.hi, lake.level * FT, &|x, y| sh.sdist(x, y) > -6.0, &mut lights);
+        }
+        if !lava.indices.is_empty() {
+            // the crust: dark plates, glowing cracks between them; what glows is drawn in the emissive picture
+            let n = 512usize;
+            let mut crust = Vec::with_capacity(n * n * 4);
+            let mut glow = Vec::with_capacity(n * n * 4);
+            for j in 0..n {
+                for i in 0..n {
+                    let (u, v) = (i as f64 / n as f64 * 6.0, j as f64 / n as f64 * 6.0);
+                    // cells: the distance to the nearest and second nearest plate middle (wrapping every 6)
+                    let (mut d1, mut d2) = (9.0f64, 9.0f64);
+                    for dj in -1..=1 {
+                        for di in -1..=1 {
+                            let (ci, cj) = (u.floor() as i64 + di, v.floor() as i64 + dj);
+                            let (cx, cy) = (ci as f64 + hash(ci.rem_euclid(6), cj.rem_euclid(6), 301) as f64, cj as f64 + hash(ci.rem_euclid(6), cj.rem_euclid(6), 303) as f64);
+                            let d = ((u - cx).powi(2) + (v - cy).powi(2)).sqrt();
+                            if d < d1 { d2 = d1; d1 = d; } else if d < d2 { d2 = d; }
+                        }
+                    }
+                    let edge = ((d2 - d1) / 0.16).clamp(0.0, 1.0) as f32;
+                    let hot = 1.0 - edge;
+                    let plate = 0.16 + 0.1 * vnoise(u * 3.0, v * 3.0, 307);
+                    crust.extend_from_slice(&[((plate + hot * 0.8) * 255.0) as u8, ((plate * 0.8 + hot * 0.35) * 255.0) as u8, ((plate * 0.75 + hot * 0.05) * 255.0) as u8, 255]);
+                    let g = hot * hot;
+                    glow.extend_from_slice(&[(g * 255.0) as u8, (g * 0.6 * 255.0) as u8, (g * 0.25 * 255.0) as u8, 255]);
+                }
+            }
+            let ct = r.add_texture(&crust, n as u32, n as u32).unwrap();
+            let gt = r.add_texture(&glow, n as u32, n as u32).unwrap();
+            objs.push(Object { mesh: r.add_mesh(&lava).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(ct), emissive_map: Some(gt), emissive: lk.lava, color: [1.0, 1.0, 1.0, 1.0], roughness: 0.8, kind: MaterialKind::Standard, ..Material::default() } });
+        }
+        eprintln!("{} lava lamps", lights.len());
+    }
+
     // the plants up close: one picture and material each
     let plant_mats: Vec<Material> = (0..5).map(|k| {
-        let t = r.add_texture(&plants_picture(k, 256), 256, 256).unwrap();
+        let t = r.add_texture(&plants_picture(k, 256, lk.plants[k]), 256, 256).unwrap();
         Material { texture: Some(t), alpha_cutoff: 0.45, double_sided: true, shade: Some([0.45, 0.55, 0.78]), ..toon([1.0, 1.0, 1.0]) }
     }).collect();
 
@@ -1742,6 +1956,10 @@ fn main() {
             (Vec3::new(ex as f32, ey as f32, ez), Vec3::new(tx as f32, ty as f32, tz), if v.fov > 0.0 { v.fov as f32 } else { 55.0 }, Vec3::Z)
         };
         let mut scene_objs = objs.clone();
+        if v.name == "map" {
+            // straight down over the whole region: the ground's own picture (the streamed pages are for up close)
+            scene_objs[0].material.virtual_texture = false;
+        }
         let mut near = 0;
         for t in &trees {
             if t.pine || t.p.distance(eye) > near_reach || v.name == "map" {
@@ -1749,13 +1967,17 @@ fn main() {
             }
             let [bark, cores, leaves, flecks, dark] = variants[t.k % variants.len()];
             let tr = Mat4::from_scale_rotation_translation(Vec3::splat(t.size), Quat::from_rotation_z(t.k as f32 * 1.7), t.p);
-            let lit = lk.leaf[t.k % 3];
+            let lit = if t.blood { lk.blood } else { lk.leaf[t.k % 3] };
             let sh = Some([0.18, 0.32, 0.58]);
-            scene_objs.push(Object { mesh: bark, transform: tr, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon([0.20, 0.15, 0.11]) } });
-            scene_objs.push(Object { mesh: cores, transform: tr, material: Material { shade: Some([0.55, 0.65, 0.85]), ..toon([0.06, 0.15, 0.10]) } });
+            scene_objs.push(Object { mesh: bark, transform: tr, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) } });
+            if t.dead {
+                near += 1;
+                continue;
+            }
+            scene_objs.push(Object { mesh: cores, transform: tr, material: Material { shade: Some([0.55, 0.65, 0.85]), ..toon(lk.leaf_dark) } });
             scene_objs.push(Object { mesh: leaves, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: sh, ..toon(lit) } });
             scene_objs.push(Object { mesh: dark, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: Some([0.6, 0.7, 0.85]), ..toon(lk.leaf_dark) } });
-            scene_objs.push(Object { mesh: flecks, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: sh, ..toon([0.56, 0.70, 0.22]) } });
+            scene_objs.push(Object { mesh: flecks, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: sh, ..toon(if t.blood { [lk.blood[0] * 1.3, lk.blood[1] * 2.0, lk.blood[2] * 1.5] } else { [0.56, 0.70, 0.22] }) } });
             near += 1;
         }
         let mut inst = instanced.clone();
@@ -1828,6 +2050,7 @@ fn main() {
             ray_tracing: false,
             exposure: 1.0,
             objects: scene_objs,
+            lights: lights.clone(),
             instanced: inst,
             water: waters.clone(),
             post: Post { ink: 0.0, flat_tone: true, bloom: 0.08, bloom_threshold: 0.85, saturation: 1.06, contrast: 1.05, warmth: 0.05, vignette: if v.name == "map" { 0.0 } else { 0.08 }, ao: 0.6, smooth_edges: true, reflections: 0.0, bounce: 0.0, ..Post::default() },
