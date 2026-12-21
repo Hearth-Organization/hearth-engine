@@ -1511,7 +1511,7 @@ fn main() {
     }
     if !stalks.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&stalks).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.03, 0.04, 0.05], ..toon([0.62, 0.61, 0.58]) } });
-        objs.push(Object { mesh: r.add_mesh(&spots).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.6, 0.65, 0.6], ..toon([0.95, 0.95, 0.9]) } });
+        if !spots.indices.is_empty() { objs.push(Object { mesh: r.add_mesh(&spots).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.6, 0.65, 0.6], ..toon([0.95, 0.95, 0.9]) } }); }
         for ((caps, gills), col) in capmesh.iter().zip(&gillmesh).zip(&capcols) {
             let deep = [col[0] * 0.45 + 0.06, col[1] * 0.45 + 0.05, col[2] * 0.45 + 0.10];
             objs.push(Object { mesh: r.add_mesh(caps).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 0.28, col[1] * 0.28, col[2] * 0.28], ..toon(deep) } });
