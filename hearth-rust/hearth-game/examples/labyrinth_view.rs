@@ -531,23 +531,56 @@ fn main() {
             p.z -= 0.05;
         }
         let h = |j: u64| hash(k as i64, j as i64, 61);
-        for b in 0..5 {
-            let a = h(b) * std::f32::consts::TAU;
-            let along = Vec3::new(a.cos(), a.sin(), 0.0);
-            let at = p + Vec3::new(h(b + 10) - 0.5, h(b + 20) - 0.5, 0.0) * 1.2 + Vec3::Z * 0.04;
-            let len = 0.18 + h(b + 30) * 0.22;
-            add_box(&mut bone_m, at, along * len, along.cross(Vec3::Z) * 0.025, Vec3::Z * 0.025);
-            for e in [-1.0f32, 1.0] {
-                add_box(&mut bone_m, at + along * len * e, Vec3::X * 0.04, Vec3::Y * 0.04, Vec3::Z * 0.035);
+        // a whole skeleton lying where it fell, sprawled a little differently each time
+        let yaw = h(1) * std::f32::consts::TAU;
+        let fwd = Vec3::new(yaw.cos(), yaw.sin(), 0.0); // from the hips toward the head
+        let side = fwd.cross(Vec3::Z);
+        let up = Vec3::Z * 0.06;
+        let hips = p + up;
+        let chest = hips + fwd * 0.45 + side * (h(2) - 0.5) * 0.1;
+        let head = chest + fwd * 0.3 + side * (h(3) - 0.5) * 0.15 + Vec3::Z * 0.04;
+        // spine: a row of small vertebrae
+        for v in 0..9 {
+            let t = v as f32 / 8.0;
+            let c = hips.lerp(chest, t) + Vec3::Z * 0.015;
+            add_box(&mut bone_m, c, fwd * 0.022, side * 0.03, Vec3::Z * 0.02);
+        }
+        // ribs: curved bars both sides of the upper spine, flattened as they fell
+        for r in 0..6 {
+            let at = hips.lerp(chest, 0.45 + r as f32 * 0.1);
+            for sgn in [-1.0f32, 1.0] {
+                let mut prev = at;
+                for sgi in 1..=5 {
+                    let a = sgi as f32 / 5.0 * 2.2;
+                    let reach = 0.16 - r as f32 * 0.008;
+                    let q = at + side * sgn * a.sin() * reach - fwd * (0.04 * sgi as f32 / 5.0) + Vec3::Z * (0.03 * (1.0 - a.cos()).min(1.0) * 0.5);
+                    bone(&mut bone_m, prev, q, 0.009, false);
+                    prev = q;
+                }
             }
         }
-        // the skull: a round crown and a jaw
-        let skull = p + Vec3::new(h(40) - 0.5, h(41) - 0.5, 0.0) * 0.8 + Vec3::Z * 0.1;
+        // pelvis and skull
+        add_box(&mut bone_m, hips, fwd * 0.06, side * 0.14, Vec3::Z * 0.04);
         let ball_m = ball(0.1);
         let base = bone_m.vertices.len() as u32;
-        bone_m.vertices.extend(ball_m.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.15, 0.65) + skull).to_array(), ..*v }));
+        let skull_turn = glam::Quat::from_rotation_z(yaw);
+        bone_m.vertices.extend(ball_m.vertices.iter().map(|v| Vertex { pos: (skull_turn * (Vec3::from(v.pos) * Vec3::new(1.15, 0.95, 0.62)) + head + Vec3::Z * 0.05).to_array(), ..*v }));
         bone_m.indices.extend(ball_m.indices.iter().map(|i| i + base));
-        add_box(&mut bone_m, skull + Vec3::new(0.0, 0.08, -0.07), Vec3::X * 0.06, Vec3::Y * 0.04, Vec3::Z * 0.025);
+        add_box(&mut bone_m, head + fwd * -0.02 - Vec3::Z * 0.0 + side * 0.0 - fwd * 0.08, side * 0.055, fwd * 0.03, Vec3::Z * 0.02); // jaw
+        // arms and legs, each two bones bent at the joint
+        let limb = |m: &mut MeshData, root: Vec3, ang: f32, bend: f32, l1: f32, l2: f32, r: f32| {
+            let d1 = glam::Quat::from_rotation_z(ang) * fwd;
+            let j = root + d1 * l1;
+            let d2 = glam::Quat::from_rotation_z(ang + bend) * fwd;
+            bone(m, root, j, r, true);
+            bone(m, j, j + d2 * l2, r * 0.85, true);
+        };
+        for sgn in [-1.0f32, 1.0] {
+            let shoulder = chest + side * sgn * 0.18;
+            limb(&mut bone_m, shoulder, sgn * (1.4 + h(10 + (sgn > 0.0) as u64) * 1.3) + std::f32::consts::PI * 0.0, sgn * (h(12) - 0.3) * 1.6, 0.3, 0.27, 0.017);
+            let hip = hips + side * sgn * 0.1;
+            limb(&mut bone_m, hip, std::f32::consts::PI + sgn * (0.15 + h(14 + (sgn > 0.0) as u64) * 0.5), sgn * (h(16) - 0.5) * 0.9, 0.44, 0.4, 0.022);
+        }
         // a rusted blade with its cross-guard and grip, lying across the bones
         let a = h(50) * std::f32::consts::TAU;
         let along = Vec3::new(a.cos(), a.sin(), 0.0);
@@ -810,4 +843,20 @@ fn lava(n: usize) -> Vec<u8> {
         }
     }
     out
+}
+
+/// A bone between two points: a slim shaft, with rounded knobs at the ends when `knobs`.
+fn bone(m: &mut MeshData, a: Vec3, b: Vec3, r: f32, knobs: bool) {
+    let d = (b - a) * 0.5;
+    let side = d.cross(Vec3::Z).normalize_or(Vec3::X) * r;
+    let up = d.normalize_or_zero().cross(side).normalize_or(Vec3::Z) * r;
+    add_box(m, (a + b) * 0.5, d, side, up);
+    if knobs {
+        for e in [a, b] {
+            let k = ball(r * 1.9);
+            let base = m.vertices.len() as u32;
+            m.vertices.extend(k.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 0.6) + e).to_array(), ..*v }));
+            m.indices.extend(k.indices.iter().map(|i| i + base));
+        }
+    }
 }
