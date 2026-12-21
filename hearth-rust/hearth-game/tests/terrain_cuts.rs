@@ -230,3 +230,22 @@ fn dug_ground_is_solid_and_quick_to_rebuild() {
     assert!(took.as_secs_f32() < 3.0, "rebuilt in {took:?}");
     eprintln!("dug ground rebuilt in {took:?}");
 }
+
+/// Carved rooms and chasms: a box dug out has flat walls and floor; a deep narrow box is a chasm; a box filled back in
+/// over it is a bridge.
+#[test]
+fn a_carved_hall_a_chasm_and_a_bridge_over_it() {
+    use hearth_game::terrain_cuts::{CutEdit, GroundCuts};
+    let ground = |_x: f32, _y: f32| 0.0f32;
+    let mut g = GroundCuts::new(0.5);
+    g.cut(CutEdit::DigBox { min: [-10.0, -10.0, -20.0], max: [10.0, 10.0, -8.0] });
+    g.cut(CutEdit::DigBox { min: [-2.0, -12.0, -60.0], max: [2.0, 12.0, -19.0] });
+    g.cut(CutEdit::FillBox { min: [-2.5, -1.5, -21.0], max: [2.5, 1.5, -20.0] });
+    let at = |x: f32, y: f32, z: f32| g.field_at(&ground, glam::Vec3::new(x, y, z));
+    assert!(at(5.0, 5.0, -15.0) > 0.0 && at(9.9, 5.0, -15.0) > 0.0, "the hall is open to its flat wall");
+    assert!(at(10.5, 5.0, -15.0) < 0.0 && at(5.0, 5.0, -20.5) < 0.0, "rock past the wall and under the floor");
+    assert!(at(0.0, 5.0, -50.0) > 0.0, "the chasm goes down");
+    assert!(at(0.0, 0.0, -20.5) < 0.0 && at(0.0, 0.0, -19.5) > 0.0, "the bridge is solid, with air above it");
+    let s = g.surface(&ground, 20.0).expect("a surface");
+    assert!(!s.indices.is_empty());
+}

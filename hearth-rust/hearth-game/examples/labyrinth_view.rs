@@ -1,4 +1,4 @@
-//! Draws a labyrinth floor laid out by hand in a file (halls, rooms, torches, views; Neverdeep's
+//! Draws a labyrinth floor laid out by hand in a file (halls, rooms, carved blocks and chasms, torches, views; Neverdeep's
 //! `data/labyrinths/*.json`): the halls and rooms are dug out of solid rock with `terrain_cuts::GroundCuts` (the same
 //! digging as craters and tunnels, solid for physics), lit only by torches, seen from the third-person camera.
 //!
@@ -22,6 +22,14 @@ struct Room {
     radius: f32,
 }
 #[derive(Deserialize)]
+struct Block {
+    min: [f32; 3],
+    max: [f32; 3],
+    /// Rock put back (a bridge, a level floor, a pillar) instead of dug out.
+    #[serde(default)]
+    fill: bool,
+}
+#[derive(Deserialize)]
 struct View {
     eye: [f32; 3],
     look: [f32; 3],
@@ -32,7 +40,13 @@ struct Floor {
     cell: f32,
     halls: Vec<Hall>,
     rooms: Vec<Room>,
+    /// Carved boxes after the halls and rooms, in order: halls with flat walls, chasms, and rock put back.
+    #[serde(default)]
+    blocks: Vec<Block>,
     torches: Vec<[f32; 3]>,
+    /// Glows without a flame (x, y, z, red, green, blue): light from deep in a chasm, crystals, magma.
+    #[serde(default)]
+    glows: Vec<[f32; 6]>,
     views: std::collections::BTreeMap<String, View>,
 }
 
@@ -94,7 +108,18 @@ fn main() {
     for r in &floor.rooms {
         cuts.cut(CutEdit::Dig { at: r.at, radius: r.radius });
     }
+    for b in &floor.blocks {
+        cuts.cut(if b.fill { CutEdit::FillBox { min: b.min, max: b.max } } else { CutEdit::DigBox { min: b.min, max: b.max } });
+    }
     let ground = |_x: f32, _y: f32| 0.0f32;
+    if let Ok(v) = std::env::var("PROBE") {
+        // what's at a place: air (positive) or rock (negative), from the top down
+        let p: Vec<f32> = v.split(',').filter_map(|t| t.parse().ok()).collect();
+        for z in (0..30).map(|k| p[2] - k as f32 * 4.0) {
+            eprintln!("({}, {}, {z}): {:.1}", p[0], p[1], cuts.field_at(&ground, Vec3::new(p[0], p[1], z)));
+        }
+        return;
+    }
     let t0 = std::time::Instant::now();
     let s = cuts.surface(&ground, 20.0).expect("the floor fits (fewer than 16 million voxels)");
     eprintln!("{}: {} triangles in {:.1?}", floor.name, s.indices.len() / 3, t0.elapsed());
@@ -155,6 +180,11 @@ fn main() {
         lights.push(PointLight { position: p, color: [1.0, 0.62 * warm, 0.30], intensity: 22.0, range: 26.0, spot: None, shadows: false, size: 0.2, along: Vec3::ZERO, across: Vec3::ZERO });
     }
 
+    let glow_ball = r.add_mesh(&ball(1.2)).unwrap();
+    for g in &floor.glows {
+        objs.push(Object { mesh: glow_ball, transform: Mat4::from_translation(Vec3::new(g[0], g[1], g[2])), material: Material { emissive: [g[3] * 8.0, g[4] * 8.0, g[5] * 8.0], ..toon([g[3], g[4], g[5]]) } });
+        lights.push(PointLight { position: Vec3::new(g[0], g[1], g[2]), color: [g[3], g[4], g[5]], intensity: 400.0, range: 120.0, spot: None, shadows: false, size: 2.0, along: Vec3::ZERO, across: Vec3::ZERO });
+    }
     for shot in &shots {
         let Some(v) = floor.views.get(shot) else { eprintln!("no view {shot}"); continue };
         // the camera stands at a person's shoulder over the floor below where the view says (third person)
@@ -176,7 +206,7 @@ fn main() {
             objects: objs.clone(),
             clear: [0.0, 0.0, 0.0, 1.0],
             shadows: false,
-            fog: Some(Fog { color: [0.04, 0.03, 0.05], density: 0.012, height_falloff: 0.0, base_height: 0.0, max: 0.85, sun_glow: 0.0 }),
+            fog: Some(Fog { color: [0.04, 0.03, 0.05], density: 0.005, height_falloff: 0.0, base_height: 0.0, max: 0.85, sun_glow: 0.0 }),
             post: Post { ink: 0.0, flat_tone: true, bloom: 0.35, bloom_threshold: 0.8, saturation: 1.05, contrast: 1.08, warmth: 0.08, vignette: 0.25, ao: 0.8, smooth_edges: true, reflections: 0.0, bounce: 0.0, ..Post::default() },
             ..Scene::default()
         };

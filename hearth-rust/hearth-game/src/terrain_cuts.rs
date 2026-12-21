@@ -25,6 +25,19 @@ pub enum CutEdit {
     /// A tunnel from portal to portal: a round bore `radius` across with a flat floor `floor` metres below its
     /// middle line (a rail tunnel: the track runs on the floor).
     Tunnel { from: [f32; 3], to: [f32; 3], radius: f32, floor: f32 },
+    /// Takes ground away in a box (a carved hall or chamber with flat walls, floor and ceiling; a chasm when deep and
+    /// narrow).
+    DigBox { min: [f32; 3], max: [f32; 3] },
+    /// Adds ground in a box (a bridge over a chasm, a level floor laid in a cavern, a pillar).
+    FillBox { min: [f32; 3], max: [f32; 3] },
+}
+
+/// How far a point is outside a box (negative inside).
+fn box_distance(p: Vec3, min: Vec3, max: Vec3) -> f32 {
+    let c = (min + max) * 0.5;
+    let h = (max - min) * 0.5;
+    let q = (p - c).abs() - h;
+    q.max(Vec3::ZERO).length() + q.max_element().min(0.0)
 }
 
 impl CutEdit {
@@ -36,6 +49,7 @@ impl CutEdit {
                 let (a, b) = (Vec3::from(*from), Vec3::from(*to));
                 (a.min(b) - Vec3::splat(*radius), a.max(b) + Vec3::splat(*radius))
             }
+            CutEdit::DigBox { min, max } | CutEdit::FillBox { min, max } => (Vec3::from(*min), Vec3::from(*max)),
         }
     }
 
@@ -54,6 +68,8 @@ impl CutEdit {
                 let above_floor = p.z - (on.z - floor);
                 f.max(bore.min(above_floor))
             }
+            CutEdit::DigBox { min, max } => f.max(-box_distance(p, Vec3::from(*min), Vec3::from(*max))),
+            CutEdit::FillBox { min, max } => f.min(box_distance(p, Vec3::from(*min), Vec3::from(*max))),
         }
     }
 }
