@@ -30,6 +30,8 @@ struct Ridge {
     width: f64,
     /// 0 rounded hills, 1 sharp anime peaks.
     sharp: f64,
+    /// Mesas and buttes instead: flat tops on sheer cliffs in two tiers (the desert's sandstone).
+    mesa: bool,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -86,6 +88,19 @@ struct Area {
     /// Woods: 0 to 1 how close the trees stand. Farmland: feet across a field.
     density: f64,
     /// Farmland: the fields' rows run this way (degrees from east).
+    angle: f64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Dunes {
+    name: String,
+    outline: Vec<[f64; 2]>,
+    /// Feet from trough to crest.
+    height: f64,
+    /// Feet between crests.
+    spacing: f64,
+    /// The wind blows toward this way (degrees from east); the dunes' steep slip faces look that way.
     angle: f64,
 }
 
@@ -173,6 +188,7 @@ struct RegionFile {
     towns: Vec<Town>,
     castles: Vec<Castle>,
     things: Vec<Thing>,
+    dunes: Vec<Dunes>,
     views: Vec<View>,
     /// day, evening.
     time: String,
@@ -369,6 +385,7 @@ struct Land {
     castles: Vec<Castle>,
     woods: Vec<(Shape, Area)>,
     farms: Vec<(Shape, Area)>,
+    dunes: Vec<(Shape, Dunes)>,
     cover: Option<Cover>,
     /// The town and castle pads' heights (metres), worked out before the pads flatten the ground.
     pads: Vec<([f64; 2], f64, f64, f64)>,
@@ -390,6 +407,13 @@ impl Land {
             }
             let f = 1.0 - smooth(0.0, w * 1.25, d + (fbm(x / 900.0, y / 900.0, 41, 3) as f64 - 0.5) * w * 0.5);
             let crest = 0.7 + 0.6 * fbm(s / 2400.0, 0.5, 43, 3) as f64;
+            if r.mesa {
+                // flat tops on cliffs, a lower bench and the top tier, broken into buttes by the noise in `f`
+                let tiers = smooth(0.30, 0.40, f) * 0.62 + smooth(0.55, 0.63, f) * 0.38;
+                let top = 0.92 + 0.08 * fbm(x / 500.0, y / 500.0, 49, 2) as f64;
+                h += r.height * FT * (0.8 + 0.2 * crest) * tiers * top;
+                continue;
+            }
             let peaks = ridged(x / 3200.0, y / 3200.0, 47, 5);
             let body = f.powf(1.2 + r.sharp * 0.6);
             h += r.height * FT * crest * body * (1.0 - r.sharp * 0.45 + r.sharp * 0.9 * peaks);
@@ -401,6 +425,28 @@ impl Land {
             if d2 < 9.0 {
                 h += hl.height * FT * (-d2 * 1.6).exp() * (0.85 + 0.3 * fbm(x / 300.0, y / 300.0, 53, 3) as f64);
             }
+        }
+        // sand seas: rows of dunes across the wind, a long gentle back and a steep slip face, the crests wandering
+        // and breaking, big and small, on broad swells
+        for (sh, du) in &self.dunes {
+            let sp = du.spacing * FT;
+            if !sh.line.near_box(x, y, sp * 2.0) && !sh.inside(x, y) {
+                continue;
+            }
+            let fade = smooth(-sp * 0.3, sp * 1.5, sh.sdist(x, y));
+            if fade <= 0.0 {
+                continue;
+            }
+            let a = du.angle.to_radians();
+            let (ca, sa) = (a.cos(), a.sin());
+            let (u, v) = (x * ca + y * sa, -x * sa + y * ca);
+            let warp = (fbm(v / (sp * 2.2), u / (sp * 4.0), 401, 3) as f64 - 0.5) * sp * 1.6 + (fbm(x / (sp * 0.7), y / (sp * 0.7), 403, 2) as f64 - 0.5) * sp * 0.25;
+            let ph = (u + warp) / sp;
+            let f = ph - ph.floor();
+            let prof = if f < 0.76 { let t = f / 0.76; t * t * (3.0 - 2.0 * t) } else { let t = (f - 0.76) / 0.24; 1.0 - t.powf(0.65) };
+            let size = 0.5 + 0.7 * fbm(v / (sp * 3.0), u / (sp * 3.0), 407, 3) as f64;
+            let swell = fbm(x / (sp * 6.0), y / (sp * 6.0), 409, 3) as f64;
+            h += du.height * FT * fade * (prof * size + swell * 0.9);
         }
         h
     }
@@ -526,6 +572,7 @@ fn load(path: &std::path::Path) -> Land {
     let coast = f.coast.as_ref().map(|c| (Shape::new(&c.outline), c.clone()));
     let woods = f.woods.iter().map(|a| (Shape::new(&a.outline), a.clone())).collect();
     let farms = f.farmland.iter().map(|a| (Shape::new(&a.outline), a.clone())).collect();
+    let dunes = f.dunes.iter().map(|d| (Shape::new(&d.outline), d.clone())).collect();
     let mut towns = f.towns.clone();
     let castles = f.castles.clone();
     let mut roads: Vec<(Line, Road, Vec<f64>)> = f.roads.iter().map(|r| (Line::new(&r.points), r.clone(), Vec::new())).collect();
@@ -553,7 +600,7 @@ fn load(path: &std::path::Path) -> Land {
             }
         }
     }
-    let mut land = Land { f, ridges, rivers, lakes, coast, roads: Vec::new(), towns, castles, woods, farms, cover: None, pads: Vec::new() };
+    let mut land = Land { f, ridges, rivers, lakes, coast, roads: Vec::new(), towns, castles, woods, farms, dunes, cover: None, pads: Vec::new() };
     // pads: towns sit on their middle's ground; castles on theirs
     let mut pads = Vec::new();
     for t in &land.towns {
@@ -706,6 +753,15 @@ struct Look {
     frame: [f32; 3],
     /// The lava's glow (linear, bright).
     lava: [f32; 3],
+    /// The desert's ways: flat-roofed houses, domes, palms, ripples in the sand.
+    desert: bool,
+    /// Palm fronds.
+    palm: [f32; 3],
+    /// How many lone trees stand on open ground, and how thick the grass grows up close (1 = Valdmere's).
+    wild_trees: f32,
+    tufts: f32,
+    /// How steep (rise over run) ground turns to bare rock: sand holds a slip face without showing rock.
+    rock_slope: f64,
 }
 
 // the ground kinds
@@ -766,6 +822,11 @@ fn look(name: &str, time: &str) -> Look {
         timber: [1.0, 1.0, 1.0],
         frame: [1.0, 1.0, 1.0],
         lava: [9.0, 2.6, 0.5],
+        desert: false,
+        palm: [0.30, 0.48, 0.12],
+        wild_trees: 1.0,
+        tufts: 1.0,
+        rock_slope: 0.5,
     };
     match name {
         // the demon continent: black volcanic ground, ash, dead rust grass, blood-red crops, snow on the peaks,
@@ -806,6 +867,43 @@ fn look(name: &str, time: &str) -> Look {
             lk.timber = [0.22, 0.14, 0.14];
             lk.frame = [0.50, 0.14, 0.12];
         }
+        // the desert continent: golden sand seas, sandstone, a dusty blue sky, green only where water reaches
+        "sahrun" => {
+            kinds[0] = ([0.86, 0.69, 0.45], [0.74, 0.55, 0.33], [0.95, 0.83, 0.60]);
+            kinds[1] = ([0.72, 0.56, 0.38], [0.56, 0.42, 0.27], [0.84, 0.70, 0.52]);
+            kinds[2] = ([0.72, 0.50, 0.34], [0.50, 0.33, 0.21], [0.86, 0.67, 0.50]);
+            kinds[4] = ([0.92, 0.79, 0.56], [0.80, 0.66, 0.44], [0.98, 0.89, 0.70]);
+            kinds[5] = ([0.62, 0.55, 0.36], [0.44, 0.40, 0.24], [0.76, 0.70, 0.50]);
+            kinds[7] = ([0.34, 0.54, 0.16], [0.20, 0.38, 0.09], [0.50, 0.68, 0.26]);
+            kinds[8] = ([0.36, 0.27, 0.18], [0.24, 0.17, 0.11], [0.48, 0.37, 0.26]);
+            kinds[9] = ([0.80, 0.69, 0.52], [0.58, 0.48, 0.35], [0.92, 0.84, 0.68]);
+            kinds[10] = ([0.80, 0.66, 0.46], [0.64, 0.50, 0.33], [0.90, 0.78, 0.58]);
+            kinds[11] = ([0.64, 0.57, 0.46], [0.44, 0.38, 0.30], [0.78, 0.72, 0.60]);
+            kinds[12] = ([0.56, 0.45, 0.30], [0.38, 0.30, 0.19], [0.70, 0.60, 0.42]);
+            kinds[13] = ([0.84, 0.66, 0.42], [0.72, 0.53, 0.31], [0.93, 0.80, 0.57]);
+            lk.leaf = [[0.30, 0.50, 0.14], [0.36, 0.54, 0.16], [0.26, 0.46, 0.14]];
+            lk.pine = [0.16, 0.30, 0.12];
+            lk.trunk = [0.40, 0.29, 0.19];
+            lk.palm = [0.30, 0.50, 0.13];
+            lk.water = [0.02, 0.15, 0.17];
+            lk.absorb = [0.32, 0.08, 0.06];
+            lk.sky = Sky { zenith: [0.08, 0.34, 0.80], horizon: [0.93, 0.87, 0.74], ground: [0.5, 0.4, 0.3], physical: false, stars: 0.0, clouds: 0.18, moon: 0.0 };
+            lk.fog = Fog { color: [0.92, 0.84, 0.70], density: 0.00005, height_falloff: 0.0004, base_height: 0.0, max: 0.6, sun_glow: 0.3 };
+            lk.sun = Sun { direction: Vec3::new(0.45, 0.30, -0.72).normalize(), color: [1.0, 0.94, 0.82], intensity: 3.3 };
+            lk.ambient = [0.40, 0.38, 0.44];
+            lk.snow_line = 9000.0;
+            lk.tree_line = 3000.0;
+            lk.plants = [([0.40, 0.36, 0.18], [0.78, 0.72, 0.42]), ([0.55, 0.42, 0.18], [0.95, 0.82, 0.46]), ([0.14, 0.34, 0.08], [0.46, 0.70, 0.22]), ([0.14, 0.34, 0.08], [0.46, 0.70, 0.22]), ([0.55, 0.46, 0.25], [0.88, 0.78, 0.50])];
+            lk.stone = [1.0, 0.90, 0.76];
+            lk.plaster = [1.0, 0.96, 0.88];
+            lk.terracotta = [0.42, 0.80, 0.86];
+            lk.timber = [0.80, 0.58, 0.40];
+            lk.frame = [0.42, 0.66, 0.84];
+            lk.desert = true;
+            lk.wild_trees = 0.0;
+            lk.tufts = 0.008;
+            lk.rock_slope = 1.15;
+        }
         _ => {}
     }
     lk.kinds = kinds;
@@ -841,6 +939,15 @@ fn painted(kind: usize, lk: &Look, n: usize) -> Vec<u8> {
                 let c = &mut img[j * n + i];
                 for k in 0..3 {
                     c[k] *= furrow;
+                }
+            }
+            if lk.desert && (kind == GRASS || kind == GOLDEN || kind == MEADOW) {
+                // wind ripples in the sand
+                let r = (v * 46.0 + (pn(u, v, 5, 91 + kind as u64) - 0.5) * 7.0 + (pn(u, v, 13, 97) - 0.5) * 1.5).fract();
+                let shade = if r < 0.2 { 0.9 + r * 0.25 } else { 1.0 + (r - 0.2) * 0.05 };
+                let c = &mut img[j * n + i];
+                for k in 0..3 {
+                    c[k] *= shade;
                 }
             }
             if kind == COBBLE {
@@ -985,7 +1092,7 @@ impl Ground {
         // snow lies on the gentler slopes; the steep faces stay bare rock (the anime mountains' dark crags)
         let steep = ((slope - 0.9) / 0.4).clamp(0.0, 1.0);
         let snow = (((ew - self.look.snow_line) / 250.0).clamp(0.0, 1.0) * (1.0 - steep)) as f32;
-        let rock = (((ew - (self.look.snow_line - 800.0)) / 600.0).clamp(0.0, 1.0).max(((slope - 0.5) / 0.25).clamp(0.0, 1.0))) as f32 * (1.0 - snow);
+        let rock = (((ew - (self.look.snow_line - 800.0)) / 600.0).clamp(0.0, 1.0).max(((slope - self.look.rock_slope) / 0.25).clamp(0.0, 1.0))) as f32 * (1.0 - snow);
         let dirt = ((fbm(x / 35.0, y / 35.0, 77, 4) - 0.66) * 5.0).clamp(0.0, 1.0) * (1.0 - rock) * (1.0 - snow);
         let mut rest = (1.0 - snow - rock - dirt).max(0.0);
         let mut w = [0f32; KINDS];
@@ -1465,7 +1572,8 @@ fn main() {
         let k = c.size.max(0.3) as f32;
         let rot = (c.facing as f32).to_radians();
         let z = gz(x, y);
-        built.add(&hearth_game::landmarks::castle(c.seed + 1, k), Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.3)) * Mat4::from_rotation_z(rot));
+        let keep = if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
+        built.add(&keep, Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.3)) * Mat4::from_rotation_z(rot));
         let half_c = 80.0 * k;
         let mut v = -half_c;
         while v < half_c {
@@ -1479,7 +1587,11 @@ fn main() {
     }
     // the house kinds: 64 townhouses, made once and placed many times
     let specs: Vec<hearth_game::town::HouseSpec> = (0..64u64).map(|k| hearth_game::town::HouseSpec::random(k * 7919 + 13)).collect();
-    let houses: Vec<Building> = specs.iter().map(hearth_game::town::house).collect();
+    let houses: Vec<Building> = if lk.desert {
+        specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::desert_house(sp.width, sp.depth, k as u64 * 13 + 5)).collect()
+    } else {
+        specs.iter().map(hearth_game::town::house).collect()
+    };
     let mut house_count = 0;
     for t in &land.towns {
         let (cx, cy) = (t.at[0] * FT, t.at[1] * FT);
@@ -1490,7 +1602,8 @@ fn main() {
             let size = if t.kind == "capital" { 1.6 } else if village { 0.8 } else { 1.1 };
             let (x, y) = (cx + 28.0 * size, cy + 6.0);
             let rot = (hash(t.seed as i64, 1, 3) * 4.0).floor() * std::f32::consts::FRAC_PI_2;
-            built.add(&hearth_game::landmarks::temple(t.seed, size as f32), Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.4)) * Mat4::from_rotation_z(rot));
+            let temple = if lk.desert { hearth_game::landmarks::domed_temple(t.seed, size as f32) } else { hearth_game::landmarks::temple(t.seed, size as f32) };
+            built.add(&temple, Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.4)) * Mat4::from_rotation_z(rot));
             claim(&mut occupied, Vec3::new(x as f32, y as f32 - 14.0, 0.0), 0.0, 30.0 * size as f32, 52.0 * size as f32, false);
             // the square itself stays open, with a fountain in it
             if !village {
@@ -1539,7 +1652,7 @@ fn main() {
                             gz(x + u * ca - v * sa, y + u * sa + v * ca)
                         }).fold(f32::MAX, f32::min);
                         let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.2)) * Mat4::from_rotation_z(rot);
-                        if village && hash(s as i64, 9, t.seed) < 0.5 {
+                        if village && !lk.desert && hash(s as i64, 9, t.seed) < 0.5 {
                             built.add(&hearth_game::landmarks::cottage(k as u64 * 31 + t.seed), tr * Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0)));
                         } else {
                             built.add_tinted(&houses[k], tr, spec.shutter_tint, spec.awning_tint);
@@ -1591,7 +1704,15 @@ fn main() {
                     built.add(&hearth_game::landmarks::wall_run(Vec3::ZERO, pb - pa, 11.0, -1.0), Mat4::from_translation(pa + Vec3::Z * (za.min(zb))));
                 }
                 if !near_gate(a) {
-                    built.add(&hearth_game::landmarks::wall_tower(t.seed + i as u64, 11.0), Mat4::from_translation(Vec3::new(a[0] as f32, a[1] as f32, za)));
+                    let tower = if lk.desert {
+                        let mut b = hearth_game::town::Builder::new();
+                        let mut sd = (t.seed + i as u64) | 1;
+                        hearth_game::landmarks::desert_tower(&mut b, Vec3::ZERO, 3.4, 15.0, &mut sd);
+                        b.finish()
+                    } else {
+                        hearth_game::landmarks::wall_tower(t.seed + i as u64, 11.0)
+                    };
+                    built.add(&tower, Mat4::from_translation(Vec3::new(a[0] as f32, a[1] as f32, za)));
                 }
             }
             for (g, ang) in &gates {
@@ -1601,7 +1722,8 @@ fn main() {
                 let along = (*ang).sin() * out[1] + (*ang).cos() * out[0];
                 let a = if along > 0.0 { *ang } else { *ang + std::f64::consts::PI };
                 let rot = (a - std::f64::consts::FRAC_PI_2) as f32 + std::f32::consts::PI;
-                built.add(&hearth_game::town::city_gate(t.seed + 77), Mat4::from_translation(Vec3::new(g[0] as f32, g[1] as f32, z - 0.4)) * Mat4::from_rotation_z(rot) * Mat4::from_translation(Vec3::new(0.0, -4.5, 0.0)));
+                let gate = if lk.desert { hearth_game::landmarks::desert_gate(t.seed + 77) } else { hearth_game::town::city_gate(t.seed + 77) };
+                built.add(&gate, Mat4::from_translation(Vec3::new(g[0] as f32, g[1] as f32, z - 0.4)) * Mat4::from_rotation_z(rot) * Mat4::from_translation(Vec3::new(0.0, -4.5, 0.0)));
             }
         }
     }
@@ -1611,7 +1733,9 @@ fn main() {
         let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.3)) * Mat4::from_rotation_z((th.facing as f32).to_radians());
         let b = match th.kind.as_str() {
             "windmill" => hearth_game::landmarks::windmill(th.seed + 3),
+            "temple" if lk.desert => hearth_game::landmarks::domed_temple(th.seed + 5, 0.8),
             "temple" => hearth_game::landmarks::temple(th.seed + 5, 1.0),
+            _ if lk.desert => hearth_game::landmarks::desert_house(10.0, 11.0, th.seed + 7),
             _ => hearth_game::landmarks::cottage(th.seed + 7),
         };
         built.add(&b, tr);
@@ -1620,7 +1744,11 @@ fn main() {
             // a barn beside the house
             let mut s = th.seed | 1;
             let _ = &mut s;
-            built.add(&hearth_game::landmarks::cottage(th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 6.0, 0.0)) * Mat4::from_scale(Vec3::new(1.4, 1.5, 1.3)));
+            if lk.desert {
+                built.add(&hearth_game::landmarks::desert_house(12.0, 9.0, th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 0.0, 0.0)));
+            } else {
+                built.add(&hearth_game::landmarks::cottage(th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 6.0, 0.0)) * Mat4::from_scale(Vec3::new(1.4, 1.5, 1.3)));
+            }
             claim(&mut occupied, Vec3::new(x as f32 + 16.0, y as f32 - 4.0, 0.0), 0.0, 24.0, 24.0, false);
         }
     }
@@ -1692,6 +1820,8 @@ fn main() {
         p: Vec3,
         size: f32,
         pine: bool,
+        /// A date palm (the desert's).
+        palm: bool,
         k: usize,
         /// Dead and charred (bare branches) or red-leaved (the demon lands' blood-bark woods).
         dead: bool,
@@ -1726,6 +1856,7 @@ fn main() {
             let field = cov.field[at];
             let mut p = 0.0f32;
             let mut pine = false;
+            let mut palm = false;
             let (mut dead, mut blood) = (false, false);
             if wood > 0 {
                 let a = &land.woods[wood as usize - 1].1;
@@ -1736,20 +1867,25 @@ fn main() {
                 if dead || blood {
                     pine = false;
                 }
+                if a.kind == "palm" {
+                    palm = true;
+                    pine = false;
+                }
             } else if field > 0 {
                 let edge = cov.field_edge[at] as f32 / 10.0;
                 if edge < 1.4 {
                     p = 0.09; // a hedgerow tree now and then
+                    palm = lk.desert;
                 }
             } else {
                 // open ground: copses and lone trees
-                p = ((fbm(x / 240.0, y / 240.0, 199, 4) - 0.6) * 1.8).clamp(0.0, 0.5) + 0.006;
+                p = (((fbm(x / 240.0, y / 240.0, 199, 4) - 0.6) * 1.8).clamp(0.0, 0.5) + 0.006) * lk.wild_trees;
             }
             if hash(x as i64, y as i64, 9) < p {
                 let z = mz(x, y);
                 let k = (hash(x as i64, y as i64, 13) * 997.0) as usize;
-                let size = if pine { 14.0 + hash(x as i64, y as i64, 17) * 10.0 } else { 9.0 + hash(x as i64, y as i64, 17) * 7.0 };
-                trees.push(Tree { p: Vec3::new(x as f32, y as f32, z - 0.3), size, pine, k, dead, blood });
+                let size = if pine { 14.0 + hash(x as i64, y as i64, 17) * 10.0 } else if palm { 10.0 + hash(x as i64, y as i64, 17) * 9.0 } else { 9.0 + hash(x as i64, y as i64, 17) * 7.0 };
+                trees.push(Tree { p: Vec3::new(x as f32, y as f32, z - 0.3), size, pine, palm, k, dead, blood });
             }
         }
         gy += step;
@@ -1787,8 +1923,11 @@ fn main() {
     let mut pine_places = Vec::new();
     let mut dead_places = Vec::new();
     let mut blood_places = Vec::new();
+    let mut palm_places: [Vec<Mat4>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for t in &trees {
-        if t.dead {
+        if t.palm {
+            palm_places[t.k % 3].push(Mat4::from_scale_rotation_translation(Vec3::splat(t.size), Quat::from_rotation_z(t.k as f32 * 2.3), t.p));
+        } else if t.dead {
             dead_places.push(Mat4::from_scale_rotation_translation(Vec3::new(t.size * 1.6, t.size * 1.6, t.size * 1.5), Quat::from_rotation_z(t.k as f32), t.p));
         } else if t.blood {
             blood_places.push(Mat4::from_scale_rotation_translation(Vec3::new(t.size * 0.42, t.size * 0.42, t.size * 0.36), Quat::from_rotation_z(t.k as f32), t.p + Vec3::Z * t.size * 0.36));
@@ -1820,6 +1959,15 @@ fn main() {
     if !blood_places.is_empty() {
         let set = r.add_instances(&blood_places).unwrap();
         instanced.push(Instanced { mesh: crown, material: Material { shade: Some([0.35, 0.25, 0.45]), ..toon([lk.blood[0] * 0.55, lk.blood[1] * 0.5, lk.blood[2] * 0.6]) }, set, max_distance: 9000.0, min_distance: near_reach, crowd: None });
+    }
+    for (i, places) in palm_places.iter().enumerate() {
+        if places.is_empty() {
+            continue;
+        }
+        let (fronds, trunk) = hearth_game::landmarks::palm(i as u64 * 17 + 3, 1.0);
+        let set = r.add_instances(places).unwrap();
+        instanced.push(Instanced { mesh: r.add_mesh(&fronds).unwrap(), material: Material { shade: Some([0.30, 0.42, 0.62]), double_sided: true, ..toon(lk.palm) }, set, max_distance: 9000.0, min_distance: 0.0, crowd: None });
+        instanced.push(Instanced { mesh: r.add_mesh(&trunk).unwrap(), material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) }, set, max_distance: 3000.0, min_distance: 0.0, crowd: None });
     }
     if !hedges.is_empty() {
         let set = r.add_instances(&hedges).unwrap();
@@ -1962,7 +2110,7 @@ fn main() {
         }
         let mut near = 0;
         for t in &trees {
-            if t.pine || t.p.distance(eye) > near_reach || v.name == "map" {
+            if t.pine || t.palm || t.p.distance(eye) > near_reach || v.name == "map" {
                 continue;
             }
             let [bark, cores, leaves, flecks, dark] = variants[t.k % variants.len()];
@@ -2008,6 +2156,8 @@ fn main() {
                     ground.cover(x, y, &mut w);
                     let grass = w[GRASS] + w[MEADOW] + w[SCRUB] * 0.6;
                     let (kind, amount, tall) = if w[WHEAT] > 0.5 { (1, w[WHEAT], 1.05) } else if w[CROP] > 0.5 { (2, w[CROP], 0.5) } else if w[GOLDEN] > grass.max(0.3) { (4, w[GOLDEN], 0.55) } else if w[MEADOW] > 0.45 && hash(x as i64, y as i64, 229) < 0.35 { (3, w[MEADOW], 0.5) } else { (0, grass + w[LITTER] * 0.3, 0.45) };
+                    // the desert's sand grows only a thin scatter of grass; fields and crops keep theirs
+                    let amount = if kind == 0 || kind == 4 { amount * lk.tufts } else { amount };
                     if hash((x * 7.0) as i64, (y * 7.0) as i64, 233) > amount * 1.15 {
                         continue;
                     }

@@ -483,5 +483,391 @@ mod tests {
         assert!(whole(&fountain(1.0)));
         let (c, t) = pine(1, 14.0);
         assert!(!c.indices.is_empty() && !t.indices.is_empty());
+        for k in 0..6 {
+            assert!(whole(&desert_house(9.0, 10.0, k)));
+        }
+        assert!(whole(&domed_temple(13, 1.0)));
+        assert!(whole(&desert_gate(15)));
+        assert!(whole(&desert_palace(17, 1.0)));
+        let (f, t) = palm(1, 12.0);
+        assert!(!f.indices.is_empty() && !t.indices.is_empty());
     }
+}
+
+// ------------------------------------------------------------------------------------------------ the desert's
+// pieces (Sahrun): flat-roofed houses of lime-washed mud brick, domes, square towers, palms
+
+/// A dome: a half sphere (or a little taller, `lift` > 1 for an onion-free pointed rise) of `r` on base centre `c`.
+pub fn dome(b: &mut Builder, s: Surface, c: Vec3, r: f32, lift: f32, segs: u32) {
+    let tile = s.tile();
+    let rings = segs / 2;
+    let m = b.mesh(s);
+    let base = m.vertices.len() as u32;
+    for j in 0..=rings {
+        let t = j as f32 / rings as f32 * std::f32::consts::FRAC_PI_2;
+        let (rr, z) = (t.cos() * r, t.sin() * r * lift);
+        for k in 0..=segs {
+            let a = k as f32 / segs as f32 * std::f32::consts::TAU;
+            let n = Vec3::new(a.cos() * t.cos(), a.sin() * t.cos(), t.sin() / lift.max(0.1)).normalize();
+            let p = c + Vec3::new(a.cos() * rr, a.sin() * rr, z);
+            m.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: [k as f32 / segs as f32 * std::f32::consts::TAU * r / tile, -(j as f32 / rings as f32) * r * 1.6 / tile] });
+        }
+    }
+    let row = segs + 1;
+    for j in 0..rings {
+        for k in 0..segs {
+            let i = base + j * row + k;
+            m.indices.extend([i, i + 1, i + row + 1, i, i + row + 1, i + row]);
+        }
+    }
+}
+
+/// A low wall of rounded merlons along a roof's edge (the desert's parapet, not a castle's battlements).
+fn parapet(b: &mut Builder, a: Vec3, c: Vec3, h: f32, stepped: bool) {
+    let dir = (c - a).normalize();
+    let len = (c - a).length();
+    let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+    b.boxr(Surface::Plaster, (a + c) * 0.5 + Vec3::Z * (h / 2.0), Vec3::new(len + 0.3, 0.3, h), rot);
+    if stepped {
+        let n = (len / 1.4).floor().max(1.0) as u32;
+        for k in 0..n {
+            let p = a + dir * (len * (k as f32 + 0.5) / n as f32) + Vec3::Z * (h + 0.3);
+            b.boxr(Surface::Plaster, p, Vec3::new(0.6, 0.3, 0.6), rot);
+        }
+    }
+}
+
+/// Deep-set openings in a wall face: a dark recess with a pointed-arch head and a wooden grille now and then.
+fn desert_windows(b: &mut Builder, a: Vec3, c: Vec3, out: Vec3, n: u32, w: f32, h: f32, s: &mut u64) {
+    let dir = (c - a).normalize();
+    let len = (c - a).length();
+    let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+    for k in 0..n {
+        let p = a + dir * (len * (k as f32 + 0.5) / n as f32) + out * 0.04 + Vec3::Z * (h / 2.0);
+        b.boxr(Surface::Glass, p, Vec3::new(w, 0.14, h), rot);
+        // the arch's head: two slanted pieces meeting at a point
+        for side in [-1.0f32, 1.0] {
+            let q = p + dir * (side * w * 0.25) + Vec3::Z * (h / 2.0 + w * 0.18);
+            b.boxr(Surface::Glass, q, Vec3::new(w * 0.56, 0.14, w * 0.2), rot * Quat::from_rotation_y(side * 0.6));
+        }
+        if rnd(s) < 0.35 {
+            b.boxr(Surface::Shutter, p + out * 0.1, Vec3::new(w + 0.25, 0.12, h * 0.55), rot);
+        }
+    }
+}
+
+/// A desert town house, `w` wide along the street (x) and `d` deep (+y), its front on y = 0: lime-washed walls on a
+/// stone footing, a flat roof behind a parapet, deep arched openings, a carved door, now and then an upper storey
+/// set back to leave a roof terrace, a cloth shade on poles, a small dome or a wind tower.
+pub fn desert_house(w: f32, d: f32, seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let floors = 1 + (rnd(&mut s) * 2.2) as u32;
+    let fh = 3.3;
+    let h = floors as f32 * fh + 0.4;
+    b.boxa(Surface::Stone, Vec3::new(-w / 2.0, 0.0, -1.2), Vec3::new(w / 2.0, d, 0.5));
+    b.boxa(Surface::Plaster, Vec3::new(-w / 2.0 + 0.05, 0.05, 0.5), Vec3::new(w / 2.0 - 0.05, d - 0.05, h));
+    // the parapet round the roof
+    let corners = [Vec3::new(-w / 2.0, 0.0, h), Vec3::new(w / 2.0, 0.0, h), Vec3::new(w / 2.0, d, h), Vec3::new(-w / 2.0, d, h)];
+    let stepped = rnd(&mut s) < 0.5;
+    for i in 0..4 {
+        parapet(&mut b, corners[i], corners[(i + 1) % 4], 0.9, stepped && i == 0);
+    }
+    // a band of trim along the top
+    b.boxa(Surface::Frame, Vec3::new(-w / 2.0 - 0.12, -0.12, h - 0.5), Vec3::new(w / 2.0 + 0.12, 0.05, h - 0.3));
+    // openings: few and small below, more above
+    let per = ((w - 2.0) / 2.6).floor().max(1.0) as u32;
+    for f in 0..floors {
+        let z = f as f32 * fh + if f == 0 { 1.4 } else { 0.9 };
+        let n = if f == 0 { (per / 2).max(1) } else { per };
+        desert_windows(&mut b, Vec3::new(-w / 2.0 + 1.0, -0.02, z), Vec3::new(w / 2.0 - 1.0, -0.02, z), -Vec3::Y, n, 0.8, 1.4 - if f == 0 { 0.2 } else { 0.0 }, &mut s);
+        if d > 7.0 {
+            for side in [-1.0f32, 1.0] {
+                desert_windows(&mut b, Vec3::new(side * (w / 2.0 + 0.02), 1.5, z), Vec3::new(side * (w / 2.0 + 0.02), d - 1.5, z), Vec3::X * side, 1, 0.7, 1.2, &mut s);
+            }
+        }
+    }
+    // the door: carved wood in a pointed-arch frame of stone
+    let dx = (rnd(&mut s) - 0.5) * (w - 3.0).max(0.0) * 0.6;
+    b.boxa(Surface::Stone, Vec3::new(dx - 1.0, -0.18, 0.0), Vec3::new(dx + 1.0, 0.02, 2.9));
+    b.boxa(Surface::Door, Vec3::new(dx - 0.65, -0.24, 0.0), Vec3::new(dx + 0.65, -0.1, 2.3));
+    for side in [-1.0f32, 1.0] {
+        b.boxr(Surface::Door, Vec3::new(dx + side * 0.3, -0.17, 2.45), Vec3::new(0.72, 0.12, 0.22), Quat::from_rotation_y(side * 0.55));
+    }
+    let pick = rnd(&mut s);
+    if floors >= 2 && pick < 0.35 && d > 7.0 {
+        // an upper room set back, a roof terrace in front of it with a cloth shade
+        let (w2, d2) = (w * 0.55, d * 0.5);
+        b.boxa(Surface::Plaster, Vec3::new(-w / 2.0 + 0.4, d - d2, h), Vec3::new(-w / 2.0 + 0.4 + w2, d - 0.4, h + fh));
+        desert_windows(&mut b, Vec3::new(-w / 2.0 + 1.0, d - d2 - 0.02, h + 0.9), Vec3::new(-w / 2.0 + w2 - 0.2, d - d2 - 0.02, h + 0.9), -Vec3::Y, 1, 0.8, 1.4, &mut s);
+        b.boxa(Surface::Awning, Vec3::new(w / 2.0 - w * 0.4, 0.6, h + 2.4), Vec3::new(w / 2.0 - 0.5, d - d2 - 0.6, h + 2.5));
+        for (px, py) in [(w / 2.0 - w * 0.4 + 0.2, 0.8), (w / 2.0 - 0.7, 0.8), (w / 2.0 - w * 0.4 + 0.2, d - d2 - 0.8), (w / 2.0 - 0.7, d - d2 - 0.8)] {
+            b.boxa(Surface::Timber, Vec3::new(px - 0.08, py - 0.08, h), Vec3::new(px + 0.08, py + 0.08, h + 2.45));
+        }
+    } else if pick < 0.55 {
+        // a small white dome over the main room
+        let r = (w.min(d) * 0.22).min(2.6);
+        b.cyl(Surface::Plaster, Vec3::new(0.0, d * 0.55, h), r * 1.05, 0.8, 16, false);
+        dome(&mut b, Surface::Plaster, Vec3::new(0.0, d * 0.55, h + 0.8), r, 1.0, 16);
+    } else if pick < 0.75 {
+        // a wind tower catching the breeze, with slots in its top
+        let (tx, ty) = (w / 2.0 - 1.3, d - 1.3);
+        b.boxa(Surface::Plaster, Vec3::new(tx - 0.9, ty - 0.9, h), Vec3::new(tx + 0.9, ty + 0.9, h + 3.6));
+        for side in [-1.0f32, 1.0] {
+            b.boxa(Surface::Glass, Vec3::new(tx - 0.6, ty + side * 0.92 - 0.05, h + 2.2), Vec3::new(tx + 0.6, ty + side * 0.92 + 0.05, h + 3.3));
+        }
+        b.boxa(Surface::Plaster, Vec3::new(tx - 1.05, ty - 1.05, h + 3.6), Vec3::new(tx + 1.05, ty + 1.05, h + 3.85));
+    } else {
+        // a cloth shade over the street door
+        b.boxa(Surface::Awning, Vec3::new(dx - 1.6, -1.6, 2.9), Vec3::new(dx + 1.6, 0.0, 3.0));
+    }
+    b.finish()
+}
+
+/// A square desert tower with a flat top behind stepped merlons and slit openings (gates, palace corners).
+pub fn desert_tower(b: &mut Builder, c: Vec3, r: f32, h: f32, s: &mut u64) {
+    b.boxa(Surface::Plaster, c + Vec3::new(-r, -r, -1.0), c + Vec3::new(r, r, h));
+    // a slight batter: a wider footing
+    b.boxa(Surface::Stone, c + Vec3::new(-r - 0.4, -r - 0.4, -1.0), c + Vec3::new(r + 0.4, r + 0.4, 1.4));
+    b.boxa(Surface::Frame, c + Vec3::new(-r - 0.15, -r - 0.15, h - 1.6), c + Vec3::new(r + 0.15, r + 0.15, h - 1.3));
+    let corners = [c + Vec3::new(-r, -r, h), c + Vec3::new(r, -r, h), c + Vec3::new(r, r, h), c + Vec3::new(-r, r, h)];
+    for i in 0..4 {
+        parapet(b, corners[i], corners[(i + 1) % 4], 0.8, true);
+    }
+    let floors = ((h - 4.0) / 5.0).floor().max(1.0) as u32;
+    for f in 0..floors {
+        let z = 3.5 + f as f32 * 5.0;
+        for (a, cc, out) in [(corners[0], corners[1], -Vec3::Y), (corners[1], corners[2], Vec3::X), (corners[2], corners[3], Vec3::Y), (corners[3], corners[0], -Vec3::X)] {
+            let (a, cc) = (Vec3::new(a.x, a.y, c.z + z) + out * 0.02, Vec3::new(cc.x, cc.y, c.z + z) + out * 0.02);
+            desert_windows(b, a, cc, out, 1, 0.5, 1.6, s);
+        }
+    }
+}
+
+/// A domed hall (Sahrun's temples): a square hall, an eight-sided drum, a great dome with a finial, a slender
+/// tower beside it with a balcony and a small dome of its own, an arched porch on the front (-y).
+pub fn domed_temple(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let k = size;
+    let (w, h) = (24.0 * k, 11.0 * k);
+    b.boxa(Surface::Stone, Vec3::new(-w / 2.0, 0.0, -1.5), Vec3::new(w / 2.0, w, 0.8));
+    b.boxa(Surface::Plaster, Vec3::new(-w / 2.0 + 0.1, 0.1, 0.8), Vec3::new(w / 2.0 - 0.1, w - 0.1, h));
+    let corners = [Vec3::new(-w / 2.0, 0.0, h), Vec3::new(w / 2.0, 0.0, h), Vec3::new(w / 2.0, w, h), Vec3::new(-w / 2.0, w, h)];
+    for i in 0..4 {
+        parapet(&mut b, corners[i], corners[(i + 1) % 4], 1.0, true);
+    }
+    for (a, c, out) in [(corners[0], corners[1], -Vec3::Y), (corners[1], corners[2], Vec3::X), (corners[2], corners[3], Vec3::Y), (corners[3], corners[0], -Vec3::X)] {
+        let (a, c) = (Vec3::new(a.x, a.y, 3.0 * k) + out * 0.02, Vec3::new(c.x, c.y, 3.0 * k) + out * 0.02);
+        desert_windows(&mut b, a, c, out, 4, 1.2 * k, 3.6 * k, &mut s);
+    }
+    // the drum and the great dome
+    let mid = Vec3::new(0.0, w / 2.0, h);
+    let r = w * 0.36;
+    b.cyl(Surface::Plaster, mid, r * 1.02, 3.2 * k, 24, false);
+    b.cyl(Surface::Frame, mid + Vec3::Z * (3.2 * k - 0.5), r * 1.06, 0.5, 24, false);
+    for i in 0..12 {
+        let a = i as f32 / 12.0 * std::f32::consts::TAU;
+        let p = mid + Vec3::new(a.cos(), a.sin(), 0.0) * (r * 1.03) + Vec3::Z * (1.0 * k);
+        b.boxr(Surface::Glass, p, Vec3::new(0.2, 0.8 * k, 1.4 * k), Quat::from_rotation_z(a));
+    }
+    dome(&mut b, Surface::Frame, mid + Vec3::Z * (3.2 * k), r, 1.12, 28);
+    b.cyl(Surface::Frame, mid + Vec3::Z * (3.2 * k + r * 1.12 - 0.3), 0.35 * k, 2.4 * k, 8, true);
+    dome(&mut b, Surface::Frame, mid + Vec3::Z * (3.2 * k + r * 1.12 + 2.1 * k), 0.55 * k, 1.3, 10);
+    // small domes on the corners
+    for (cx, cy) in [(-1.0f32, 0.0f32), (1.0, 0.0), (-1.0, 1.0), (1.0, 1.0)] {
+        let p = Vec3::new(cx * (w / 2.0 - 2.6 * k), cy * w + (1.0 - cy * 2.0) * 2.6 * k, h);
+        b.cyl(Surface::Plaster, p, 1.6 * k, 1.0 * k, 12, false);
+        dome(&mut b, Surface::Frame, p + Vec3::Z * (1.0 * k), 1.6 * k, 1.1, 12);
+    }
+    // the porch: three arches under a flat roof
+    let pd = 5.0 * k;
+    b.boxa(Surface::Plaster, Vec3::new(-w * 0.32, -pd, h * 0.7), Vec3::new(w * 0.32, 0.0, h * 0.85));
+    for i in 0..4 {
+        let x = -w * 0.32 + i as f32 * (w * 0.64) / 3.0;
+        b.boxa(Surface::Plaster, Vec3::new(x - 0.6, -pd, 0.0), Vec3::new(x + 0.6, -pd + 1.2, h * 0.7));
+    }
+    b.boxa(Surface::Door, Vec3::new(-1.6 * k, -0.15, 0.0), Vec3::new(1.6 * k, 0.05, 4.6 * k));
+    // the slender tower
+    let tp = Vec3::new(w / 2.0 + 3.0 * k, -2.0 * k, 0.0);
+    let th = 34.0 * k + rnd(&mut s) * 4.0;
+    b.boxa(Surface::Stone, tp + Vec3::new(-2.4 * k, -2.4 * k, -1.0), tp + Vec3::new(2.4 * k, 2.4 * k, 3.0));
+    b.cyl(Surface::Plaster, tp, 1.8 * k, th, 16, false);
+    b.cyl(Surface::Frame, tp + Vec3::Z * (th * 0.55), 1.9 * k, 0.5, 16, false);
+    b.cyl(Surface::Plaster, tp + Vec3::Z * (th * 0.78), 2.6 * k, 0.6, 16, true);
+    b.cyl(Surface::Plaster, tp + Vec3::Z * (th * 0.78 + 0.6), 2.6 * k, 0.9, 16, false);
+    b.cyl(Surface::Plaster, tp + Vec3::Z * th, 1.5 * k, 3.0 * k, 12, false);
+    dome(&mut b, Surface::Frame, tp + Vec3::Z * (th + 3.0 * k), 1.5 * k, 1.5, 12);
+    b.finish()
+}
+
+/// A desert city's gate: two tall square towers flanking a pointed-arch passage under a bridge of wall, merlons on
+/// top, a cloth banner. The road runs along y through the passage.
+pub fn desert_gate(seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let (tw, th) = (4.2, 17.0 + rnd(&mut s) * 3.0);
+    for side in [-1.0f32, 1.0] {
+        desert_tower(&mut b, Vec3::new(side * 8.2, 0.0, 0.0), tw, th, &mut s);
+    }
+    // the bridge over the passage
+    b.boxa(Surface::Plaster, Vec3::new(-4.0, -3.4, 7.6), Vec3::new(4.0, 3.4, 12.5));
+    for y in [-3.4f32, 3.4] {
+        parapet(&mut b, Vec3::new(-4.0, y, 12.5), Vec3::new(4.0, y, 12.5), 0.8, true);
+        // the arch's pointed head
+        for side in [-1.0f32, 1.0] {
+            b.boxr(Surface::Plaster, Vec3::new(side * 2.3, y, 6.9), Vec3::new(4.0, 6.8, 1.0), Quat::from_rotation_y(-side * 0.5));
+        }
+        b.boxa(Surface::Frame, Vec3::new(-4.1, y - 0.1, 7.5), Vec3::new(4.1, y + 0.1, 7.8));
+    }
+    // banners on the towers' fronts
+    for side in [-1.0f32, 1.0] {
+        b.boxa(Surface::Awning, Vec3::new(side * 8.2 - 1.0, -tw - 0.25, th - 9.0), Vec3::new(side * 8.2 + 1.0, -tw - 0.15, th - 3.0));
+    }
+    b.finish()
+}
+
+/// A desert palace on its rise (Sahrun's castles): a square of high lime-washed walls with square corner and middle
+/// towers, a gate on the front (-y), the great hall's dome and its slender tower inside, flat-roofed wings round
+/// a court.
+pub fn desert_palace(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let k = size;
+    let half = 60.0 * k;
+    let wall_h = 12.0 * k;
+    let t = 2.6 * k;
+    let corners = [Vec3::new(-half, -half, 0.0), Vec3::new(half, -half, 0.0), Vec3::new(half, half, 0.0), Vec3::new(-half, half, 0.0)];
+    for i in 0..4 {
+        let (a, c) = (corners[i], corners[(i + 1) % 4]);
+        let runs = if i == 0 { vec![(a, Vec3::new(-8.0 * k, -half, 0.0)), (Vec3::new(8.0 * k, -half, 0.0), c)] } else { vec![(a, c)] };
+        for (p, q) in runs {
+            let dir = (q - p).normalize();
+            let len = (q - p).length();
+            let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+            b.boxr(Surface::Plaster, (p + q) * 0.5 + Vec3::Z * (wall_h / 2.0 - 0.5), Vec3::new(len, t, wall_h + 1.0), rot);
+            b.boxr(Surface::Stone, (p + q) * 0.5 + Vec3::Z * 0.4, Vec3::new(len, t + 0.8, 2.6), rot);
+            let out = Vec3::new(dir.y, -dir.x, 0.0);
+            parapet(&mut b, p + out * (t / 2.0 - 0.2) + Vec3::Z * wall_h, q + out * (t / 2.0 - 0.2) + Vec3::Z * wall_h, 0.9, true);
+        }
+    }
+    for c in corners {
+        desert_tower(&mut b, c, 5.5 * k, 22.0 * k + rnd(&mut s) * 3.0, &mut s);
+    }
+    for i in 0..4 {
+        let m = (corners[i] + corners[(i + 1) % 4]) * 0.5;
+        if i == 0 {
+            for side in [-1.0f32, 1.0] {
+                desert_tower(&mut b, m + Vec3::X * (side * 11.0 * k), 4.6 * k, 19.0 * k, &mut s);
+            }
+            b.boxa(Surface::Plaster, m + Vec3::new(-7.0 * k, -t, 8.0 * k), m + Vec3::new(7.0 * k, t, 13.5 * k));
+            b.boxa(Surface::Awning, m + Vec3::new(-2.0 * k, -t - 0.3, 9.0 * k), m + Vec3::new(2.0 * k, -t - 0.15, 13.0 * k));
+        } else {
+            desert_tower(&mut b, m, 4.2 * k, 17.0 * k, &mut s);
+        }
+    }
+    // wings round the court, against the walls
+    for i in 1..4 {
+        let (a, c) = (corners[i], corners[(i + 1) % 4]);
+        let dir = (c - a).normalize();
+        let inward = Vec3::new(-dir.y, dir.x, 0.0);
+        let len = (c - a).length() - 16.0 * k;
+        let mid = (a + c) * 0.5 + inward * (9.0 * k);
+        let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+        b.boxr(Surface::Plaster, mid + Vec3::Z * (4.5 * k), Vec3::new(len, 14.0 * k, 9.0 * k), rot);
+        let (p, q) = (mid - dir * (len / 2.0) - inward * (7.0 * k) + Vec3::Z * (2.5 * k), mid + dir * (len / 2.0) - inward * (7.0 * k) + Vec3::Z * (2.5 * k));
+        desert_windows(&mut b, p - inward * 0.02, q - inward * 0.02, -inward, (len / 7.0) as u32, 1.4 * k, 3.0 * k, &mut s);
+        // an arcade in front of each wing
+        let n = (len / (5.0 * k)) as u32;
+        for j in 0..=n {
+            let pp = mid - dir * (len / 2.0) + dir * (len * j as f32 / n as f32) - inward * (11.0 * k);
+            b.boxr(Surface::Plaster, pp + Vec3::Z * (2.6 * k), Vec3::new(0.9 * k, 0.9 * k, 5.2 * k), rot);
+        }
+        b.boxr(Surface::Plaster, mid - inward * (9.5 * k) + Vec3::Z * (5.6 * k), Vec3::new(len, 4.0 * k, 0.8 * k), rot);
+    }
+    // the great hall at the back with its dome
+    let hall = domed_temple(seed + 17, 1.5 * k);
+    for (sf, m) in hall.parts {
+        let mut m = m;
+        for v in m.vertices.iter_mut() {
+            v.pos[1] += half * 0.05;
+        }
+        let at = b.mesh(sf);
+        let base = at.vertices.len() as u32;
+        at.vertices.extend(m.vertices);
+        at.indices.extend(m.indices.iter().map(|i| i + base));
+    }
+    // a pool down the court's middle with stone kerbs
+    b.boxa(Surface::Stone, Vec3::new(-3.4 * k, -half + 14.0 * k, -0.2), Vec3::new(3.4 * k, -half * 0.05, 0.5));
+    b.boxa(Surface::Glass, Vec3::new(-2.6 * k, -half + 14.8 * k, 0.45), Vec3::new(2.6 * k, -half * 0.05 - 0.8 * k, 0.55));
+    b.finish()
+}
+
+/// A date palm, `h` tall: a ringed trunk leaning and curving a little, a crown of long arching fronds (each a
+/// strip of leaflets, drooping at the tip) and a cluster of dates. Returns (fronds, trunk).
+pub fn palm(seed: u64, h: f32) -> (MeshData, MeshData) {
+    let mut s = seed | 1;
+    let lean = Vec3::new(rnd(&mut s) - 0.5, rnd(&mut s) - 0.5, 0.0) * 0.35;
+    let spine = |t: f32| -> Vec3 { Vec3::new(lean.x * h * t * t, lean.y * h * t * t, h * t) };
+    let mut trunk = MeshData::default();
+    let segs = 7u32;
+    let rings = 12u32;
+    for j in 0..=rings {
+        let t = j as f32 / rings as f32;
+        let c = spine(t);
+        // the trunk's rings: every other ring a little fatter
+        let r = h * 0.032 * (1.0 - t * 0.35) * if j % 2 == 0 { 1.08 } else { 0.94 };
+        for k in 0..=segs {
+            let a = k as f32 / segs as f32 * std::f32::consts::TAU;
+            let n = Vec3::new(a.cos(), a.sin(), 0.0);
+            trunk.vertices.push(Vertex { pos: (c + n * r - Vec3::Z * if j == 0 { 0.5 } else { 0.0 }).into(), normal: n.into(), uv: [k as f32 / segs as f32, t * 6.0] });
+        }
+    }
+    let row = segs + 1;
+    for j in 0..rings {
+        for k in 0..segs {
+            let i = j * row + k;
+            trunk.indices.extend([i, i + 1, i + row + 1, i, i + row + 1, i + row]);
+        }
+    }
+    let mut fronds = MeshData::default();
+    let top = spine(1.0);
+    let n_fronds = 13 + (rnd(&mut s) * 5.0) as u32;
+    for f in 0..n_fronds {
+        let az = f as f32 / n_fronds as f32 * std::f32::consts::TAU + rnd(&mut s) * 0.3;
+        let up = 0.55 - rnd(&mut s) * 0.75 - if f % 3 == 0 { 0.35 } else { 0.0 };
+        let len = h * (0.42 + rnd(&mut s) * 0.12);
+        let dir = Vec3::new(az.cos(), az.sin(), 0.0);
+        let side = Vec3::new(-az.sin(), az.cos(), 0.0);
+        let steps = 7u32;
+        let base = fronds.vertices.len() as u32;
+        for j in 0..=steps {
+            let t = j as f32 / steps as f32;
+            // an arch: up first, then drooping at the tip
+            let p = top + dir * (len * t) + Vec3::Z * (len * (up * t - 0.55 * t * t));
+            let wid = len * 0.16 * (t * 4.0).min(1.0) * (1.0 - t * 0.75);
+            let droop = Vec3::Z * (-wid * 0.45);
+            let n = (Vec3::Z + dir * (1.1 * t - up) * 0.5).normalize();
+            fronds.vertices.push(Vertex { pos: (p + side * wid + droop).into(), normal: n.into(), uv: [0.0, t] });
+            fronds.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: [0.5, t] });
+            fronds.vertices.push(Vertex { pos: (p - side * wid + droop).into(), normal: n.into(), uv: [1.0, t] });
+        }
+        for j in 0..steps {
+            let i = base + j * 3;
+            fronds.indices.extend([i, i + 3, i + 1, i + 1, i + 3, i + 4, i + 1, i + 4, i + 2, i + 2, i + 4, i + 5]);
+        }
+    }
+    // a hanging cluster of dates under the crown
+    let c = top - Vec3::Z * (h * 0.06) + Vec3::new(lean.y, -lean.x, 0.0).normalize_or_zero() * (h * 0.04);
+    let base = fronds.vertices.len() as u32;
+    fronds.vertices.push(Vertex { pos: (c - Vec3::Z * (h * 0.07)).into(), normal: [0.0, 0.0, -1.0], uv: [0.5, 1.0] });
+    for k in 0..=6u32 {
+        let a = k as f32 / 6.0 * std::f32::consts::TAU;
+        let n = Vec3::new(a.cos(), a.sin(), 0.3).normalize();
+        fronds.vertices.push(Vertex { pos: (c + Vec3::new(a.cos(), a.sin(), 0.0) * (h * 0.035)).into(), normal: n.into(), uv: [0.5, 0.5] });
+    }
+    for k in 0..6u32 {
+        fronds.indices.extend([base, base + 2 + k, base + 1 + k]);
+    }
+    (fronds, trunk)
 }
