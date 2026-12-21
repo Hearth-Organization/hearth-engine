@@ -15,6 +15,9 @@ struct Hall {
     to: [f32; 3],
     radius: f32,
     floor: f32,
+    /// Built of carved stone (a vaulted roof, a masonry tunnel), not natural rock.
+    #[serde(default)]
+    carved: bool,
 }
 #[derive(Deserialize)]
 struct Room {
@@ -118,6 +121,27 @@ struct Lava {
     center: [f32; 3],
     size: [f32; 2],
 }
+/// A carved round column standing on the floor below `at`: plinth, moulded base, fluted shaft, capital. Its height
+/// runs to the roof when 0. `broken` (0..1) keeps only that share of the shaft, snapped off, its drums lying beside.
+#[derive(Deserialize)]
+struct Pillar {
+    at: [f32; 3],
+    radius: f32,
+    #[serde(default)]
+    height: f32,
+    #[serde(default)]
+    broken: f32,
+    /// Which way a broken column's drums fell (x, y).
+    #[serde(default)]
+    fall: Option<[f32; 2]>,
+}
+/// Water falling from a hole in the roof: from `top` down to `bottom` (the water or floor it lands in), this wide.
+#[derive(Deserialize)]
+struct Falls {
+    top: [f32; 3],
+    bottom: f32,
+    width: f32,
+}
 #[derive(Deserialize)]
 struct View {
     eye: [f32; 3],
@@ -195,6 +219,19 @@ struct Floor {
     /// The natural rock's colour, multiplied into its picture (red, green, blue); unset keeps the grey-brown stone.
     #[serde(default)]
     rock_tint: Option<[f32; 3]>,
+    /// Carved stone's colour (walls, floors, columns, arches), multiplied into its picture; unset keeps it as is.
+    #[serde(default)]
+    stone_tint: Option<[f32; 3]>,
+    /// How big carved stone's blocks and flags are (1 = as on the upper floors; 2 = twice the size, for vast halls).
+    #[serde(default)]
+    stone_scale: Option<f32>,
+    #[serde(default)]
+    pillars: Vec<Pillar>,
+    /// Old glyphs carved round each whole column glow this colour (red, green, blue), lighting the vault above.
+    #[serde(default)]
+    rune_glow: Option<[f32; 3]>,
+    #[serde(default)]
+    falls: Vec<Falls>,
     /// Carved stairs: from `from` (the top step's floor) down to `to` (the bottom step's floor), this wide and high.
     #[serde(default)]
     stairs: Vec<Stair>,
@@ -344,6 +381,11 @@ fn main() {
         }
         // carved stone inside the dug boxes (halls), natural rock everywhere else
         let carved = floor.blocks.iter().any(|b| !b.fill && b.rough == 0.0 && (0..3).all(|i| m[i] > b.min[i] - 0.6 && m[i] < b.max[i] + 0.6))
+            || floor.halls.iter().any(|h| {
+                let (a, c) = (Vec3::from(h.from), Vec3::from(h.to));
+                let t = ((m - a).dot(c - a) / (c - a).length_squared().max(1e-4)).clamp(0.0, 1.0);
+                h.carved && (a + (c - a) * t).distance(m) < h.radius + 0.8
+            })
             || floor.stairs.iter().any(|st| {
                 let (a, c) = (Vec3::from(st.from), Vec3::from(st.to));
                 let ab = Vec2::new(c.x - a.x, c.y - a.y);
@@ -363,12 +405,16 @@ fn main() {
     let rock_tex = r.add_texture(&rock(512), 512, 512).expect("rock");
     let gravel_tex = r.add_texture(&gravel(512), 512, 512).expect("gravel");
     let flame = r.add_mesh(&ball(0.11)).unwrap();
+    let tongues = r.add_mesh(&fire_tongues()).unwrap();
     let shade = Some([0.30, 0.26, 0.40]);
     let mut objs = Vec::new();
     let tint = floor.rock_tint.unwrap_or([1.0, 1.0, 1.0]);
-    for (idx, tex, c) in [(walls, wall_tex, [1.0, 1.0, 1.0]), (flags, flag_tex, [1.0, 1.0, 1.0]), (natural, rock_tex, tint), (loose, gravel_tex, tint)] {
+    let stone = floor.stone_tint.unwrap_or([1.0, 1.0, 1.0]);
+    let block_scale = floor.stone_scale.unwrap_or(1.0);
+    for (idx, tex, c) in [(walls, wall_tex, stone), (flags, flag_tex, stone), (natural, rock_tex, tint), (loose, gravel_tex, tint)] {
         if !idx.is_empty() {
-            objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: idx, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(tex), shade, uv_scale: 3.0, ..toon(c) } });
+            let uv_scale = if tex == wall_tex || tex == flag_tex { 3.0 * block_scale } else { 3.0 };
+            objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: idx, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(tex), shade, uv_scale, ..toon(c) } });
         }
     }
     // rope bridges: planks on a sagging line, posts at each end, hand ropes
@@ -681,15 +727,189 @@ fn main() {
         }
         add_box(&mut iron, p + Vec3::Z * 1.02, Vec3::X * 0.42, Vec3::Y * 0.42, Vec3::Z * 0.1);
         let fire = p + Vec3::Z * 1.3;
-        objs.push(Object { mesh: flame, transform: Mat4::from_scale_rotation_translation(Vec3::new(3.0, 3.0, 3.6), glam::Quat::IDENTITY, fire), material: Material { emissive: [br[3] * 7.0, br[4] * 7.0, br[5] * 7.0], ..toon([br[3], br[4], br[5]]) } });
+        // the fire: coloured tongues round a pale hot core
+        objs.push(Object { mesh: tongues, transform: Mat4::from_translation(p + Vec3::Z * 1.1), material: Material { emissive: [br[3] * 2.2, br[4] * 2.2, br[5] * 2.2], ..toon([br[3], br[4], br[5]]) } });
+        objs.push(Object { mesh: tongues, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.5, 0.5, 0.6), glam::Quat::from_rotation_z(0.4), p + Vec3::Z * 1.12), material: Material { emissive: [br[3] * 3.0 + 2.0, br[4] * 3.0 + 2.0, br[5] * 3.0 + 2.0], ..toon([1.0, 1.0, 1.0]) } });
         lights.push(PointLight { position: fire + Vec3::Z * 0.3, color: [br[3], br[4], br[5]], intensity: 45.0, range: 30.0, spot: None, shadows: false, size: 0.4, along: Vec3::ZERO, across: Vec3::ZERO });
+    }
+    // carved columns: square plinth, a round moulded base, a fluted shaft, a capital and its slab
+    let mut col_m = MeshData::default();
+    let mut rune_m = MeshData::default();
+    let mut rune_lights: Vec<(Vec3, [f32; 3], f32)> = Vec::new();
+    for (k, pl) in floor.pillars.iter().enumerate() {
+        let mut p = Vec3::from(pl.at);
+        while cuts.field_at(&ground, p) > 0.0 && p.z > pl.at[2] - 40.0 {
+            p.z -= 0.05;
+        }
+        let mut full = pl.height;
+        if full <= 0.0 {
+            let mut q = Vec3::from(pl.at);
+            while cuts.field_at(&ground, q) > 0.0 && q.z < pl.at[2] + 80.0 {
+                q.z += 0.1;
+            }
+            full = q.z - p.z + 0.3;
+        }
+        let r = pl.radius;
+        let keep = if pl.broken > 0.0 { pl.broken.clamp(0.08, 1.0) } else { 1.0 };
+        add_box(&mut col_m, p + Vec3::Z * r * 0.35, Vec3::X * r * 1.45, Vec3::Y * r * 1.45, Vec3::Z * r * 0.35);
+        // the profile up the column: (height, radius); the shaft swells a little (entasis), base and capital flare
+        let base_h = r * 0.7;
+        let cap_h = r * 1.1;
+        let shaft_top = (full - cap_h - r * 0.4).max(base_h + 1.0);
+        let cut = p.z + base_h + (full - base_h) * keep;
+        let sides = 40usize;
+        let mut rows = Vec::new();
+        let steps = 48;
+        for i in 0..=steps {
+            let t = i as f32 / steps as f32;
+            let h = base_h + (full - base_h) * t;
+            if p.z + h > cut + 0.01 {
+                break;
+            }
+            let rad = if h < base_h + r * 0.5 {
+                r * (1.0 + 0.25 * (1.0 - (h - base_h) / (r * 0.5)).clamp(0.0, 1.0))
+            } else if h > shaft_top {
+                r * (1.0 + 0.45 * ((h - shaft_top) / cap_h).clamp(0.0, 1.0).powf(1.6))
+            } else {
+                r * (1.0 + 0.04 * (std::f32::consts::PI * (h - base_h) / (shaft_top - base_h)).sin())
+            };
+            let fluted = h > base_h + r * 0.5 && h < shaft_top;
+            let row: Vec<Vec3> = (0..sides).map(|j| {
+                let a = j as f32 / sides as f32 * std::f32::consts::TAU;
+                let flute = if fluted { 1.0 - 0.05 * (a * 20.0).cos().max(0.0).powf(0.6) } else { 1.0 };
+                p + Vec3::new(a.cos(), a.sin(), 0.0) * rad * flute + Vec3::Z * h
+            }).collect();
+            rows.push((row, p + Vec3::Z * h));
+        }
+        if rows.len() >= 2 {
+            lathe_grid(&mut col_m, &rows, false);
+        }
+        if keep >= 1.0 {
+            // the slab the roof rests on
+            add_box(&mut col_m, p + Vec3::Z * (full - r * 0.2), Vec3::X * r * 1.6, Vec3::Y * r * 1.6, Vec3::Z * r * 0.2);
+            if let Some(rc) = floor.rune_glow {
+                // a band of glowing glyphs cut round the shaft, between two thin rings, and its light
+                let band = p.z + full * 0.62;
+                let rr = r * 1.045;
+                for ring_z in [band - 1.1, band + 1.1] {
+                    for q in 0..48 {
+                        let a = q as f32 / 48.0 * std::f32::consts::TAU;
+                        let rad = Vec3::new(a.cos(), a.sin(), 0.0);
+                        add_box(&mut rune_m, Vec3::new(p.x, p.y, ring_z) + rad * rr, rad.cross(Vec3::Z) * (rr * std::f32::consts::TAU / 96.0 + 0.01), rad * 0.02, Vec3::Z * 0.04);
+                    }
+                }
+                for g in 0..18 {
+                    let a0 = g as f32 / 18.0 * std::f32::consts::TAU;
+                    for st in 0..3 {
+                        let hh = |q: u64| hash(k as i64 * 100 + g as i64, st as i64 * 10 + q as i64, 57);
+                        let a = a0 + (hh(1) - 0.5) * 0.18;
+                        let rad = Vec3::new(a.cos(), a.sin(), 0.0);
+                        let tan = rad.cross(Vec3::Z);
+                        let ang = (hh(2) * 4.0).floor() * std::f32::consts::FRAC_PI_4;
+                        let dir = tan * ang.cos() + Vec3::Z * ang.sin();
+                        let c = Vec3::new(p.x, p.y, band + (hh(3) - 0.5) * 1.2) + rad * rr;
+                        add_box(&mut rune_m, c, dir * (0.12 + hh(4) * 0.22), rad * 0.02, dir.cross(rad).normalize_or(Vec3::Z) * 0.035);
+                    }
+                }
+                for q in 0..3 {
+                    let a = q as f32 * 2.094 + k as f32;
+                    let at = Vec3::new(p.x + a.cos() * (r + 2.2), p.y + a.sin() * (r + 2.2), band);
+                    lights.push(PointLight { position: at, color: rc, intensity: 5.0, range: 24.0, spot: None, shadows: false, size: 3.0, along: Vec3::ZERO, across: Vec3::ZERO });
+                }
+                rune_lights.push((Vec3::new(p.x, p.y, band), rc, r * 5.0));
+            }
+        } else {
+            // a jagged snapped top, and the drums that fell, lying round the foot
+            let top_c = rows.last().map(|r| r.1).unwrap_or(p);
+            for j in 0..7 {
+                let a = j as f32 / 7.0 * std::f32::consts::TAU + hash(k as i64, j, 41);
+                let tip = top_c + Vec3::new(a.cos(), a.sin(), 0.0) * r * 0.6 + Vec3::Z * r * (0.2 + hash(k as i64, j, 42) * 0.7);
+                add_shard(&mut col_m, top_c + Vec3::new(a.cos(), a.sin(), 0.0) * r * 0.55, (tip - top_c).normalize(), r * (0.3 + hash(k as i64, j, 43) * 0.5), r * 0.35);
+            }
+            let fallen = ((1.0 - keep) * full / (r * 2.2)).ceil().min(5.0) as i64;
+            // they fell away from the hall's middle line when one is given (`fall`), else any way
+            let lay = match pl.fall {
+                Some(f) => f[1].atan2(f[0]) + (hash(k as i64, 5, 44) - 0.5) * 0.9,
+                None => hash(k as i64, 5, 44) * std::f32::consts::TAU,
+            };
+            let dir = Vec3::new(lay.cos(), lay.sin(), 0.0);
+            for j in 0..fallen {
+                let mut c = p + dir * (r * 3.0 + j as f32 * r * 2.4) + dir.cross(Vec3::Z) * (hash(k as i64, j, 45) - 0.5) * r * 2.0;
+                c.z = pl.at[2];
+                while cuts.field_at(&ground, c) > 0.0 && c.z > pl.at[2] - 40.0 {
+                    c.z -= 0.05;
+                }
+                let turn = glam::Quat::from_rotation_z(lay + (hash(k as i64, j, 46) - 0.5) * 0.8);
+                let len = r * (1.6 + hash(k as i64, j, 47) * 0.8);
+                let mut drum = Vec::new();
+                for i in 0..=1 {
+                    let x = (i as f32 - 0.5) * len;
+                    let row: Vec<Vec3> = (0..sides).map(|q| {
+                        let a = q as f32 / sides as f32 * std::f32::consts::TAU;
+                        c + turn * Vec3::new(x, a.cos() * r, a.sin() * r + r * 0.85)
+                    }).collect();
+                    drum.push((row, c + turn * Vec3::new(x, 0.0, r * 0.85)));
+                }
+                lathe_grid(&mut col_m, &drum, false);
+                for i in 0..2 {
+                    let x = (i as f32 - 0.5) * len;
+                    add_box(&mut col_m, c + turn * Vec3::new(x, 0.0, r * 0.85), turn * Vec3::X * 0.02, turn * Vec3::Y * r * 0.98, Vec3::Z * r * 0.98);
+                }
+            }
+        }
+    }
+    if !rune_m.indices.is_empty() {
+        let rc = floor.rune_glow.unwrap_or([0.5, 0.8, 1.0]);
+        objs.push(Object { mesh: r.add_mesh(&rune_m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [rc[0] * 2.4, rc[1] * 2.4, rc[2] * 2.4], ..toon(rc) } });
+    }
+    if !col_m.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&col_m).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(wall_tex), uv_scale: 2.4 * floor.stone_scale.unwrap_or(1.0), shade, ..toon(floor.stone_tint.unwrap_or([1.0, 1.0, 1.0])) } });
+    }
+    // falling water: many thin streaks from the hole in the roof to the water, foam where it lands
+    let (mut fall_m, mut foam_m) = (MeshData::default(), MeshData::default());
+    for (k, f) in floor.falls.iter().enumerate() {
+        let top = Vec3::from(f.top);
+        let drop = top.z - f.bottom;
+        let n = (f.width * 18.0) as i64;
+        for j in 0..n {
+            let h = |q: u64| hash(k as i64 * 1000 + j, q as i64, 51);
+            let x = (h(1) - 0.5) * f.width;
+            let y = (h(2) - 0.5) * f.width * 0.35;
+            let start = top + Vec3::new(x, y, -h(3) * 1.5);
+            // the curtain spreads as it falls; each streak breaks into pieces
+            let pieces = 8 + (h(4) * 8.0) as i64;
+            let mut z = 0.0;
+            for q in 0..pieces {
+                let len = drop / pieces as f32 * (0.5 + h(10 + q as u64) * 0.45);
+                let t = (z + len * 0.5) / drop;
+                let spread = 1.0 + t * 0.5;
+                let c = Vec3::new(top.x + (start.x - top.x) * spread, top.y + (start.y - top.y) * spread, start.z - z - len * 0.5);
+                add_box(&mut fall_m, c, Vec3::Z * len * 0.5, Vec3::X * (0.03 + h(5) * h(20 + q as u64) * 0.22), Vec3::Y * 0.03);
+                z += drop / pieces as f32;
+            }
+        }
+        lights.push(PointLight { position: Vec3::new(top.x, top.y, f.bottom + 2.5), color: [0.55, 0.75, 0.9], intensity: 6.0, range: 22.0, spot: None, shadows: false, size: f.width, along: Vec3::ZERO, across: Vec3::ZERO });
+        for j in 0..40 {
+            let h = |q: u64| hash(k as i64 * 1000 + j, q as i64, 52);
+            let a = h(1) * std::f32::consts::TAU;
+            let d = h(2).sqrt() * f.width * 0.9;
+            let at = Vec3::new(top.x + a.cos() * d, top.y + a.sin() * d * 0.6, f.bottom + 0.05);
+            let b = ball(0.4 + h(3) * 0.7);
+            let base = foam_m.vertices.len() as u32;
+            foam_m.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 0.25) + at).to_array(), ..*v }));
+            foam_m.indices.extend(b.indices.iter().map(|i| i + base));
+        }
+    }
+    if !fall_m.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&fall_m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.18, 0.26, 0.32], ..toon([0.70, 0.82, 0.92]) } });
+        objs.push(Object { mesh: r.add_mesh(&foam_m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.20, 0.26, 0.30], ..toon([0.85, 0.92, 0.98]) } });
     }
     let mut stalks = MeshData::default();
     let (mut capcols, mut capmesh, mut gillmesh): (Vec<[f32; 3]>, Vec<MeshData>, Vec<MeshData>) = (Vec::new(), Vec::new(), Vec::new());
     let mut spots = MeshData::default();
     let mut shrooms: Vec<(Vec3, f32, f32, [f32; 3], u32)> = Vec::new();
     // what glows without being a lamp of its own (caps, root tangles): where, its colour, how much light it gives
-    let mut glowing: Vec<(Vec3, [f32; 3], f32)> = Vec::new();
+    let mut glowing: Vec<(Vec3, [f32; 3], f32)> = rune_lights.clone();
     for (k, mu) in floor.mushrooms.iter().enumerate() {
         let col = [mu[5], mu[6], mu[7]];
         shrooms.push((Vec3::new(mu[0], mu[1], mu[2]), mu[3], mu[4], col, k as u32 * 7 + 1));
@@ -1358,4 +1578,30 @@ fn bead(m: &mut MeshData, at: Vec3, r: f32) {
     let base = m.vertices.len() as u32;
     m.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 1.7) + at - Vec3::Z * r * 0.6).to_array(), ..*v }));
     m.indices.extend(b.indices.iter().map(|i| i + base));
+}
+
+/// A fire in a bowl: a tall middle tongue and a ring of smaller ones leaning out and curling up, each a soft
+/// teardrop with a pointed tip.
+fn fire_tongues() -> MeshData {
+    let mut m = MeshData::default();
+    let tongue = |m: &mut MeshData, base: Vec3, lean: Vec3, len: f32, r: f32| {
+        let rows: Vec<(Vec<Vec3>, Vec3)> = (0..=14).map(|i| {
+            let t = i as f32 / 14.0;
+            // leaning out at the foot, curling back up toward the tip
+            let c = base + lean * len * (t * (1.0 - t) * 1.6) + Vec3::Z * len * t;
+            let w = r * (std::f32::consts::PI * t.powf(0.45)).sin().max(0.0) * (1.0 - t).powf(0.35);
+            ((0..12).map(|j| {
+                let a = j as f32 / 12.0 * std::f32::consts::TAU;
+                c + Vec3::new(a.cos(), a.sin(), 0.0) * w.max(0.002)
+            }).collect(), c)
+        }).collect();
+        lathe_grid(m, &rows, false);
+    };
+    tongue(&mut m, Vec3::ZERO, Vec3::ZERO, 1.0, 0.24);
+    for k in 0..7 {
+        let a = k as f32 / 7.0 * std::f32::consts::TAU;
+        let out = Vec3::new(a.cos(), a.sin(), 0.0);
+        tongue(&mut m, out * 0.16, out * (0.3 + hash(k, 1, 77) * 0.3), 0.4 + hash(k, 2, 77) * 0.35, 0.13 + hash(k, 3, 77) * 0.05);
+    }
+    m
 }
