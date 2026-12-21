@@ -249,3 +249,26 @@ fn a_carved_hall_a_chasm_and_a_bridge_over_it() {
     let s = g.surface(&ground, 20.0).expect("a surface");
     assert!(!s.indices.is_empty());
 }
+
+/// A natural cavern: open in the middle, rock well past it, and its wall lumpy (not one round ball).
+#[test]
+fn a_natural_cavern_has_rough_walls() {
+    use hearth_game::terrain_cuts::{CutEdit, GroundCuts};
+    let ground = |_x: f32, _y: f32| 0.0f32;
+    let mut g = GroundCuts::new(0.5);
+    g.cut(CutEdit::Cave { at: [0.0, 0.0, -40.0], radius: 20.0, rough: 0.25 });
+    let at = |p: [f32; 3]| g.field_at(&ground, glam::Vec3::from(p));
+    assert!(at([0.0, 0.0, -40.0]) > 10.0 && at([0.0, 30.0, -40.0]) < 0.0);
+    // how far the wall is from the middle, round the cavern: not all the same
+    let reach: Vec<f32> = (0..24).map(|k| {
+        let a = k as f32 / 24.0 * std::f32::consts::TAU;
+        (0..300).map(|s| s as f32 * 0.1).find(|r| at([a.cos() * r, a.sin() * r, -40.0]) < 0.0).unwrap_or(30.0)
+    }).collect();
+    let (lo, hi) = reach.iter().fold((f32::MAX, f32::MIN), |(a, b), &r| (a.min(r), b.max(r)));
+    assert!(hi - lo > 2.0 && lo > 12.0 && hi < 26.0, "the wall from {lo} to {hi} out");
+    // a boulder on its floor is solid in the middle, air well beside it
+    let mut g2 = g.clone();
+    g2.cut(CutEdit::Boulder { at: [5.0, 0.0, -55.0], radius: 3.0, rough: 0.3 });
+    let at2 = |p: [f32; 3]| g2.field_at(&ground, glam::Vec3::from(p));
+    assert!(at2([5.0, 0.0, -55.0]) < -1.0 && at2([5.0, 6.0, -55.0]) > 0.0);
+}

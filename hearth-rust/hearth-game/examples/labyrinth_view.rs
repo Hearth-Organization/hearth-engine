@@ -20,6 +20,49 @@ struct Hall {
 struct Room {
     at: [f32; 3],
     radius: f32,
+    /// A natural cavern with rough walls (0.1..0.4) instead of a smooth round room.
+    #[serde(default)]
+    rough: f32,
+}
+/// A stalagmite (up from the floor) or stalactite (`down`, hanging from the roof): rock piled ball on ball.
+#[derive(Deserialize)]
+struct Spire {
+    at: [f32; 3],
+    height: f32,
+    radius: f32,
+    #[serde(default)]
+    down: bool,
+}
+/// A rope-and-plank bridge from end to end (it sags in the middle).
+#[derive(Deserialize)]
+struct Bridge {
+    from: [f32; 3],
+    to: [f32; 3],
+    width: f32,
+}
+/// A cluster of glowing crystals, growing up (or `down` from a roof).
+#[derive(Deserialize)]
+struct Crystals {
+    at: [f32; 3],
+    count: u32,
+    size: f32,
+    color: [f32; 3],
+    #[serde(default)]
+    down: bool,
+}
+/// Still water: its middle (the surface's height) and size.
+#[derive(Deserialize)]
+struct Pool {
+    center: [f32; 3],
+    size: [f32; 2],
+}
+/// A box of mist (a chasm's smoke, a cavern's haze), lit by the lamps in it.
+#[derive(Deserialize)]
+struct Mist {
+    center: [f32; 3],
+    half: [f32; 3],
+    density: f32,
+    color: [f32; 3],
 }
 #[derive(Deserialize)]
 struct Block {
@@ -28,11 +71,23 @@ struct Block {
     /// Rock put back (a bridge, a level floor, a pillar) instead of dug out.
     #[serde(default)]
     fill: bool,
+    /// A natural rift (a chasm, a sunken pool) with broken walls this many metres deep, in rock not carved stone.
+    #[serde(default)]
+    rough: f32,
+}
+/// Glowing molten rock (the bottom of a chasm): its middle and size.
+#[derive(Deserialize)]
+struct Lava {
+    center: [f32; 3],
+    size: [f32; 2],
 }
 #[derive(Deserialize)]
 struct View {
     eye: [f32; 3],
     look: [f32; 3],
+    /// The light the player carries: "torch" (warm, flickering, in hand) or "magic" (a cool orb floating ahead).
+    #[serde(default)]
+    carry: Option<String>,
 }
 #[derive(Deserialize)]
 struct Floor {
@@ -47,6 +102,21 @@ struct Floor {
     /// Glows without a flame (x, y, z, red, green, blue): light from deep in a chasm, crystals, magma.
     #[serde(default)]
     glows: Vec<[f32; 6]>,
+    /// Boulders and rubble (x, y, z, radius): rock added after everything is dug.
+    #[serde(default)]
+    rocks: Vec<[f32; 4]>,
+    #[serde(default)]
+    spires: Vec<Spire>,
+    #[serde(default)]
+    bridges: Vec<Bridge>,
+    #[serde(default)]
+    crystals: Vec<Crystals>,
+    #[serde(default)]
+    pools: Vec<Pool>,
+    #[serde(default)]
+    mist: Vec<Mist>,
+    #[serde(default)]
+    lava: Vec<Lava>,
     views: std::collections::BTreeMap<String, View>,
 }
 
@@ -106,10 +176,24 @@ fn main() {
         cuts.cut(CutEdit::Tunnel { from: h.from, to: h.to, radius: h.radius, floor: h.floor });
     }
     for r in &floor.rooms {
-        cuts.cut(CutEdit::Dig { at: r.at, radius: r.radius });
+        cuts.cut(if r.rough > 0.0 { CutEdit::Cave { at: r.at, radius: r.radius, rough: r.rough } } else { CutEdit::Dig { at: r.at, radius: r.radius } });
     }
     for b in &floor.blocks {
-        cuts.cut(if b.fill { CutEdit::FillBox { min: b.min, max: b.max } } else { CutEdit::DigBox { min: b.min, max: b.max } });
+        cuts.cut(if b.fill { CutEdit::FillBox { min: b.min, max: b.max } } else if b.rough > 0.0 { CutEdit::Rift { min: b.min, max: b.max, rough: b.rough } } else { CutEdit::DigBox { min: b.min, max: b.max } });
+    }
+    for r in &floor.rocks {
+        cuts.cut(CutEdit::Boulder { at: [r[0], r[1], r[2]], radius: r[3], rough: 0.35 });
+    }
+    for sp in &floor.spires {
+        // balls getting smaller toward the tip, a little crooked
+        let n = (sp.height / (sp.radius * 0.7)).ceil().max(2.0) as usize;
+        for k in 0..n {
+            let t = k as f32 / n as f32;
+            let r = sp.radius * (1.0 - t * 0.85);
+            let wob = Vec3::new(hash(k as i64, 1, 3) - 0.5, hash(k as i64, 2, 3) - 0.5, 0.0) * sp.radius * 0.3;
+            let c = Vec3::from(sp.at) + Vec3::Z * (if sp.down { -1.0 } else { 1.0 }) * sp.height * t + wob;
+            cuts.cut(CutEdit::Boulder { at: c.to_array(), radius: r, rough: 0.2 });
+        }
     }
     let ground = |_x: f32, _y: f32| 0.0f32;
     if let Ok(v) = std::env::var("PROBE") {
@@ -136,29 +220,106 @@ fn main() {
     let verts: Vec<Vertex> = s.positions.iter().zip(&nrm).map(|(p, n)| {
         let n = n.normalize_or_zero();
         // the picture laid on by the way the surface faces (no stretching on walls)
-        let uv = if n.z.abs() > 0.7 { [p.x / 3.0, p.y / 3.0] } else if n.x.abs() > n.y.abs() { [p.y / 3.0, p.z / 3.0] } else { [p.x / 3.0, p.z / 3.0] };
+        let uv = if n.z.abs() > 0.7 { [p.x / 3.0, p.y / 3.0] } else if n.x.abs() > n.y.abs() { [p.y / 3.0, -p.z / 3.0] } else { [p.x / 3.0, -p.z / 3.0] };
         Vertex { pos: p.to_array(), normal: n.to_array(), uv }
     }).collect();
-    let mut walls: Vec<u32> = Vec::new();
+    let (mut walls, mut flags, mut natural, mut loose): (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for t in s.indices.chunks(3) {
         let m = (s.positions[t[0] as usize] + s.positions[t[1] as usize] + s.positions[t[2] as usize]) / 3.0;
         if m.z > -1.0 {
             continue; // the ground above: not seen from down here
         }
-        // (one stone for floors and walls for now: a split by facing left a jagged edge between them)
-        walls.extend_from_slice(t);
+        // carved stone inside the dug boxes (halls), natural rock everywhere else
+        let carved = floor.blocks.iter().any(|b| !b.fill && b.rough == 0.0 && (0..3).all(|i| m[i] > b.min[i] - 0.6 && m[i] < b.max[i] + 0.6));
+        let up = (nrm[t[0] as usize] + nrm[t[1] as usize] + nrm[t[2] as usize]).normalize_or_zero().z;
+        if carved && up > 0.8 { flags.extend_from_slice(t) } else if carved { walls.extend_from_slice(t) } else if up > 0.8 { loose.extend_from_slice(t) } else { natural.extend_from_slice(t) }
     }
 
     let (w, h) = (1920u32, 1080u32);
     let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
     let toon = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], roughness: 0.9, kind: MaterialKind::Toon, ink: false, ..Material::default() };
-    let wall_tex = r.add_texture(&stone(512, [0.42, 0.40, 0.44], 6, 3), 512, 512).expect("stone");
-    let flame = r.add_mesh(&ball(0.18)).unwrap();
-    let mut objs = vec![
-        Object { mesh: r.add_mesh(&MeshData { vertices: verts, indices: walls, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(wall_tex), shade: Some([0.30, 0.26, 0.40]), ..toon([1.0, 1.0, 1.0]) } },
-    ];
+    let wall_tex = r.add_texture(&ashlar(512), 512, 512).expect("carved stone");
+    let flag_tex = r.add_texture(&stone(512, [0.36, 0.33, 0.31], 5, 7), 512, 512).expect("flagstone");
+    let rock_tex = r.add_texture(&rock(512), 512, 512).expect("rock");
+    let gravel_tex = r.add_texture(&gravel(512), 512, 512).expect("gravel");
+    let flame = r.add_mesh(&ball(0.11)).unwrap();
+    let shade = Some([0.30, 0.26, 0.40]);
+    let mut objs = Vec::new();
+    for (idx, tex) in [(walls, wall_tex), (flags, flag_tex), (natural, rock_tex), (loose, gravel_tex)] {
+        if !idx.is_empty() {
+            objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: idx, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(tex), shade, ..toon([1.0, 1.0, 1.0]) } });
+        }
+    }
+    // rope bridges: planks on a sagging line, posts at each end, hand ropes
+    let wood = toon([0.42, 0.28, 0.17]);
+    let rope = toon([0.62, 0.52, 0.36]);
+    for b in &floor.bridges {
+        let (a, c) = (Vec3::from(b.from), Vec3::from(b.to));
+        let along = (c - a).normalize_or_zero();
+        let side = along.cross(Vec3::Z).normalize_or_zero();
+        let len = a.distance(c);
+        let sag = len * 0.06;
+        let at = |t: f32| a + (c - a) * t - Vec3::Z * sag * (std::f32::consts::PI * t).sin();
+        let mut planks = MeshData::default();
+        let steps = (len / 0.34) as usize;
+        for k in 0..=steps {
+            let t = k as f32 / steps as f32;
+            let p = at(t);
+            let tilt = (hash(k as i64, 9, 1) - 0.5) * 0.06;
+            add_box(&mut planks, p, along * 0.13, side * (b.width * 0.5 * (0.92 + hash(k as i64, 4, 2) * 0.08)), Vec3::Z * 0.035 + along * tilt);
+        }
+        for e in [0.0f32, 1.0] {
+            for sgn in [-1.0f32, 1.0] {
+                let base = at(e) + side * sgn * b.width * 0.55;
+                add_box(&mut planks, base + Vec3::Z * 0.65, Vec3::X * 0.1, Vec3::Y * 0.1, Vec3::Z * 0.7);
+            }
+        }
+        objs.push(Object { mesh: r.add_mesh(&planks).unwrap(), transform: Mat4::IDENTITY, material: wood.clone() });
+        let mut ropes = MeshData::default();
+        for sgn in [-1.0f32, 1.0] {
+            for hgt in [1.0f32, 0.05] {
+                let n = 40;
+                for k in 0..n {
+                    let (t0, t1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
+                    let lift = |t: f32| Vec3::Z * hgt * (1.0 - 0.15 * (std::f32::consts::PI * t).sin());
+                    let p0 = at(t0) + side * sgn * b.width * 0.55 + lift(t0);
+                    let p1 = at(t1) + side * sgn * b.width * 0.55 + lift(t1);
+                    let mid = (p0 + p1) * 0.5;
+                    let d = (p1 - p0) * 0.5;
+                    add_box(&mut ropes, mid, d, side * 0.025, Vec3::Z * 0.025);
+                }
+            }
+        }
+        objs.push(Object { mesh: r.add_mesh(&ropes).unwrap(), transform: Mat4::IDENTITY, material: rope.clone() });
+    }
+    // molten rock: a glowing sheet, brightest in its cracks
+    if !floor.lava.is_empty() {
+        let lava_tex = r.add_texture(&lava(512), 512, 512).expect("lava");
+        for l in &floor.lava {
+            let c = Vec3::from(l.center);
+            let (hx, hy) = (l.size[0] * 0.5, l.size[1] * 0.5);
+            let v = |x: f32, y: f32, u: f32, w: f32| Vertex { pos: [c.x + x, c.y + y, c.z], normal: [0.0, 0.0, 1.0], uv: [u, w] };
+            let (ru, rv) = (l.size[0] / 8.0, l.size[1] / 8.0);
+            let m = MeshData { vertices: vec![v(-hx, -hy, 0.0, 0.0), v(hx, -hy, ru, 0.0), v(hx, hy, ru, rv), v(-hx, hy, 0.0, rv)], indices: vec![0, 1, 2, 0, 2, 3], ..MeshData::default() };
+            objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive_map: Some(lava_tex), emissive: [6.0, 6.0, 6.0], texture: Some(lava_tex), ..toon([1.0, 1.0, 1.0]) } });
+        }
+    }
+    // glowing crystal clusters, each with its own light
+    let mut crystal_lights = Vec::new();
+    for (ci, c) in floor.crystals.iter().enumerate() {
+        let mut m = MeshData::default();
+        for k in 0..c.count {
+            let h = |j: u64| hash(ci as i64, k as i64, j);
+            let lean = Vec3::new(h(1) - 0.5, h(2) - 0.5, 0.0) * 1.1;
+            let dir = (Vec3::Z * if c.down { -1.0 } else { 1.0 } + lean).normalize();
+            let base = Vec3::from(c.at) + Vec3::new(h(3) - 0.5, h(4) - 0.5, 0.0) * c.size * 1.6;
+            add_shard(&mut m, base, dir, c.size * (0.5 + h(5)), c.size * 0.16 * (0.7 + h(6) * 0.6));
+        }
+        objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [c.color[0] * 2.5, c.color[1] * 2.5, c.color[2] * 2.5], roughness: 0.2, ..toon([c.color[0] * 0.6 + 0.3, c.color[1] * 0.6 + 0.3, c.color[2] * 0.6 + 0.3]) } });
+        crystal_lights.push(PointLight { position: Vec3::from(c.at) + Vec3::Z * if c.down { -c.size } else { c.size }, color: c.color, intensity: 10.0 * c.size, range: 14.0 * c.size.max(1.0), spot: None, shadows: false, size: c.size, along: Vec3::ZERO, across: Vec3::ZERO });
+    }
     // torches: a flame on the wall and its warm, flickering-coloured light
-    let mut lights = Vec::new();
+    let mut lights = crystal_lights;
     for (k, t) in floor.torches.iter().enumerate() {
         // a torch hangs just off the wall: nudged out of the rock into the air if the file put it in the wall
         let mut p = Vec3::from(*t);
@@ -198,15 +359,36 @@ fn main() {
             z -= 0.1;
         }
         eye.z = z + 2.3;
+        // the player's own light, where the camera's character would hold it
+        let mut lights_here = lights.clone();
+        let mut objs_here = objs.clone();
+        let fwd = (Vec3::from(v.look) - eye).normalize_or_zero();
+        let right = fwd.cross(Vec3::Z).normalize_or_zero();
+        match v.carry.as_deref() {
+            Some("torch") => {
+                let p = eye + right * 0.55 + fwd * 1.4 - Vec3::Z * 0.6;
+                lights_here.push(PointLight { position: p, color: [1.0, 0.6, 0.28], intensity: 16.0, range: 16.0, spot: None, shadows: false, size: 0.15, along: Vec3::ZERO, across: Vec3::ZERO });
+                objs_here.push(Object { mesh: flame, transform: Mat4::from_translation(p), material: Material { emissive: [6.0, 2.6, 0.7], ..toon([1.0, 0.6, 0.2]) } });
+            }
+            Some("magic") => {
+                let p = eye - right * 0.8 + fwd * 2.2 + Vec3::Z * 0.4;
+                lights_here.push(PointLight { position: p, color: [0.55, 0.75, 1.0], intensity: 30.0, range: 26.0, spot: None, shadows: false, size: 0.3, along: Vec3::ZERO, across: Vec3::ZERO });
+                objs_here.push(Object { mesh: flame, transform: Mat4::from_scale_rotation_translation(Vec3::splat(1.6), glam::Quat::IDENTITY, p), material: Material { emissive: [3.0, 5.0, 8.0], ..toon([0.7, 0.85, 1.0]) } });
+            }
+            _ => {}
+        }
         let scene = Scene {
             camera: Camera { eye, target: Vec3::from(v.look), fov: 62.0, near: 0.1, far: 2000.0, ..Camera::default() },
             sun: None,
             ambient: [0.05, 0.05, 0.09],
-            lights: lights.clone(),
-            objects: objs.clone(),
+            lights: lights_here,
+            objects: objs_here,
             clear: [0.0, 0.0, 0.0, 1.0],
             shadows: false,
             fog: Some(Fog { color: [0.04, 0.03, 0.05], density: 0.005, height_falloff: 0.0, base_height: 0.0, max: 0.85, sun_glow: 0.0 }),
+            volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Medium, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: true },
+            fog_volumes: floor.mist.iter().map(|m| hearth_render::FogVolume { center: m.center, half_size: m.half, density: m.density, color: m.color, ..Default::default() }).collect(),
+            water: floor.pools.iter().map(|p| hearth_render::Water { center: Vec3::from(p.center), size: p.size, color: [0.01, 0.05, 0.07], ..Default::default() }).collect(),
             post: Post { ink: 0.0, flat_tone: true, bloom: 0.35, bloom_threshold: 0.8, saturation: 1.05, contrast: 1.08, warmth: 0.08, vignette: 0.25, ao: 0.8, smooth_edges: true, reflections: 0.0, bounce: 0.0, ..Post::default() },
             ..Scene::default()
         };
@@ -238,4 +420,146 @@ fn ball(radius: f32) -> MeshData {
         }
     }
     MeshData { vertices, indices, ..MeshData::default() }
+}
+
+/// A box round `c` with half-extents along three axes (any directions), flat-shaded, added to a mesh.
+fn add_box(m: &mut MeshData, c: Vec3, a: Vec3, b: Vec3, h: Vec3) {
+    let faces = [(a, b, h), (-a, h, b), (b, h, a), (-b, a, h), (h, a, b), (-h, b, a)];
+    for (n, u, v) in faces {
+        let base = m.vertices.len() as u32;
+        let nn = n.normalize_or_zero();
+        for (su, sv) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let p = c + n + u * su + v * sv;
+            m.vertices.push(Vertex { pos: p.to_array(), normal: nn.to_array(), uv: [(su + 1.0) * 0.5, (sv + 1.0) * 0.5] });
+        }
+        // wind the face to point along n
+        let (p0, p1, p2) = (c + n - u - v, c + n + u - v, c + n + u + v);
+        if (p1 - p0).cross(p2 - p0).dot(n) >= 0.0 {
+            m.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        } else {
+            m.indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]);
+        }
+    }
+}
+
+/// A crystal: a six-sided shard from `base` along `dir`, pointed at the tip, flat-shaded.
+fn add_shard(m: &mut MeshData, base: Vec3, dir: Vec3, len: f32, r: f32) {
+    let side = dir.any_orthonormal_vector();
+    let up = dir.cross(side);
+    let ring = |t: f32, rr: f32| -> Vec<Vec3> { (0..6).map(|k| { let a = k as f32 / 6.0 * std::f32::consts::TAU; base + dir * t + (side * a.cos() + up * a.sin()) * rr }).collect() };
+    let (bot, top) = (ring(0.0, r * 0.8), ring(len * 0.78, r));
+    let tip = base + dir * len;
+    let mut tri = |a: Vec3, b: Vec3, c: Vec3| {
+        let n = (b - a).cross(c - a).normalize_or_zero();
+        let i = m.vertices.len() as u32;
+        for p in [a, b, c] {
+            m.vertices.push(Vertex { pos: p.to_array(), normal: n.to_array(), uv: [0.5, 0.5] });
+        }
+        m.indices.extend([i, i + 1, i + 2]);
+    };
+    for k in 0..6 {
+        let j = (k + 1) % 6;
+        tri(bot[k], bot[j], top[j]);
+        tri(bot[k], top[j], top[k]);
+        tri(top[k], top[j], tip);
+    }
+}
+
+/// Seamless periodic value noise on a grid `cells` across, 0..1.
+fn pnoise(u: f32, v: f32, cells: i64, k: u64) -> f32 {
+    let (gx, gy) = (u * cells as f32, v * cells as f32);
+    let (xi, yi) = (gx.floor() as i64, gy.floor() as i64);
+    let (fx, fy) = (gx - xi as f32, gy - yi as f32);
+    let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let h = |a: i64, b: i64| hash(a.rem_euclid(cells), b.rem_euclid(cells), k);
+    let a = h(xi, yi) + (h(xi + 1, yi) - h(xi, yi)) * sx;
+    let b = h(xi, yi + 1) + (h(xi + 1, yi + 1) - h(xi, yi + 1)) * sx;
+    a + (b - a) * sy
+}
+
+fn put(out: &mut [u8], i: usize, c: [f32; 3]) {
+    for k in 0..3 {
+        out[i * 4 + k] = (c[k].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8;
+    }
+    out[i * 4 + 3] = 255;
+}
+
+/// Natural cave rock: layered strata running across (v is height on walls), broken by cracks, with grit.
+fn rock(n: usize) -> Vec<u8> {
+    let mut out = vec![0u8; n * n * 4];
+    for j in 0..n {
+        for i in 0..n {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            let warp = pnoise(u, v, 4, 11) * 0.08;
+            let band = ((v + warp) * 9.0).fract();
+            let layer = (((v + warp) * 9.0).floor() as i64).rem_euclid(9);
+            let tone = 0.75 + hash(layer, 0, 21) * 0.4;
+            let edge = 1.0 - (1.0 - (band - 0.5).abs() * 2.0).powf(10.0) * 0.45; // dark seams between layers
+            let mottle = 0.8 + pnoise(u, v, 8, 13) * 0.3 + pnoise(u, v, 32, 17) * 0.15;
+            let crack = (pnoise(u, v, 6, 19) - 0.5).abs();
+            let crack = 0.55 + 0.45 * (crack * 30.0).clamp(0.0, 1.0);
+            let grit = 0.92 + hash(i as i64, j as i64, 23) * 0.16;
+            let warm = hash(layer, 1, 25) * 0.08;
+            let k = tone * edge * mottle * crack * grit;
+            put(&mut out, j * n + i, [0.33 * k + warm, 0.30 * k + warm * 0.6, 0.30 * k]);
+        }
+    }
+    out
+}
+
+/// Carved stone: courses of squared blocks with staggered joints, each block its own shade, worn edges.
+fn ashlar(n: usize) -> Vec<u8> {
+    let mut out = vec![0u8; n * n * 4];
+    let (rows, cols) = (4.0f32, 2.0f32);
+    for j in 0..n {
+        for i in 0..n {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            let row = (v * rows).floor();
+            let uu = u * cols + if row as i64 % 2 == 1 { 0.5 } else { 0.0 };
+            let col = uu.floor();
+            let (fu, fv) = (uu.fract(), (v * rows).fract());
+            let joint = fu.min(1.0 - fu).min((fv.min(1.0 - fv)) * cols / rows * 2.0);
+            let mortar = (joint / 0.025).clamp(0.0, 1.0);
+            let bevel = 1.0 + (1.0 - (joint / 0.06).clamp(0.0, 1.0)) * 0.12 * if fv < 0.5 { 1.0 } else { -1.0 };
+            let block = 0.8 + hash(col as i64 % (cols as i64), row as i64, 31) * 0.3;
+            let wear = 0.85 + pnoise(u, v, 16, 33) * 0.2 + hash(i as i64, j as i64, 35) * 0.08;
+            let k = block * wear * bevel * (0.35 + 0.65 * mortar);
+            put(&mut out, j * n + i, [0.44 * k, 0.41 * k, 0.40 * k]);
+        }
+    }
+    out
+}
+
+/// Loose ground: grit and pebbles on dark earth.
+fn gravel(n: usize) -> Vec<u8> {
+    let mut out = vec![0u8; n * n * 4];
+    for j in 0..n {
+        for i in 0..n {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            let base = 0.75 + pnoise(u, v, 6, 41) * 0.3 + pnoise(u, v, 24, 43) * 0.15;
+            // pebbles: bright rounded spots from a few cells
+            let peb = pnoise(u, v, 48, 45);
+            let pebble = if peb > 0.72 { 1.25 } else if peb < 0.2 { 0.75 } else { 1.0 };
+            let grit = 0.9 + hash(i as i64, j as i64, 47) * 0.2;
+            let k = base * pebble * grit;
+            put(&mut out, j * n + i, [0.30 * k, 0.27 * k, 0.24 * k]);
+        }
+    }
+    out
+}
+
+/// Molten rock: dark cooled crust broken by bright glowing cracks.
+fn lava(n: usize) -> Vec<u8> {
+    let mut out = vec![0u8; n * n * 4];
+    for j in 0..n {
+        for i in 0..n {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            let a = pnoise(u, v, 5, 51);
+            let crack = 1.0 - ((a - 0.5).abs() * 9.0).clamp(0.0, 1.0);
+            let heat = (crack + pnoise(u, v, 13, 53) * 0.35).clamp(0.0, 1.0);
+            let c = [0.06 + heat * 1.0, 0.02 + heat * heat * 0.45, 0.01 + heat.powi(4) * 0.1];
+            put(&mut out, j * n + i, c);
+        }
+    }
+    out
 }

@@ -30,6 +30,39 @@ pub enum CutEdit {
     DigBox { min: [f32; 3], max: [f32; 3] },
     /// Adds ground in a box (a bridge over a chasm, a level floor laid in a cavern, a pillar).
     FillBox { min: [f32; 3], max: [f32; 3] },
+    /// A natural cavern: a ball dug out with rough, lumpy walls (`rough` 0 smooth .. 0.4 very broken; the lumps a
+    /// fifth of the radius across), the same every time for the same place.
+    Cave { at: [f32; 3], radius: f32, rough: f32 },
+    /// A natural rift: a box dug out with broken, uneven walls (a chasm, a crack, a sunken pool); `rough` in metres.
+    Rift { min: [f32; 3], max: [f32; 3], rough: f32 },
+    /// A boulder or rock pile: a lumpy ball of rock added (`rough` as for `Cave`).
+    Boulder { at: [f32; 3], radius: f32, rough: f32 },
+}
+
+/// Smooth 3D noise in -1..1 (fixed, no seed that changes).
+fn noise3(p: Vec3) -> f32 {
+    let h = |x: i32, y: i32, z: i32| {
+        let mut k = (x as u32).wrapping_mul(0x8DA6B343) ^ (y as u32).wrapping_mul(0xD8163841) ^ (z as u32).wrapping_mul(0xCB1AB31F);
+        k ^= k >> 13;
+        k = k.wrapping_mul(0x5BD1E995);
+        k ^= k >> 15;
+        (k & 0xFFFF) as f32 / 32767.5 - 1.0
+    };
+    let i = p.floor();
+    let f = p - i;
+    let u = f * f * (Vec3::splat(3.0) - 2.0 * f);
+    let (x, y, z) = (i.x as i32, i.y as i32, i.z as i32);
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let x00 = lerp(h(x, y, z), h(x + 1, y, z), u.x);
+    let x10 = lerp(h(x, y + 1, z), h(x + 1, y + 1, z), u.x);
+    let x01 = lerp(h(x, y, z + 1), h(x + 1, y, z + 1), u.x);
+    let x11 = lerp(h(x, y + 1, z + 1), h(x + 1, y + 1, z + 1), u.x);
+    lerp(lerp(x00, x10, u.y), lerp(x01, x11, u.y), u.z)
+}
+
+/// Three octaves of `noise3`, about -1..1.
+fn rough_noise(p: Vec3) -> f32 {
+    noise3(p) * 0.6 + noise3(p * 2.03 + Vec3::splat(17.0)) * 0.3 + noise3(p * 4.1 + Vec3::splat(41.0)) * 0.15
 }
 
 /// How far a point is outside a box (negative inside).
@@ -50,6 +83,11 @@ impl CutEdit {
                 (a.min(b) - Vec3::splat(*radius), a.max(b) + Vec3::splat(*radius))
             }
             CutEdit::DigBox { min, max } | CutEdit::FillBox { min, max } => (Vec3::from(*min), Vec3::from(*max)),
+            CutEdit::Rift { min, max, rough } => (Vec3::from(*min) - Vec3::splat(*rough), Vec3::from(*max) + Vec3::splat(*rough)),
+            CutEdit::Cave { at, radius, rough } | CutEdit::Boulder { at, radius, rough } => {
+                let r = radius * (1.0 + rough);
+                (Vec3::from(*at) - Vec3::splat(r), Vec3::from(*at) + Vec3::splat(r))
+            }
         }
     }
 
@@ -70,6 +108,30 @@ impl CutEdit {
             }
             CutEdit::DigBox { min, max } => f.max(-box_distance(p, Vec3::from(*min), Vec3::from(*max))),
             CutEdit::FillBox { min, max } => f.min(box_distance(p, Vec3::from(*min), Vec3::from(*max))),
+            CutEdit::Boulder { at, radius, rough } => {
+                let c = Vec3::from(*at);
+                let d = p.distance(c);
+                if d > radius * (1.0 + rough) + 1.0 {
+                    return f;
+                }
+                f.min(d - radius * (1.0 + rough * rough_noise((p - c) / (radius * 0.45).max(0.3) + c * 0.07)))
+            }
+            CutEdit::Rift { min, max, rough } => {
+                let d = box_distance(p, Vec3::from(*min), Vec3::from(*max));
+                if d > rough + 1.0 {
+                    return f;
+                }
+                f.max(-(d - rough * rough_noise(p / 2.5)))
+            }
+            CutEdit::Cave { at, radius, rough } => {
+                let c = Vec3::from(*at);
+                let d = p.distance(c);
+                if d > radius * (1.0 + rough) + 1.0 {
+                    return f;
+                }
+                let n = rough_noise((p - c) / (radius * 0.2).max(0.5) + c * 0.013);
+                f.max(radius * (1.0 + rough * n) - d)
+            }
         }
     }
 }
