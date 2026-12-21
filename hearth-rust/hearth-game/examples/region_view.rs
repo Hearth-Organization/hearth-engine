@@ -212,6 +212,10 @@ struct RegionFile {
     dunes: Vec<Dunes>,
     /// Stones floating in the sky (Aurelan's).
     floating: Vec<Floating>,
+    /// The town houses' kind when not the look's own: "stilt" (huts on posts, for marsh and shore towns).
+    houses: String,
+    /// How many lone trees stand on open ground, over the look's own (0: keep the look's).
+    wild_trees: f64,
     views: Vec<View>,
     /// day, evening.
     time: String,
@@ -1585,7 +1589,13 @@ fn main() {
     let t0 = std::time::Instant::now();
     let mut land = load(&path);
     let half = land.f.half * FT;
-    let lk = std::sync::Arc::new(look(&land.f.look, &land.f.time));
+    let lk = std::sync::Arc::new({
+        let mut l = look(&land.f.look, &land.f.time);
+        if land.f.wild_trees > 0.0 {
+            l.wild_trees = land.f.wild_trees as f32;
+        }
+        l
+    });
     let wanted: Vec<String> = args.get(3).map(|s| s.split(',').map(String::from).collect()).unwrap_or_else(|| land.f.views.iter().map(|v| v.name.clone()).collect());
     land.cover = Some(make_cover(&land, half));
     eprintln!("cover drawn ({:.0} s)", t0.elapsed().as_secs_f32());
@@ -1778,7 +1788,10 @@ fn main() {
     }
     // the house kinds: 64 townhouses, made once and placed many times
     let specs: Vec<hearth_game::town::HouseSpec> = (0..64u64).map(|k| hearth_game::town::HouseSpec::random(k * 7919 + 13)).collect();
-    let houses: Vec<Building> = if lk.steppe {
+    let stilts = land.f.houses == "stilt";
+    let houses: Vec<Building> = if stilts {
+        specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::stilt_hut(sp.width, sp.depth, k as u64 * 29 + 13)).collect()
+    } else if lk.steppe {
         specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::yurt((sp.width.min(sp.depth) / 2.3).clamp(2.6, 4.6), k as u64 * 13 + 9)).collect()
     } else if lk.northern {
         specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::longhouse(sp.width, sp.depth, k as u64 * 11 + 1)).collect()
@@ -1831,7 +1844,7 @@ fn main() {
                     let spec = &specs[k];
                     let gap = if village { 8.0 + hash(s as i64, 3, t.seed) as f64 * 14.0 } else if d < rad * 0.55 { 0.15 } else { 1.2 + hash(s as i64, 5, t.seed) as f64 * 3.0 };
                     // houses whose eaves stand out past their walls keep that much apart (terraced houses touch)
-                    let eave = if lk.northern { 0.55 } else if lk.tropical { 0.9 } else if lk.demon { 0.55 } else { 0.0 };
+                    let eave = if lk.northern { 0.55 } else if lk.tropical || stilts { 0.9 } else if lk.demon { 0.55 } else { 0.0 };
                     let gap = gap + 2.0 * eave as f64;
                     let n = [-dir[1] * side, dir[0] * side];
                     let set = hw + 1.0 + if village { 3.0 } else { 0.0 };
@@ -1858,7 +1871,7 @@ fn main() {
                         let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.2)) * Mat4::from_rotation_z(rot);
                         if village && (lk.northern || lk.steppe) {
                             built.add_tinted(&houses[k], tr, spec.shutter_tint, spec.awning_tint);
-                        } else if village && lk.tropical {
+                        } else if village && (lk.tropical || stilts) {
                             built.add(&hearth_game::landmarks::stilt_hut(spec.width, spec.depth, k as u64 * 7 + t.seed), tr);
                         } else if village && !lk.desert && !lk.elven && hash(s as i64, 9, t.seed) < 0.5 {
                             built.add(&hearth_game::landmarks::cottage(k as u64 * 31 + t.seed), tr * Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0)));
