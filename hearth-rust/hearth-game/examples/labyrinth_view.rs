@@ -153,6 +153,24 @@ struct DoorStone {
     facing: [f32; 2],
     radius: f32,
 }
+/// A market stall standing on the floor below `at`, its counter toward `facing`: four posts, a counter with goods on
+/// it, a sloping cloth awning in `color`, crates and a barrel beside it.
+#[derive(Deserialize)]
+struct Stall {
+    at: [f32; 3],
+    facing: [f32; 2],
+    width: f32,
+    color: [f32; 3],
+}
+/// A string of paper lanterns hung between two points, sagging, `count` lanterns along it.
+#[derive(Deserialize)]
+struct Garland {
+    from: [f32; 3],
+    to: [f32; 3],
+    count: u32,
+    #[serde(default)]
+    color: Option<[f32; 3]>,
+}
 #[derive(Deserialize)]
 struct View {
     eye: [f32; 3],
@@ -248,6 +266,10 @@ struct Floor {
     falls: Vec<Falls>,
     #[serde(default)]
     door_stones: Vec<DoorStone>,
+    #[serde(default)]
+    stalls: Vec<Stall>,
+    #[serde(default)]
+    garlands: Vec<Garland>,
     /// Carved stairs: from `from` (the top step's floor) down to `to` (the bottom step's floor), this wide and high.
     #[serde(default)]
     stairs: Vec<Stair>,
@@ -901,6 +923,115 @@ fn main() {
     }
     if !col_m.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&col_m).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(wall_tex), uv_scale: 2.4 * floor.stone_scale.unwrap_or(1.0), shade, ..toon(floor.stone_tint.unwrap_or([1.0, 1.0, 1.0])) } });
+    }
+    // market stalls: posts, a counter, goods, a cloth awning; crates and a barrel beside
+    let (mut stall_wood, mut stall_goods) = (MeshData::default(), MeshData::default());
+    let mut awnings: Vec<(MeshData, [f32; 3])> = Vec::new();
+    for (k, st) in floor.stalls.iter().enumerate() {
+        let mut p = Vec3::from(st.at);
+        while cuts.field_at(&ground, p) > 0.0 && p.z > st.at[2] - 20.0 {
+            p.z -= 0.05;
+        }
+        let fwd = Vec3::new(st.facing[0], st.facing[1], 0.0).normalize_or(Vec3::X);
+        let side = fwd.cross(Vec3::Z);
+        let (hw, depth) = (st.width * 0.5, 1.3);
+        let h = |j: u64| hash(k as i64, j as i64, 88);
+        // posts: taller at the back so the awning slopes toward the street
+        for (sx, sy, ht) in [(-1.0, 0.0, 2.3), (1.0, 0.0, 2.3), (-1.0, -1.0, 2.8), (1.0, -1.0, 2.8)] {
+            let base = p + side * sx * hw + fwd * (sy * depth + depth * 0.5);
+            add_box(&mut stall_wood, base + Vec3::Z * ht * 0.5, Vec3::X * 0.06, Vec3::Y * 0.06, Vec3::Z * ht * 0.5);
+        }
+        // the counter: a plank top on a front board
+        let front = p + fwd * depth * 0.5;
+        add_box(&mut stall_wood, front + Vec3::Z * 0.9, side * hw, fwd * 0.35, Vec3::Z * 0.04);
+        add_box(&mut stall_wood, front + fwd * 0.3 + Vec3::Z * 0.45, side * hw, fwd * 0.03, Vec3::Z * 0.45);
+        // goods on the counter: small crates, pots and bundles
+        let n = (st.width * 2.5) as i64;
+        for j in 0..n {
+            let at = front + side * ((j as f32 + 0.5) / n as f32 * 2.0 - 1.0) * hw * 0.9 + fwd * (h(10 + j as u64) - 0.5) * 0.3 + Vec3::Z * 0.94;
+            if h(30 + j as u64) < 0.5 {
+                let r = 0.09 + h(50 + j as u64) * 0.08;
+                let b = ball(r);
+                let base = stall_goods.vertices.len() as u32;
+                stall_goods.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 1.25) + at + Vec3::Z * r).to_array(), ..*v }));
+                stall_goods.indices.extend(b.indices.iter().map(|i| i + base));
+            } else {
+                let sz = 0.08 + h(70 + j as u64) * 0.08;
+                add_box(&mut stall_goods, at + Vec3::Z * sz, side * sz * 1.3, fwd * sz, Vec3::Z * sz);
+            }
+        }
+        // the awning: a cloth sloping from the back posts' tops over the front posts', a little past them
+        let mut aw = MeshData::default();
+        let back = p + fwd * (-depth + depth * 0.5) + Vec3::Z * 2.85;
+        let fr = p + fwd * (depth * 0.5 + 0.35) + Vec3::Z * 2.15;
+        let mid = (back + fr) * 0.5;
+        let along = (fr - back) * 0.5;
+        let up = along.cross(side).normalize_or(Vec3::Z) * 0.02;
+        add_box(&mut aw, mid, side * (hw + 0.2), along, up);
+        // a scalloped edge hanging at the front
+        for q in 0..((st.width * 2.0) as i32) {
+            let t = (q as f32 + 0.5) / (st.width * 2.0) - 0.5;
+            add_box(&mut aw, fr + side * t * 2.0 * (hw + 0.2) - Vec3::Z * 0.12, side * 0.22, fwd * 0.01, Vec3::Z * 0.12);
+        }
+        awnings.push((aw, st.color));
+        // crates and a barrel beside the stall
+        for c in 0..2 {
+            let cp = p + side * (hw + 0.55 + c as f32 * 0.1) + fwd * (c as f32 - 0.5) * 0.7;
+            let sz = 0.3 + h(90 + c) * 0.1;
+            add_box(&mut stall_wood, cp + Vec3::Z * sz, side * sz, fwd * sz, Vec3::Z * sz);
+        }
+        let bp = p - side * (hw + 0.5);
+        let rows: Vec<(Vec<Vec3>, Vec3)> = (0..=6).map(|i| {
+            let t = i as f32 / 6.0;
+            let rr = 0.32 * (1.0 + 0.12 * (std::f32::consts::PI * t).sin());
+            let c = bp + Vec3::Z * 0.9 * t;
+            ((0..16).map(|j| { let a = j as f32 / 16.0 * std::f32::consts::TAU; c + Vec3::new(a.cos(), a.sin(), 0.0) * rr }).collect(), c)
+        }).collect();
+        lathe_grid(&mut stall_wood, &rows, false);
+        add_box(&mut stall_wood, bp + Vec3::Z * 0.9, Vec3::X * 0.3, Vec3::Y * 0.3, Vec3::Z * 0.015);
+    }
+    if !stall_wood.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&stall_wood).unwrap(), transform: Mat4::IDENTITY, material: toon([0.45, 0.30, 0.18]) });
+    }
+    if !stall_goods.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&stall_goods).unwrap(), transform: Mat4::IDENTITY, material: toon([0.70, 0.52, 0.32]) });
+    }
+    for (aw, col) in awnings {
+        objs.push(Object { mesh: r.add_mesh(&aw).unwrap(), transform: Mat4::IDENTITY, material: toon(col) });
+    }
+    // strings of paper lanterns: a sagging cord, lanterns hanging from it, each a small warm light
+    let (mut cord_m, mut lantern_m) = (MeshData::default(), MeshData::default());
+    let mut lantern_col = [1.0, 0.62, 0.3];
+    for g in &floor.garlands {
+        let (a, c) = (Vec3::from(g.from), Vec3::from(g.to));
+        let sag = a.distance(c) * 0.08;
+        let at = |t: f32| a + (c - a) * t - Vec3::Z * sag * (std::f32::consts::PI * t).sin();
+        let n = 40;
+        for k in 0..n {
+            let (p0, p1) = (at(k as f32 / n as f32), at((k + 1) as f32 / n as f32));
+            let d = (p1 - p0) * 0.5;
+            add_box(&mut cord_m, p0 + d, d, d.cross(Vec3::Z).normalize_or(Vec3::X) * 0.012, Vec3::Z * 0.012);
+        }
+        let col = g.color.unwrap_or([1.0, 0.62, 0.3]);
+        lantern_col = col;
+        for j in 0..g.count {
+            let t = (j as f32 + 0.5) / g.count as f32;
+            let hang = at(t) - Vec3::Z * 0.35;
+            add_box(&mut cord_m, hang + Vec3::Z * 0.17, Vec3::X * 0.01, Vec3::Y * 0.01, Vec3::Z * 0.17);
+            let rows: Vec<(Vec<Vec3>, Vec3)> = (0..=8).map(|i| {
+                let tt = i as f32 / 8.0;
+                let rr = 0.2 * (std::f32::consts::PI * (0.08 + tt * 0.84)).sin();
+                let cc = hang - Vec3::Z * 0.55 * tt;
+                ((0..12).map(|q| { let ang = q as f32 / 12.0 * std::f32::consts::TAU; cc + Vec3::new(ang.cos(), ang.sin(), 0.0) * rr }).collect(), cc)
+            }).collect();
+            lathe_grid(&mut lantern_m, &rows, false);
+            lights.push(PointLight { position: hang - Vec3::Z * 0.28, color: col, intensity: 1.6, range: 7.0, spot: None, shadows: false, size: 0.4, along: Vec3::ZERO, across: Vec3::ZERO });
+        }
+    }
+    if !lantern_m.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&cord_m).unwrap(), transform: Mat4::IDENTITY, material: toon([0.25, 0.18, 0.12]) });
+        let c = lantern_col;
+        objs.push(Object { mesh: r.add_mesh(&lantern_m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [c[0] * 2.2, c[1] * 2.2, c[2] * 2.2], ..toon(c) } });
     }
     // rolling stone doors: a thick disc with a bevelled rim and a hole through its middle (for the bar that turns it)
     let mut door_m = MeshData::default();
