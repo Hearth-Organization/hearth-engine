@@ -273,6 +273,10 @@ struct Floor {
     /// How big carved stone's blocks and flags are (1 = as on the upper floors; 2 = twice the size, for vast halls).
     #[serde(default)]
     stone_scale: Option<f32>,
+    /// The air's haze (red, green, blue, thickness per metre); unset is the usual dark haze (0.005), which hides
+    /// anything past a few hundred feet. A vast cavern sets it thinner so its far side shows.
+    #[serde(default)]
+    haze: Option<[f32; 4]>,
     #[serde(default)]
     pillars: Vec<Pillar>,
     /// Old glyphs carved round each whole column glow this colour (red, green, blue), lighting the vault above.
@@ -1653,7 +1657,7 @@ fn main() {
             objects: objs_here,
             clear: [0.0, 0.0, 0.0, 1.0],
             shadows: false,
-            fog: Some(Fog { color: [0.04, 0.03, 0.05], density: 0.005, height_falloff: 0.0, base_height: 0.0, max: 0.85, sun_glow: 0.0 }),
+            fog: Some({ let h = floor.haze.unwrap_or([0.04, 0.03, 0.05, 0.005]); Fog { color: [h[0], h[1], h[2]], density: h[3], height_falloff: 0.0, base_height: 0.0, max: 0.85, sun_glow: 0.0 } }),
             volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Medium, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: std::env::var("NO_FOG_LAMPS").is_err() },
             fog_volumes: floor.mist.iter().map(|m| hearth_render::FogVolume { center: m.center, half_size: m.half, density: m.density, color: m.color, ..Default::default() }).collect(),
             water: floor.pools.iter().map(|p| hearth_render::Water { center: Vec3::from(p.center), size: p.size, color: [0.01, 0.05, 0.07], ..Default::default() }).collect(),
