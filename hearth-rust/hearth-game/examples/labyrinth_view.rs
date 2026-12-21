@@ -141,6 +141,9 @@ struct Falls {
     top: [f32; 3],
     bottom: f32,
     width: f32,
+    /// Molten rock pouring instead of water: its glow (red, green, blue).
+    #[serde(default)]
+    glow: Option<[f32; 3]>,
 }
 #[derive(Deserialize)]
 struct View {
@@ -149,6 +152,9 @@ struct View {
     /// The light the player carries: "torch" (warm, flickering, in hand) or "magic" (a cool orb floating ahead).
     #[serde(default)]
     carry: Option<String>,
+    /// Keep the eye where it's given (on a bridge, over a drop) instead of standing it on the rock below.
+    #[serde(default)]
+    float: bool,
 }
 #[derive(Deserialize)]
 struct Floor {
@@ -466,7 +472,7 @@ fn main() {
             let c = Vec3::from(l.center);
             let (hx, hy) = (l.size[0] * 0.5, l.size[1] * 0.5);
             let v = |x: f32, y: f32, u: f32, w: f32| Vertex { pos: [c.x + x, c.y + y, c.z], normal: [0.0, 0.0, 1.0], uv: [u, w] };
-            let (ru, rv) = (l.size[0] / 8.0, l.size[1] / 8.0);
+            let (ru, rv) = (l.size[0] / 22.0, l.size[1] / 22.0);
             let m = MeshData { vertices: vec![v(-hx, -hy, 0.0, 0.0), v(hx, -hy, ru, 0.0), v(hx, hy, ru, rv), v(-hx, hy, 0.0, rv)], indices: vec![0, 1, 2, 0, 2, 3], ..MeshData::default() };
             objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive_map: Some(lava_tex), emissive: [6.0, 6.0, 6.0], texture: Some(lava_tex), ..toon([1.0, 1.0, 1.0]) } });
         }
@@ -527,6 +533,20 @@ fn main() {
     }
     // torches: a flame on the wall and its warm, flickering-coloured light
     let mut lights = crystal_lights;
+    // molten rock lights what's round it: soft lamps a little over each sheet, one every 16 m or so (the sheet itself
+    // is what glows, so nothing floats)
+    let mut lava_glow: Vec<(Vec3, [f32; 3], f32)> = Vec::new();
+    for l in &floor.lava {
+        let (nx, ny) = ((l.size[0] / 16.0).ceil().max(1.0) as i32, (l.size[1] / 16.0).ceil().max(1.0) as i32);
+        for i in 0..nx {
+            for j in 0..ny {
+                let at = Vec3::new(l.center[0] - l.size[0] * 0.5 + (i as f32 + 0.5) * l.size[0] / nx as f32, l.center[1] - l.size[1] * 0.5 + (j as f32 + 0.5) * l.size[1] / ny as f32, l.center[2] + 2.5);
+                let col = [1.0, 0.42, 0.12];
+                lights.push(PointLight { position: at, color: col, intensity: 28.0, range: 45.0, spot: None, shadows: false, size: 10.0, along: Vec3::ZERO, across: Vec3::ZERO });
+                lava_glow.push((at, col, 120.0));
+            }
+        }
+    }
     let (mut holders, mut handles) = (MeshData::default(), MeshData::default());
     for (k, t) in floor.torches.iter().enumerate() {
         // a torch hangs just off the wall: nudged out of the rock into the air if the file put it in the wall
@@ -866,8 +886,8 @@ fn main() {
         objs.push(Object { mesh: r.add_mesh(&col_m).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(wall_tex), uv_scale: 2.4 * floor.stone_scale.unwrap_or(1.0), shade, ..toon(floor.stone_tint.unwrap_or([1.0, 1.0, 1.0])) } });
     }
     // falling water: many thin streaks from the hole in the roof to the water, foam where it lands
-    let (mut fall_m, mut foam_m) = (MeshData::default(), MeshData::default());
     for (k, f) in floor.falls.iter().enumerate() {
+        let (mut fall_m, mut foam_m) = (MeshData::default(), MeshData::default());
         let top = Vec3::from(f.top);
         let drop = top.z - f.bottom;
         let n = (f.width * 18.0) as i64;
@@ -888,7 +908,8 @@ fn main() {
                 z += drop / pieces as f32;
             }
         }
-        lights.push(PointLight { position: Vec3::new(top.x, top.y, f.bottom + 2.5), color: [0.55, 0.75, 0.9], intensity: 6.0, range: 22.0, spot: None, shadows: false, size: f.width, along: Vec3::ZERO, across: Vec3::ZERO });
+        let lit = f.glow.unwrap_or([0.55, 0.75, 0.9]);
+        lights.push(PointLight { position: Vec3::new(top.x, top.y, f.bottom + 2.5), color: lit, intensity: if f.glow.is_some() { 30.0 } else { 6.0 }, range: if f.glow.is_some() { 40.0 } else { 22.0 }, spot: None, shadows: false, size: f.width, along: Vec3::ZERO, across: Vec3::ZERO });
         for j in 0..40 {
             let h = |q: u64| hash(k as i64 * 1000 + j, q as i64, 52);
             let a = h(1) * std::f32::consts::TAU;
@@ -899,10 +920,14 @@ fn main() {
             foam_m.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 0.25) + at).to_array(), ..*v }));
             foam_m.indices.extend(b.indices.iter().map(|i| i + base));
         }
-    }
-    if !fall_m.indices.is_empty() {
-        objs.push(Object { mesh: r.add_mesh(&fall_m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.18, 0.26, 0.32], ..toon([0.70, 0.82, 0.92]) } });
-        objs.push(Object { mesh: r.add_mesh(&foam_m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.20, 0.26, 0.30], ..toon([0.85, 0.92, 0.98]) } });
+        if !fall_m.indices.is_empty() {
+            let (stream, splash) = match f.glow {
+                Some(g) => (Material { emissive: [g[0] * 4.0, g[1] * 4.0, g[2] * 4.0], ..toon(g) }, Material { emissive: [g[0] * 2.5, g[1] * 2.5, g[2] * 2.5], ..toon(g) }),
+                None => (Material { emissive: [0.18, 0.26, 0.32], ..toon([0.70, 0.82, 0.92]) }, Material { emissive: [0.20, 0.26, 0.30], ..toon([0.85, 0.92, 0.98]) }),
+            };
+            objs.push(Object { mesh: r.add_mesh(&fall_m).unwrap(), transform: Mat4::IDENTITY, material: stream });
+            objs.push(Object { mesh: r.add_mesh(&foam_m).unwrap(), transform: Mat4::IDENTITY, material: splash });
+        }
     }
     let mut stalks = MeshData::default();
     let (mut capcols, mut capmesh, mut gillmesh): (Vec<[f32; 3]>, Vec<MeshData>, Vec<MeshData>) = (Vec::new(), Vec::new(), Vec::new());
@@ -910,6 +935,7 @@ fn main() {
     let mut shrooms: Vec<(Vec3, f32, f32, [f32; 3], u32)> = Vec::new();
     // what glows without being a lamp of its own (caps, root tangles): where, its colour, how much light it gives
     let mut glowing: Vec<(Vec3, [f32; 3], f32)> = rune_lights.clone();
+    glowing.extend(lava_glow.iter().copied());
     for (k, mu) in floor.mushrooms.iter().enumerate() {
         let col = [mu[5], mu[6], mu[7]];
         shrooms.push((Vec3::new(mu[0], mu[1], mu[2]), mu[3], mu[4], col, k as u32 * 7 + 1));
@@ -1292,11 +1318,13 @@ fn main() {
             eprintln!("view {shot}: its eye is inside the rock; put it inside a hall or room");
             continue;
         }
-        let mut z = eye.z;
-        while cuts.field_at(&ground, Vec3::new(eye.x, eye.y, z)) > 0.0 && z > eye.z - 40.0 {
-            z -= 0.1;
+        if !v.float {
+            let mut z = eye.z;
+            while cuts.field_at(&ground, Vec3::new(eye.x, eye.y, z)) > 0.0 && z > eye.z - 40.0 {
+                z -= 0.1;
+            }
+            eye.z = z + 2.3;
         }
-        eye.z = z + 2.3;
         // the player's own light, where the camera's character would hold it
         let mut lights_here = lights.clone();
         let mut objs_here = objs.clone();
