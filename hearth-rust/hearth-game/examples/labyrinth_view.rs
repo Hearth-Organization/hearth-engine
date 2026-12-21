@@ -174,6 +174,9 @@ struct Floor {
     /// Iron fire bowls on legs (x, y, z above the floor; red, green, blue of the fire).
     #[serde(default)]
     braziers: Vec<[f32; 6]>,
+    /// Giant glowing mushrooms (x, y, z above the floor, height, cap radius, red, green, blue of the glow).
+    #[serde(default)]
+    mushrooms: Vec<[f32; 8]>,
     /// Carved stairs: from `from` (the top step's floor) down to `to` (the bottom step's floor), this wide and high.
     #[serde(default)]
     stairs: Vec<Stair>,
@@ -661,6 +664,50 @@ fn main() {
         let fire = p + Vec3::Z * 1.3;
         objs.push(Object { mesh: flame, transform: Mat4::from_scale_rotation_translation(Vec3::new(3.0, 3.0, 3.6), glam::Quat::IDENTITY, fire), material: Material { emissive: [br[3] * 7.0, br[4] * 7.0, br[5] * 7.0], ..toon([br[3], br[4], br[5]]) } });
         lights.push(PointLight { position: fire + Vec3::Z * 0.3, color: [br[3], br[4], br[5]], intensity: 45.0, range: 30.0, spot: None, shadows: false, size: 0.4, along: Vec3::ZERO, across: Vec3::ZERO });
+    }
+    let mut stalks = MeshData::default();
+    let (mut capcols, mut capmesh): (Vec<[f32; 3]>, Vec<MeshData>) = (Vec::new(), Vec::new());
+    let mut gills: Vec<(MeshData, [f32; 3])> = Vec::new();
+    for (k, mu) in floor.mushrooms.iter().enumerate() {
+        let mut p = Vec3::new(mu[0], mu[1], mu[2]);
+        while cuts.field_at(&ground, p) > 0.0 && p.z > mu[2] - 30.0 {
+            p.z -= 0.05;
+        }
+        let (hgt, cap, col) = (mu[3], mu[4], [mu[5], mu[6], mu[7]]);
+        let lean = Vec3::new(hash(k as i64, 1, 71) - 0.5, hash(k as i64, 2, 71) - 0.5, 0.0) * hgt * 0.25;
+        let top = p + Vec3::Z * hgt + lean;
+        // the stalk: thick at the foot, thinner up, gently curved
+        let n = 6;
+        for i in 0..n {
+            let (t0, t1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+            let at = |t: f32| p + (top - p) * t + lean * (t * (1.0 - t)) * -0.8;
+            bone(&mut stalks, at(t0), at(t1), cap * 0.16 * (1.25 - t0 * 0.5), false);
+        }
+        // the cap: a broad dome, and its glowing underside
+        let dome = ball(cap);
+        let ci = match capcols.iter().position(|c: &[f32; 3]| *c == col) { Some(i) => i, None => { capcols.push(col); capmesh.push(MeshData::default()); capcols.len() - 1 } };
+        let caps = &mut capmesh[ci];
+        let base = caps.vertices.len() as u32;
+        caps.vertices.extend(dome.vertices.iter().filter(|_| true).map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 0.42) + top).to_array(), ..*v }));
+        caps.indices.extend(dome.indices.iter().map(|i| i + base));
+        let mut g = MeshData::default();
+        let disc = ball(cap * 0.92);
+        g.vertices.extend(disc.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 0.08) + top - Vec3::Z * cap * 0.08).to_array(), ..*v }));
+        g.indices.extend(disc.indices.iter().copied());
+        gills.push((g, col));
+        if k % 2 == 0 || hgt > 4.0 {
+            lights.push(PointLight { position: top - Vec3::Z * cap * 0.4, color: col, intensity: 4.0 * cap, range: 6.0 * cap + 4.0, spot: None, shadows: false, size: cap * 0.5, along: Vec3::ZERO, across: Vec3::ZERO });
+        }
+    }
+    if !stalks.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&stalks).unwrap(), transform: Mat4::IDENTITY, material: toon([0.78, 0.74, 0.66]) });
+        for (caps, col) in capmesh.iter().zip(&capcols) {
+            let tint = [0.18 + col[0] * 0.35, 0.16 + col[1] * 0.35, 0.22 + col[2] * 0.35];
+            objs.push(Object { mesh: r.add_mesh(caps).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 0.55, col[1] * 0.55, col[2] * 0.55], ..toon(tint) } });
+        }
+        for (g, col) in gills {
+            objs.push(Object { mesh: r.add_mesh(&g).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 2.2, col[1] * 2.2, col[2] * 2.2], ..toon(col) } });
+        }
     }
     if !iron.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&iron).unwrap(), transform: Mat4::IDENTITY, material: Material { metallic: 0.6, ..toon([0.14, 0.13, 0.13]) } });
