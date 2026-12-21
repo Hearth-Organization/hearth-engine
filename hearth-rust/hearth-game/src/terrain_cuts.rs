@@ -281,6 +281,15 @@ pub struct CutSurface {
     pub positions: Vec<Vec3>,
     pub indices: Vec<u32>,
     pub hole: [f32; 4],
+    /// Every triangle, the ones under the ground's own mesh too: what physics stands on.
+    pub solid: Vec<u32>,
+}
+
+impl CutSurface {
+    /// Solid for physics (with the ground's own shape outside the hole: walk down into a crater, stand in a pit).
+    pub fn shape(&self) -> ShapeKind {
+        ShapeKind::Mesh { vertices: self.positions.clone(), triangles: self.solid.as_chunks::<3>().0.to_vec() }
+    }
 }
 
 impl GroundCuts {
@@ -340,7 +349,7 @@ impl GroundCuts {
         // drawn: the triangles over the hole (the ground's own mesh draws the rest)
         let pad = cell * 0.5;
         let inside = |p: Vec3| p.x > hole[0] - pad && p.x < hole[2] + pad && p.y > hole[1] - pad && p.y < hole[3] + pad;
-        let indices = all.chunks(3).filter(|t| inside((positions[t[0] as usize] + positions[t[1] as usize] + positions[t[2] as usize]) / 3.0)).flatten().copied().collect();
-        Some(CutSurface { positions, indices, hole })
+        let indices: Vec<u32> = all.chunks(3).filter(|t| inside((positions[t[0] as usize] + positions[t[1] as usize] + positions[t[2] as usize]) / 3.0)).flatten().copied().collect();
+        Some(CutSurface { positions, indices, hole, solid: all })
     }
 }

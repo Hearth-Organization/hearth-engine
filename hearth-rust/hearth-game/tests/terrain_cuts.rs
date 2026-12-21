@@ -195,3 +195,38 @@ fn a_crater_is_dug_into_any_ground_and_meets_it_at_the_hole_edge() {
     assert!(g.field_at(&ground, glam::Vec3::new(3.0, -2.0, 98.0)) > 0.0, "air in the crater");
     assert!(g.field_at(&ground, glam::Vec3::new(15.0, 10.0, 99.0)) < 0.0, "solid ground beside it");
 }
+
+/// The dug ground is solid: something falling into the crater lands on its floor, a wall stops you sideways, and a
+/// cave dug into a slope is open inside with rock over it. Fast enough to dig while playing.
+#[test]
+fn dug_ground_is_solid_and_quick_to_rebuild() {
+    use hearth_game::terrain_cuts::{CutEdit, GroundCuts};
+    use hearth_physics::{Body, Physics, Shape};
+    use hearth_world::{Transform, World};
+    let ground = |x: f32, _y: f32| 100.0 + (x * 0.4).max(0.0); // flat, then a slope rising east of x = 0
+    let mut g = GroundCuts::new(0.5);
+    g.cut(CutEdit::Dig { at: [-20.0, 0.0, 99.0], radius: 6.0 });
+    g.cut(CutEdit::Tunnel { from: [6.0, 0.0, 101.0], to: [22.0, 0.0, 101.0], radius: 2.5, floor: 1.5 });
+    let t0 = std::time::Instant::now();
+    let s = g.surface(&ground, 20.0).expect("a surface");
+    let took = t0.elapsed();
+    let mut w = World::new();
+    let e = w.spawn_named("Dug ground", Transform::default());
+    w.insert(e, Body::Fixed);
+    w.insert(e, Shape::new(s.shape()));
+    let mut p = Physics::new();
+    let _ = p.sync(&w);
+    p.step(&mut w, 1.0 / 60.0);
+    let all = hearth_physics::layers::ALL;
+    let floor = p.ray_hit(glam::Vec3::new(-20.0, 0.0, 110.0), glam::Vec3::NEG_Z, 30.0, &[], all).expect("the crater floor");
+    assert!(floor.point.z < 94.5 && floor.point.z > 92.0, "the crater floor at {}", floor.point.z);
+    let wall = p.ray_hit(glam::Vec3::new(-20.0, 0.0, 96.0), glam::Vec3::X, 20.0, &[], all).expect("the crater wall");
+    assert!(wall.point.x > -16.0 && wall.point.x < -13.0, "the wall at {}", wall.point.x);
+    // the cave: open along its bore, rock above it
+    assert!(p.ray_hit(glam::Vec3::new(7.0, 0.0, 101.0), glam::Vec3::X, 13.0, &[], all).is_none(), "the cave is open");
+    let roof = p.ray_hit(glam::Vec3::new(15.0, 0.0, 101.0), glam::Vec3::Z, 20.0, &[], all).expect("the cave roof");
+    assert!(roof.point.z < 104.0, "the roof at {}", roof.point.z);
+    assert!(s.solid.len() >= s.indices.len());
+    assert!(took.as_secs_f32() < 3.0, "rebuilt in {took:?}");
+    eprintln!("dug ground rebuilt in {took:?}");
+}
