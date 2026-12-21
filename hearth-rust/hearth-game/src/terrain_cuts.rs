@@ -401,11 +401,17 @@ impl GroundCuts {
         let (x0, y0, x1, y1) = (hole[0] - cell, hole[1] - cell, hole[2] + cell, hole[3] + cell);
         let (nx, ny) = (((x1 - x0) / cell).ceil() as usize + 1, ((y1 - y0) / cell).ceil() as usize + 1);
         let ground_grid: Vec<f32> = (0..ny).flat_map(|y| (0..nx).map(move |x| (x, y))).map(|(x, y)| ground(x0 + x as f32 * cell, y0 + y as f32 * cell)).collect();
-        let (mut zlo, mut zhi) = ground_grid.iter().fold((f32::MAX, f32::MIN), |(a, b), &g| (a.min(g), b.max(g)));
+        let (glo, ghi) = ground_grid.iter().fold((f32::MAX, f32::MIN), |(a, b), &g| (a.min(g), b.max(g)));
+        let (mut zlo, mut zhi) = (f32::MAX, f32::MIN);
         for c in &self.cuts {
             let (l, h) = c.reach();
             zlo = zlo.min(l.z);
             zhi = zhi.max(h.z);
+        }
+        // the ground's own surface only when the cuts reach up to it; a deep cave stops at its own roof
+        if zhi >= glo - cell * 3.0 {
+            zlo = zlo.min(glo);
+            zhi = zhi.max(ghi);
         }
         let lo = Vec3::new(x0, y0, zlo - cell * 3.0);
         let nz = ((zhi + cell * 3.0 - lo.z) / cell).ceil() as usize + 1;
