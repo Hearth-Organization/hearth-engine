@@ -64,6 +64,12 @@ struct Crystals {
 struct Pool {
     center: [f32; 3],
     size: [f32; 2],
+    /// The water's own colour where it's deep (a glowing pool's tint); dark green-blue by default.
+    #[serde(default)]
+    color: Option<[f32; 3]>,
+    /// Which way and how fast it flows (metres a second), for an underground river.
+    #[serde(default)]
+    flow: Option<[f32; 2]>,
 }
 /// A box of mist (a chasm's smoke, a cavern's haze), lit by the lamps in it.
 #[derive(Deserialize)]
@@ -1866,7 +1872,25 @@ fn main() {
             fog: Some({ let h = floor.haze.unwrap_or([0.04, 0.03, 0.05, 0.005]); Fog { color: [h[0], h[1], h[2]], density: h[3], height_falloff: 0.0, base_height: 0.0, max: 0.85, sun_glow: 0.0 } }),
             volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Medium, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: std::env::var("NO_FOG_LAMPS").is_err() },
             fog_volumes: floor.mist.iter().map(|m| hearth_render::FogVolume { center: m.center, half_size: m.half, density: m.density, color: m.color, ..Default::default() }).collect(),
-            water: floor.pools.iter().map(|p| hearth_render::Water { center: Vec3::from(p.center), size: p.size, color: [0.01, 0.05, 0.07], ..Default::default() }).collect(),
+            // cave water: still and clear, a mirror for the roof and the lamps, soft ripples, foam only at the edges
+            water: floor
+                .pools
+                .iter()
+                .map(|p| hearth_render::Water {
+                    center: Vec3::from(p.center),
+                    size: p.size,
+                    color: p.color.unwrap_or([0.01, 0.05, 0.07]),
+                    absorb: [0.5, 0.12, 0.08],
+                    flow: p.flow.unwrap_or([0.0, 0.0]),
+                    ripples: if p.flow.is_some() { 0.8 } else { 0.35 },
+                    ripple_size: 1.2,
+                    roughness: 0.05,
+                    caustics: 0.35,
+                    planar: true,
+                    foam: 0.6,
+                    ..Default::default()
+                })
+                .collect(),
             post: Post { ink: std::env::var("INK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0), flat_tone: true, bloom: 0.35, bloom_threshold: 0.8, saturation: 1.05, contrast: 1.08, warmth: 0.08, vignette: 0.25, ao: 0.8, smooth_edges: true, reflections: 0.0, bounce: 0.0, ..Post::default() },
             ..Scene::default()
         };
