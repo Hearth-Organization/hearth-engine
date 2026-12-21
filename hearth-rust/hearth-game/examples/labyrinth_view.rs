@@ -180,12 +180,21 @@ struct Floor {
     /// Glowing lichen on the walls and roof seen from a point (x, y, z, how far to look, how many patches, red, green, blue).
     #[serde(default)]
     lichen: Vec<[f32; 8]>,
-    /// Glowing roots hanging from the roof above a point (x, y, z, spread, how many, red, green, blue).
+    /// Glowing roots hanging from the roof above a point (x, y, z, spread, how many, red, green, blue, and optionally
+    /// the longest root in metres: 17 unless given).
     #[serde(default)]
-    roots: Vec<[f32; 8]>,
+    roots: Vec<Vec<f32>>,
     /// The floor's faint all-round light (red, green, blue); unset is the usual near-black.
     #[serde(default)]
     ambient: Option<[f32; 3]>,
+    /// Light given back by the rock (0 = none, 1 = normal): each lamp and glow's light that meets the walls and roof
+    /// is sent on as soft, wide light from where it landed, so the rock's shape reads round the glows; nothing in the
+    /// air shines, only the rock is lit.
+    #[serde(default)]
+    bounce: f32,
+    /// The natural rock's colour, multiplied into its picture (red, green, blue); unset keeps the grey-brown stone.
+    #[serde(default)]
+    rock_tint: Option<[f32; 3]>,
     /// Carved stairs: from `from` (the top step's floor) down to `to` (the bottom step's floor), this wide and high.
     #[serde(default)]
     stairs: Vec<Stair>,
@@ -356,9 +365,10 @@ fn main() {
     let flame = r.add_mesh(&ball(0.11)).unwrap();
     let shade = Some([0.30, 0.26, 0.40]);
     let mut objs = Vec::new();
-    for (idx, tex) in [(walls, wall_tex), (flags, flag_tex), (natural, rock_tex), (loose, gravel_tex)] {
+    let tint = floor.rock_tint.unwrap_or([1.0, 1.0, 1.0]);
+    for (idx, tex, c) in [(walls, wall_tex, [1.0, 1.0, 1.0]), (flags, flag_tex, [1.0, 1.0, 1.0]), (natural, rock_tex, tint), (loose, gravel_tex, tint)] {
         if !idx.is_empty() {
-            objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: idx, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(tex), shade, uv_scale: 3.0, ..toon([1.0, 1.0, 1.0]) } });
+            objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: idx, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(tex), shade, uv_scale: 3.0, ..toon(c) } });
         }
     }
     // rope bridges: planks on a sagging line, posts at each end, hand ropes
@@ -678,6 +688,8 @@ fn main() {
     let (mut capcols, mut capmesh, mut gillmesh): (Vec<[f32; 3]>, Vec<MeshData>, Vec<MeshData>) = (Vec::new(), Vec::new(), Vec::new());
     let mut spots = MeshData::default();
     let mut shrooms: Vec<(Vec3, f32, f32, [f32; 3], u32)> = Vec::new();
+    // what glows without being a lamp of its own (caps, root tangles): where, its colour, how much light it gives
+    let mut glowing: Vec<(Vec3, [f32; 3], f32)> = Vec::new();
     for (k, mu) in floor.mushrooms.iter().enumerate() {
         let col = [mu[5], mu[6], mu[7]];
         shrooms.push((Vec3::new(mu[0], mu[1], mu[2]), mu[3], mu[4], col, k as u32 * 7 + 1));
@@ -782,8 +794,18 @@ fn main() {
                 spots.indices.extend(b.indices.iter().map(|i| i + base));
             }
         }
+        if hgt > 1.4 {
+            // a glowing cap lights up and out as much as down: its whole lit area counts
+            glowing.push((top + tilt * dome * 0.5, col, cap * cap * 2.2));
+        }
         if hgt > 3.0 {
-            lights.push(PointLight { position: top - tilt * (cap * 0.9 + 0.8), color: col, intensity: 3.5 * cap, range: 6.0 * cap + 4.0, spot: None, shadows: false, size: cap * 0.5, along: Vec3::ZERO, across: Vec3::ZERO });
+            // three lamps round the stalk under the cap's rim, not one on the stalk itself (that burned a white
+            // patch into the stalk right next to it)
+            for q in 0..3 {
+                let a = q as f32 * 2.094 + seed as f32;
+                let at = top - tilt * (cap * 0.5 + 0.6) + (side * a.cos() + up2 * a.sin()) * cap * 0.65;
+                lights.push(PointLight { position: at, color: col, intensity: 3.5 * cap / 3.0, range: 6.0 * cap + 4.0, spot: None, shadows: false, size: cap * 0.3, along: Vec3::ZERO, across: Vec3::ZERO });
+            }
         }
     }
     // drifting glowing spores in the air above each grove, and glowing moss patches on the ground
@@ -894,51 +916,78 @@ fn main() {
             objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 0.7, col[1] * 0.7, col[2] * 0.7], ..toon(col) } });
         }
     }
-    // roots: find the roof above, hang thin wavy strands down with glowing tips
-    let (mut rootm, mut tips) = (MeshData::default(), MeshData::default());
+    // roots: find the roof above, hang thin round strands down that wander a little and fork into rootlets; their
+    // lower ends glow, brightest at the tips; each tangle lights what's round it with one soft lamp among the strands
+    let (mut rootm, mut glowm, mut tips) = (MeshData::default(), MeshData::default(), MeshData::default());
+    let mut root_col = [0.0f32; 3];
     for (k, rt) in floor.roots.iter().enumerate() {
+        let col = [rt[5], rt[6], rt[7]];
+        root_col = col;
+        let (mut tip_sum, mut tip_n) = (Vec3::ZERO, 0.0f32);
         for j in 0..rt[4] as i64 {
             let sd = k as i64 * 1000 + j;
             let a = hash(sd, 1, 95) * 6.283;
             let d = hash(sd, 2, 95).sqrt() * rt[3];
             let mut top = Vec3::new(rt[0] + a.cos() * d, rt[1] + a.sin() * d, rt[2]);
-            if cuts.field_at(&ground, top) > 0.0 {
+            // the root's place must be in the open (air is positive); climb to the roof above it
+            if cuts.field_at(&ground, top) <= 0.0 {
                 continue;
             }
-            while cuts.field_at(&ground, top) <= 0.0 && top.z < rt[2] + 60.0 {
+            while cuts.field_at(&ground, top) > 0.0 && top.z < rt[2] + 60.0 {
                 top.z += 0.3;
             }
             if top.z >= rt[2] + 60.0 {
                 continue;
             }
             top.z += 0.3;
-            let len = 4.0 + hash(sd, 3, 95).powf(0.7) * 18.0;
-            let segs = 10;
-            let mut prev = top;
-            for i in 1..=segs {
-                let t = i as f32 / segs as f32;
-                let sway = Vec3::new((t * 5.0 + j as f32).sin(), (t * 4.0 + j as f32 * 1.3).cos(), 0.0) * 0.6 * t;
-                let at = top - Vec3::Z * len * t + sway;
-                bone(&mut rootm, prev, at, 0.09 * (1.0 - t * 0.6), false);
-                prev = at;
+            // never down into the floor: at most most of the way to the ground (or water) below
+            let mut gap = 0.0;
+            while cuts.field_at(&ground, top - Vec3::Z * (gap + 0.6)) > 0.0 && gap < 60.0 {
+                gap += 0.3;
             }
-            let b = ball(0.09 + hash(sd, 4, 95) * 0.08);
-            let base = tips.vertices.len() as u32;
-            tips.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 1.6) + prev).to_array(), ..*v }));
-            tips.indices.extend(b.indices.iter().map(|i| i + base));
+            let longest = rt.get(8).copied().unwrap_or(17.0);
+            let len = (longest * (0.18 + hash(sd, 3, 95).powf(0.7) * 0.82)).min(gap * (0.45 + hash(sd, 5, 95) * 0.4));
+            if len < 0.8 {
+                continue;
+            }
+            let ph = hash(sd, 6, 95) * 6.283;
+            let wander = 0.25 + hash(sd, 7, 95) * 0.5;
+            let curve = |t: f32| top - Vec3::Z * len * t + Vec3::new((t * 3.4 + ph).sin() - ph.sin(), (t * 2.7 + ph * 1.3).cos() - (ph * 1.3).cos(), 0.0) * wander * t.sqrt();
+            let thick = 0.05 + hash(sd, 8, 95) * 0.04;
+            let tip = strand(&mut rootm, &mut glowm, &curve, thick, 0.012, 0.72);
+            bead(&mut tips, tip, thick * 1.1);
+            tip_sum += tip;
+            tip_n += 1.0;
+            // rootlets: one to three forks off the middle, out and down
+            for f in 0..(1 + (hash(sd, 9, 95) * 3.0) as i64) {
+                let ft = 0.25 + hash(sd, 10 + f, 95) * 0.45;
+                let from = curve(ft);
+                let fa = hash(sd, 20 + f, 95) * 6.283;
+                let out = Vec3::new(fa.cos(), fa.sin(), 0.0);
+                let flen = len * (0.15 + hash(sd, 30 + f, 95) * 0.25);
+                let fc = |t: f32| from + out * flen * 0.35 * t.sqrt() - Vec3::Z * flen * t;
+                let ftip = strand(&mut rootm, &mut glowm, &fc, thick * 0.55, 0.008, 0.6);
+                bead(&mut tips, ftip, thick * 0.7);
+            }
         }
-        if !tips.indices.is_empty() && k == floor.roots.len() - 1 {
-            let col = [rt[5], rt[6], rt[7]];
-            objs.push(Object { mesh: r.add_mesh(&rootm).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 0.15, col[1] * 0.15, col[2] * 0.15], ..toon([0.32, 0.28, 0.24]) } });
-            objs.push(Object { mesh: r.add_mesh(&tips).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 2.0, col[1] * 2.0, col[2] * 2.0], ..toon(col) } });
+        if tip_n > 0.0 {
+            let mid = tip_sum / tip_n + Vec3::Z * 1.2;
+            glowing.push((mid, col, tip_n * 0.5));
+            lights.push(PointLight { position: mid, color: col, intensity: 0.8 * tip_n.sqrt() * rt[3], range: rt[3] * 2.5 + 10.0, spot: None, shadows: false, size: rt[3], along: Vec3::ZERO, across: Vec3::ZERO });
         }
+    }
+    if !tips.indices.is_empty() {
+        let col = root_col;
+        objs.push(Object { mesh: r.add_mesh(&rootm).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 0.02, col[1] * 0.02, col[2] * 0.02], ..toon([0.20, 0.15, 0.11]) } });
+        objs.push(Object { mesh: r.add_mesh(&glowm).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 0.55, col[1] * 0.55, col[2] * 0.55], ..toon([col[0] * 0.5, col[1] * 0.5, col[2] * 0.45]) } });
+        objs.push(Object { mesh: r.add_mesh(&tips).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 2.2, col[1] * 2.2, col[2] * 2.2], ..toon(col) } });
     }
     if !spore.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&spore).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [2.0, 2.4, 1.8], ..toon([0.9, 1.0, 0.8]) } });
         let _ = &moss;
     }
     if !stalks.indices.is_empty() {
-        objs.push(Object { mesh: r.add_mesh(&stalks).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.03, 0.04, 0.05], ..toon([0.80, 0.78, 0.72]) } });
+        objs.push(Object { mesh: r.add_mesh(&stalks).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.03, 0.04, 0.05], ..toon([0.62, 0.61, 0.58]) } });
         objs.push(Object { mesh: r.add_mesh(&spots).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.6, 0.65, 0.6], ..toon([0.95, 0.95, 0.9]) } });
         for ((caps, gills), col) in capmesh.iter().zip(&gillmesh).zip(&capcols) {
             let deep = [col[0] * 0.45 + 0.06, col[1] * 0.45 + 0.05, col[2] * 0.45 + 0.10];
@@ -953,6 +1002,68 @@ fn main() {
         objs.push(Object { mesh: glow_ball, transform: Mat4::from_translation(Vec3::new(g[0], g[1], g[2])), material: Material { emissive: [g[3] * 8.0, g[4] * 8.0, g[5] * 8.0], ..toon([g[3], g[4], g[5]]) } });
         lights.push(PointLight { position: Vec3::new(g[0], g[1], g[2]), color: [g[3], g[4], g[5]], intensity: 400.0, range: 120.0, spot: None, shadows: false, size: 2.0, along: Vec3::ZERO, across: Vec3::ZERO });
     }
+    // light given back by the rock: from every lamp, rays out all round; where each meets rock, its share of the
+    // light (less the further it went) is collected in 10 m cells; each cell becomes one soft wide lamp set back from
+    // the rock toward where the light came from. No object goes with these lamps, so nothing glows in the air.
+    if floor.bounce > 0.0 {
+        let fib = |k: usize, n: usize| {
+            let z = 1.0 - 2.0 * (k as f32 + 0.5) / n as f32;
+            let a = k as f32 * 2.399_963;
+            let r = (1.0 - z * z).max(0.0).sqrt();
+            Vec3::new(a.cos() * r, a.sin() * r, z)
+        };
+        let rays = 96usize;
+        let mut cells: std::collections::HashMap<(i32, i32, i32), (Vec3, Vec3, f32, f32)> = std::collections::HashMap::new();
+        // the glowing things, and the lamps that aren't standing in for one (torches, braziers, crystals, glows)
+        let mut sources: Vec<(Vec3, [f32; 3], f32)> = glowing.clone();
+        let lamp_only = glowing.is_empty();
+        if lamp_only {
+            sources.extend(lights.iter().map(|l| (l.position, l.color, l.intensity)));
+        }
+        for (pos, color, strength) in sources {
+            // what it sends along one ray, as the rock hands back about a third of it (scaled by `bounce`)
+            let l = PointLight { position: pos, color, intensity: strength, range: 0.0, spot: None, shadows: false, size: 0.0, along: Vec3::ZERO, across: Vec3::ZERO };
+            let power = l.intensity * 0.35 * 8.0;
+            for k in 0..rays {
+                let dir = fib(k, rays);
+                let mut t = 0.6;
+                while t < 80.0 && cuts.field_at(&ground, l.position + dir * t) > 0.0 {
+                    t += 0.5;
+                }
+                if t >= 80.0 || t < 1.2 {
+                    continue;
+                }
+                let hit = l.position + dir * t;
+                let w = power / rays as f32 / (1.0 + (t / 40.0).powi(2));
+                let back = (t * 0.45).min(7.0);
+                let at = hit - dir * back;
+                // a lamp set further back must be brighter to light the rock it stands for as much
+                let w = w * (back / 3.0).powi(2).clamp(0.3, 6.0);
+                let key = ((at.x / 10.0).floor() as i32, (at.y / 10.0).floor() as i32, (at.z / 10.0).floor() as i32);
+                let e = cells.entry(key).or_insert((Vec3::ZERO, Vec3::ZERO, 0.0, 0.0));
+                e.0 += at * w;
+                e.1 += Vec3::from(l.color) * w;
+                e.2 += w;
+                e.3 += back * w;
+            }
+        }
+        let mut given: Vec<(Vec3, Vec3, f32, f32)> = cells.into_values().filter(|c| c.2 > 0.0).map(|(p, c, w, b)| (p / w, c / w, w, b / w)).collect();
+        given.sort_by(|a, b| b.2.total_cmp(&a.2));
+        given.truncate(600);
+        eprintln!("light given back by the rock: {} soft lamps", given.len());
+        if std::env::var("BOUNCE_DEBUG").is_ok() {
+            for (p, _, w, _) in &given {
+                eprintln!("vpl {:.1} {:.1} {:.1} {:.2}", p.x, p.y, p.z, w * floor.bounce);
+            }
+        }
+        for (p, c, w, back) in given {
+            // evened out (as a painter would): far, faintly lit rock comes up more than rock near the glow
+            let i = (4.0 * (w * floor.bounce).sqrt()).min(40.0);
+            // as big as it stands back from the rock: it stands for a lit patch of rock, not a point
+            lights.push(PointLight { position: p, color: c.to_array(), intensity: i, range: 16.0 + i.sqrt() * 2.0, spot: None, shadows: false, size: back * 2.0, along: Vec3::ZERO, across: Vec3::ZERO });
+        }
+    }
+    eprintln!("{} lamps", lights.len());
     for shot in &shots {
         let Some(v) = floor.views.get(shot) else { eprintln!("no view {shot}"); continue };
         // the camera stands at a person's shoulder over the floor below where the view says (third person)
@@ -993,7 +1104,7 @@ fn main() {
             clear: [0.0, 0.0, 0.0, 1.0],
             shadows: false,
             fog: Some(Fog { color: [0.04, 0.03, 0.05], density: 0.005, height_falloff: 0.0, base_height: 0.0, max: 0.85, sun_glow: 0.0 }),
-            volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Medium, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: true },
+            volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Medium, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: std::env::var("NO_FOG_LAMPS").is_err() },
             fog_volumes: floor.mist.iter().map(|m| hearth_render::FogVolume { center: m.center, half_size: m.half, density: m.density, color: m.color, ..Default::default() }).collect(),
             water: floor.pools.iter().map(|p| hearth_render::Water { center: Vec3::from(p.center), size: p.size, color: [0.01, 0.05, 0.07], ..Default::default() }).collect(),
             post: Post { ink: 0.0, flat_tone: true, bloom: 0.35, bloom_threshold: 0.8, saturation: 1.05, contrast: 1.08, warmth: 0.08, vignette: 0.25, ao: 0.8, smooth_edges: true, reflections: 0.0, bounce: 0.0, ..Post::default() },
@@ -1216,4 +1327,35 @@ fn bone(m: &mut MeshData, a: Vec3, b: Vec3, r: f32, knobs: bool) {
             m.indices.extend(k.indices.iter().map(|i| i + base));
         }
     }
+}
+
+/// A round strand along `curve` (t from 0 at the top to 1 at the tip), thinning from `r0` to `r1`; past `glow_from`
+/// it goes into the second mesh (the glowing part). Returns the tip.
+fn strand(bark: &mut MeshData, glow: &mut MeshData, curve: &dyn Fn(f32) -> Vec3, r0: f32, r1: f32, glow_from: f32) -> Vec3 {
+    let (rows, sides) = (16usize, 7usize);
+    let ring = |t: f32| -> (Vec<Vec3>, Vec3) {
+        let c = curve(t);
+        let fwd = (curve((t + 0.02).min(1.0)) - curve((t - 0.02).max(0.0))).normalize_or(-Vec3::Z);
+        let side = fwd.cross(Vec3::X).normalize_or(Vec3::Y);
+        let up = fwd.cross(side);
+        let r = r0 + (r1 - r0) * t.powf(0.8);
+        ((0..sides).map(|j| {
+            let a = j as f32 / sides as f32 * 6.283;
+            c + (side * a.cos() + up * a.sin()) * r
+        }).collect(), c)
+    };
+    let split = ((glow_from * rows as f32) as usize).clamp(1, rows - 1);
+    let upper: Vec<_> = (0..=split).map(|i| ring(i as f32 / rows as f32)).collect();
+    let lower: Vec<_> = (split..=rows).map(|i| ring(i as f32 / rows as f32)).collect();
+    lathe_grid(bark, &upper, false);
+    lathe_grid(glow, &lower, false);
+    curve(1.0)
+}
+
+/// A small glowing drop hanging at a strand's tip.
+fn bead(m: &mut MeshData, at: Vec3, r: f32) {
+    let b = ball(r);
+    let base = m.vertices.len() as u32;
+    m.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 1.7) + at - Vec3::Z * r * 0.6).to_array(), ..*v }));
+    m.indices.extend(b.indices.iter().map(|i| i + base));
 }

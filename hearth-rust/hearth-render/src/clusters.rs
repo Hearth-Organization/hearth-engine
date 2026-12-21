@@ -11,8 +11,8 @@ pub const TILES_X: u32 = 16;
 pub const TILES_Y: u32 = 9;
 pub const SLICES: u32 = 24;
 pub const CLUSTERS: usize = (TILES_X * TILES_Y * SLICES) as usize;
-/// Lamps one cluster lists (more are left out: the nearest-first order keeps the ones that matter).
-pub const PER_CLUSTER: usize = 48;
+/// Lamps one cluster lists (more are left out, in the order given: a cave lit by hundreds of soft lamps needs room).
+pub const PER_CLUSTER: usize = 96;
 /// Lamps the clusters can hold in all.
 pub const MAX_CLUSTERED: usize = 4096;
 

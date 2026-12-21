@@ -705,6 +705,27 @@ fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, alb
     return lit;
 }
 
+// The lamps past the first MAX_LIGHTS: only the ones listed for this pixel's cluster.
+fn cluster_lamps(world: vec3<f32>, clip: vec2<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough: f32) -> vec3<f32> {
+    var c = vec3<f32>(0.0);
+    if (frame.cluster_more.w > 0.5) {
+        let near = frame.cluster.w;
+        let far = frame.cluster_more.x;
+        let z = dot(world - frame.camera.xyz, frame.cluster.xyz);
+        var slice = 0u;
+        if (z > near) {
+            slice = u32(clamp(floor(log(z / near) / log(far / near) * 24.0), 0.0, 23.0));
+        }
+        let tx = min(u32(clip.x / frame.cluster_more.y * 16.0), 15u);
+        let ty = min(u32(clip.y / frame.cluster_more.z * 9.0), 8u);
+        let range = cluster_ranges[(slice * 9u + ty) * 16u + tx];
+        for (var j = 0u; j < range.y; j++) {
+            c += lamp_light(cluster_lights[cluster_items[range.x + j]], world, n, v, albedo, metallic, rough);
+        }
+    }
+    return c;
+}
+
 fn lamp_light(lt: Light, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough: f32) -> vec3<f32> {
     // A ball lights from its middle; a tube or panel from its nearest point, its shine from where the
     // reflection meets it; a panel shines only from its front (its -Z, like a spot).
@@ -728,7 +749,9 @@ fn lamp_light(lt: Light, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: v
     let d = near - world;
     let dist = length(d);
     let range = lt.pos_range.w;
-    var fall = pow(clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0), 2.0) / max(dist * dist, 0.01);
+    // a ball of light is never brighter than at its own surface (a big soft lamp doesn't burn a white spot into
+    // what passes close to it)
+    var fall = pow(clamp(1.0 - pow(dist / range, 4.0), 0.0, 1.0), 2.0) / max(dist * dist, max(0.01, lt.color.w * lt.color.w));
     if (lt.spot_more.y > 0.5) {
         // A spot: full inside the inner angle, fading to nothing at the outer one.
         let along = dot(-d / max(dist, 0.0001), lt.spot.xyz);
@@ -1167,6 +1190,8 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         for (var k = 0u; k < count_t; k++) {
             c += lamp_light(frame.lights[k], i.world, n, v, albedo, 0.0, 1.0);
         }
+        // and the lamps past the first MAX_LIGHTS (toon surfaces used to miss them: a cave lit by many glows went dark)
+        c += cluster_lamps(i.world, i.clip.xy, n, v, albedo, 0.0, 1.0);
         let to_p = i.world - frame.camera.xyz;
         let fog_t = height_fog(to_p / max(length(to_p), 0.0001), length(to_p));
         c = c * fog_t.a + fog_t.rgb;
@@ -1241,22 +1266,7 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         }
         c += lamp_light(frame.lights[k], i.world, n, v, albedo, metallic, rough) * seen;
     }
-    if (frame.cluster_more.w > 0.5) {
-        // The rest of the lamps: only the ones listed for this pixel's cluster.
-        let near = frame.cluster.w;
-        let far = frame.cluster_more.x;
-        let z = dot(i.world - frame.camera.xyz, frame.cluster.xyz);
-        var slice = 0u;
-        if (z > near) {
-            slice = u32(clamp(floor(log(z / near) / log(far / near) * 24.0), 0.0, 23.0));
-        }
-        let tx = min(u32(i.clip.x / frame.cluster_more.y * 16.0), 15u);
-        let ty = min(u32(i.clip.y / frame.cluster_more.z * 9.0), 8u);
-        let range = cluster_ranges[(slice * 9u + ty) * 16u + tx];
-        for (var j = 0u; j < range.y; j++) {
-            c += lamp_light(cluster_lights[cluster_items[range.x + j]], i.world, n, v, albedo, metallic, rough);
-        }
-    }
+    c += cluster_lamps(i.world, i.clip.xy, n, v, albedo, metallic, rough);
     let to_point = i.world - frame.camera.xyz;
     let fogged = height_fog(to_point / max(length(to_point), 0.0001), length(to_point));
     c = c * fogged.a + fogged.rgb;
