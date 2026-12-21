@@ -40,7 +40,7 @@ pub enum CutEdit {
 }
 
 /// Smooth 3D noise in -1..1 (fixed, no seed that changes).
-fn noise3(p: Vec3) -> f32 {
+pub fn noise3(p: Vec3) -> f32 {
     let h = |x: i32, y: i32, z: i32| {
         let mut k = (x as u32).wrapping_mul(0x8DA6B343) ^ (y as u32).wrapping_mul(0xD8163841) ^ (z as u32).wrapping_mul(0xCB1AB31F);
         k ^= k >> 13;
