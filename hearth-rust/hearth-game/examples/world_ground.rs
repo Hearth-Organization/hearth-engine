@@ -237,6 +237,19 @@ struct GroundPages {
 }
 
 impl GroundPages {
+    /// The ground's colour seen from far off (the kinds' average colours by their weights, sRGB 0..255): the far
+    /// land and the near ground's first picture use it, so they match the pages where they meet.
+    fn far_colour(&self, x: f64, y: f64) -> [f32; 3] {
+        let w = self.weights(x, y);
+        let mut c = [0f32; 3];
+        for k in 0..6 {
+            for ch in 0..3 {
+                c[ch] += self.pics[k].3[ch] * w[k];
+            }
+        }
+        c
+    }
+
     /// How much of each kind (green grass, dirt, rock, snow, dry golden grass, scrub) at a point. Like real land
     /// seen from the air: green meadows in the damp hollows, golden dry grass on the open slopes, dark scrub in
     /// patches, bare soil where it's worn, rock and snow up high.
@@ -390,6 +403,19 @@ fn main() {
     let far_mesh = make(far_half, 500, near_half - 1300.0, false);
 
     // their ground pictures: the map's colour, with grass and soil worked in close up
+    // the painted ground pictures, streamed sharp up close over the near ground (hearth_render::vt)
+    let pics: Vec<(Vec<u8>, usize, f32, [f32; 3])> = [(0usize, 6.0f32), (1, 5.0), (2, 10.0), (3, 8.0), (4, 6.0), (5, 7.0)].iter().map(|&(k, metres)| {
+        let n = 512;
+        let p = painted(k, n);
+        let mut avg = [0f32; 3];
+        for c in p.chunks(4) {
+            for ch in 0..3 {
+                avg[ch] += c[ch] as f32;
+            }
+        }
+        (p, n, metres, avg.map(|v| v / (n * n) as f32))
+    }).collect();
+    let pages = GroundPages { spot: spot.clone(), half: near_half, pages: 1024, pics };
     let picture = |half: f64, n: usize, fine: bool| -> Vec<u8> {
         let mut px = Vec::with_capacity(n * n * 4);
         for j in 0..n {
@@ -421,7 +447,10 @@ fn main() {
                 if hm < 2.0 {
                     c = map; // the sea and its shore keep the map's colours
                 } else {
-                    c = t(c, map, 0.12);
+                    // the same colours the near ground's pages are made of (sRGB bytes, made linear here)
+                    let g = pages.far_colour(x, y);
+                    c = [(g[0] / 255.0).powf(2.2), (g[1] / 255.0).powf(2.2), (g[2] / 255.0).powf(2.2)];
+                    c = t(c, map, 0.08);
                 }
                 if fine {
                     // grass in patches of lighter and darker green, worn soil here and there
@@ -444,19 +473,6 @@ fn main() {
     let toon = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], roughness: 0.9, kind: MaterialKind::Toon, ink: false, ..Material::default() };
     let near_tex = r.add_texture(&picture(near_half, 2048, true), 2048, 2048).expect("near ground");
     let far_tex = r.add_texture(&picture(far_half, 2048, false), 2048, 2048).expect("far ground");
-    // the painted ground pictures, streamed sharp up close over the near ground (hearth_render::vt)
-    let pics: Vec<(Vec<u8>, usize, f32, [f32; 3])> = [(0usize, 6.0f32), (1, 5.0), (2, 10.0), (3, 8.0), (4, 6.0), (5, 7.0)].iter().map(|&(k, metres)| {
-        let n = 512;
-        let p = painted(k, n);
-        let mut avg = [0f32; 3];
-        for c in p.chunks(4) {
-            for ch in 0..3 {
-                avg[ch] += c[ch] as f32;
-            }
-        }
-        (p, n, metres, avg.map(|v| v / (n * n) as f32))
-    }).collect();
-    let pages = GroundPages { spot: spot.clone(), half: near_half, pages: 1024, pics };
     if std::env::var("DUMP").is_ok() {
         use hearth_render::vt::PageSource;
         for (k, (p, n, _, _)) in pages.pics.iter().enumerate() {
@@ -482,7 +498,7 @@ fn main() {
     r.set_virtual_texture(std::sync::Arc::new(pages), hearth_render::vt::VtArea { min: glam::Vec2::splat(-near_half as f32), size: glam::Vec2::splat(2.0 * near_half as f32) });
     let mut objs: Vec<Object> = vec![
         Object { mesh: r.add_mesh(&near_mesh).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(near_tex), virtual_texture: true, shade: Some([0.62, 0.68, 0.86]), ..toon([1.0, 1.0, 1.0]) } },
-        Object { mesh: r.add_mesh(&far_mesh).unwrap(), transform: if std::env::var("NOFAR").is_ok() { Mat4::from_translation(Vec3::new(0.0, 0.0, -1.0e5)) } else { Mat4::IDENTITY }, material: Material { texture: Some(far_tex), shade: Some([0.70, 0.74, 0.90]), ..toon([1.0, 1.0, 1.0]) } },
+        Object { mesh: r.add_mesh(&far_mesh).unwrap(), transform: if std::env::var("NOFAR").is_ok() { Mat4::from_translation(Vec3::new(0.0, 0.0, -1.0e5)) } else { Mat4::IDENTITY }, material: Material { texture: Some(far_tex), shade: Some([0.62, 0.68, 0.86]), ..toon([1.0, 1.0, 1.0]) } },
     ];
 
     // anime trees where the map's ground is wooded (dark green), in clumps, thinning to single trees at the edges
