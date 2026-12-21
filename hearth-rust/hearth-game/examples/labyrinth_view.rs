@@ -177,6 +177,12 @@ struct Floor {
     /// Giant glowing mushrooms (x, y, z above the floor, height, cap radius, red, green, blue of the glow).
     #[serde(default)]
     mushrooms: Vec<[f32; 8]>,
+    /// Glowing lichen on the walls and roof seen from a point (x, y, z, how far to look, how many patches, red, green, blue).
+    #[serde(default)]
+    lichen: Vec<[f32; 8]>,
+    /// Glowing roots hanging from the roof above a point (x, y, z, spread, how many, red, green, blue).
+    #[serde(default)]
+    roots: Vec<[f32; 8]>,
     /// Carved stairs: from `from` (the top step's floor) down to `to` (the bottom step's floor), this wide and high.
     #[serde(default)]
     stairs: Vec<Stair>,
@@ -751,7 +757,7 @@ fn main() {
                 let a = j as f32 / (cseg * 3) as f32 * 6.283;
                 let wav = 1.0 + 0.05 * (a * 5.0 + seed as f32).sin() * u.powi(3);
                 let r = (stem + (cap * 0.97 - stem) * u) * wav;
-                let ridge = (a * 60.0).sin().abs() * cap * 0.035 * (u * (1.0 - u) * 4.0);
+                let ridge = (a * 60.0).sin().abs().powf(0.5) * cap * 0.07 * (u * (1.0 - u) * 4.0).min(1.0);
                 let z = -cap * 0.15 * u.powi(2) + dome * 0.12 * (1.0 - u) - ridge;
                 row.push(flat(r, a, z));
             }
@@ -807,6 +813,104 @@ fn main() {
             moss.indices.extend(b.indices.iter().map(|i| i + base));
         }
     }
+    // lichen: look out from each point in many directions; where the ray meets rock, a soft glowing patch on it
+    let grad = |p: Vec3| {
+        let e = 0.15;
+        Vec3::new(
+            cuts.field_at(&ground, p + Vec3::X * e) - cuts.field_at(&ground, p - Vec3::X * e),
+            cuts.field_at(&ground, p + Vec3::Y * e) - cuts.field_at(&ground, p - Vec3::Y * e),
+            cuts.field_at(&ground, p + Vec3::Z * e) - cuts.field_at(&ground, p - Vec3::Z * e),
+        )
+        .normalize_or(Vec3::Z)
+    };
+    let mut lich: Vec<(MeshData, [f32; 3])> = Vec::new();
+    for (k, l) in floor.lichen.iter().enumerate() {
+        let (from, reach, n, col) = (Vec3::new(l[0], l[1], l[2]), l[3], l[4] as i64, [l[5], l[6], l[7]]);
+        let mut m = MeshData::default();
+        for j in 0..n {
+            let sd = k as i64 * 1000 + j;
+            let z = hash(sd, 1, 91) * 1.6 - 0.5;
+            let a = hash(sd, 2, 91) * 6.283;
+            let dir = Vec3::new(a.cos() * (1.0 - z * z).max(0.0).sqrt(), a.sin() * (1.0 - z * z).max(0.0).sqrt(), z);
+            let mut t = 0.5;
+            while t < reach && cuts.field_at(&ground, from + dir * t) <= 0.0 {
+                t += 0.4;
+            }
+            if t >= reach {
+                continue;
+            }
+            let hit = from + dir * (t - 0.25);
+            let nrm = -grad(hit);
+            let side = nrm.cross(Vec3::Z).normalize_or(Vec3::X);
+            let up = nrm.cross(side);
+            // a patch is a cluster of small glowing dots pressed against the rock
+            let size = 1.5 + hash(sd, 3, 91) * 3.0;
+            for d in 0..(20 + (size * 12.0) as i64) {
+                let (u, v) = ((hash(sd, d, 92) - 0.5) * 2.0, (hash(sd, d, 93) - 0.5) * 2.0);
+                if u * u + v * v > 1.0 {
+                    continue;
+                }
+                let mut q = hit + (side * u + up * v) * size;
+                let mut steps = 0;
+                while cuts.field_at(&ground, q) <= 0.0 && steps < 20 {
+                    q -= nrm * 0.08;
+                    steps += 1;
+                }
+                let dot = ball(0.025 + hash(sd, d, 94).powi(4) * 0.07);
+                let base = m.vertices.len() as u32;
+                m.vertices.extend(dot.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) + q).to_array(), ..*v }));
+                m.indices.extend(dot.indices.iter().map(|i| i + base));
+            }
+            if j % 2 == 0 {
+                lights.push(PointLight { position: hit + nrm * 0.8, color: col, intensity: 9.0 * size, range: 6.0 + size * 3.0, spot: None, shadows: false, size: size * 0.5, along: Vec3::ZERO, across: Vec3::ZERO });
+            }
+        }
+        lich.push((m, col));
+    }
+    for (m, col) in lich {
+        if !m.indices.is_empty() {
+            objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 1.1, col[1] * 1.1, col[2] * 1.1], ..toon(col) } });
+        }
+    }
+    // roots: find the roof above, hang thin wavy strands down with glowing tips
+    let (mut rootm, mut tips) = (MeshData::default(), MeshData::default());
+    for (k, rt) in floor.roots.iter().enumerate() {
+        for j in 0..rt[4] as i64 {
+            let sd = k as i64 * 1000 + j;
+            let a = hash(sd, 1, 95) * 6.283;
+            let d = hash(sd, 2, 95).sqrt() * rt[3];
+            let mut top = Vec3::new(rt[0] + a.cos() * d, rt[1] + a.sin() * d, rt[2]);
+            if cuts.field_at(&ground, top) > 0.0 {
+                continue;
+            }
+            while cuts.field_at(&ground, top) <= 0.0 && top.z < rt[2] + 60.0 {
+                top.z += 0.3;
+            }
+            if top.z >= rt[2] + 60.0 {
+                continue;
+            }
+            top.z += 0.3;
+            let len = 4.0 + hash(sd, 3, 95).powf(0.7) * 18.0;
+            let segs = 10;
+            let mut prev = top;
+            for i in 1..=segs {
+                let t = i as f32 / segs as f32;
+                let sway = Vec3::new((t * 5.0 + j as f32).sin(), (t * 4.0 + j as f32 * 1.3).cos(), 0.0) * 0.6 * t;
+                let at = top - Vec3::Z * len * t + sway;
+                bone(&mut rootm, prev, at, 0.09 * (1.0 - t * 0.6), false);
+                prev = at;
+            }
+            let b = ball(0.09 + hash(sd, 4, 95) * 0.08);
+            let base = tips.vertices.len() as u32;
+            tips.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 1.6) + prev).to_array(), ..*v }));
+            tips.indices.extend(b.indices.iter().map(|i| i + base));
+        }
+        if !tips.indices.is_empty() && k == floor.roots.len() - 1 {
+            let col = [rt[5], rt[6], rt[7]];
+            objs.push(Object { mesh: r.add_mesh(&rootm).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 0.15, col[1] * 0.15, col[2] * 0.15], ..toon([0.32, 0.28, 0.24]) } });
+            objs.push(Object { mesh: r.add_mesh(&tips).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 2.0, col[1] * 2.0, col[2] * 2.0], ..toon(col) } });
+        }
+    }
     if !spore.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&spore).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [2.0, 2.4, 1.8], ..toon([0.9, 1.0, 0.8]) } });
         let _ = &moss;
@@ -817,7 +921,7 @@ fn main() {
         for ((caps, gills), col) in capmesh.iter().zip(&gillmesh).zip(&capcols) {
             let deep = [col[0] * 0.45 + 0.06, col[1] * 0.45 + 0.05, col[2] * 0.45 + 0.10];
             objs.push(Object { mesh: r.add_mesh(caps).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 0.28, col[1] * 0.28, col[2] * 0.28], ..toon(deep) } });
-            objs.push(Object { mesh: r.add_mesh(gills).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 1.15, col[1] * 1.15, col[2] * 1.15], ..toon(*col) } });
+            objs.push(Object { mesh: r.add_mesh(gills).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 0.75, col[1] * 0.75, col[2] * 0.75], ..toon(*col) } });
         }
     }
     if !iron.indices.is_empty() {
