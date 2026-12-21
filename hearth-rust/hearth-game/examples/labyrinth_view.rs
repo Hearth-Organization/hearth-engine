@@ -1209,7 +1209,7 @@ fn main() {
             objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: Material { double_sided: true, ink: false, ..toon(*col) } });
         }
         for (m, col) in &parts.glowing {
-            objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: Material { double_sided: true, ink: false, emissive: [col[0] * 0.9, col[1] * 0.9, col[2] * 0.9], ..toon(*col) } });
+            objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: Material { double_sided: true, ink: false, emissive: [col[0] * 0.45, col[1] * 0.45, col[2] * 0.45], ..toon(*col) } });
         }
         if !parts.stones.indices.is_empty() {
             objs.push(Object { mesh: r.add_mesh(&parts.stones).unwrap(), transform: Mat4::IDENTITY, material: Material { ink: false, ..toon([tint[0] * 0.7, tint[1] * 0.7, tint[2] * 0.7]) } });
@@ -1227,17 +1227,20 @@ fn main() {
         let light_tex = r.add_texture(&kit::marble(256, pale, pale_vein, 9103), 256, 256).expect("tiles");
         let dark_tex = r.add_texture(&kit::marble(256, dark, dark_vein, 9105), 256, 256).expect("dark tiles");
         let metal_c = if hall_style == "hall" { [0.62, 0.42, 0.24] } else { [0.95, 0.72, 0.3] };
+        let carpet_tex = r.add_texture(&kit::carpet(256), 256, 256).expect("carpet");
         let mut put = |m: &MeshData, mat: Material| {
             if !m.indices.is_empty() {
                 objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: mat });
             }
         };
         put(&parts.stone, Material { texture: Some(stone_tex), uv_scale: 2.0, ..toon([1.0, 1.0, 1.0]) });
+        put(&parts.statues, Material { texture: Some(stone_tex), uv_scale: 2.0, ..toon([0.66, 0.64, 0.62]) });
         put(&parts.light_tiles, Material { texture: Some(light_tex), roughness: 0.25, ink: false, ..toon([1.0, 1.0, 1.0]) });
         put(&parts.dark_tiles, Material { texture: Some(dark_tex), roughness: 0.25, ink: false, ..toon([1.0, 1.0, 1.0]) });
         put(&parts.metal, Material { roughness: 0.25, clear_coat: 0.0, ..toon(metal_c) });
         let carpet_c = if hall_style == "hall" { [0.16, 0.24, 0.5] } else { [0.55, 0.08, 0.1] };
-        put(&parts.carpet, Material { texture: Some(timber_tex), uv_scale: 8.0, ..toon([carpet_c[0] * 2.4, carpet_c[1] * 2.4, carpet_c[2] * 2.4]) });
+        let _ = carpet_c;
+        put(&parts.carpet, Material { texture: Some(carpet_tex), ..toon([1.25, 1.25, 1.25]) });
         put(&parts.carpet_edge, toon(metal_c));
         put(&parts.shadow, toon([0.04, 0.04, 0.05]));
         for (m, c) in &parts.cloth {
@@ -1280,7 +1283,7 @@ fn main() {
         for (m, c) in &parts.painted {
             put(m, Material { texture: Some(timber_tex), uv_scale: 1.2, ..toon([c[0] * 2.2, c[1] * 2.2, c[2] * 2.2]) });
         }
-        put(&parts.windows, Material { emissive: [1.25, 0.72, 0.3], ..toon([0.9, 0.7, 0.45]) });
+        put(&parts.windows, Material { emissive: [0.85, 0.5, 0.22], ..toon([0.9, 0.7, 0.45]) });
         put(&parts.dark_windows, Material { roughness: 0.2, ..toon([0.08, 0.1, 0.14]) });
         for (m, c) in parts.flowers.iter().chain(&parts.props) {
             put(m, toon(*c));

@@ -11,8 +11,9 @@ pub const TILES_X: u32 = 16;
 pub const TILES_Y: u32 = 9;
 pub const SLICES: u32 = 24;
 pub const CLUSTERS: usize = (TILES_X * TILES_Y * SLICES) as usize;
-/// Lamps one cluster lists (more are left out, in the order given: a cave lit by hundreds of soft lamps needs room).
-pub const PER_CLUSTER: usize = 96;
+/// Lamps one cluster lists (a cave or a town lit by hundreds of soft lamps needs room). When more reach it, the
+/// weakest there are left out (see `bin`).
+pub const PER_CLUSTER: usize = 160;
 /// Lamps the clusters can hold in all.
 pub const MAX_CLUSTERED: usize = 4096;
 
@@ -48,7 +49,17 @@ pub fn bin(lights: &[PointLight], cam: &Camera, aspect: f32) -> Binned {
     let forward = (cam.target - cam.eye).normalize_or(Vec3::Y);
     let (near, far) = depth_range(cam);
     let mut lists: Vec<Vec<u32>> = vec![Vec::new(); CLUSTERS];
-    for (k, l) in lights.iter().enumerate().take(MAX_CLUSTERED) {
+    // Strongest first, so that where more lamps reach a cluster than it can list, the ones left out are the faintest
+    // (whose loss shows least) rather than whichever came last; a lamp's strength is judged by its brightness and
+    // reach, and by how near the camera it is.
+    let mut order: Vec<usize> = (0..lights.len().min(MAX_CLUSTERED)).collect();
+    let weight = |l: &PointLight| {
+        let lum = l.intensity * (l.color[0] * 0.3 + l.color[1] * 0.59 + l.color[2] * 0.11);
+        lum * l.range.max(0.01) / (1.0 + (l.position - cam.eye).length() * 0.05)
+    };
+    order.sort_by(|&a, &b| weight(&lights[b]).total_cmp(&weight(&lights[a])));
+    for k in order {
+        let l = &lights[k];
         let r = l.range.max(0.01);
         let z = (l.position - cam.eye).dot(forward);
         if z + r < near || z - r > far {
@@ -91,6 +102,10 @@ pub fn bin(lights: &[PointLight], cam: &Camera, aspect: f32) -> Binned {
                 }
             }
         }
+    }
+    if std::env::var("CLUSTER_STATS").is_ok() {
+        let full = lists.iter().filter(|l| l.len() >= PER_CLUSTER).count();
+        eprintln!("clusters: {} lamps, fullest {}, {} full", lights.len(), lists.iter().map(|l| l.len()).max().unwrap_or(0), full);
     }
     let mut out = Binned { ranges: Vec::with_capacity(CLUSTERS), items: Vec::new() };
     for list in lists {

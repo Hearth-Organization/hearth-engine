@@ -176,7 +176,10 @@ fn hearth_surface(s: Surface) -> Surface {{
     w = w / max(w.x + w.y + w.z, 1e-4);
     let p1 = s.world / 9.0;
     let p2 = s.world / 2.3 + vec3<f32>(0.37, 0.11, 0.73);
-    let c1 = kit_tri(glow_tex, p1, w).rgb;
+    // the big picture twice, at two sizes, blended by a slow noise, so a long flat wall shows no repeat
+    let p1b = s.world / 13.7 + vec3<f32>(0.53, 0.29, 0.61);
+    let blend = smoothstep(0.3, 0.7, damp_noise(s.world * 0.03 + vec3<f32>(3.0, 9.0, 1.0)));
+    let c1 = mix(kit_tri(glow_tex, p1, w).rgb, kit_tri(glow_tex, p1b, w).rgb, blend);
     let c2 = kit_tri(glow_tex, p2, w).rgb;
     let mean = {mean:.5};
     // the fine picture as a pattern laid over the big one, not a second colour
@@ -200,7 +203,7 @@ fn hearth_surface(s: Surface) -> Surface {{
     let occ = mix(0.28, 1.0, smoothstep(0.05, 0.85, open));
     col *= occ * mix(vec3<f32>(0.9, 0.95, 1.1), vec3<f32>(1.0), occ);
     o.albedo = s.albedo * col;
-    o.normal = kit_bump(p1, n0, w, 1.0);
+    o.normal = normalize(mix(kit_bump(p1, n0, w, 1.0), kit_bump(p1b, n0, w, 1.0), blend));
     o.normal = normalize(mix(o.normal, kit_bump(p2, o.normal, w, 0.5), 0.35));
     o.rough = 0.92;
     o.emissive = vec3<f32>(0.0);
@@ -456,7 +459,7 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
                     add_box(&mut parts.stone, mid + Vec3::Z * (z0 - 0.15) + out * 0.45, along * 0.9, out * 0.45, Vec3::Z * 0.15);
                     let hood = dc + Vec3::Z * 1.55 + out * 0.45;
                     add_box(&mut roof, hood, along * 1.1, (out * 0.5 + Vec3::Z * 0.22).normalize() * 0.55, (Vec3::Z - out * 0.4).normalize() * 0.05);
-                    parts.lights.push((dc + Vec3::Z * 1.0 + out * 0.6 + along * 0.95, [1.0, 0.66, 0.32], 3.0));
+                    parts.lights.push((dc + Vec3::Z * 1.0 + out * 0.6 + along * 0.95, [1.0, 0.66, 0.32], 1.8));
                     // a lantern on a bracket beside the door
                     add_box(tm, dc + Vec3::Z * 0.75 + out * 0.25 + along * 0.95, out * 0.25, along * 0.03, Vec3::Z * 0.03);
                     add_box(&mut parts.windows, dc + Vec3::Z * 0.55 + out * 0.45 + along * 0.95, Vec3::X * 0.1, Vec3::Y * 0.1, Vec3::Z * 0.15);
@@ -505,10 +508,8 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
                         lathe(&mut pot, by(-side_t * 1.5, 0.5), &[(0.16, 0.0), (0.2, 0.05), (0.24, 0.38), (0.27, 0.42), (0.27, 0.46)], 1.0);
                         parts.props.push((pot, [0.7, 0.36, 0.22]));
                         let mut leaves = MeshData::default();
-                        for q in 0..5 {
-                            let a = q as f32 * 1.26;
-                            put_ball(&mut leaves, by(-side_t * 1.5, 0.5) + Vec3::Z * (0.62 + r(40 + q) * 0.25) + (along * a.cos() + out * a.sin()) * 0.17, 0.2, 1.0);
-                        }
+                        fern(&mut leaves, by(-side_t * 1.5, 0.5) + Vec3::Z * 0.42, 0.75, h.seed as i64 * 17 + 5, add_box);
+                        fern(&mut leaves, by(-side_t * 1.5, 0.5) + Vec3::Z * 0.44, 0.5, h.seed as i64 * 17 + 6, add_box);
                         parts.props.push((leaves, [0.3, 0.55, 0.25]));
                     }
                     continue;
@@ -538,17 +539,20 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
                     add_box(&mut paint, bx, along * (ww + 0.05), out * 0.2, Vec3::Z * 0.14);
                     let bloom = BLOOMS[pick(300 + s as u64 * 10 + k as u64, 5)];
                     let mut fl = MeshData::default();
-                    for q in 0..11 {
-                        let t = q as f32 / 10.0 - 0.5;
-                        let b = ball(0.13 + r(400 + q) * 0.06);
-                        let base = fl.vertices.len() as u32;
-                        let at = bx + along * t * ww * 1.9 + Vec3::Z * (0.24 + r(410 + q) * 0.12) + out * (r(420 + q) - 0.5) * 0.2;
-                        fl.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 0.7) + at).to_array(), ..*v }));
-                        fl.indices.extend(b.indices.iter().map(|i| i + base));
+                    let mut hearts = MeshData::default();
+                    for q in 0..7 {
+                        let t = q as f32 / 6.0 - 0.5;
+                        let at = bx + along * t * ww * 1.75 + Vec3::Z * (0.3 + r(410 + q) * 0.16) + out * (r(420 + q) - 0.5) * 0.16;
+                        bloom_head(&mut fl, &mut hearts, at, 0.2 + r(400 + q) * 0.07, out, r(430 + q), add_box);
+                        // its stem
+                        add_box(&mut flower, at - Vec3::Z * 0.1, along * 0.008, out * 0.008, Vec3::Z * 0.1);
                     }
                     parts.flowers.push((fl, bloom));
-                    // leaves under the flowers
-                    add_box(&mut flower, bx + Vec3::Z * 0.2, along * (ww + 0.02), out * 0.19, Vec3::Z * 0.1);
+                    parts.flowers.push((hearts, [0.95, 0.78, 0.25]));
+                    // leaves spilling over the box's edge
+                    for q in 0..3 {
+                        fern(&mut flower, bx + along * (q as f32 - 1.0) * ww * 0.6 + Vec3::Z * 0.1, 0.45, (s * 31 + k * 7 + q) as i64 + h.seed as i64 * 101, add_box);
+                    }
                 }
             }
         }
@@ -696,7 +700,7 @@ pub fn goods(kind: &str, front: Vec3, side: Vec3, fwd: Vec3, hw: f32, seed: i64,
             let glazes = [[0.72, 0.38, 0.22], [0.25, 0.42, 0.55], [0.82, 0.74, 0.58], [0.38, 0.5, 0.32]];
             for k in 0..slots + 1 {
                 let at = top + side * ((k as f32 + 0.5) / (slots + 1) as f32 * 2.0 - 1.0) * hw * 0.92 + fwd * (r(k + 9) - 0.5) * 0.2;
-                let s = 1.5 + r(k) * 0.7;
+                let s = 1.15 + r(k) * 0.4;
                 // a jug or a bowl: a profile turned round
                 let prof: &[(f32, f32)] = if r(k + 20) < 0.6 { &[(0.07, 0.0), (0.12, 0.05), (0.14, 0.13), (0.11, 0.22), (0.05, 0.28), (0.06, 0.33), (0.07, 0.34)] } else { &[(0.06, 0.0), (0.13, 0.03), (0.18, 0.08), (0.19, 0.1)] };
                 let mut pot = MeshData::default();
@@ -756,6 +760,8 @@ pub struct Dress {
 #[derive(Default)]
 pub struct DressParts {
     pub stone: MeshData,
+    /// The statues, carved in the same stone but drawn a little darker so their shapes shade.
+    pub statues: MeshData,
     pub light_tiles: MeshData,
     pub dark_tiles: MeshData,
     pub metal: MeshData,
@@ -783,44 +789,149 @@ fn quad(m: &mut MeshData, c: Vec3, a: Vec3, b: Vec3, n: Vec3, uv_scale: f32) {
     }
 }
 
-/// A robed figure standing on a plinth, `h` tall, facing `face`: hands folded, a ring of light behind its head.
+/// A smooth flat band round `c` in the plane of `u` and `v` (facing `n`), from radius `r0` to `r1`, between angles
+/// `a0` and `a1`, `thick` deep: halos, rings, arches.
+#[allow(clippy::too_many_arguments)]
+pub fn ring_band(m: &mut MeshData, c: Vec3, u: Vec3, v: Vec3, n: Vec3, r0: f32, r1: f32, a0: f32, a1: f32, thick: f32) {
+    let steps = (((a1 - a0).abs() * r1.max(0.3) / 0.08).ceil() as usize).clamp(12, 160);
+    let dir = |a: f32| u * a.cos() + v * a.sin();
+    let mut quad4 = |p: [Vec3; 4], nn: Vec3| {
+        let i = m.vertices.len() as u32;
+        for q in p {
+            m.vertices.push(Vertex { pos: q.to_array(), normal: nn.to_array(), uv: [0.5, 0.5] });
+        }
+        if (p[1] - p[0]).cross(p[2] - p[0]).dot(nn) >= 0.0 {
+            m.indices.extend([i, i + 1, i + 2, i, i + 2, i + 3]);
+        } else {
+            m.indices.extend([i, i + 2, i + 1, i, i + 3, i + 2]);
+        }
+    };
+    for k in 0..steps {
+        let (t0, t1) = (a0 + (a1 - a0) * k as f32 / steps as f32, a0 + (a1 - a0) * (k + 1) as f32 / steps as f32);
+        let (d0, d1) = (dir(t0), dir(t1));
+        for (off, nn) in [(n * thick * 0.5, n), (-n * thick * 0.5, -n)] {
+            quad4([c + off + d0 * r0, c + off + d0 * r1, c + off + d1 * r1, c + off + d1 * r0], nn);
+        }
+        let h = n * thick * 0.5;
+        quad4([c + d0 * r1 - h, c + d0 * r1 + h, c + d1 * r1 + h, c + d1 * r1 - h], (d0 + d1).normalize());
+        if r0 > 0.0 {
+            quad4([c + d0 * r0 - h, c + d0 * r0 + h, c + d1 * r0 + h, c + d1 * r0 - h], -(d0 + d1).normalize());
+        }
+    }
+}
+
+/// A ball stretched along a frame: `x`, `y` and `z` half-sizes along `side`, `face` and up.
+fn blob(m: &mut MeshData, ball: &dyn Fn(f32) -> MeshData, c: Vec3, side: Vec3, face: Vec3, size: Vec3) {
+    let b = ball(1.0);
+    let base = m.vertices.len() as u32;
+    let up = Vec3::Z;
+    for v in &b.vertices {
+        // the ball comes 1.6 tall: undo that, then lay it on the frame
+        let p = Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 1.0 / 1.6);
+        let nn = Vec3::from(v.normal);
+        let pos = c + side * p.x * size.x + face * p.y * size.y + up * p.z * size.z;
+        let nrm = (side * nn.x / size.x + face * nn.y / size.y + up * nn.z / size.z).normalize_or(nn);
+        m.vertices.push(Vertex { pos: pos.to_array(), normal: nrm.to_array(), uv: v.uv });
+    }
+    m.indices.extend(b.indices.iter().map(|i| i + base));
+}
+
+/// A turned shape whose surface falls in folds like cloth: `folds` round it, deepest at the hem.
+fn lathe_folds(m: &mut MeshData, at: Vec3, prof: &[(f32, f32)], scale: f32, folds: f32, depth: f32, seed: i64) {
+    let segs = 48u32;
+    let base = m.vertices.len() as u32;
+    let top = prof.last().map(|p| p.1).unwrap_or(1.0).max(0.01);
+    for &(rr, hz) in prof.iter() {
+        let hem = (1.0 - hz / top).clamp(0.0, 1.0);
+        for j in 0..segs {
+            let a = j as f32 / segs as f32 * std::f32::consts::TAU;
+            let fold = (a * folds + hash(seed, (a * 3.0) as i64, 31) * 0.4).sin() * 0.5 + (a * folds * 2.0 + 1.3).sin() * 0.15;
+            let r = rr * (1.0 + depth * (0.25 + 0.75 * hem) * fold);
+            let d = Vec3::new(a.cos(), a.sin(), 0.0);
+            m.vertices.push(Vertex { pos: (at + d * r * scale + Vec3::Z * hz * scale).to_array(), normal: d.to_array(), uv: [0.0, 0.0] });
+        }
+    }
+    let idx0 = m.indices.len();
+    for i in 0..prof.len() as u32 - 1 {
+        for j in 0..segs {
+            let (a, b) = (base + i * segs + j, base + i * segs + (j + 1) % segs);
+            let (c, d) = (a + segs, b + segs);
+            m.indices.extend([a, b, d, a, d, c]);
+        }
+    }
+    // normals from the finished surface, so the folds shade
+    let mut nrm = vec![Vec3::ZERO; m.vertices.len() - base as usize];
+    for t in m.indices[idx0..].chunks(3) {
+        let (a, b, c) = (Vec3::from(m.vertices[t[0] as usize].pos), Vec3::from(m.vertices[t[1] as usize].pos), Vec3::from(m.vertices[t[2] as usize].pos));
+        let f = (b - a).cross(c - a);
+        for &i in t {
+            nrm[(i - base) as usize] += f;
+        }
+    }
+    for (i, n) in nrm.iter().enumerate() {
+        let v = &mut m.vertices[base as usize + i];
+        let old = Vec3::from(v.normal);
+        let nn = n.normalize_or(old);
+        v.normal = (if nn.dot(old) < 0.0 { -nn } else { nn }).to_array();
+    }
+}
+
+/// A robed figure on a plinth, `h` tall, facing `face`: a long robe falling in folds, a sash, a veil over the hair
+/// falling down the back, a calm face (brow, nose, chin), wide sleeves, both hands holding an open book before it, and a
+/// ring of light behind its head (into `halo`, drawn in gilt).
 pub fn statue(m: &mut MeshData, halo: &mut MeshData, at: Vec3, face: Vec3, h: f32, add_box: &dyn Fn(&mut MeshData, Vec3, Vec3, Vec3, Vec3), ball: &dyn Fn(f32) -> MeshData) {
     let s = h / 2.0;
     let side = face.cross(Vec3::Z);
-    add_box(m, at + Vec3::Z * 0.25 * s, face * 0.42 * s, side * 0.42 * s, Vec3::Z * 0.25 * s);
-    add_box(m, at + Vec3::Z * 0.56 * s, face * 0.36 * s, side * 0.36 * s, Vec3::Z * 0.06 * s);
-    let foot = at + Vec3::Z * 0.62 * s;
-    // the robe: wide at the hem, narrowing to the shoulders, a little forward
-    lathe(m, foot, &[(0.33, 0.0), (0.34, 0.05), (0.27, 0.4), (0.2, 0.64), (0.22, 0.8), (0.25, 0.95), (0.27, 1.04), (0.2, 1.1), (0.08, 1.14), (0.06, 1.17)], s);
-    let b = ball(0.115 * s);
-    let head = foot + Vec3::Z * 1.27 * s + face * 0.01 * s;
-    let base = m.vertices.len() as u32;
-    m.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 0.7) + head).to_array(), ..*v }));
-    m.indices.extend(b.indices.iter().map(|i| i + base));
-    // a veil over the back of the head, falling to the shoulders
-    lathe(m, head - Vec3::Z * 0.16 * s - face * 0.045 * s, &[(0.2, 0.0), (0.16, 0.08), (0.13, 0.17), (0.12, 0.24), (0.08, 0.3), (0.0, 0.32)], s);
-    // arms: one hand on the breast, the other holding a staff upright
-    let (sh_l, sh_r) = (foot + Vec3::Z * 1.03 * s + side * 0.22 * s, foot + Vec3::Z * 1.03 * s - side * 0.22 * s);
-    let hand_l = foot + Vec3::Z * 0.92 * s + face * 0.22 * s + side * 0.02 * s;
-    let hand_r = foot + Vec3::Z * 0.78 * s + face * 0.2 * s - side * 0.32 * s;
-    for (sh, hand) in [(sh_l, hand_l), (sh_r, hand_r)] {
-        let elbow = (sh + hand) * 0.5 - Vec3::Z * 0.1 * s + (hand - sh).cross(Vec3::Z).normalize_or(side) * 0.0;
-        for (a, b) in [(sh, elbow), (elbow, hand)] {
-            let mid = (a + b) * 0.5;
-            add_box(m, mid, (b - a) * 0.5, side * 0.075 * s, face.cross(b - a).normalize_or(face) * 0.075 * s);
-        }
+    // the plinth: a stepped block
+    add_box(m, at + Vec3::Z * 0.22 * s, face * 0.42 * s, side * 0.42 * s, Vec3::Z * 0.22 * s);
+    add_box(m, at + Vec3::Z * 0.5 * s, face * 0.36 * s, side * 0.36 * s, Vec3::Z * 0.06 * s);
+    let foot = at + Vec3::Z * 0.56 * s;
+    // the robe, hem to shoulders, in folds
+    lathe_folds(m, foot, &[(0.34, 0.0), (0.33, 0.05), (0.28, 0.35), (0.22, 0.6), (0.2, 0.66), (0.22, 0.78), (0.24, 0.9), (0.23, 1.0), (0.16, 1.07), (0.07, 1.1)], s, 9.0, 0.14, 3);
+    // the sash at the waist
+    lathe(m, foot + Vec3::Z * 0.61 * s, &[(0.215, 0.0), (0.225, 0.03), (0.225, 0.07), (0.215, 0.1)], s);
+    let shoulder_z = foot + Vec3::Z * 1.02 * s;
+    blob(m, ball, shoulder_z, side, face, Vec3::new(0.23, 0.13, 0.07) * s);
+    // the neck and head: an oval, a little forward and tilted down, with brow, nose and chin
+    lathe(m, foot + Vec3::Z * 1.06 * s, &[(0.065, 0.0), (0.06, 0.1)], s);
+    let head = foot + Vec3::Z * 1.25 * s + face * 0.02 * s;
+    blob(m, ball, head, side, face, Vec3::new(0.09, 0.105, 0.125) * s);
+    // the jaw, narrowing to a soft chin
+    blob(m, ball, head + face * 0.03 * s - Vec3::Z * 0.055 * s, side, face, Vec3::new(0.068, 0.075, 0.075) * s);
+    add_box(m, head + face * 0.105 * s - Vec3::Z * 0.01 * s, side * 0.012 * s, face * 0.02 * s, Vec3::Z * 0.035 * s);
+    for e in [-1.0f32, 1.0] {
+        add_box(m, head + face * 0.095 * s + side * e * 0.04 * s + Vec3::Z * 0.035 * s, side * 0.03 * s, face * 0.012 * s, Vec3::Z * 0.008 * s);
+        // closed eyes: a soft dent under each brow
+        blob(m, ball, head + face * 0.085 * s + side * e * 0.038 * s + Vec3::Z * 0.012 * s, side, face, Vec3::new(0.022, 0.012, 0.008) * s);
     }
-    add_box(halo, hand_r + Vec3::Z * 0.35 * s, side * 0.022 * s, face * 0.022 * s, Vec3::Z * 1.12 * s);
-    let knob = ball(0.06 * s);
-    let base = halo.vertices.len() as u32;
-    halo.vertices.extend(knob.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) + hand_r + Vec3::Z * 1.5 * s).to_array(), ..*v }));
-    halo.indices.extend(knob.indices.iter().map(|i| i + base));
-    // the ring behind the head
-    for k in 0..20 {
-        let a = k as f32 / 20.0 * std::f32::consts::TAU;
-        let p = head - face * 0.16 * s + (side * a.cos() + Vec3::Z * a.sin()) * 0.24 * s;
-        add_box(halo, p, side * 0.04 * s, face * 0.015 * s, Vec3::Z * 0.04 * s);
+    // the veil: over the crown of the head, framing the face, down the back to the waist
+    blob(m, ball, head - face * 0.035 * s + Vec3::Z * 0.025 * s, side, face, Vec3::new(0.112, 0.11, 0.14) * s);
+    for e in [-1.0f32, 1.0] {
+        // the veil's edges falling past the cheeks to the shoulders
+        blob(m, ball, head + side * e * 0.085 * s - face * 0.03 * s - Vec3::Z * 0.12 * s, side, face, Vec3::new(0.035, 0.07, 0.17) * s);
     }
+    lathe_folds(m, foot + Vec3::Z * 0.62 * s - face * 0.08 * s, &[(0.2, 0.0), (0.19, 0.2), (0.17, 0.42), (0.13, 0.55)], s, 6.0, 0.1, 5);
+    // the arms in wide sleeves, the hands holding an open book before the breast
+    let book = foot + Vec3::Z * 0.86 * s + face * 0.27 * s;
+    for e in [-1.0f32, 1.0] {
+        let sh = foot + Vec3::Z * 1.0 * s + side * e * 0.24 * s;
+        let elbow = foot + Vec3::Z * 0.76 * s + side * e * 0.235 * s + face * 0.05 * s;
+        let wrist = book + side * e * 0.15 * s - face * 0.03 * s - Vec3::Z * 0.02 * s;
+        let sleeve = Trunk { points: vec![[sh.x, sh.y, sh.z, 0.05 * s], [elbow.x, elbow.y, elbow.z, 0.055 * s], [wrist.x, wrist.y, wrist.z, 0.075 * s]], bark: [0.0; 3], flare: 0.0 };
+        build_trunk(&sleeve, m, 900 + e as i64);
+        blob(m, ball, wrist + face * 0.04 * s + side * -e * 0.01 * s, side, face, Vec3::new(0.035, 0.05, 0.03) * s);
+    }
+    // the book, open: two leaves at a slight angle, a cover under them
+    let tilt = (face * 0.6 + Vec3::Z * 0.8).normalize();
+    let along_page = tilt.cross(side).normalize();
+    add_box(m, book + Vec3::Z * 0.0, side * 0.16 * s, along_page * 0.11 * s, tilt * 0.01 * s);
+    for e in [-1.0f32, 1.0] {
+        let leaf = (side * e * 0.97 + tilt * 0.24).normalize();
+        add_box(halo, book + tilt * 0.022 * s + side * e * 0.075 * s, leaf * 0.072 * s, along_page * 0.1 * s, leaf.cross(along_page).normalize() * 0.008 * s);
+    }
+    // the ring of light behind the head, and a thin outer ring
+    ring_band(halo, head - face * 0.17 * s + Vec3::Z * 0.02 * s, side, Vec3::Z, -face, 0.2 * s, 0.235 * s, 0.0, std::f32::consts::TAU, 0.02 * s);
+    ring_band(halo, head - face * 0.17 * s + Vec3::Z * 0.02 * s, side, Vec3::Z, -face, 0.26 * s, 0.27 * s, 0.0, std::f32::consts::TAU, 0.015 * s);
 }
 
 pub fn build_dress(d: &Dress, parts: &mut DressParts, add_box: &dyn Fn(&mut MeshData, Vec3, Vec3, Vec3, Vec3), ball: &dyn Fn(f32) -> MeshData) {
@@ -911,14 +1022,14 @@ pub fn build_dress(d: &Dress, parts: &mut DressParts, add_box: &dyn Fn(&mut Mesh
             add_box(&mut parts.stone, wall + inward * 0.3 + Vec3::Z * (nz - 0.1), fwd * (nw + 0.3), inward * 0.32, Vec3::Z * 0.1);
             if niche_k.is_multiple_of(2) {
                 let mut halo = MeshData::default();
-                statue(&mut parts.stone, &mut halo, wall + inward * 0.45 + Vec3::Z * nz, inward, 3.2, add_box, ball);
+                statue(&mut parts.statues, &mut halo, wall + inward * 0.45 + Vec3::Z * nz, inward, 3.2, add_box, ball);
                 parts.metal.vertices.extend(halo.vertices.iter().copied());
                 let off = parts.metal.vertices.len() as u32 - halo.vertices.len() as u32;
                 parts.metal.indices.extend(halo.indices.iter().map(|i| i + off));
             } else {
                 lathe(&mut parts.stone, wall + inward * 0.45 + Vec3::Z * nz, &[(0.12, 0.0), (0.18, 0.05), (0.3, 0.35), (0.32, 0.5), (0.22, 0.75), (0.14, 0.85), (0.17, 0.92), (0.17, 0.95)], 1.6);
             }
-            parts.glows.push((wall + inward * 1.0 + Vec3::Z * (nz + nh * 1.6), [0.5, 0.7, 1.0], 9.0, 6.0));
+            parts.glows.push((wall + inward * 1.1 + Vec3::Z * (nz + nh * 1.7), [0.5, 0.7, 1.0], 3.2, 5.5));
             niche_k += 1;
         }
     }
@@ -956,7 +1067,10 @@ pub fn build_dress(d: &Dress, parts: &mut DressParts, add_box: &dyn Fn(&mut Mesh
     add_box(&mut parts.metal, at(hl - dais_d * 0.62, 0.0, top + 1.13), fwd * 0.9, side * 1.7, Vec3::Z * 0.05);
     add_box(&mut parts.carpet, at(hl - dais_d * 0.62, 0.0, top + 0.6), fwd * 0.82, side * 0.5, Vec3::Z * 0.56);
     let mut halo = MeshData::default();
-    statue(&mut parts.stone, &mut halo, at(hl - 1.4, 0.0, top), -fwd, (hgt - top - 1.6).min(7.0), add_box, ball);
+    let sh = (hgt - top - 1.6).min(7.0);
+    statue(&mut parts.statues, &mut halo, at(hl - 1.4, 0.0, top), -fwd, sh, add_box, ball);
+    // a soft light from high on one side, so the great figure's folds and face shade
+    parts.glows.push((at(hl - 5.0, 3.5, top + sh * 1.1), [1.0, 0.86, 0.66], 6.0, sh * 2.2));
     parts.metal.vertices.extend(halo.vertices.iter().copied());
     let off = parts.metal.vertices.len() as u32 - halo.vertices.len() as u32;
     parts.metal.indices.extend(halo.indices.iter().map(|i| i + off));
@@ -969,11 +1083,8 @@ pub fn build_dress(d: &Dress, parts: &mut DressParts, add_box: &dyn Fn(&mut Mesh
     for e in [-1.0f32, 1.0] {
         add_box(&mut parts.stone, at(hl - 0.3, e * (aw + 0.3), top + ah * 0.4), fwd * 0.3, side * 0.3, Vec3::Z * ah * 0.4);
     }
-    for k in 0..24 {
-        let a = k as f32 / 23.0 * std::f32::consts::PI;
-        let p = at(hl - 0.3, a.cos() * (aw + 0.3), top + ah * 0.8 + a.sin() * (aw + 0.3));
-        add_box(&mut parts.metal, p, fwd * 0.32, side * 0.25, Vec3::Z * 0.25);
-    }
+    ring_band(&mut parts.metal, at(hl - 0.3, 0.0, top + ah * 0.8), side, Vec3::Z, -fwd, aw + 0.05, aw + 0.55, 0.0, std::f32::consts::PI, 0.6);
+    ring_band(&mut parts.stone, at(hl - 0.36, 0.0, top + ah * 0.8), side, Vec3::Z, -fwd, aw + 0.55, aw + 0.75, 0.0, std::f32::consts::PI, 0.5);
     for k in 0..14 {
         let p = at(hl - 0.14, (r(500 + k) - 0.5) * aw * 1.7, top + 1.0 + r(520 + k) * (ah - 1.5));
         add_box(&mut parts.metal, p, fwd * 0.02, side * 0.07, Vec3::Z * 0.07);
@@ -1004,11 +1115,8 @@ pub fn build_dress(d: &Dress, parts: &mut DressParts, add_box: &dyn Fn(&mut Mesh
 
 /// A gilt ring with a boss in the middle, flat on a wall (`along` and up span it, `out` faces away from the wall).
 fn roundel(m: &mut MeshData, c: Vec3, along: Vec3, out: Vec3, rad: f32, add_box: &dyn Fn(&mut MeshData, Vec3, Vec3, Vec3, Vec3)) {
-    for k in 0..24 {
-        let a = k as f32 / 24.0 * std::f32::consts::TAU;
-        add_box(m, c + (along * a.cos() + Vec3::Z * a.sin()) * rad, along * rad * 0.14, out * 0.03, Vec3::Z * rad * 0.14);
-    }
-    add_box(m, c, along * rad * 0.32, out * 0.04, Vec3::Z * rad * 0.32);
+    ring_band(m, c, along, Vec3::Z, out, rad * 0.86, rad * 1.1, 0.0, std::f32::consts::TAU, 0.05);
+    ring_band(m, c + out * 0.01, along, Vec3::Z, out, 0.0, rad * 0.3, 0.0, std::f32::consts::TAU, 0.07);
     for k in 0..8 {
         let a = k as f32 / 8.0 * std::f32::consts::TAU;
         let p = c + (along * a.cos() + Vec3::Z * a.sin()) * rad * 0.62;
@@ -1045,6 +1153,9 @@ pub struct Trunk {
     pub points: Vec<[f32; 4]>,
     #[serde(default = "bark_default")]
     pub bark: [f32; 3],
+    /// Buttresses swelling out round its last point (a trunk's foot): how far, as a share of its radius.
+    #[serde(default)]
+    pub flare: f32,
 }
 
 fn bark_default() -> [f32; 3] {
@@ -1074,8 +1185,9 @@ pub fn build_trunk(t: &Trunk, m: &mut MeshData, seed: i64) {
         }
     }
     ring_c.push(*pts.last().unwrap());
-    let segs = 28usize;
+    let segs = 40usize;
     let base = m.vertices.len() as u32;
+    let total: f32 = ring_c.windows(2).map(|w| w[0].0.distance(w[1].0)).sum();
     let mut along = 0.0f32;
     let mut prev_side = Vec3::ZERO;
     for (k, &(c, rad)) in ring_c.iter().enumerate() {
@@ -1092,11 +1204,14 @@ pub fn build_trunk(t: &Trunk, m: &mut MeshData, seed: i64) {
             let a = j as f32 / segs as f32 * std::f32::consts::TAU;
             // furrows and swellings: the bark's ridges run along it, twisting slowly
             let twist = along * 0.03;
-            let furrow = 1.035 - 0.07 * ((a + twist) * 13.0).sin().abs() + 0.025 * ((a - twist * 2.0) * 31.0).sin();
-            let lump = 1.0 + 0.08 * (pnoise((a + twist) / std::f32::consts::TAU, along / 40.0, 6, seed as u64 + 71) - 0.5) * 2.0;
+            // an old trunk's shape: uneven swellings and hollows, buttresses near its foot
+            let u = (a + twist) / std::f32::consts::TAU;
+            let lump = 1.0 + 0.1 * (pnoise(u, along / 30.0, 5, seed as u64 + 71) - 0.5) * 2.0 + 0.04 * (pnoise(u, along / 9.0, 11, seed as u64 + 73) - 0.5) * 2.0;
+            let foot = if t.flare > 0.0 { (1.0 - (total - along) / (rad * 1.6)).clamp(0.0, 1.0).powf(2.0) } else { 0.0 };
+            let lobes = (0..5).map(|q| { let ph = hash(seed, q, 75) * std::f32::consts::TAU; let w = 0.6 + hash(seed, q, 77) * 0.8; ((a * 1.0 - ph).cos().max(0.0)).powf(6.0) * w }).sum::<f32>();
             let d = side * a.cos() + up * a.sin();
-            let p = c + d * rad * furrow * lump;
-            m.vertices.push(Vertex { pos: p.to_array(), normal: d.to_array(), uv: [j as f32 / segs as f32 * (circ / 5.5).round().max(1.0), along / 7.0] });
+            let p = c + d * rad * lump * (1.0 + foot * t.flare * (0.35 + lobes));
+            m.vertices.push(Vertex { pos: p.to_array(), normal: d.to_array(), uv: [j as f32 / segs as f32 * (circ / 13.0).round().max(1.0), along / 14.0] });
         }
     }
     let row = (segs + 1) as u32;
@@ -1136,34 +1251,47 @@ pub fn build_trunk(t: &Trunk, m: &mut MeshData, seed: i64) {
     }
 }
 
-/// Bark: deep dark furrows running along the picture's second direction between raised ridges, ridges broken across
-/// now and then, lichen flecks. Returns the colour and its normal map.
+/// Bark as old trees have it: broad uneven plates, longer than wide, split by deep dark cracks that follow the
+/// trunk (the picture's second direction), fine fibre along each plate, moss settled in and round the cracks.
+/// Returns the colour and its normal map.
 pub fn bark(n: usize) -> (Vec<u8>, Vec<u8>) {
     let mut out = vec![0u8; n * n * 4];
     let mut height = vec![0.0f32; n * n];
+    let ridges = 7.0;
     for j in 0..n {
         for i in 0..n {
             let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
-            let wob = (fbm(u, v, 4, 801, 3) - 0.5) * 0.12;
-            let ridge = ((u + wob) * 6.0).fract();
-            let r = (ridge - 0.5).abs() * 2.0; // 0 middle of a ridge, 1 in a furrow
-            let breaks = smooth(0.62, 0.7, pnoise(u, v, 10, 803));
-            let h = (1.0 - r * r) * (1.0 - breaks * 0.6) + fbm(u, v, 24, 805, 2) * 0.2;
+            // long ridges up the trunk, wandering, splitting and joining
+            let w = u * ridges + (fbm(u, v, 2, 801, 3) - 0.5) * 0.9 + (fbm(u, v, 7, 803, 2) - 0.5) * 0.35;
+            let col = w.floor();
+            let r = w - col;
+            // each ridge is broken across now and then into tall plates
+            let along = v * 3.0 + hash(col.rem_euclid(ridges) as i64, 0, 805) * 7.0;
+            let piece = along.floor();
+            let pf = along - piece;
+            let id = hash(col.rem_euclid(ridges) as i64, piece.rem_euclid(3.0) as i64, 807);
+            let furrow_w = 0.2 + fbm(u, v, 6, 809, 2) * 0.16;
+            let side = smooth(0.0, furrow_w, r) * smooth(1.0, 1.0 - furrow_w, r);
+            let gap = smooth(0.0, 0.035, pf) * smooth(1.0, 0.965, pf);
+            let plate = side * (0.35 + 0.65 * gap);
+            let fibre = ((v * 90.0 + fbm(u, v, 12, 813, 2) * 8.0 + u * 20.0).sin() * 0.5 + 0.5) * 0.05;
+            let h = plate.powf(0.7) * (0.8 + id * 0.25) - fibre * plate + fbm(u, v, 20, 815, 2) * 0.04;
             height[j * n + i] = h;
-            let furrow = 0.35 + 0.65 * smooth(0.0, 0.6, 1.0 - r);
-            let tone = 0.85 + fbm(u, v, 6, 807, 3) * 0.3;
-            let k = furrow * tone;
-            let lichen = smooth(0.66, 0.75, fbm(u, v, 12, 809, 3)) * (1.0 - r);
+            let tone = (0.78 + id * 0.3) * (0.86 + fbm(u, v, 5, 817, 3) * 0.28);
+            let k = tone * (0.16 + 0.84 * plate.powf(0.8)) * (0.95 - fibre * 0.5);
+            let base = [0.4 * k, 0.32 * k, 0.25 * k];
+            // moss: down in the furrows, in patches
+            let patch = smooth(0.5, 0.72, fbm(u, v, 3, 819, 3));
+            let moss = patch * (1.0 - smooth(0.1, 0.5, side)) * 0.8 + patch * 0.06;
+            let mc = [0.2 * tone, 0.34 * tone, 0.14 * tone];
             let p = (j * n + i) * 4;
-            let c = [0.42 * k, 0.32 * k, 0.24 * k];
-            let l = [0.5, 0.6, 0.38];
-            out[p] = srgb(c[0] + (l[0] * k - c[0]) * lichen * 0.6);
-            out[p + 1] = srgb(c[1] + (l[1] * k - c[1]) * lichen * 0.6);
-            out[p + 2] = srgb(c[2] + (l[2] * k - c[2]) * lichen * 0.6);
+            out[p] = srgb(base[0] + (mc[0] - base[0]) * moss);
+            out[p + 1] = srgb(base[1] + (mc[1] - base[1]) * moss);
+            out[p + 2] = srgb(base[2] + (mc[2] - base[2]) * moss);
             out[p + 3] = 255;
         }
     }
-    (out, normals_from(&height, n, n as f32 / 22.0))
+    (out, normals_from(&height, n, n as f32 / 20.0))
 }
 
 // ---------------------------------------------------------------- ground cover
@@ -1189,6 +1317,21 @@ pub struct CoverParts {
     pub leaves: Vec<(MeshData, [f32; 3])>,
     pub glowing: Vec<(MeshData, [f32; 3])>,
     pub stones: MeshData,
+}
+
+/// A flower's head: five petals round a small heart, tipped up and out a little (petals into `petals`, the heart into
+/// `heart`).
+fn bloom_head(petals: &mut MeshData, heart: &mut MeshData, at: Vec3, size: f32, out: Vec3, turn: f32, add_box: &dyn Fn(&mut MeshData, Vec3, Vec3, Vec3, Vec3)) {
+    let face = (out * 0.6 + Vec3::Z * 0.8).normalize();
+    let a0 = face.any_orthonormal_vector();
+    let b0 = face.cross(a0);
+    for p in 0..5 {
+        let a = p as f32 / 5.0 * std::f32::consts::TAU + turn * 6.0;
+        let d = a0 * a.cos() + b0 * a.sin();
+        let w = d.cross(face);
+        add_box(petals, at + d * size * 0.55 - face * size * 0.08, d * size * 0.45, w * size * 0.28, face * size * 0.05);
+    }
+    add_box(heart, at + face * size * 0.02, a0 * size * 0.18, b0 * size * 0.18, face * size * 0.08);
 }
 
 /// A fern: fronds arching out from the middle, each a chain of thin leaf boxes narrowing to its tip.
@@ -1228,8 +1371,8 @@ fn tuft(m: &mut MeshData, at: Vec3, size: f32, seed: i64, add_box: &dyn Fn(&mut 
 pub fn build_cover(c: &Cover, floor_at: &dyn Fn(f32, f32) -> Option<f32>, parts: &mut CoverParts, add_box: &dyn Fn(&mut MeshData, Vec3, Vec3, Vec3, Vec3), ball: &dyn Fn(f32) -> MeshData, seed: i64) {
     let kinds: Vec<&str> = c.kind.split(',').map(|s| s.trim()).collect();
     let area = std::f32::consts::PI * c.radius * c.radius;
-    let n = (area * c.density).min(6000.0) as i64;
-    let greens = [[0.32, 0.55, 0.22], [0.4, 0.62, 0.25], [0.28, 0.48, 0.3], [0.48, 0.6, 0.24]];
+    let n = (area * c.density).min(14000.0) as i64;
+    let greens = [[0.32, 0.55, 0.22], [0.4, 0.62, 0.25], [0.26, 0.4, 0.16], [0.48, 0.6, 0.24]];
     let mut ferns = MeshData::default();
     let mut grass = MeshData::default();
     let mut moss = MeshData::default();
@@ -1244,8 +1387,10 @@ pub fn build_cover(c: &Cover, floor_at: &dyn Fn(f32, f32) -> Option<f32>, parts:
         let a = hash(seed, k, 971) * std::f32::consts::TAU;
         let d = hash(seed, k, 973).sqrt() * c.radius;
         let (x, y) = (c.center[0] + a.cos() * d, c.center[1] + a.sin() * d);
-        // in clumps: a smooth chance across the ground
-        if pnoise(x / 23.0, y / 23.0, 1024, seed as u64 + 977) < 0.42 {
+        // in drifts and clumps: a smooth chance across the ground, at two sizes
+        // (the noise's grid is 1024 cells: one cell to every 31 m, and to every 7 m)
+        let drift = pnoise(x / 31.0 / 1024.0, y / 31.0 / 1024.0, 1024, seed as u64 + 977) * 0.65 + pnoise(x / 7.0 / 1024.0, y / 7.0 / 1024.0, 1024, seed as u64 + 978) * 0.35;
+        if drift < 0.56 {
             continue;
         }
         let Some(z) = floor_at(x, y) else { continue };
@@ -1256,7 +1401,11 @@ pub fn build_cover(c: &Cover, floor_at: &dyn Fn(f32, f32) -> Option<f32>, parts:
             "ferns" => fern(&mut ferns, at, 1.5 * s, seed * 7919 + k, add_box),
             "glowferns" => fern(&mut glow, at, 1.1 * s, seed * 7919 + k, add_box),
             "grass" => tuft(&mut grass, at, 0.7 * s, seed * 7919 + k, add_box),
-            "moss" => put_ball(&mut moss, at, 0.7 * s, 0.3),
+            "moss" => {
+                for q in 0..6 {
+                    put_ball(&mut moss, at + Vec3::new(hash(k, q, 989) - 0.5, hash(k, q, 991) - 0.5, 0.0) * 2.2 * s, (0.8 + hash(k, q, 993) * 0.7) * s, 0.22);
+                }
+            }
             "pebbles" => {
                 for q in 0..3 {
                     put_ball(&mut parts.stones, at + Vec3::new(hash(k, q, 983) - 0.5, hash(k, q, 985) - 0.5, 0.0) * 0.8, 0.1 + hash(k, q, 987) * 0.18, 0.9);
@@ -1314,7 +1463,9 @@ pub fn build_helix(h: &Helix, wood: &mut MeshData, rope: &mut MeshData, lamps: &
         let tang = Vec3::new(-a.sin(), a.cos(), 0.0);
         let tread = (length / steps as f32).max(0.6) * 0.55;
         let p = at(t, mid_r);
-        add_box(wood, p, out * h.width * 0.5, tang * tread, Vec3::Z * 0.06);
+        add_box(wood, p, out * h.width * 0.5, tang * tread, Vec3::Z * 0.12);
+        // a stringer along the outer edge, under the treads
+        add_box(wood, at(t, h.radius + h.width - 0.05) - Vec3::Z * 0.25, out * 0.08, tang * tread * 1.05, Vec3::Z * 0.2);
         // a bracket under every other tread, into the trunk
         if k % 2 == 0 {
             let inner = at(t, h.radius + 0.1) - Vec3::Z * 0.4;
@@ -1324,7 +1475,7 @@ pub fn build_helix(h: &Helix, wood: &mut MeshData, rope: &mut MeshData, lamps: &
         // a post every few treads at the outer edge, the rail from post to post
         if k % 4 == 0 {
             let base = at(t, h.radius + h.width - 0.1);
-            add_box(wood, base + Vec3::Z * 0.55, out * 0.05, tang * 0.05, Vec3::Z * 0.55);
+            add_box(wood, base + Vec3::Z * 0.55, out * 0.09, tang * 0.09, Vec3::Z * 0.6);
             if k + 4 < steps {
                 let t2 = (k as f32 + 4.5) / steps as f32;
                 let (a0, a1) = (base + Vec3::Z * 1.05, at(t2, h.radius + h.width - 0.1) + Vec3::Z * 1.05);
@@ -1333,12 +1484,37 @@ pub fn build_helix(h: &Helix, wood: &mut MeshData, rope: &mut MeshData, lamps: &
                     let (u0, u1) = (q as f32 / n as f32, (q + 1) as f32 / n as f32);
                     let sag = |u: f32| Vec3::Z * -0.12 * (u * std::f32::consts::PI).sin();
                     let (p0, p1) = (a0.lerp(a1, u0) + sag(u0), a0.lerp(a1, u1) + sag(u1));
-                    add_box(rope, (p0 + p1) * 0.5, (p1 - p0) * 0.5, out * 0.025, Vec3::Z * 0.025);
+                    add_box(rope, (p0 + p1) * 0.5, (p1 - p0) * 0.5, out * 0.05, Vec3::Z * 0.05);
                 }
             }
         }
-        if k % 24 == 12 {
-            lamps.push(at(t, h.radius + h.width + 0.2) + Vec3::Z * 1.3);
+        if k % 12 == 6 {
+            let post = at(t, h.radius + h.width - 0.1);
+            add_box(wood, post + Vec3::Z * 1.0, out * 0.09, tang * 0.09, Vec3::Z * 1.0);
+            add_box(wood, post + Vec3::Z * 1.95 + out * 0.3, out * 0.35, tang * 0.05, Vec3::Z * 0.05);
+            lamps.push(post + out * 0.62 + Vec3::Z * 1.6);
         }
     }
+}
+
+/// A woven carpet: a field of small diamonds in two reds, a gold-and-dark border down both edges (the picture's first
+/// direction runs across the carpet), the weave's fine grain.
+pub fn carpet(n: usize) -> Vec<u8> {
+    let mut out = vec![0u8; n * n * 4];
+    for j in 0..n {
+        for i in 0..n {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            let weave = 0.92 + (((i / 2 + j / 2) % 2) as f32) * 0.08;
+            let du = ((u * 3.0).fract() - 0.5).abs();
+            let dv = ((v * 3.0).fract() - 0.5).abs();
+            let diamond = du + dv;
+            let c = if diamond < 0.18 { [0.8, 0.6, 0.25] } else if diamond < 0.24 { [0.18, 0.06, 0.06] } else if diamond > 0.46 { [0.45, 0.06, 0.08] } else { [0.62, 0.1, 0.11] };
+            let p = (j * n + i) * 4;
+            for ch in 0..3 {
+                out[p + ch] = srgb(c[ch] * weave);
+            }
+            out[p + 3] = 255;
+        }
+    }
+    out
 }
