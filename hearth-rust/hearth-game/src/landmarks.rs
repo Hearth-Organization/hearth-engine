@@ -1341,6 +1341,38 @@ pub fn demon_gate(seed: u64) -> Building {
     b.finish()
 }
 
+/// A demon lord's black tower standing alone, half drowned: a tall square horned tower under a steep spire, a
+/// broken ring of black stones round its foot and a stair of blocks up to its door (on -Y).
+pub fn dark_spire(seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    b.boxa(Surface::Stone, Vec3::new(-11.0, -11.0, -4.0), Vec3::new(11.0, 11.0, 2.0));
+    horned_tower(&mut b, Vec3::ZERO, 15.0, 74.0, 34.0);
+    // a balcony ring of battlements part way up
+    battlements(&mut b, Vec3::new(-8.2, -8.2, 46.0), Vec3::new(8.2, -8.2, 46.0), 0.6);
+    battlements(&mut b, Vec3::new(8.2, 8.2, 46.0), Vec3::new(-8.2, 8.2, 46.0), 0.6);
+    b.boxa(Surface::Stone, Vec3::new(-8.2, -8.2, 45.0), Vec3::new(8.2, 8.2, 46.0));
+    // the door and its stair
+    b.boxa(Surface::Door, Vec3::new(-2.2, -7.62, 2.0), Vec3::new(2.2, -7.52, 9.0));
+    for j in 0..4 {
+        let y = -11.0 - j as f32 * 1.6;
+        b.boxa(Surface::Stone, Vec3::new(-3.0, y - 1.6, -3.0), Vec3::new(3.0, y, 1.6 - j as f32 * 0.5));
+    }
+    // the broken ring: leaning black stones round it
+    for j in 0..11 {
+        let a = j as f32 / 11.0 * std::f32::consts::TAU + rnd(&mut s) * 0.2;
+        if (a - 4.71).abs() < 0.35 {
+            continue; // the way to the door
+        }
+        let r = 24.0 + rnd(&mut s) * 3.0;
+        let h = 6.0 + rnd(&mut s) * 9.0;
+        let p = Vec3::new(a.cos() * r, a.sin() * r, h / 2.0 - 2.0);
+        b.boxr(Surface::Stone, p, Vec3::new(2.4, 2.0, h + 2.0), Quat::from_rotation_z(a) * Quat::from_rotation_x((rnd(&mut s) - 0.5) * 0.4));
+        b.cone(Surface::Stone, p + Vec3::Z * (h / 2.0 + 1.0), 1.2, 2.5, 4);
+    }
+    b.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1367,6 +1399,7 @@ mod tests {
         assert!(whole(&domed_temple(13, 1.0)));
         assert!(whole(&desert_gate(15)));
         assert!(whole(&demon_gate(21)));
+        assert!(whole(&dark_spire(25)));
         assert!(whole(&demon_wall_tower(23, 11.0)));
         assert!(whole(&desert_palace(17, 1.0)));
         let (f, t) = palm(1, 12.0);

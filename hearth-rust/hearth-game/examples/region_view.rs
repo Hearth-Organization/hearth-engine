@@ -182,6 +182,20 @@ struct Stack {
     height: f64,
 }
 
+/// A marsh: low wet ground broken into winding pools and channels among reed beds, all at one water level.
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Marsh {
+    name: String,
+    outline: Vec<[f64; 2]>,
+    /// The water's height (feet above the sea).
+    level: f64,
+    /// 0 to 1 how much of it is open water (0: 0.45).
+    pools: f64,
+    /// Feet across a typical pool (0: 300).
+    size: f64,
+}
+
 #[derive(Deserialize, Default, Clone)]
 #[serde(default)]
 struct View {
@@ -225,6 +239,8 @@ struct RegionFile {
     floating: Vec<Floating>,
     /// Sea stacks: pillars of rock standing out of the sea.
     stacks: Vec<Stack>,
+    /// Marshes: pools and channels among reed beds.
+    marshes: Vec<Marsh>,
     /// The town houses' kind when not the look's own: "stilt" (huts on posts, for marsh and shore towns), "dwarf".
     houses: String,
     /// How many lone trees stand on open ground, over the look's own (0: keep the look's).
@@ -427,6 +443,7 @@ struct Land {
     woods: Vec<(Shape, Area)>,
     farms: Vec<(Shape, Area)>,
     dunes: Vec<(Shape, Dunes)>,
+    marshes: Vec<(Shape, Marsh)>,
     cover: Option<Cover>,
     /// The town and castle pads' heights (metres), worked out before the pads flatten the ground.
     pads: Vec<([f64; 2], f64, f64, f64)>,
@@ -459,14 +476,7 @@ impl Land {
             let body = f.powf(1.2 + r.sharp * 0.6);
             h += r.height * FT * crest * body * (1.0 - r.sharp * 0.45 + r.sharp * 0.9 * peaks);
         }
-        for hl in &self.f.hills {
-            let (dx, dy) = (x - hl.at[0] * FT, y - hl.at[1] * FT);
-            let rr = hl.radius * FT;
-            let d2 = (dx * dx + dy * dy) / (rr * rr);
-            if d2 < 9.0 {
-                h += hl.height * FT * (-d2 * 1.6).exp() * (0.85 + 0.3 * fbm(x / 300.0, y / 300.0, 53, 3) as f64);
-            }
-        }
+        h += self.hills_at(x, y);
         // sand seas: rows of dunes across the wind, a long gentle back and a steep slip face, the crests wandering
         // and breaking, big and small, on broad swells
         for (sh, du) in &self.dunes {
@@ -488,6 +498,20 @@ impl Land {
             let size = 0.5 + 0.7 * fbm(v / (sp * 3.0), u / (sp * 3.0), 407, 3) as f64;
             let swell = fbm(x / (sp * 6.0), y / (sp * 6.0), 409, 3) as f64;
             h += du.height * FT * fade * (prof * size + swell * 0.9);
+        }
+        h
+    }
+
+    /// The designed hills' rise at a spot (metres).
+    fn hills_at(&self, x: f64, y: f64) -> f64 {
+        let mut h = 0.0;
+        for hl in &self.f.hills {
+            let (dx, dy) = (x - hl.at[0] * FT, y - hl.at[1] * FT);
+            let rr = hl.radius * FT;
+            let d2 = (dx * dx + dy * dy) / (rr * rr);
+            if d2 < 9.0 {
+                h += hl.height * FT * (-d2 * 1.6).exp() * (0.85 + 0.3 * fbm(x / 300.0, y / 300.0, 53, 3) as f64);
+            }
         }
         h
     }
@@ -587,6 +611,25 @@ impl Land {
                 h = h + (shore - h) * w;
             }
         }
+        // marshes: the ground eased down to just about the water, rising a little into reed beds and hummocks and
+        // dipping under it into winding pools and channels
+        for (sh, m) in &self.marshes {
+            if !sh.line.near_box(x, y, 400.0) && !sh.inside(x, y) {
+                continue;
+            }
+            let w = smooth(-350.0, 250.0, sh.sdist(x, y));
+            if w <= 0.0 {
+                continue;
+            }
+            let (level, pools, size) = (m.level * FT, if m.pools > 0.0 { m.pools } else { 0.45 }, if m.size > 0.0 { m.size * FT } else { 300.0 * FT });
+            let warp = (fbm(x / (size * 3.0), y / (size * 3.0), 455, 2) as f64 - 0.5) * size * 1.5;
+            let n = fbm((x + warp) / size, (y - warp) / size, 451, 4) as f64 * 0.8 + fbm(x / (size * 0.25), y / (size * 0.25), 453, 2) as f64 * 0.2;
+            // fbm's middle is near 0.5: shift it so about `pools` of the ground lies under the water
+            let t = (n - 0.5) * 3.2 + 0.5 - pools;
+            // the designed hills still rise out of it as islands
+            let target = level + (t * 7.0).clamp(-2.6, 2.4) + (fbm(x / 6.0, y / 6.0, 457, 2) as f64 - 0.5) * 0.25 + self.hills_at(x, y);
+            h = h + (target - h) * w;
+        }
         // sea stacks: pillars of rock standing straight up out of the water, a little wider at the foot
         for st in &self.f.stacks {
             let (cx, cy, r) = (st.at[0] * FT, st.at[1] * FT, st.radius * FT);
@@ -609,6 +652,11 @@ impl Land {
         (x * x + y * y) / (2.0 * R_M)
     }
 
+    /// The water's height (metres) of the marsh a spot is in or near.
+    fn marsh_level(&self, x: f64, y: f64) -> Option<f64> {
+        self.marshes.iter().find(|(sh, _)| sh.sdist(x, y) > -300.0).map(|(_, m)| m.level * FT)
+    }
+
     fn water_level_near(&self, x: f64, y: f64) -> Option<f64> {
         for (l, r) in &self.rivers {
             if l.near_box(x, y, 200.0) && l.dist(x, y).0 < r.width[0].max(r.width[1]) * FT {
@@ -618,6 +666,11 @@ impl Land {
         for (sh, lk) in &self.lakes {
             if sh.line.near_box(x, y, 50.0) && sh.sdist(x, y) > -30.0 {
                 return Some(lk.level * FT);
+            }
+        }
+        for (sh, m) in &self.marshes {
+            if sh.line.near_box(x, y, 50.0) && sh.sdist(x, y) > -300.0 {
+                return Some(m.level * FT);
             }
         }
         if let Some((sd, c)) = self.sea(x, y) {
@@ -651,6 +704,7 @@ fn load(path: &std::path::Path) -> Land {
     let woods = f.woods.iter().map(|a| (Shape::new(&a.outline), a.clone())).collect();
     let farms = f.farmland.iter().map(|a| (Shape::new(&a.outline), a.clone())).collect();
     let dunes = f.dunes.iter().map(|d| (Shape::new(&d.outline), d.clone())).collect();
+    let marshes = f.marshes.iter().map(|m| (Shape::new(&m.outline), m.clone())).collect();
     let mut towns = f.towns.clone();
     let castles = f.castles.clone();
     let mut roads: Vec<(Line, Road, Vec<f64>)> = f.roads.iter().map(|r| (Line::new(&r.points), r.clone(), Vec::new())).collect();
@@ -678,7 +732,7 @@ fn load(path: &std::path::Path) -> Land {
             }
         }
     }
-    let mut land = Land { f, ridges, rivers, lakes, coast, islands, roads: Vec::new(), towns, castles, woods, farms, dunes, cover: None, pads: Vec::new() };
+    let mut land = Land { f, ridges, rivers, lakes, coast, islands, roads: Vec::new(), towns, castles, woods, farms, dunes, marshes, cover: None, pads: Vec::new() };
     // pads: towns sit on their middle's ground; castles on theirs
     let mut pads = Vec::new();
     for t in &land.towns {
@@ -1882,7 +1936,9 @@ fn main() {
                     let wd = spec.width + 0.4 + 2.0 * eave;
                     // stay off other roads and the water, and out of each other's way
                     let back = (x + n[0] * spec.depth as f64 * 0.8, y + n[1] * spec.depth as f64 * 0.8);
-                    let wet = land.water_level_near(back.0, back.1).is_some() || land.water_level_near(x, y).is_some();
+                    // in a marsh, huts on stilts stand out over the shallows; other houses keep to dry ground
+                    let wet_at = |x: f64, y: f64| match land.marsh_level(x, y) { Some(l) => land.height(x, y) < l + if stilts { -1.8 } else { 0.3 }, None => land.water_level_near(x, y).is_some() };
+                    let wet = wet_at(back.0, back.1) || wet_at(x, y);
                     let on_other = { let (dd, kk) = cov.road_dist(back.0, back.1); dd - 12.0 < 1.5 && land.roads[kk.min(land.roads.len() - 1)].0.p != l.p };
                     let rows = if t.walls && d < rad * 0.9 { 2 } else { 1 };
                     for row in 0..rows {
@@ -2021,6 +2077,7 @@ fn main() {
             "windmill" => hearth_game::landmarks::windmill(th.seed + 3),
             "spire" => hearth_game::landmarks::sun_spire(th.seed + 3),
             "ruins" => hearth_game::landmarks::sand_ruins(th.seed + 3, 1.0),
+            "dark_spire" => hearth_game::landmarks::dark_spire(th.seed + 3),
             "hold_gate" => hearth_game::landmarks::dwarf_gate(th.seed + 3, 1.6),
             "mine" => hearth_game::landmarks::mine_mouth(th.seed + 3),
             "temple" if lk.steppe => hearth_game::landmarks::standing_stones(th.seed + 5, 12.0),
@@ -2037,7 +2094,7 @@ fn main() {
             _ => hearth_game::landmarks::cottage(th.seed + 7),
         };
         built.add(&b, tr);
-        let room = match th.kind.as_str() { "spire" => 150.0, "ruins" => 90.0, "hold_gate" => 180.0, "mine" => 30.0, _ => 24.0 };
+        let room = match th.kind.as_str() { "spire" => 150.0, "ruins" => 90.0, "dark_spire" => 60.0, "hold_gate" => 180.0, "mine" => 30.0, _ => 24.0 };
         claim(&mut occupied, Vec3::new(x as f32, y as f32 - if room > 30.0 { 0.0 } else { 10.0 }, 0.0), 0.0, room, room, false);
         if th.kind == "farm" {
             // a barn beside the house
@@ -2171,7 +2228,10 @@ fn main() {
             if e > lk.tree_line + (fbm(x / 400.0, y / 400.0, 191, 3) as f64 - 0.5) * 300.0 {
                 continue;
             }
-            if land.water_level_near(x, y).is_some() || on_road(x, y, 2.5) {
+            // in a marsh trees grow on the hummocks, and dead ones stand drowned in the shallows too
+            let marsh_l = land.marsh_level(x, y);
+            let wet = match marsh_l { Some(l) => land.height(x, y) < l - 1.0, None => land.water_level_near(x, y).is_some() };
+            if wet || on_road(x, y, 2.5) {
                 continue;
             }
             if occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) {
@@ -2241,6 +2301,11 @@ fn main() {
                 // open ground: copses and lone trees
                 p = (((fbm(x / 240.0, y / 240.0, 199, 4) - 0.6) * 1.8).clamp(0.0, 0.5) + 0.006) * lk.wild_trees;
                 pine = lk.northern;
+            }
+            if let Some(l) = marsh_l {
+                if !dead && land.height(x, y) < l + 0.3 {
+                    p = 0.0;
+                }
             }
             if hash(x as i64, y as i64, 9) < p {
                 let z = mz(x, y);
@@ -2426,6 +2491,11 @@ fn main() {
         let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (lake.level * FT - Land::drop(c[0], c[1])) as f32), size: [(hi[0] - lo[0]) as f32 + 40.0, (hi[1] - lo[1]) as f32 + 40.0], color: lk.water, absorb: lk.absorb, reflections: 0.9, ripples: 0.6, foam: 0.3, ..Water::default() });
     }
+    for (sh, m) in &land.marshes {
+        let (lo, hi) = (sh.line.lo, sh.line.hi);
+        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (m.level * FT - Land::drop(c[0], c[1])) as f32), size: [(hi[0] - lo[0]) as f32 + 700.0, (hi[1] - lo[1]) as f32 + 700.0], color: [0.11, 0.12, 0.06], absorb: [0.30, 0.24, 0.34], reflections: 0.85, ripples: 0.3, ripple_size: 0.8, foam: 0.0, ..Water::default() });
+    }
     for (c, r) in &fountains {
         waters.push(Water { center: *c, size: [r * 1.5, r * 1.5], color: [0.02, 0.10, 0.12], absorb: [0.6, 0.15, 0.1], reflections: 0.8, ripples: 1.2, ripple_size: 0.4, foam: 0.0, ..Water::default() });
     }
@@ -2585,6 +2655,16 @@ fn main() {
                     let (kind, amount, tall) = if w[WHEAT] > 0.5 { (1, w[WHEAT], 1.05) } else if w[CROP] > 0.5 { (2, w[CROP], 0.5) } else if w[GOLDEN] > grass.max(0.3) { (4, w[GOLDEN], 0.55) } else if w[MEADOW] > 0.45 && hash(x as i64, y as i64, 229) < 0.35 { (3, w[MEADOW], 0.5) } else { (0, grass + w[LITTER] * 0.3, 0.45) };
                     // the desert's sand grows only a thin scatter of grass; fields and crops keep theirs
                     let amount = if kind == 0 || kind == 4 { amount * lk.tufts } else { amount };
+                    // reed beds: tall and thick along a marsh's pools
+                    let marsh = land.marshes.iter().find(|(sh, _)| sh.sdist(x, y) > -200.0).map(|(_, m)| m.level * FT);
+                    let (kind, amount, tall) = match marsh {
+                        Some(l) if land.height(x, y) < l + 1.3 => {
+                            // thinner and shorter right at the water's edge, thick and tall a little way up the bank
+                            let up = ((land.height(x, y) - l - 0.5) / 0.6).clamp(0.0, 1.0) as f32;
+                            (if hash(x as i64, y as i64, 243) < 0.3 { 4 } else { 0 }, 0.35 + 0.5 * up, 0.7 + 0.9 * up + hash((x * 3.0) as i64, (y * 3.0) as i64, 247) * 0.9)
+                        }
+                        _ => (kind, amount, tall),
+                    };
                     if hash((x * 7.0) as i64, (y * 7.0) as i64, 233) > amount * 1.15 {
                         continue;
                     }
