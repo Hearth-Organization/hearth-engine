@@ -783,6 +783,235 @@ pub fn demon_temple(seed: u64, size: f32) -> Building {
     b.finish()
 }
 
+/// A finished building's parts turned by `rot` and moved by `off`, added into `b`.
+fn merge_building(b: &mut Builder, from: &Building, rot: Quat, off: Vec3) {
+    for (sf, m) in &from.parts {
+        let dst = b.mesh(*sf);
+        let base = dst.vertices.len() as u32;
+        dst.vertices.extend(m.vertices.iter().map(|v| {
+            let mut v = *v;
+            v.pos = (rot * Vec3::from(v.pos) + off).into();
+            v.normal = (rot * Vec3::from(v.normal)).into();
+            v
+        }));
+        dst.indices.extend(m.indices.iter().map(|i| i + base));
+    }
+}
+
+/// A flat-topped white bastion: a pointed (arrowhead) platform jutting out from a fort's corner, its tip at
+/// `c + out * r`, with a parapet round its top and a small round sentry box on the point.
+fn bastion(b: &mut Builder, c: Vec3, out: Vec3, r: f32, h: f32) {
+    let side = Vec3::new(-out.y, out.x, 0.0);
+    let pts = [c - side * r * 0.75, c + out * r * 0.5 - side * r * 0.75, c + out * r, c + out * r * 0.5 + side * r * 0.75, c + side * r * 0.75];
+    // the body: boxes along the arrowhead's faces, plus its core
+    b.boxa(Surface::Stone, c + Vec3::new(-r * 0.75, -r * 0.75, -1.5), c + Vec3::new(r * 0.75, r * 0.75, h));
+    for i in 0..4 {
+        let (p, q) = (pts[i], pts[i + 1]);
+        let dir = (q - p).normalize();
+        let len = (q - p).length();
+        let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+        let inward = Vec3::new(dir.y, -dir.x, 0.0) * -1.0;
+        b.boxr(Surface::Plaster, (p + q) * 0.5 + inward * (r * 0.3) + Vec3::Z * ((h - 1.5) / 2.0), Vec3::new(len + 0.6, r * 0.6, h + 1.5), rot);
+        parapet(b, p + Vec3::Z * h, q + Vec3::Z * h, 1.1, false);
+    }
+    b.boxr(Surface::Plaster, c + out * (r * 0.62) + Vec3::Z * ((h - 1.5) / 2.0), Vec3::new(r * 0.9, r * 0.9, h + 1.5), Quat::from_rotation_z(out.y.atan2(out.x) + std::f32::consts::FRAC_PI_4));
+    let tip = c + out * (r - 1.0);
+    b.cyl(Surface::Plaster, tip + Vec3::Z * h, 1.1, 2.4, 10, false);
+    b.cone(Surface::Frame, tip + Vec3::Z * (h + 2.4), 1.4, 1.6, 10);
+    b.boxa(Surface::Glass, tip + Vec3::new(-0.3, -1.15, h + 1.0), tip + Vec3::new(0.3, 1.15, h + 1.8));
+}
+
+/// An island fortress, its gate on -Y: low thick white walls with pointed bastions at the corners, a gate with a
+/// turquoise-roofed belfry, and in the court the governor's house (two storeys of arcades under a big hipped
+/// roof), a tall white watchtower with a lantern, barracks and palms' room. `size` scales it (1: about 460 ft).
+pub fn island_fort(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let k = size;
+    let half = 62.0 * k;
+    let wall_h = 9.0 * k;
+    let t = 4.0 * k;
+    let corners = [Vec3::new(-half, -half, 0.0), Vec3::new(half, -half, 0.0), Vec3::new(half, half, 0.0), Vec3::new(-half, half, 0.0)];
+    for i in 0..4 {
+        let (a, c) = (corners[i], corners[(i + 1) % 4]);
+        let runs = if i == 0 { vec![(a, Vec3::new(-7.0 * k, -half, 0.0)), (Vec3::new(7.0 * k, -half, 0.0), c)] } else { vec![(a, c)] };
+        for (p, q) in runs {
+            let dir = (q - p).normalize();
+            let len = (q - p).length();
+            let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+            b.boxr(Surface::Plaster, (p + q) * 0.5 + Vec3::Z * ((wall_h - 1.5) / 2.0), Vec3::new(len, t, wall_h + 1.5), rot);
+            // a sloped stone foot (a glacis) along the outside
+            let out = Vec3::new(dir.y, -dir.x, 0.0);
+            b.boxr(Surface::Stone, (p + q) * 0.5 + out * (t * 0.5 + 0.6) + Vec3::Z * 0.8, Vec3::new(len, 2.6, 3.4), rot * Quat::from_rotation_x(0.5));
+            parapet(&mut b, p + out * (t / 2.0 - 0.2) + Vec3::Z * wall_h, q + out * (t / 2.0 - 0.2) + Vec3::Z * wall_h, 1.0, false);
+            b.boxr(Surface::Frame, (p + q) * 0.5 + out * (t / 2.0 + 0.05) + Vec3::Z * (wall_h - 0.6), Vec3::new(len, 0.2, 0.5), rot);
+        }
+    }
+    for c in corners {
+        let out = Vec3::new(c.x.signum(), c.y.signum(), 0.0).normalize();
+        bastion(&mut b, c, out, 14.0 * k, wall_h + 0.5 * k);
+    }
+    // the gate: a block with a round arch, a belfry over it under a little hipped roof
+    b.boxa(Surface::Plaster, Vec3::new(-8.0 * k, -half - 3.5 * k, -1.5), Vec3::new(8.0 * k, -half + 4.0 * k, wall_h + 4.0 * k));
+    b.boxa(Surface::Door, Vec3::new(-2.6 * k, -half - 3.6 * k, 0.0), Vec3::new(2.6 * k, -half - 3.4 * k, 5.6 * k));
+    b.cyl(Surface::Stone, Vec3::new(0.0, -half - 3.55 * k, 5.6 * k), 2.8 * k, 0.4, 12, false);
+    parapet(&mut b, Vec3::new(-8.0 * k, -half - 3.5 * k, wall_h + 4.0 * k), Vec3::new(8.0 * k, -half - 3.5 * k, wall_h + 4.0 * k), 1.0, true);
+    let bz = wall_h + 4.0 * k;
+    for (px, py) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        b.boxa(Surface::Plaster, Vec3::new(px * 2.2 * k - 0.4, -half + py * 2.2 * k - 0.4, bz), Vec3::new(px * 2.2 * k + 0.4, -half + py * 2.2 * k + 0.4, bz + 5.0 * k));
+    }
+    b.cyl(Surface::Door, Vec3::new(0.0, -half, bz + 2.6 * k), 1.0 * k, 1.8 * k, 10, true);
+    hip_roof(&mut b, Vec3::new(0.0, -half, 0.0), 5.4 * k, 5.4 * k, bz + 5.0 * k, 3.4 * k, 0.6 * k, Surface::Slate);
+    // the governor's house across the back of the court
+    let (gw, gd, fh) = (56.0 * k, 20.0 * k, 6.0 * k);
+    let gy = half * 0.38;
+    b.boxa(Surface::Stone, Vec3::new(-gw / 2.0 - 1.0, gy - gd / 2.0 - 4.0 * k, -1.5), Vec3::new(gw / 2.0 + 1.0, gy + gd / 2.0 + 1.0, 1.6 * k));
+    b.boxa(Surface::Plaster, Vec3::new(-gw / 2.0, gy - gd / 2.0, 1.6 * k), Vec3::new(gw / 2.0, gy + gd / 2.0, 1.6 * k + 2.0 * fh));
+    // two storeys of arcade across the front
+    let n = 11;
+    for f in 0..2 {
+        let z = 1.6 * k + f as f32 * fh;
+        let y = gy - gd / 2.0 - 4.0 * k;
+        b.boxa(Surface::Timber, Vec3::new(-gw / 2.0, y, z + fh - 0.5), Vec3::new(gw / 2.0, gy - gd / 2.0, z + fh));
+        for i in 0..=n {
+            let x = -gw / 2.0 + 0.5 + i as f32 * (gw - 1.0) / n as f32;
+            b.cyl(Surface::Plaster, Vec3::new(x, y + 0.6, z), 0.5 * k, fh - 0.5, 8, false);
+        }
+        b.boxa(Surface::Frame, Vec3::new(-gw / 2.0, y, z + fh), Vec3::new(gw / 2.0, y + 0.3, z + fh + 1.0));
+        shuttered_row(&mut b, Vec3::new(-gw / 2.0 + 2.0, gy - gd / 2.0 - 0.02, z + 1.2 * k), Vec3::new(gw / 2.0 - 2.0, gy - gd / 2.0 - 0.02, z + 1.2 * k), -Vec3::Y, n as u32, 1.3 * k, 3.0 * k);
+    }
+    hip_roof(&mut b, Vec3::new(0.0, gy - 2.0 * k, 0.0), gw + 1.0, gd + 4.0 * k, 1.6 * k + 2.0 * fh, 9.0 * k, 1.4 * k, Surface::Terracotta);
+    // the watchtower, white and tall, with a lantern
+    let wx = if rnd(&mut s) < 0.5 { -half * 0.55 } else { half * 0.55 };
+    let wc = Vec3::new(wx, -half * 0.25, 0.0);
+    let wh = 34.0 * k;
+    b.boxa(Surface::Plaster, wc + Vec3::new(-4.0 * k, -4.0 * k, -1.5), wc + Vec3::new(4.0 * k, 4.0 * k, wh));
+    for z in [wh * 0.3, wh * 0.6] {
+        b.boxa(Surface::Frame, wc + Vec3::new(-4.2 * k, -4.2 * k, z), wc + Vec3::new(4.2 * k, 4.2 * k, z + 0.6));
+        b.boxa(Surface::Glass, wc + Vec3::new(-0.6 * k, -4.1 * k, z + 2.0 * k), wc + Vec3::new(0.6 * k, -3.9 * k, z + 4.0 * k));
+    }
+    parapet(&mut b, wc + Vec3::new(-4.0 * k, -4.0 * k, wh), wc + Vec3::new(4.0 * k, -4.0 * k, wh), 1.0, false);
+    parapet(&mut b, wc + Vec3::new(4.0 * k, -4.0 * k, wh), wc + Vec3::new(4.0 * k, 4.0 * k, wh), 1.0, false);
+    parapet(&mut b, wc + Vec3::new(4.0 * k, 4.0 * k, wh), wc + Vec3::new(-4.0 * k, 4.0 * k, wh), 1.0, false);
+    parapet(&mut b, wc + Vec3::new(-4.0 * k, 4.0 * k, wh), wc + Vec3::new(-4.0 * k, -4.0 * k, wh), 1.0, false);
+    b.cyl(Surface::Glass, wc + Vec3::Z * wh, 2.0 * k, 3.0 * k, 12, false);
+    b.cone(Surface::Frame, wc + Vec3::Z * (wh + 3.0 * k), 2.6 * k, 2.6 * k, 12);
+    // barracks along one side wall
+    let bx = -wx.signum() * (half - t - 5.0 * k);
+    b.boxa(Surface::Plaster, Vec3::new(bx - 5.0 * k, -half * 0.6, 0.0), Vec3::new(bx + 5.0 * k, half * 0.05, 5.0 * k));
+    shuttered_row(&mut b, Vec3::new(bx + wx.signum() * 5.02 * k, -half * 0.55, 1.6 * k), Vec3::new(bx + wx.signum() * 5.02 * k, 0.0, 1.6 * k), Vec3::X * wx.signum(), 6, 1.0 * k, 2.0 * k);
+    let mut roof = Builder::new();
+    hip_roof(&mut roof, Vec3::ZERO, half * 0.65, 10.0 * k, 0.0, 3.4 * k, 0.8 * k, Surface::Terracotta);
+    merge_turned(&mut b, roof, Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(bx, -half * 0.275, 5.0 * k));
+    b.finish()
+}
+
+/// A square tower of black stone under a four-sided spire, with horns at its foot and a ring of spikes.
+fn horned_tower(b: &mut Builder, c: Vec3, w: f32, h: f32, spire: f32) {
+    b.boxa(Surface::Stone, c + Vec3::new(-w / 2.0, -w / 2.0, -1.5), c + Vec3::new(w / 2.0, w / 2.0, h));
+    b.boxa(Surface::Stone, c + Vec3::new(-w / 2.0 - 0.5, -w / 2.0 - 0.5, h - 1.2), c + Vec3::new(w / 2.0 + 0.5, w / 2.0 + 0.5, h));
+    for k in 0..4 {
+        let a = k as f32 * std::f32::consts::FRAC_PI_2;
+        let n = Vec3::new(a.cos(), a.sin(), 0.0);
+        let rot = Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2);
+        b.boxr(Surface::Glass, c + n * (w / 2.0 + 0.02) + Vec3::Z * (h * 0.7), Vec3::new(w * 0.18, 0.12, h * 0.18), rot);
+        b.boxr(Surface::Frame, c + n * (w / 2.0 + 0.04) + Vec3::Z * (h * 0.7), Vec3::new(w * 0.26, 0.1, h * 0.22), rot);
+        // a horn at each face, curving up and out
+        let at = c + n * (w / 2.0) + Vec3::Z * h;
+        b.boxr(Surface::Door, at + n * 0.6 + Vec3::Z * 1.0, Vec3::new(0.7, 0.7, 2.6), Quat::from_axis_angle(Vec3::new(-n.y, n.x, 0.0), 0.55));
+        b.boxr(Surface::Door, at + n * 1.4 + Vec3::Z * 2.8, Vec3::new(0.45, 0.45, 1.8), Quat::from_axis_angle(Vec3::new(-n.y, n.x, 0.0), 0.15));
+    }
+    b.cone(Surface::Slate, c + Vec3::Z * h, w * 0.68, spire, 4);
+    b.cone(Surface::Door, c + Vec3::Z * (h + spire - 0.2), 0.25, 2.5, 5);
+}
+
+/// The demon lords' castle, its gate on -Y: black walls with battlements and square horned towers, a gatehouse
+/// like a fanged mouth, a spiked temple of a throne hall across the court and a great stepped keep behind it
+/// rising to a crown of spikes. `size` scales it (1: about 460 ft).
+pub fn demon_castle(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let k = size;
+    let half = 66.0 * k;
+    let wall_h = 16.0 * k;
+    let t = 3.6 * k;
+    let corners = [Vec3::new(-half, -half, 0.0), Vec3::new(half, -half, 0.0), Vec3::new(half, half, 0.0), Vec3::new(-half, half, 0.0)];
+    for i in 0..4 {
+        let (a, c) = (corners[i], corners[(i + 1) % 4]);
+        let runs = if i == 0 { vec![(a, Vec3::new(-9.0 * k, -half, 0.0)), (Vec3::new(9.0 * k, -half, 0.0), c)] } else { vec![(a, c)] };
+        for (p, q) in runs {
+            let dir = (q - p).normalize();
+            let len = (q - p).length();
+            let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+            b.boxr(Surface::Stone, (p + q) * 0.5 + Vec3::Z * ((wall_h - 1.5) / 2.0), Vec3::new(len, t, wall_h + 1.5), rot);
+            let out = Vec3::new(dir.y, -dir.x, 0.0);
+            battlements(&mut b, p + out * (t / 2.0 - 0.3) + Vec3::Z * wall_h, q + out * (t / 2.0 - 0.3) + Vec3::Z * wall_h, 0.6);
+            // spikes along the outer face, under the battlements
+            let n = (len / 4.0) as u32;
+            for j in 0..n {
+                let at = p + dir * (len * (j as f32 + 0.5) / n as f32) + out * (t / 2.0) + Vec3::Z * (wall_h - 2.0);
+                b.boxr(Surface::Door, at + out * 0.7, Vec3::new(0.3, 1.8, 0.3), rot * Quat::from_rotation_x(-0.5));
+            }
+        }
+    }
+    for (i, c) in corners.iter().enumerate() {
+        horned_tower(&mut b, *c, 12.0 * k, (30.0 + (i % 2) as f32 * 4.0) * k, 22.0 * k);
+    }
+    for x in [-half * 0.5, half * 0.5] {
+        horned_tower(&mut b, Vec3::new(x, half, 0.0), 8.0 * k, 24.0 * k, 14.0 * k);
+    }
+    for y in [-half * 0.15, half * 0.45] {
+        horned_tower(&mut b, Vec3::new(-half, y, 0.0), 8.0 * k, 24.0 * k, 14.0 * k);
+        horned_tower(&mut b, Vec3::new(half, y, 0.0), 8.0 * k, 24.0 * k, 14.0 * k);
+    }
+    // the gatehouse: two towers and a pointed arch with stone fangs hanging in it
+    for x in [-12.0 * k, 12.0 * k] {
+        horned_tower(&mut b, Vec3::new(x, -half - 2.0 * k, 0.0), 9.0 * k, wall_h + 14.0 * k, 16.0 * k);
+    }
+    b.boxa(Surface::Stone, Vec3::new(-8.0 * k, -half - 4.0 * k, 11.0 * k), Vec3::new(8.0 * k, -half + 4.0 * k, wall_h + 6.0 * k));
+    for side in [-1.0f32, 1.0] {
+        b.boxr(Surface::Stone, Vec3::new(side * 2.6 * k, -half - 4.0 * k, 10.5 * k), Vec3::new(6.0 * k, 1.0, 1.4 * k), Quat::from_rotation_y(side * 0.65));
+    }
+    for j in 0..5 {
+        let x = -4.0 * k + j as f32 * 2.0 * k;
+        b.cone(Surface::Stone, Vec3::new(x, -half - 4.2 * k, 11.0 * k), 0.6 * k, -2.2 * k, 5);
+    }
+    b.boxa(Surface::Door, Vec3::new(-4.0 * k, -half + 1.0 * k, 0.0), Vec3::new(4.0 * k, -half + 1.4 * k, 10.0 * k));
+    battlements(&mut b, Vec3::new(-8.0 * k, -half - 4.0 * k, wall_h + 6.0 * k), Vec3::new(8.0 * k, -half - 4.0 * k, wall_h + 6.0 * k), 0.7);
+    // the throne hall: the spiked temple, larger, across the court
+    let hall = demon_temple(seed + 3, 1.5 * k);
+    merge_building(&mut b, &hall, Quat::IDENTITY, Vec3::new(0.0, -half * 0.45, 0.0));
+    // the great keep behind it: three stepped stages and a crown of spikes
+    let kc = Vec3::new(0.0, half * 0.55, 0.0);
+    let mut w = 34.0 * k;
+    let mut z = 0.0;
+    for (stage, hh) in [26.0f32, 22.0, 20.0].iter().enumerate() {
+        let h = hh * k;
+        b.boxa(Surface::Stone, kc + Vec3::new(-w / 2.0, -w / 2.0, z - 1.5), kc + Vec3::new(w / 2.0, w / 2.0, z + h));
+        battlements(&mut b, kc + Vec3::new(-w / 2.0, -w / 2.0, z + h), kc + Vec3::new(w / 2.0, -w / 2.0, z + h), 0.7);
+        battlements(&mut b, kc + Vec3::new(w / 2.0, -w / 2.0, z + h), kc + Vec3::new(w / 2.0, w / 2.0, z + h), 0.7);
+        battlements(&mut b, kc + Vec3::new(w / 2.0, w / 2.0, z + h), kc + Vec3::new(-w / 2.0, w / 2.0, z + h), 0.7);
+        battlements(&mut b, kc + Vec3::new(-w / 2.0, w / 2.0, z + h), kc + Vec3::new(-w / 2.0, -w / 2.0, z + h), 0.7);
+        window_row(&mut b, kc + Vec3::new(-w / 2.0 + 3.0, -w / 2.0, z + h * 0.35), kc + Vec3::new(w / 2.0 - 3.0, -w / 2.0, z + h * 0.35), -Vec3::Y, 3 + (2 - stage as u32), 1.6 * k, h * 0.4, true);
+        for (cx, cy) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let c = kc + Vec3::new(cx * w / 2.0, cy * w / 2.0, z);
+            b.boxa(Surface::Stone, c + Vec3::new(-2.0 * k, -2.0 * k, 0.0), c + Vec3::new(2.0 * k, 2.0 * k, h + 4.0 * k));
+            b.cone(Surface::Slate, c + Vec3::Z * (h + 4.0 * k), 2.8 * k, 9.0 * k, 4);
+        }
+        z += h;
+        w *= 0.68;
+    }
+    // the crown: a ring of tall black spikes round a last needle spire
+    for j in 0..10 {
+        let a = j as f32 / 10.0 * std::f32::consts::TAU;
+        let p = kc + Vec3::new(a.cos(), a.sin(), 0.0) * (w * 0.5) + Vec3::Z * z;
+        b.cone(Surface::Door, p, 0.7 * k, (6.0 + rnd(&mut s) * 5.0) * k, 5);
+    }
+    b.boxa(Surface::Stone, kc + Vec3::new(-w * 0.3, -w * 0.3, z), kc + Vec3::new(w * 0.3, w * 0.3, z + 8.0 * k));
+    b.cone(Surface::Slate, kc + Vec3::Z * (z + 8.0 * k), w * 0.45, 26.0 * k, 4);
+    b.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -834,6 +1063,8 @@ mod tests {
         }
         assert!(whole(&island_temple(3, 1.0)));
         assert!(whole(&demon_temple(5, 1.0)));
+        assert!(whole(&island_fort(7, 1.0)));
+        assert!(whole(&demon_castle(9, 1.0)));
         assert!(whole(&stave_hall(3, 1.0)));
         assert!(whole(&jarls_hall(5, 1.0)));
         assert!(whole(&palisade_run(Vec3::ZERO, Vec3::new(30.0, 5.0, 0.0), 6.0)));

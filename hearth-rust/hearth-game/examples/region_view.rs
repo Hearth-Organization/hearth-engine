@@ -1763,7 +1763,7 @@ fn main() {
         let k = c.size.max(0.3) as f32;
         let rot = (c.facing as f32).to_radians();
         let z = gz(x, y);
-        let keep = if lk.steppe { hearth_game::landmarks::khan_court(c.seed + 1, k) } else if lk.northern { hearth_game::landmarks::jarls_hall(c.seed + 1, k) } else if lk.elven { hearth_game::landmarks::elf_palace(c.seed + 1, k) } else if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
+        let keep = if lk.steppe { hearth_game::landmarks::khan_court(c.seed + 1, k) } else if lk.northern { hearth_game::landmarks::jarls_hall(c.seed + 1, k) } else if lk.elven { hearth_game::landmarks::elf_palace(c.seed + 1, k) } else if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else if lk.tropical { hearth_game::landmarks::island_fort(c.seed + 1, k) } else if lk.demon { hearth_game::landmarks::demon_castle(c.seed + 1, k) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
         built.add(&keep, Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.3)) * Mat4::from_rotation_z(rot));
         let half_c = 80.0 * k;
         let mut v = -half_c;
