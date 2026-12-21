@@ -94,19 +94,35 @@ fn depth_at(uv: vec2<f32>) -> f32 {
     return textureLoad(scene_depth, clamp(vec2<i32>(uv * w.screen.xy), vec2<i32>(0), size - 1), 0);
 }
 
-// Small waves: a few travelling ripples, their slopes (the surface's tilt) worked out exactly.
-fn ripples(p: vec2<f32>, t: f32) -> vec2<f32> {
+// Small waves: travelling ripples, their slopes (the surface's tilt) worked out exactly. `fw` is how many metres
+// one pixel covers here: a ripple shorter than a few pixels can't be drawn, only flickers into bands (the moire on
+// far water), so it fades out there and the far water settles into a calm mirror, as it looks to the eye.
+fn ripples(p: vec2<f32>, t: f32, fw: f32) -> vec2<f32> {
     let k = 6.2831853 / max(w.sun_dir.w, 0.05);
     var slope = vec2<f32>(0.0);
-    var dirs = array<vec2<f32>, 5>(vec2<f32>(1.0, 0.2), vec2<f32>(-0.4, 1.0), vec2<f32>(0.7, -0.7), vec2<f32>(-0.9, -0.3), vec2<f32>(0.2, 0.95));
-    var scales = array<f32, 5>(1.0, 0.63, 0.41, 0.27, 0.17);
-    for (var i = 0; i < 5; i = i + 1) {
+    var dirs = array<vec2<f32>, 7>(vec2<f32>(1.0, 0.2), vec2<f32>(-0.4, 1.0), vec2<f32>(0.7, -0.7), vec2<f32>(-0.9, -0.3), vec2<f32>(0.2, 0.95), vec2<f32>(0.95, 0.55), vec2<f32>(-0.6, -0.8));
+    var scales = array<f32, 7>(1.0, 0.71, 0.53, 0.37, 0.27, 0.19, 0.13);
+    var phase = array<f32, 7>(0.0, 1.7, 4.1, 2.6, 5.3, 0.9, 3.4);
+    for (var i = 0; i < 7; i = i + 1) {
         let d = normalize(dirs[i]);
         let kk = k / scales[i];
+        let len = 6.2831853 / kk;
+        let keep = smoothstep(fw * 4.0, fw * 14.0, len);
+        if (keep <= 0.0) { continue; }
         let speed = sqrt(9.81 / kk); // deep water: longer waves are faster
-        let ph = dot(d, p - w.size_flow.zw * t) * kk - speed * kk * t;
-        slope = slope + d * cos(ph) * scales[i] * 0.08;
+        // each ripple's crests bend a little (a slow warp), so they never line up into a regular grid
+        let bend = (noise(p * (0.07 / scales[i]) + vec2<f32>(phase[i], 0.0)) - 0.5) * 2.5;
+        let ph = dot(d, p - w.size_flow.zw * t) * kk - speed * kk * t + phase[i] + bend;
+        slope = slope + d * cos(ph) * scales[i] * 0.08 * keep;
     }
+    // and a soft broken chop on top: the slope of a drifting noise, its own size about a ripple's
+    let q = (p - w.size_flow.zw * t * 1.1) / max(w.sun_dir.w, 0.05);
+    let e = 0.15;
+    let keep2 = smoothstep(fw * 4.0, fw * 12.0, w.sun_dir.w * 0.6);
+    let n0 = noise(q * 1.7 + vec2<f32>(t * 0.21, -t * 0.17));
+    let nx = noise((q + vec2<f32>(e, 0.0)) * 1.7 + vec2<f32>(t * 0.21, -t * 0.17));
+    let ny = noise((q + vec2<f32>(0.0, e)) * 1.7 + vec2<f32>(t * 0.21, -t * 0.17));
+    slope = slope + vec2<f32>(nx - n0, ny - n0) / e * 0.05 * keep2;
     return slope;
 }
 
@@ -171,7 +187,9 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     let eye = w.eye_time.xyz;
     let uv = i.clip.xy / w.screen.xy;
     // The surface's tilt: the ripples, and the game's own waves (a compute shader's normal map: wakes).
-    var slope = ripples(i.world.xy, t) * w.scatter.w + i.wave_slope;
+    // how many metres a pixel covers here (the surface seen at a glance covers more)
+    let fw = max(length(fwidth(i.world.xy)), 0.001);
+    var slope = ripples(i.world.xy, t, fw) * w.scatter.w + i.wave_slope;
     let muv = (i.world.xy - w.map.xy) / max(w.map.zw, vec2<f32>(0.001)) + 0.5;
     let in_map = all(muv >= vec2<f32>(0.0)) && all(muv <= vec2<f32>(1.0));
     if (w.zenith.w > 0.5 && in_map) {
@@ -257,17 +275,29 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     let fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
     var col = mix(water, reflected, fres * (1.0 - rough * 0.5));
     // The sun's glitter on the waves.
+    // drawn the way anime draws it: hard-edged sparkles where the sun catches a ripple, not a soft smear
     let shine = pow(max(dot(r, normalize(w.sun_dir.xyz)), 0.0), mix(2000.0, 60.0, rough)) * mix(40.0, 3.0, rough);
-    col = col + w.sun_color.rgb * shine * sun_on;
+    let sparkle = smoothstep(0.55, 0.75, shine) * 3.0 + shine * 0.15;
+    col = col + w.sun_color.rgb * sparkle * sun_on;
 
     // Foam: along shores and around what stands in the water (shallow), and where the game's foam map says (wakes).
-    var foam = 1.0 - smoothstep(0.0, 0.5, deep0);
-    if (w.horizon.w > 0.5 && in_map) {
-        foam = foam + textureSampleLevel(foam_map, samp, muv, 0.0).r;
-    }
+    // Drawn as anime draws a shore: a clean white line where the water meets the land, and a second, thinner,
+    // broken line a little way out that laps in and out with the waves.
     let flowp = i.world.xy - w.size_flow.zw * t;
-    let pattern = smoothstep(0.35, 0.75, noise(flowp * 3.0 + vec2<f32>(t * 0.3, 0.0)) * 0.6 + noise(flowp * 9.0 - vec2<f32>(0.0, t * 0.5)) * 0.4);
-    let f = clamp(foam * w.ambient.w, 0.0, 1.0) * pattern;
-    col = mix(col, vec3<f32>(0.92, 0.95, 0.97) * lit, f);
+    let wobble = noise(flowp * 0.35 + vec2<f32>(t * 0.08, 0.0));
+    let lap = 0.5 + 0.5 * sin(t * 0.9 + wobble * 6.0);
+    let line1 = 1.0 - smoothstep(0.02 + 0.03 * lap, 0.06 + 0.04 * lap, deep0);
+    let at2 = 0.30 + 0.12 * lap + (wobble - 0.5) * 0.12;
+    let line2 = (1.0 - smoothstep(0.0, 0.035, abs(deep0 - at2))) * smoothstep(0.35, 0.6, noise(flowp * 0.9 + vec2<f32>(0.0, t * 0.2)));
+    var foam = max(line1, line2 * 0.85);
+    // white water where it's rough or fast: broken patches drifting with the flow
+    let pattern = smoothstep(0.45, 0.8, noise(flowp * 3.0 + vec2<f32>(t * 0.3, 0.0)) * 0.6 + noise(flowp * 9.0 - vec2<f32>(0.0, t * 0.5)) * 0.4);
+    foam = max(foam, smoothstep(0.1, 0.2, deep0) * (1.0 - smoothstep(0.2, 0.6, deep0)) * pattern * 0.3);
+    if (w.horizon.w > 0.5 && in_map) {
+        foam = foam + textureSampleLevel(foam_map, samp, muv, 0.0).r * pattern;
+    }
+    // too far to draw a line a few centimetres wide: fade it as it shrinks under a pixel
+    let f = clamp(foam * w.ambient.w, 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.6, fw));
+    col = mix(col, vec3<f32>(0.95, 0.97, 1.0) * (lit * 0.85 + 0.15), f);
     return vec4<f32>(col, 1.0);
 }

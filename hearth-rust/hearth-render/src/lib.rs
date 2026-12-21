@@ -1005,10 +1005,21 @@ fn sampler_entry(binding: u32, kind: wgpu::SamplerBindingType) -> wgpu::BindGrou
     wgpu::BindGroupLayoutEntry { binding, visibility: wgpu::ShaderStages::FRAGMENT, ty: wgpu::BindingType::Sampler(kind), count: None }
 }
 
-/// The height of the water planar reflections are drawn for: the largest mirror-water the camera is above (None:
-/// none wants them).
+/// The height of the water planar reflections are drawn for: the mirror-water nearest the camera that it's above
+/// (the water you look out over; the larger wins between equally near), None if none wants them. Waters within half
+/// a metre of that height share the mirror (a river's reaches, a lake bent by the world's curve).
 pub fn mirror_height(scene: &Scene) -> Option<f32> {
-    scene.water.iter().filter(|w| w.planar && scene.camera.eye.z > w.center.z + 0.05).max_by(|a, b| (a.size[0] * a.size[1]).total_cmp(&(b.size[0] * b.size[1]))).map(|w| w.center.z)
+    let eye = scene.camera.eye;
+    let away = |w: &Water| {
+        let d = (glam::Vec2::new(eye.x, eye.y) - w.center.truncate()).abs() - glam::Vec2::from(w.size) * 0.5;
+        d.max(glam::Vec2::ZERO).length()
+    };
+    scene
+        .water
+        .iter()
+        .filter(|w| w.planar && eye.z > w.center.z + 0.05)
+        .min_by(|a, b| (away(a) - (a.size[0] * a.size[1]).sqrt() * 1e-3).total_cmp(&(away(b) - (b.size[0] * b.size[1]).sqrt() * 1e-3)))
+        .map(|w| w.center.z)
 }
 
 /// The camera reflected in a level surface at height `h` (an upright camera below it, looking up as the

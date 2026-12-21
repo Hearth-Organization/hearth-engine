@@ -246,7 +246,7 @@ impl WaterPass {
                 mirror_view_proj: a.mirror.as_ref().map(|m| m.1).unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
                 waves: [wa.waves.max(0.0), wa.wave_length.max(0.5), WAVE_GRID as f32, 0.0],
                 mirror: match &a.mirror {
-                    Some(m) if wa.planar && (m.2 - wa.center.z).abs() < 0.05 => [1.0, m.2, 0.0, 0.0],
+                    Some(m) if wa.planar && (m.2 - wa.center.z).abs() < 0.5 => [1.0, m.2, 0.0, 0.0],
                     _ => [0.0; 4],
                 },
             };

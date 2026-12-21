@@ -1425,7 +1425,9 @@ impl Ground {
         let fid = cov.field[at];
         // no fields up a cliff: the rock shows through where the ground is too steep to plough
         // and none inside a town's walls
-        if fid > 0 && !walled {
+        // nor under water (the river runs over the field's edge: its bed shows through)
+        let drowned = fid > 0 && self.land.water_level_near(x, y).map(|l| self.land.height(x, y) < l + 0.2).unwrap_or(false);
+        if fid > 0 && !walled && !drowned {
             let l = &self.land;
             let (hx, hy) = (l.height(x + 4.0, y) - l.height(x - 4.0, y), l.height(x, y + 4.0) - l.height(x, y - 4.0));
             let slope = (hx * hx + hy * hy).sqrt() / 8.0;
@@ -2346,6 +2348,9 @@ fn main() {
             if hash(x as i64 * 3, y as i64 * 7, 41) < 0.12 {
                 continue; // a gap
             }
+            if land.water_level_near(x, y).map(|l| land.height(x, y) < l + 0.3).unwrap_or(false) {
+                continue; // not in the water
+            }
             let s = 0.8 + hash(x as i64, y as i64, 43) * 0.6;
             hedges.push(Mat4::from_scale_rotation_translation(Vec3::new(s * 1.2, s * 1.2, s * 1.1), Quat::from_rotation_z(hash(x as i64, y as i64, 47) * 6.0), Vec3::new(x as f32, y as f32, mz(x, y) - 0.4)));
         }
@@ -2497,14 +2502,14 @@ fn main() {
             let (lo, hi) = ([a[0].min(b[0]) - hw, a[1].min(b[1]) - hw], [a[0].max(b[0]) + hw, a[1].max(b[1]) + hw]);
             let (_, dir) = l.at((s + s1) / 2.0);
             let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
-            waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (river.level * FT - Land::drop(c[0], c[1])) as f32), size: [(hi[0] - lo[0]) as f32, (hi[1] - lo[1]) as f32], color: lk.water, absorb: lk.absorb, flow: [(dir[0] * 0.6) as f32, (dir[1] * 0.6) as f32], ripples: 0.8, ripple_size: 1.6, reflections: 0.8, foam: 0.4, ..Water::default() });
+            waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (river.level * FT - Land::drop(c[0], c[1])) as f32), size: [(hi[0] - lo[0]) as f32, (hi[1] - lo[1]) as f32], color: lk.water, absorb: lk.absorb, flow: [(dir[0] * 0.6) as f32, (dir[1] * 0.6) as f32], ripples: 0.8, ripple_size: 1.6, reflections: 0.8, foam: 0.7, planar: true, ..Water::default() });
             s = s1;
         }
     }
     for (sh, lake) in land.lakes.iter().filter(|(_, l)| !l.lava) {
         let (lo, hi) = (sh.line.lo, sh.line.hi);
         let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
-        waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (lake.level * FT - Land::drop(c[0], c[1])) as f32), size: [(hi[0] - lo[0]) as f32 + 40.0, (hi[1] - lo[1]) as f32 + 40.0], color: lk.water, absorb: lk.absorb, reflections: 0.9, ripples: 0.6, foam: 0.3, ..Water::default() });
+        waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (lake.level * FT - Land::drop(c[0], c[1])) as f32), size: [(hi[0] - lo[0]) as f32 + 40.0, (hi[1] - lo[1]) as f32 + 40.0], color: lk.water, absorb: lk.absorb, reflections: 0.9, ripples: 0.6, foam: 0.9, planar: true, ..Water::default() });
     }
     for (sh, m) in &land.marshes {
         let (lo, hi) = (sh.line.lo, sh.line.hi);
@@ -2516,7 +2521,7 @@ fn main() {
     }
     if let Some(c) = land.coast.as_ref().map(|c| &c.1).or(land.islands.first().map(|c| &c.1)) {
         let (color, absorb) = if lk.tropical { (lk.water, lk.absorb) } else { ([0.01, 0.07, 0.14], [0.45, 0.08, 0.05]) };
-        waters.push(Water { center: Vec3::new(0.0, 0.0, (c.level * FT) as f32), size: [400_000.0, 400_000.0], color, absorb, reflections: 0.9, waves: 0.5, wave_length: 30.0, foam: 0.6, ..Water::default() });
+        waters.push(Water { center: Vec3::new(0.0, 0.0, (c.level * FT) as f32), size: [400_000.0, 400_000.0], color, absorb, reflections: 0.9, waves: 0.5, wave_length: 30.0, foam: 0.9, planar: true, ..Water::default() });
     }
 
     // lava: a glowing surface over the channels and lakes of molten rock (crust floating on it, bright cracks),
