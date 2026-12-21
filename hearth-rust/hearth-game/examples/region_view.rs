@@ -173,6 +173,15 @@ struct Thing {
 
 #[derive(Deserialize, Default, Clone)]
 #[serde(default)]
+struct Stack {
+    name: String,
+    at: [f64; 2],
+    radius: f64,
+    height: f64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
 struct View {
     name: String,
     /// x, y (feet) and feet above the ground.
@@ -212,6 +221,8 @@ struct RegionFile {
     dunes: Vec<Dunes>,
     /// Stones floating in the sky (Aurelan's).
     floating: Vec<Floating>,
+    /// Sea stacks: pillars of rock standing out of the sea.
+    stacks: Vec<Stack>,
     /// The town houses' kind when not the look's own: "stilt" (huts on posts, for marsh and shore towns), "dwarf".
     houses: String,
     /// How many lone trees stand on open ground, over the look's own (0: keep the look's).
@@ -572,6 +583,20 @@ impl Land {
                 let shore = level + 0.4 + sd * 0.012;
                 let w = 1.0 - smooth(0.0, reach, sd);
                 h = h + (shore - h) * w;
+            }
+        }
+        // sea stacks: pillars of rock standing straight up out of the water, a little wider at the foot
+        for st in &self.f.stacks {
+            let (cx, cy, r) = (st.at[0] * FT, st.at[1] * FT, st.radius * FT);
+            let d = ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+            if d < r * 1.4 {
+                let wob = 1.0 + (fbm(x / 14.0, y / 14.0, 431, 3) as f64 - 0.5) * 0.35;
+                let t = (d * wob / r).min(1.4);
+                let top = st.height * FT * (1.0 - (t / 1.15).powi(8)).max(0.0) + (fbm(x / 8.0, y / 8.0, 433, 2) as f64 - 0.5) * 2.0;
+                let base = self.sea(x, y).map(|(_, c)| c.level * FT).unwrap_or(0.0);
+                if t < 1.15 {
+                    h = h.max(base + top);
+                }
             }
         }
         h
@@ -1967,13 +1992,15 @@ fn main() {
     for th in &land.f.things {
         let (x, y) = (th.at[0] * FT, th.at[1] * FT);
         let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.3)) * Mat4::from_rotation_z((th.facing as f32).to_radians());
-        if matches!(th.kind.as_str(), "boat" | "pier" | "lighthouse" | "iceberg") {
+        if matches!(th.kind.as_str(), "boat" | "wreck" | "pier" | "lighthouse" | "iceberg") {
             let sea = land.coast.as_ref().map(|c| c.1.level).or(land.islands.first().map(|c| c.1.level)).unwrap_or(0.0) * FT;
             let at_sea = (sea - Land::drop(x, y)) as f32;
             let rot = Mat4::from_rotation_z((th.facing as f32).to_radians());
             match th.kind.as_str() {
                 "boat" => built.add_tinted(&hearth_game::landmarks::boat(th.seed, 9.0 + (th.seed % 5) as f32 * 2.0), Mat4::from_translation(Vec3::new(x as f32, y as f32, at_sea - 0.15)) * rot, [1.0, 1.0, 1.0], if th.seed % 3 == 0 { [0.95, 0.93, 0.88] } else if th.seed % 3 == 1 { [0.85, 0.35, 0.28] } else { [0.30, 0.62, 0.70] }),
                 "pier" => built.add(&hearth_game::landmarks::pier(70.0, 3.2), Mat4::from_translation(Vec3::new(x as f32, y as f32, at_sea + 1.2)) * rot),
+                // a wreck: a boat heeled over and settled by the stern, its mast snapped
+                "wreck" => built.add(&hearth_game::landmarks::wreck(th.seed, 26.0 + (th.seed % 4) as f32 * 4.0), Mat4::from_translation(Vec3::new(x as f32, y as f32, at_sea)) * rot),
                 "iceberg" => {
                     let size = 14.0 + (th.seed % 7) as f32 * 4.0;
                     let ice = Building { parts: vec![(Surface::Plaster, hearth_game::landmarks::iceberg(th.seed, size))] };

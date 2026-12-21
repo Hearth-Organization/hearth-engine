@@ -1228,6 +1228,35 @@ pub fn mine_mouth(seed: u64) -> Building {
     b.finish()
 }
 
+/// A wrecked ship of `len` m at the waterline (z = 0), bow along +x: a boat's hull heeled hard over and sunk by the
+/// stern, its mast snapped short, the broken top lying across the deck, ribs showing at a hole in its side.
+pub fn wreck(seed: u64, len: f32) -> Building {
+    let mut s = seed | 1;
+    let ship = boat(seed, len);
+    let heel = Quat::from_rotation_x(0.55 + rnd(&mut s) * 0.3) * Quat::from_rotation_y(-0.18);
+    let mut b = Builder::new();
+    // keep the hull and deck, cut the mast and sail away above a stump
+    let mut keep = Building { parts: Vec::new() };
+    for (sf, m) in &ship.parts {
+        let mut mm = m.clone();
+        if !matches!(sf, Surface::Timber | Surface::Door) {
+            continue;
+        }
+        let tall = len * 0.28;
+        let kept: Vec<u32> = mm.indices.chunks(3).filter(|t| t.iter().all(|&i| mm.vertices[i as usize].pos[2] < tall)).flatten().copied().collect();
+        mm.indices = kept;
+        keep.parts.push((*sf, mm));
+    }
+    merge_building(&mut b, &keep, heel, Vec3::new(0.0, 0.0, len * 0.02));
+    // the broken top of the mast across the deck, and ribs at a hole
+    b.boxr(Surface::Timber, Vec3::new(len * 0.1, len * 0.12, len * 0.05), Vec3::new(len * 0.6, 0.35, 0.35), Quat::from_rotation_z(0.5) * Quat::from_rotation_y(0.2));
+    for i in 0..4 {
+        let x = -len * 0.1 + i as f32 * len * 0.08;
+        b.boxr(Surface::Door, heel * Vec3::new(x, len * 0.15, len * 0.02), Vec3::new(0.25, 0.25, len * 0.18), heel * Quat::from_rotation_x(0.4));
+    }
+    b.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1288,6 +1317,7 @@ mod tests {
         }
         assert!(whole(&dwarf_gate(3, 1.0)));
         assert!(whole(&mine_mouth(5)));
+        assert!(whole(&wreck(7, 16.0)));
         assert!(whole(&stave_hall(3, 1.0)));
         assert!(whole(&jarls_hall(5, 1.0)));
         assert!(whole(&palisade_run(Vec3::ZERO, Vec3::new(30.0, 5.0, 0.0), 6.0)));
