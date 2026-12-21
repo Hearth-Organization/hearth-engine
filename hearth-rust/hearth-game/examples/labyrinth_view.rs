@@ -213,7 +213,7 @@ struct Floor {
     glows: Vec<Vec<f32>>,
     /// Boulders and rubble (x, y, z, radius): rock added after everything is dug.
     #[serde(default)]
-    rocks: Vec<[f32; 4]>,
+    rocks: Vec<Vec<f32>>,   // [x, y, z, radius] or [x, y, z, radius, rough]
     #[serde(default)]
     spires: Vec<Spire>,
     #[serde(default)]
@@ -395,7 +395,7 @@ fn main() {
         }
     }
     for r in &floor.rocks {
-        cuts.cut(CutEdit::Boulder { at: [r[0], r[1], r[2]], radius: r[3], rough: 0.35 });
+        cuts.cut(CutEdit::Boulder { at: [r[0], r[1], r[2]], radius: r[3], rough: r.get(4).copied().unwrap_or(0.35) });
     }
     for sp in &floor.spires {
         // balls getting smaller toward the tip, a little crooked
