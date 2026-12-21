@@ -210,7 +210,7 @@ struct Floor {
     torches: Vec<[f32; 3]>,
     /// Glows without a flame (x, y, z, red, green, blue): light from deep in a chasm, crystals, magma.
     #[serde(default)]
-    glows: Vec<[f32; 6]>,
+    glows: Vec<Vec<f32>>,
     /// Boulders and rubble (x, y, z, radius): rock added after everything is dug.
     #[serde(default)]
     rocks: Vec<[f32; 4]>,
@@ -1519,7 +1519,9 @@ fn main() {
     }
     for g in &floor.glows {
         objs.push(Object { mesh: glow_ball, transform: Mat4::from_translation(Vec3::new(g[0], g[1], g[2])), material: Material { emissive: [g[3] * 8.0, g[4] * 8.0, g[5] * 8.0], ..toon([g[3], g[4], g[5]]) } });
-        lights.push(PointLight { position: Vec3::new(g[0], g[1], g[2]), color: [g[3], g[4], g[5]], intensity: 400.0, range: 120.0, spot: None, shadows: false, size: 2.0, along: Vec3::ZERO, across: Vec3::ZERO });
+        // optional 7th and 8th values: how bright and how far (a shaft of daylight lights a whole pit)
+        let (intensity, range) = (g.get(6).copied().unwrap_or(400.0), g.get(7).copied().unwrap_or(120.0));
+        lights.push(PointLight { position: Vec3::new(g[0], g[1], g[2]), color: [g[3], g[4], g[5]], intensity, range, spot: None, shadows: false, size: 2.0, along: Vec3::ZERO, across: Vec3::ZERO });
     }
     // light given back by the rock: from every lamp, rays out all round; where each meets rock, its share of the
     // light (less the further it went) is collected in 10 m cells; each cell becomes one soft wide lamp set back from
