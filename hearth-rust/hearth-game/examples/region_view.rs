@@ -755,6 +755,9 @@ struct Look {
     lava: [f32; 3],
     /// The desert's ways: flat-roofed houses, domes, palms, ripples in the sand.
     desert: bool,
+    /// The elves' ways: round houses under flared spires, halls of slender towers, giant trees in the towns with
+    /// platforms, stairs and walkways round and between them.
+    elven: bool,
     /// Palm fronds.
     palm: [f32; 3],
     /// How many lone trees stand on open ground, and how thick the grass grows up close (1 = Valdmere's).
@@ -823,6 +826,7 @@ fn look(name: &str, time: &str) -> Look {
         frame: [1.0, 1.0, 1.0],
         lava: [9.0, 2.6, 0.5],
         desert: false,
+        elven: false,
         palm: [0.30, 0.48, 0.12],
         wild_trees: 1.0,
         tufts: 1.0,
@@ -903,6 +907,36 @@ fn look(name: &str, time: &str) -> Look {
             lk.wild_trees = 0.0;
             lk.tufts = 0.008;
             lk.rock_slope = 1.15;
+        }
+        // the elves' continent: deep old forest of giant silver-barked trees, moss and fern, clear lakes, a soft
+        // green-gold light
+        "elunwyr" => {
+            kinds[0] = ([0.30, 0.50, 0.18], [0.17, 0.34, 0.10], [0.46, 0.64, 0.26]);
+            kinds[1] = ([0.36, 0.30, 0.20], [0.22, 0.18, 0.12], [0.50, 0.42, 0.30]);
+            kinds[2] = ([0.56, 0.58, 0.56], [0.34, 0.37, 0.37], [0.74, 0.76, 0.74]);
+            kinds[5] = ([0.22, 0.38, 0.16], [0.12, 0.24, 0.09], [0.34, 0.52, 0.22]);
+            kinds[9] = ([0.78, 0.78, 0.74], [0.56, 0.57, 0.54], [0.90, 0.90, 0.86]);
+            kinds[10] = ([0.58, 0.52, 0.40], [0.42, 0.37, 0.27], [0.72, 0.66, 0.52]);
+            kinds[12] = ([0.24, 0.26, 0.12], [0.13, 0.16, 0.07], [0.38, 0.40, 0.18]);
+            kinds[13] = ([0.36, 0.56, 0.22], [0.22, 0.40, 0.12], [0.52, 0.70, 0.30]);
+            lk.leaf = [[0.26, 0.56, 0.20], [0.34, 0.62, 0.20], [0.22, 0.52, 0.26]];
+            lk.leaf_dark = [0.05, 0.16, 0.10];
+            lk.pine = [0.10, 0.28, 0.16];
+            lk.trunk = [0.46, 0.45, 0.44];
+            lk.water = [0.02, 0.12, 0.13];
+            lk.absorb = [0.42, 0.10, 0.08];
+            lk.sky = Sky { zenith: [0.07, 0.30, 0.76], horizon: [0.80, 0.90, 0.92], ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.7, moon: 0.0 };
+            lk.fog = Fog { color: [0.72, 0.86, 0.84], density: 0.00008, height_falloff: 0.0006, base_height: 0.0, max: 0.8, sun_glow: 0.35 };
+            lk.sun = Sun { direction: Vec3::new(0.55, 0.35, -0.6).normalize(), color: [1.0, 0.95, 0.80], intensity: 3.0 };
+            lk.ambient = [0.32, 0.40, 0.44];
+            lk.plants = [([0.10, 0.26, 0.08], [0.48, 0.72, 0.26]), ([0.55, 0.42, 0.18], [0.95, 0.82, 0.46]), ([0.14, 0.32, 0.10], [0.46, 0.70, 0.24]), ([0.10, 0.26, 0.08], [0.48, 0.72, 0.26]), ([0.30, 0.38, 0.16], [0.70, 0.74, 0.40])];
+            lk.stone = [1.0, 1.0, 1.02];
+            lk.plaster = [0.97, 0.98, 1.0];
+            lk.slate = [0.62, 0.86, 0.80];
+            lk.timber = [0.78, 0.66, 0.50];
+            lk.frame = [1.0, 0.84, 0.48];
+            lk.elven = true;
+            lk.wild_trees = 0.35;
         }
         _ => {}
     }
@@ -1572,7 +1606,7 @@ fn main() {
         let k = c.size.max(0.3) as f32;
         let rot = (c.facing as f32).to_radians();
         let z = gz(x, y);
-        let keep = if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
+        let keep = if lk.elven { hearth_game::landmarks::elf_palace(c.seed + 1, k) } else if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
         built.add(&keep, Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.3)) * Mat4::from_rotation_z(rot));
         let half_c = 80.0 * k;
         let mut v = -half_c;
@@ -1587,7 +1621,9 @@ fn main() {
     }
     // the house kinds: 64 townhouses, made once and placed many times
     let specs: Vec<hearth_game::town::HouseSpec> = (0..64u64).map(|k| hearth_game::town::HouseSpec::random(k * 7919 + 13)).collect();
-    let houses: Vec<Building> = if lk.desert {
+    let houses: Vec<Building> = if lk.elven {
+        specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::elf_house(sp.width, sp.depth, k as u64 * 17 + 3)).collect()
+    } else if lk.desert {
         specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::desert_house(sp.width, sp.depth, k as u64 * 13 + 5)).collect()
     } else {
         specs.iter().map(hearth_game::town::house).collect()
@@ -1602,7 +1638,7 @@ fn main() {
             let size = if t.kind == "capital" { 1.6 } else if village { 0.8 } else { 1.1 };
             let (x, y) = (cx + 28.0 * size, cy + 6.0);
             let rot = (hash(t.seed as i64, 1, 3) * 4.0).floor() * std::f32::consts::FRAC_PI_2;
-            let temple = if lk.desert { hearth_game::landmarks::domed_temple(t.seed, size as f32) } else { hearth_game::landmarks::temple(t.seed, size as f32) };
+            let temple = if lk.elven { hearth_game::landmarks::elf_temple(t.seed, size as f32) } else if lk.desert { hearth_game::landmarks::domed_temple(t.seed, size as f32) } else { hearth_game::landmarks::temple(t.seed, size as f32) };
             built.add(&temple, Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.4)) * Mat4::from_rotation_z(rot));
             claim(&mut occupied, Vec3::new(x as f32, y as f32 - 14.0, 0.0), 0.0, 30.0 * size as f32, 52.0 * size as f32, false);
             // the square itself stays open, with a fountain in it
@@ -1652,7 +1688,7 @@ fn main() {
                             gz(x + u * ca - v * sa, y + u * sa + v * ca)
                         }).fold(f32::MAX, f32::min);
                         let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.2)) * Mat4::from_rotation_z(rot);
-                        if village && !lk.desert && hash(s as i64, 9, t.seed) < 0.5 {
+                        if village && !lk.desert && !lk.elven && hash(s as i64, 9, t.seed) < 0.5 {
                             built.add(&hearth_game::landmarks::cottage(k as u64 * 31 + t.seed), tr * Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0)));
                         } else {
                             built.add_tinted(&houses[k], tr, spec.shutter_tint, spec.awning_tint);
@@ -1733,9 +1769,11 @@ fn main() {
         let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.3)) * Mat4::from_rotation_z((th.facing as f32).to_radians());
         let b = match th.kind.as_str() {
             "windmill" => hearth_game::landmarks::windmill(th.seed + 3),
+            "temple" if lk.elven => hearth_game::landmarks::elf_temple(th.seed + 5, 1.3),
             "temple" if lk.desert => hearth_game::landmarks::domed_temple(th.seed + 5, 0.8),
             "temple" => hearth_game::landmarks::temple(th.seed + 5, 1.0),
             _ if lk.desert => hearth_game::landmarks::desert_house(10.0, 11.0, th.seed + 7),
+            _ if lk.elven => hearth_game::landmarks::elf_house(10.0, 11.0, th.seed + 7),
             _ => hearth_game::landmarks::cottage(th.seed + 7),
         };
         built.add(&b, tr);
@@ -1744,7 +1782,9 @@ fn main() {
             // a barn beside the house
             let mut s = th.seed | 1;
             let _ = &mut s;
-            if lk.desert {
+            if lk.elven {
+                built.add(&hearth_game::landmarks::elf_house(9.0, 9.0, th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 0.0, 0.0)));
+            } else if lk.desert {
                 built.add(&hearth_game::landmarks::desert_house(12.0, 9.0, th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 0.0, 0.0)));
             } else {
                 built.add(&hearth_game::landmarks::cottage(th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 6.0, 0.0)) * Mat4::from_scale(Vec3::new(1.4, 1.5, 1.3)));
@@ -1822,6 +1862,8 @@ fn main() {
         pine: bool,
         /// A date palm (the desert's).
         palm: bool,
+        /// One of the elves' giant trees (tens of metres tall).
+        giant: bool,
         k: usize,
         /// Dead and charred (bare branches) or red-leaved (the demon lands' blood-bark woods).
         dead: bool,
@@ -1848,8 +1890,20 @@ fn main() {
             if occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) {
                 continue;
             }
+            // a clearing round each castle and palace
+            if land.f.castles.iter().any(|c| ((x - c.at[0] * FT).powi(2) + (y - c.at[1] * FT).powi(2)).sqrt() < 95.0 * c.size.max(0.5)) {
+                continue;
+            }
             let in_town = land.towns.iter().any(|t| ((x - t.at[0] * FT).powi(2) + (y - t.at[1] * FT).powi(2)).sqrt() < t.radius * FT * if t.walls { 1.12 } else { 0.8 });
             if in_town {
+                // the elves build among their giant trees: one stands here and there between the houses
+                if lk.elven && hash(x as i64, y as i64, 9) < 0.006 && !on_road(x, y, 9.0) {
+                    let room = (-3..=3).all(|i: i64| (-3..=3).all(|j: i64| !occupied.contains(&(((x / 2.0).floor()) as i64 + i, ((y / 2.0).floor()) as i64 + j))));
+                    if room {
+                        let size = 55.0 + hash(x as i64, y as i64, 17) * 30.0;
+                        trees.push(Tree { p: Vec3::new(x as f32, y as f32, mz(x, y) - 0.3), size, pine: false, palm: false, giant: true, k: (hash(x as i64, y as i64, 13) * 997.0) as usize, dead: false, blood: false });
+                    }
+                }
                 continue;
             }
             let wood = cov.wood[at];
@@ -1857,6 +1911,7 @@ fn main() {
             let mut p = 0.0f32;
             let mut pine = false;
             let mut palm = false;
+            let mut giant = false;
             let (mut dead, mut blood) = (false, false);
             if wood > 0 {
                 let a = &land.woods[wood as usize - 1].1;
@@ -1871,6 +1926,16 @@ fn main() {
                     palm = true;
                     pine = false;
                 }
+                if a.kind == "giant" {
+                    // giants stand well apart, the ordinary wood growing thin beneath them
+                    pine = false;
+                    if hash(x as i64 * 7, y as i64 * 3, 251) < a.density as f32 * 0.035 {
+                        giant = true;
+                        p = 1.0;
+                    } else {
+                        p *= 0.22;
+                    }
+                }
             } else if field > 0 {
                 let edge = cov.field_edge[at] as f32 / 10.0;
                 if edge < 1.4 {
@@ -1884,8 +1949,8 @@ fn main() {
             if hash(x as i64, y as i64, 9) < p {
                 let z = mz(x, y);
                 let k = (hash(x as i64, y as i64, 13) * 997.0) as usize;
-                let size = if pine { 14.0 + hash(x as i64, y as i64, 17) * 10.0 } else if palm { 10.0 + hash(x as i64, y as i64, 17) * 9.0 } else { 9.0 + hash(x as i64, y as i64, 17) * 7.0 };
-                trees.push(Tree { p: Vec3::new(x as f32, y as f32, z - 0.3), size, pine, palm, k, dead, blood });
+                let size = if giant { 50.0 + hash(x as i64, y as i64, 17) * 40.0 } else if pine { 14.0 + hash(x as i64, y as i64, 17) * 10.0 } else if palm { 10.0 + hash(x as i64, y as i64, 17) * 9.0 } else { 9.0 + hash(x as i64, y as i64, 17) * 7.0 };
+                trees.push(Tree { p: Vec3::new(x as f32, y as f32, z - 0.3), size, pine, palm, giant, k, dead, blood });
             }
         }
         gy += step;
@@ -1911,6 +1976,38 @@ fn main() {
         gy += hstep;
     }
     eprintln!("{} trees, {} hedge bushes ({:.0} s)", trees.len(), hedges.len(), t0.elapsed().as_secs_f32());
+    // the elves' giant trees in their towns: ring platforms up the trunk, a stair winding up to the first, walkways
+    // across to the neighbours
+    if lk.elven {
+        let mut up = Built { parts: HashMap::new(), tinted: Vec::new() };
+        let giants: Vec<&Tree> = trees.iter().filter(|t| t.giant && land.towns.iter().any(|tw| ((t.p.x as f64 - tw.at[0] * FT).powi(2) + (t.p.y as f64 - tw.at[1] * FT).powi(2)).sqrt() < tw.radius * FT * 1.12)).collect();
+        let r_at = |t: &Tree, z: f32| -> f32 { t.size * 0.035 * (1.0 - 0.3 * (z / (t.size * 0.42)).min(1.0)) };
+        for (i, t) in giants.iter().enumerate() {
+            let z1 = 8.0 + (t.k % 3) as f32;
+            up.add(&hearth_game::landmarks::tree_platform(r_at(t, z1) + 0.6, 4.2, t.k as u64), Mat4::from_translation(t.p + Vec3::Z * z1));
+            up.add(&hearth_game::landmarks::spiral_stair(r_at(t, 0.0) + 0.3, z1), Mat4::from_translation(t.p));
+            if t.size > 62.0 {
+                let z2 = z1 + 10.0;
+                up.add(&hearth_game::landmarks::tree_platform(r_at(t, z2) + 0.6, 3.4, t.k as u64 + 7), Mat4::from_translation(t.p + Vec3::Z * z2));
+            }
+            for o in giants.iter().skip(i + 1) {
+                let d = (o.p - t.p).truncate().length();
+                if d > 18.0 && d < 75.0 {
+                    let zo = 8.0 + (o.k % 3) as f32;
+                    let dir = (o.p - t.p).truncate() / d;
+                    let a = t.p + Vec3::Z * z1 + (dir * (r_at(t, z1) + 4.6)).extend(0.0);
+                    let b = o.p + Vec3::Z * zo - (dir * (r_at(o, zo) + 4.6)).extend(0.0);
+                    up.add(&hearth_game::landmarks::tree_bridge(b - a, 1.6), Mat4::from_translation(a));
+                }
+            }
+        }
+        eprintln!("{} giant trees in the towns", giants.len());
+        for (surf, mesh) in &up.parts {
+            if !mesh.indices.is_empty() {
+                objs.push(Object { mesh: r.add_mesh(mesh).unwrap(), transform: Mat4::IDENTITY, material: mats[surf].clone() });
+            }
+        }
+    }
     // far trees and the hedges: instanced simple crowns
     let crown = r.add_mesh(&hearth_game::landmarks::far_crown(5)).unwrap();
     let crown_b = r.add_mesh(&hearth_game::landmarks::far_crown(9)).unwrap();
@@ -1924,6 +2021,7 @@ fn main() {
     let mut dead_places = Vec::new();
     let mut blood_places = Vec::new();
     let mut palm_places: [Vec<Mat4>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut giant_trunks: Vec<Mat4> = Vec::new();
     for t in &trees {
         if t.palm {
             palm_places[t.k % 3].push(Mat4::from_scale_rotation_translation(Vec3::splat(t.size), Quat::from_rotation_z(t.k as f32 * 2.3), t.p));
@@ -1935,7 +2033,13 @@ fn main() {
             pine_places.push(Mat4::from_scale_rotation_translation(Vec3::splat(t.size), Quat::from_rotation_z(t.k as f32), t.p));
         } else {
             // the crown sits up on its trunk
-            broad_places[t.k % 2].push(Mat4::from_scale_rotation_translation(Vec3::new(t.size * 0.42, t.size * 0.42, t.size * 0.36), Quat::from_rotation_z(t.k as f32), t.p + Vec3::Z * t.size * 0.36));
+            if t.giant {
+                // a giant's crown rides high on a tall trunk, which shows from afar too
+                broad_places[t.k % 2].push(Mat4::from_scale_rotation_translation(Vec3::new(t.size * 0.36, t.size * 0.36, t.size * 0.30), Quat::from_rotation_z(t.k as f32), t.p + Vec3::Z * t.size * 0.62));
+                giant_trunks.push(Mat4::from_scale_rotation_translation(Vec3::new(t.size * 1.4, t.size * 1.4, t.size * 1.0), Quat::from_rotation_z(t.k as f32), t.p));
+            } else {
+                broad_places[t.k % 2].push(Mat4::from_scale_rotation_translation(Vec3::new(t.size * 0.42, t.size * 0.42, t.size * 0.36), Quat::from_rotation_z(t.k as f32), t.p + Vec3::Z * t.size * 0.36));
+            }
         }
     }
     let mut instanced = Vec::new();
@@ -1951,6 +2055,10 @@ fn main() {
         let set = r.add_instances(&pine_places).unwrap();
         instanced.push(Instanced { mesh: pine_c, material: leaf_far(lk.pine), set, max_distance: 9000.0, min_distance: 0.0, crowd: None });
         instanced.push(Instanced { mesh: pine_t, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) }, set, max_distance: 1500.0, min_distance: 0.0, crowd: None });
+    }
+    if !giant_trunks.is_empty() {
+        let set = r.add_instances(&giant_trunks).unwrap();
+        instanced.push(Instanced { mesh: pine_t, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) }, set, max_distance: 9000.0, min_distance: near_reach, crowd: None });
     }
     if !dead_places.is_empty() {
         let set = r.add_instances(&dead_places).unwrap();

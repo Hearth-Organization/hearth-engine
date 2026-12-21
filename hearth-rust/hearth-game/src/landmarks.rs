@@ -491,6 +491,14 @@ mod tests {
         assert!(whole(&desert_palace(17, 1.0)));
         let (f, t) = palm(1, 12.0);
         assert!(!f.indices.is_empty() && !t.indices.is_empty());
+        for k in 0..4 {
+            assert!(whole(&elf_house(9.0, 10.0, k)));
+        }
+        assert!(whole(&elf_temple(19, 1.0)));
+        assert!(whole(&elf_palace(21, 1.0)));
+        assert!(whole(&tree_platform(2.0, 4.0, 3)));
+        assert!(whole(&spiral_stair(2.0, 12.0)));
+        assert!(whole(&tree_bridge(Vec3::new(30.0, 10.0, 2.0), 1.6)));
     }
 }
 
@@ -870,4 +878,258 @@ pub fn palm(seed: u64, h: f32) -> (MeshData, MeshData) {
         fronds.indices.extend([base, base + 2 + k, base + 1 + k]);
     }
     (fronds, trunk)
+}
+
+// ------------------------------------------------------------------------------------------------ the elves'
+// pieces (Elunwyr): pale stone round houses under tall flared spires, halls ringed by slender towers, platforms
+// and stairs round the giant trees, bridges between them
+
+/// A tall pointed roof with flared eaves: a short wide skirt, then the steep spire. `c` is the top of the walls.
+pub fn flared_spire(b: &mut Builder, c: Vec3, r: f32, h: f32, segs: u32) {
+    // the skirt: a low wide cone, cut off where the spire starts
+    let skirt_r = r * 1.32;
+    let skirt_h = r * 0.42;
+    b.cone(Surface::Slate, c, skirt_r, skirt_h * 2.0, segs);
+    b.cone(Surface::Slate, c + Vec3::Z * (skirt_h * 0.55), r * 0.98, h, segs);
+    // a gold band where the spire springs, a finial on top
+    b.cyl(Surface::Frame, c + Vec3::Z * (skirt_h * 0.5), r * 1.0, 0.35, segs, false);
+    b.cyl(Surface::Frame, c + Vec3::Z * (skirt_h * 0.55 + h - 0.2), 0.12 * r.max(1.0), 1.4 + r * 0.25, 6, true);
+}
+
+/// Tall narrow windows round a round wall (radius `r` centred on `c`), `n` of them, sills at `z`.
+fn round_windows(b: &mut Builder, c: Vec3, r: f32, z: f32, n: u32, w: f32, h: f32, phase: f32) {
+    for k in 0..n {
+        let a = (k as f32 + phase) / n as f32 * std::f32::consts::TAU;
+        let out = Vec3::new(a.cos(), a.sin(), 0.0);
+        let p = c + out * (r + 0.06) + Vec3::Z * (z + h / 2.0);
+        let rot = Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2);
+        b.boxr(Surface::Frame, p, Vec3::new(w + 0.22, 0.16, h + 0.22), rot);
+        b.boxr(Surface::Glass, p + out * 0.05, Vec3::new(w, 0.16, h), rot);
+        b.boxr(Surface::Frame, p + Vec3::Z * (h / 2.0 + 0.25), Vec3::new(w * 0.55, 0.2, 0.5), rot);
+    }
+}
+
+/// An elf house, fitting `w` along the street by `d` deep, its door on y = 0: a round house of pale stone under a
+/// flared spire, tall windows, a carved door, now and then a slender turret or a second, smaller round wing.
+pub fn elf_house(w: f32, d: f32, seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let r = (w.min(d) / 2.0).clamp(2.6, 5.5);
+    let c = Vec3::new(0.0, r, 0.0);
+    let h = 4.2 + rnd(&mut s) * 3.4;
+    b.cyl(Surface::Stone, c - Vec3::Z * 1.0, r + 0.3, 1.6, 20, false);
+    b.cyl(Surface::Plaster, c + Vec3::Z * 0.6, r, h - 0.6, 20, false);
+    b.cyl(Surface::Frame, c + Vec3::Z * (h - 0.35), r + 0.12, 0.35, 20, false);
+    round_windows(&mut b, c, r, 1.3, 5 + (r as u32), 0.55, 1.9, 0.5);
+    if h > 6.0 {
+        round_windows(&mut b, c, r, 4.4, 5 + (r as u32), 0.45, 1.3, 0.0);
+    }
+    flared_spire(&mut b, c + Vec3::Z * h, r, r * (2.2 + rnd(&mut s) * 1.0), 20);
+    // the door: arched, under a little hood
+    b.boxa(Surface::Door, Vec3::new(-0.6, -0.12, 0.0), Vec3::new(0.6, 0.15, 2.4));
+    b.boxa(Surface::Frame, Vec3::new(-0.85, -0.2, 2.4), Vec3::new(0.85, 0.2, 2.75));
+    let pick = rnd(&mut s);
+    if pick < 0.4 {
+        // a slender turret at the side
+        let tc = c + Vec3::new(r * 0.85, r * 0.45, 0.0);
+        let tr = r * 0.32;
+        b.cyl(Surface::Plaster, tc, tr, h + 3.0, 12, false);
+        round_windows(&mut b, tc, tr, h + 0.6, 3, 0.35, 1.2, 0.2);
+        b.cone(Surface::Slate, tc + Vec3::Z * (h + 3.0), tr * 1.35, tr * 4.0, 12);
+    } else if pick < 0.7 && d > w * 0.9 {
+        // a second, smaller round wing behind
+        let wc = c + Vec3::new(-r * 0.55, r * 0.9, 0.0);
+        let wr = r * 0.62;
+        b.cyl(Surface::Plaster, wc, wr, h * 0.7, 16, false);
+        round_windows(&mut b, wc, wr, 1.3, 4, 0.5, 1.6, 0.3);
+        flared_spire(&mut b, wc + Vec3::Z * (h * 0.7), wr, wr * 2.0, 16);
+    }
+    b.finish()
+}
+
+/// A slender elf tower: a tall round shaft, a gallery ring near the top, a tall spire.
+pub fn elf_tower(b: &mut Builder, c: Vec3, r: f32, h: f32) {
+    b.cyl(Surface::Stone, c - Vec3::Z * 1.0, r * 1.2, 2.2, 16, false);
+    b.cyl(Surface::Plaster, c + Vec3::Z * 1.2, r, h - 1.2, 16, false);
+    let floors = (h / 7.0) as u32;
+    for f in 0..floors {
+        round_windows(b, c, r, 3.0 + f as f32 * 7.0, 4, 0.45 * r.min(2.0), 2.0, f as f32 * 0.5);
+    }
+    // the gallery: a ring floor with a low rail, on corbels
+    b.cyl(Surface::Stone, c + Vec3::Z * (h - 4.0), r * 1.55, 0.45, 16, true);
+    b.cyl(Surface::Frame, c + Vec3::Z * (h - 3.55), r * 1.55, 0.9, 16, false);
+    b.cyl(Surface::Plaster, c + Vec3::Z * (h - 3.55), r * 0.85, 3.6, 16, false);
+    flared_spire(b, c + Vec3::Z * h, r * 0.95, r * 4.2, 16);
+}
+
+/// The elves' hall of song (their temples): a round hall ringed by a colonnade under a great flared spire, four
+/// slender towers round it, a porch of three arches on the front (-y).
+pub fn elf_temple(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let k = size;
+    let r = 10.0 * k;
+    let c = Vec3::new(0.0, r + 6.0 * k, 0.0);
+    let h = 12.0 * k;
+    b.cyl(Surface::Stone, c - Vec3::Z * 1.5, r + 4.5 * k, 2.1, 32, true);
+    b.cyl(Surface::Plaster, c + Vec3::Z * 0.6, r, h - 0.6, 32, false);
+    round_windows(&mut b, c, r, 2.5 * k, 10, 1.0 * k, 5.0 * k, 0.5);
+    // the colonnade: columns round the wall, a ring of roof over them
+    for i in 0..20 {
+        let a = i as f32 / 20.0 * std::f32::consts::TAU;
+        let p = c + Vec3::new(a.cos(), a.sin(), 0.0) * (r + 3.4 * k) + Vec3::Z * 0.6;
+        b.cyl(Surface::Stone, p, 0.42 * k, 7.0 * k, 10, false);
+    }
+    b.cyl(Surface::Frame, c + Vec3::Z * (7.6 * k), r + 4.0 * k, 0.6 * k, 32, false);
+    b.cone(Surface::Slate, c + Vec3::Z * (8.0 * k), r + 4.4 * k, 3.4 * k, 32);
+    flared_spire(&mut b, c + Vec3::Z * h, r, r * 2.6, 32);
+    for (i, a) in [0.785f32, 2.356, 3.927, 5.498].iter().enumerate() {
+        let p = c + Vec3::new(a.cos(), a.sin(), 0.0) * (r + 8.5 * k);
+        elf_tower(&mut b, p, 2.0 * k, (24.0 + i as f32 % 2.0 * 4.0) * k + rnd(&mut s) * 3.0);
+    }
+    // the porch
+    b.boxa(Surface::Stone, Vec3::new(-6.0 * k, 0.0, -1.0), Vec3::new(6.0 * k, 6.5 * k, 0.6));
+    for i in 0..4 {
+        let x = -5.0 * k + i as f32 * 10.0 * k / 3.0;
+        b.cyl(Surface::Stone, Vec3::new(x, 0.8 * k, 0.6), 0.5 * k, 6.0 * k, 10, false);
+    }
+    b.boxa(Surface::Plaster, Vec3::new(-6.0 * k, 0.0, 6.6 * k), Vec3::new(6.0 * k, 6.5 * k, 7.6 * k));
+    gable_roof(&mut b, Vec3::new(0.0, 3.25 * k, 0.0), 12.0 * k, 6.5 * k, 7.6 * k, 4.0 * k, 0.4, Surface::Slate, Surface::Plaster);
+    b.boxa(Surface::Door, Vec3::new(-1.8 * k, c.y - r - 0.2, 0.6), Vec3::new(1.8 * k, c.y - r + 0.3, 6.0 * k));
+    b.finish()
+}
+
+/// The elves' palace (Elunwyr's castles): a ring of slender towers joined by a low white hall round a court, a
+/// great central tower with galleries, a gate of two towers on the front (-y). Open, no curtain wall.
+pub fn elf_palace(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let k = size;
+    let ring = 42.0 * k;
+    let n = 8;
+    let mut pts = Vec::new();
+    for i in 0..n {
+        let a = -std::f32::consts::FRAC_PI_2 + (i as f32 + 0.5) / n as f32 * std::f32::consts::TAU;
+        pts.push(Vec3::new(a.cos(), a.sin(), 0.0) * ring);
+    }
+    for i in 0..n {
+        let (p, q) = (pts[i], pts[(i + 1) % n]);
+        // the hall between towers, its roof a long low gable
+        if i == n - 1 {
+            continue; // the front stays open between the gate towers
+        }
+        let mid = (p + q) * 0.5;
+        let dir = (q - p).normalize();
+        let len = (q - p).length() - 6.0 * k;
+        let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+        b.boxr(Surface::Stone, mid + Vec3::Z * 0.2, Vec3::new(len, 9.0 * k, 2.4), rot);
+        b.boxr(Surface::Plaster, mid + Vec3::Z * (4.4 * k), Vec3::new(len, 8.0 * k, 7.2 * k), rot);
+        let out = Vec3::new(dir.y, -dir.x, 0.0);
+        for side in [-1.0f32, 1.0] {
+            let face = mid + out * (side * 4.05 * k);
+            let (a, c) = (face - dir * (len / 2.0 - 2.0) + Vec3::Z * (2.0 * k), face + dir * (len / 2.0 - 2.0) + Vec3::Z * (2.0 * k));
+            window_row(&mut b, a, c, out * side, (len / 5.0) as u32, 1.1 * k, 3.2 * k, true);
+        }
+        // the roof, along the hall
+        let mut roof = Builder::new();
+        gable_roof(&mut roof, Vec3::ZERO, len + 1.0, 8.0 * k, 8.0 * k, 4.5 * k, 0.6, Surface::Slate, Surface::Plaster);
+        let tr = glam::Mat4::from_translation(mid) * glam::Mat4::from_quat(rot);
+        for (sf, m) in roof.finish().parts {
+            let at = b.mesh(sf);
+            let base = at.vertices.len() as u32;
+            at.vertices.extend(m.vertices.into_iter().map(|mut v| {
+                v.pos = tr.transform_point3(Vec3::from(v.pos)).into();
+                v.normal = tr.transform_vector3(Vec3::from(v.normal)).into();
+                v
+            }));
+            at.indices.extend(m.indices.into_iter().map(|i| i + base));
+        }
+    }
+    for (i, p) in pts.iter().enumerate() {
+        let gate = i == n - 1 || i == 0;
+        let h = if gate { 30.0 * k } else { 24.0 * k + rnd(&mut s) * 8.0 * k };
+        elf_tower(&mut b, *p, if gate { 3.4 * k } else { 2.8 * k }, h);
+    }
+    // the great tower in the court
+    elf_tower(&mut b, Vec3::new(0.0, 6.0 * k, 0.0), 7.0 * k, 58.0 * k);
+    b.cyl(Surface::Stone, Vec3::new(0.0, 6.0 * k, 22.0 * k), 10.5 * k, 0.6, 24, true);
+    b.cyl(Surface::Frame, Vec3::new(0.0, 6.0 * k, 22.6 * k), 10.5 * k, 1.0, 24, false);
+    // a long pool from the gate to the great tower
+    b.boxa(Surface::Stone, Vec3::new(-3.0 * k, -ring + 6.0 * k, -0.2), Vec3::new(3.0 * k, -2.0 * k, 0.45));
+    b.boxa(Surface::Glass, Vec3::new(-2.3 * k, -ring + 6.7 * k, 0.4), Vec3::new(2.3 * k, -2.7 * k, 0.5));
+    b.finish()
+}
+
+/// A ring platform round a giant tree's trunk (trunk radius `r` at its height), `wide` metres out, with a rail.
+pub fn tree_platform(r: f32, wide: f32, seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let segs = 18u32;
+    let (r0, r1) = (r + 0.4, r + wide);
+    for k in 0..segs {
+        let a = (k as f32 + 0.5) / segs as f32 * std::f32::consts::TAU;
+        let mid = Vec3::new(a.cos(), a.sin(), 0.0) * ((r0 + r1) / 2.0);
+        let chord = std::f32::consts::TAU * r1 / segs as f32 + 0.3;
+        b.boxr(Surface::Timber, mid, Vec3::new(r1 - r0, chord, 0.3), Quat::from_rotation_z(a));
+        // a post and the rail
+        let post = Vec3::new(a.cos(), a.sin(), 0.0) * (r1 - 0.15);
+        b.boxr(Surface::Frame, post + Vec3::Z * 0.6, Vec3::new(0.14, 0.14, 1.2), Quat::from_rotation_z(a));
+        let rail = Vec3::new(a.cos(), a.sin(), 0.0) * (r1 - 0.15) + Vec3::Z * 1.15;
+        b.boxr(Surface::Frame, rail, Vec3::new(0.1, chord, 0.1), Quat::from_rotation_z(a));
+        // brackets under the floor back to the trunk
+        if k % 3 == 0 {
+            let p = Vec3::new(a.cos(), a.sin(), 0.0) * ((r0 + r1) / 2.0) - Vec3::Z * 1.2;
+            b.boxr(Surface::Timber, p, Vec3::new(r1 - r0, 0.25, 0.25), Quat::from_rotation_z(a) * Quat::from_rotation_y(-0.5));
+        }
+    }
+    // a little round house on the platform now and then
+    if rnd(&mut s) < 0.5 {
+        let a = rnd(&mut s) * std::f32::consts::TAU;
+        let c = Vec3::new(a.cos(), a.sin(), 0.0) * ((r0 + r1) / 2.0);
+        let hr = ((r1 - r0) / 2.0 - 0.3).max(1.2);
+        b.cyl(Surface::Plaster, c + Vec3::Z * 0.15, hr, 3.0, 12, false);
+        round_windows(&mut b, c, hr, 1.0, 3, 0.4, 1.2, 0.0);
+        flared_spire(&mut b, c + Vec3::Z * 3.15, hr, hr * 2.0, 12);
+    }
+    b.finish()
+}
+
+/// A stair winding up round a trunk (radius `r`) from the ground to `h`: steps on brackets, a rail.
+pub fn spiral_stair(r: f32, h: f32) -> Building {
+    let mut b = Builder::new();
+    let rise = 0.32;
+    let n = (h / rise) as u32;
+    for k in 0..n {
+        let a = k as f32 * 0.16;
+        let z = k as f32 * rise;
+        let out = Vec3::new(a.cos(), a.sin(), 0.0);
+        b.boxr(Surface::Timber, out * (r + 0.9) + Vec3::Z * z, Vec3::new(1.6, 0.55, 0.12), Quat::from_rotation_z(a));
+        if k % 2 == 0 {
+            b.boxr(Surface::Frame, out * (r + 1.65) + Vec3::Z * (z + 0.5), Vec3::new(0.08, 0.08, 1.0), Quat::IDENTITY);
+        }
+    }
+    b.finish()
+}
+
+/// A walkway between two trees: planks from (0, 0, 0) to `to`, `w` wide, rails on posts, sagging a little.
+pub fn tree_bridge(to: Vec3, w: f32) -> Building {
+    let mut b = Builder::new();
+    let len = Vec3::new(to.x, to.y, 0.0).length();
+    let dir = Vec3::new(to.x, to.y, 0.0) / len.max(0.01);
+    let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+    let n = (len / 1.2).ceil().max(2.0) as u32;
+    let side = Vec3::new(-dir.y, dir.x, 0.0);
+    for k in 0..n {
+        let t = (k as f32 + 0.5) / n as f32;
+        let sag = 4.0 * t * (1.0 - t) * len * 0.03;
+        let p = dir * (len * t) + Vec3::Z * (to.z * t - sag);
+        b.boxr(Surface::Timber, p, Vec3::new(len / n as f32 * 0.92, w, 0.14), rot);
+        for sd in [-1.0f32, 1.0] {
+            b.boxr(Surface::Frame, p + side * (sd * w / 2.0) + Vec3::Z * 1.0, Vec3::new(len / n as f32 + 0.05, 0.08, 0.08), rot);
+            if k % 2 == 0 {
+                b.boxr(Surface::Frame, p + side * (sd * w / 2.0) + Vec3::Z * 0.5, Vec3::new(0.08, 0.08, 1.0), rot);
+            }
+        }
+    }
+    b.finish()
 }
