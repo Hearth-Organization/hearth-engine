@@ -101,10 +101,19 @@ fn ripples(p: vec2<f32>, t: f32, fw: f32) -> vec2<f32> {
     let k = 6.2831853 / max(w.sun_dir.w, 0.05);
     var slope = vec2<f32>(0.0);
     var dirs = array<vec2<f32>, 7>(vec2<f32>(1.0, 0.2), vec2<f32>(-0.4, 1.0), vec2<f32>(0.7, -0.7), vec2<f32>(-0.9, -0.3), vec2<f32>(0.2, 0.95), vec2<f32>(0.95, 0.55), vec2<f32>(-0.6, -0.8));
-    var scales = array<f32, 7>(1.0, 0.71, 0.53, 0.37, 0.27, 0.19, 0.13);
+    // uneven lengths (no two a simple ratio apart), so the crests never fall into step
+    var scales = array<f32, 7>(1.0, 0.77, 0.58, 0.43, 0.29, 0.21, 0.137);
     var phase = array<f32, 7>(0.0, 1.7, 4.1, 2.6, 5.3, 0.9, 3.4);
+    // the whole field is warped by a slow noise a few ripples across, so no set of crests runs straight and evenly
+    // spaced for long; each ripple's heading also wanders from place to place
+    let wl = max(w.sun_dir.w, 0.05);
+    let warp = vec2<f32>(noise(p / (wl * 4.0) + vec2<f32>(3.1, 0.0)), noise(p / (wl * 4.0) + vec2<f32>(0.0, 8.7))) - 0.5;
+    let pw = p + warp * wl * 2.2;
+    let gusts = noise(p / (wl * 9.0) + vec2<f32>(t * 0.03, 1.3));
     for (var i = 0; i < 7; i = i + 1) {
-        let d = normalize(dirs[i]);
+        let turn = (noise(p / (wl * 6.0) + vec2<f32>(f32(i) * 5.3, 2.0)) - 0.5) * 1.4;
+        let d0 = normalize(dirs[i]);
+        let d = vec2<f32>(d0.x * cos(turn) - d0.y * sin(turn), d0.x * sin(turn) + d0.y * cos(turn));
         let kk = k / scales[i];
         let len = 6.2831853 / kk;
         let keep = smoothstep(fw * 4.0, fw * 14.0, len);
@@ -112,8 +121,10 @@ fn ripples(p: vec2<f32>, t: f32, fw: f32) -> vec2<f32> {
         let speed = sqrt(9.81 / kk); // deep water: longer waves are faster
         // each ripple's crests bend a little (a slow warp), so they never line up into a regular grid
         let bend = (noise(p * (0.07 / scales[i]) + vec2<f32>(phase[i], 0.0)) - 0.5) * 2.5;
-        let ph = dot(d, p - w.size_flow.zw * t) * kk - speed * kk * t + phase[i] + bend;
-        slope = slope + d * cos(ph) * scales[i] * 0.08 * keep;
+        let ph = dot(d, pw - w.size_flow.zw * t) * kk - speed * kk * t + phase[i] + bend;
+        // patches of rougher and calmer water (wind gusts), the long ripples most
+        let gust = mix(0.35, 1.25, smoothstep(0.2, 0.8, gusts)) * (1.0 - 0.3 * scales[i]);
+        slope = slope + d * cos(ph) * scales[i] * 0.08 * keep * gust;
     }
     // and a soft broken chop on top: the slope of a drifting noise, its own size about a ripple's
     let q = (p - w.size_flow.zw * t * 1.1) / max(w.sun_dir.w, 0.05);
@@ -215,6 +226,9 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     let bottom0 = world_at(uv);
     let sky0 = depth_at(uv) >= 1.0;
     let deep0 = select(max(distance(eye, bottom0) - surface_dist, 0.0), 1000.0, sky0);
+    // how fast that depth changes across a pixel: the shore line is drawn a steady couple of pixels wide whatever
+    // the bank's slope, so it runs on unbroken where the bank steepens instead of thinning away
+    let ddeep = clamp(fwidth(deep0), 1e-4, 0.5);
     // Bent by the waves (more where it's deeper), but never onto something in front of the water.
     var ruv = uv + n.xy * w.screen.z * 0.04 * clamp(deep0, 0.0, 1.0);
     let bent = world_at(ruv);
@@ -286,13 +300,35 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     let flowp = i.world.xy - w.size_flow.zw * t;
     let wobble = noise(flowp * 0.35 + vec2<f32>(t * 0.08, 0.0));
     let lap = 0.5 + 0.5 * sin(t * 0.9 + wobble * 6.0);
-    let line1 = 1.0 - smoothstep(0.02 + 0.03 * lap, 0.06 + 0.04 * lap, deep0);
-    let at2 = 0.30 + 0.12 * lap + (wobble - 0.5) * 0.12;
-    let line2 = (1.0 - smoothstep(0.0, 0.035, abs(deep0 - at2))) * smoothstep(0.35, 0.6, noise(flowp * 0.9 + vec2<f32>(0.0, t * 0.2)));
-    var foam = max(line1, line2 * 0.85);
-    // white water where it's rough or fast: broken patches drifting with the flow
+    // The shore is measured in feet across the map, not in depth: depth over a gentle bank changes slowly and
+    // over a steep one fast, so a depth line came out as the ground's straight triangle edges on one bank and a
+    // wide blotch on another. Depth over its slope is the distance to the shoreline; the white band reaches a
+    // wavy distance out from it, so its edge is one soft curve whatever the ground beneath.
+    // (straight down, not along the view: along a low view ray the depth jitters by feet far off)
+    let below0 = select(max(i.world.z - bottom0.z, 0.0), 1000.0, sky0);
+    let bank = clamp(fwidth(below0) / fw, 0.02, 60.0);
+    let dist = below0 / bank;
+    // grass blades or rocks just under the surface make the depth jump from pixel to pixel: no foam there
+    // and only in the shallows: out in the river the bed's creases would draw dotted lines
+    let calm = (1.0 - smoothstep(2.5, 6.0, bank)) * (1.0 - smoothstep(0.8, 1.6, below0));
+    // where the bed's slope jumps from one pixel to the next (a crease, a stone) the distance is not to be trusted
+    let calm2 = calm * (1.0 - smoothstep(0.35, 0.8, fwidth(bank) / bank));
+    let wav = (noise(i.world.xy * 0.09 + vec2<f32>(3.0, 1.0)) - 0.5) * 2.0 + (noise(i.world.xy * 0.31 + vec2<f32>(t * 0.05, 0.0)) - 0.5) * 0.7;
+    // the band's outer edge swells and narrows along the shore, so the ground's straight runs read as a curve
+    let reach = max(0.95 + 0.35 * lap + wav * 0.9, 0.2);
+    let soft = max(fwidth(dist) * 1.5, 0.05);
+    let edge = 1.0 - smoothstep(reach - soft, reach + soft, dist);
+    // brightest at the very edge, a touch paler toward the shore: drawn foam, not a painted stripe
+    let line1 = edge * mix(0.8, 1.0, smoothstep(reach * 0.4, reach, dist)) * calm2;
+    // a soft wash of paler water past the band
+    let wash = (1.0 - smoothstep(reach, reach + 3.0, dist)) * 0.2 * calm2;
+    let at2 = reach + 1.6 + 0.8 * lap + wav;
+    let line2 = (1.0 - smoothstep(0.0, max(soft * 1.2, 0.08), abs(dist - at2))) * smoothstep(0.35, 0.6, noise(flowp * 0.5 + vec2<f32>(0.0, t * 0.2))) * calm2;
+    var foam = max(max(line1, line2 * 0.7), wash);
+    // white water where the flow is fast: broken patches drifting with it (still water has none)
     let pattern = smoothstep(0.45, 0.8, noise(flowp * 3.0 + vec2<f32>(t * 0.3, 0.0)) * 0.6 + noise(flowp * 9.0 - vec2<f32>(0.0, t * 0.5)) * 0.4);
-    foam = max(foam, smoothstep(0.1, 0.2, deep0) * (1.0 - smoothstep(0.2, 0.6, deep0)) * pattern * 0.3);
+    let fast = smoothstep(0.8, 2.0, length(w.size_flow.zw));
+    foam = max(foam, smoothstep(0.1, 0.2, deep0) * (1.0 - smoothstep(0.2, 0.6, deep0)) * pattern * 0.3 * fast);
     if (w.horizon.w > 0.5 && in_map) {
         foam = foam + textureSampleLevel(foam_map, samp, muv, 0.0).r * pattern;
     }

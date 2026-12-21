@@ -556,20 +556,29 @@ impl Land {
             let t = s / l.len().max(1.0);
             let hw = (r.width[0] + (r.width[1] - r.width[0]) * t) * FT / 2.0 * (0.9 + 0.2 * fbm(s / 300.0, 0.0, 61, 2) as f64);
             let level = r.level * FT;
-            if d < hw {
-                let f = d / hw;
-                h = level - r.depth * FT * (1.0 - f * f) - 0.4;
+            let chan = |d: f64| level - r.depth * FT * (1.0 - (d / hw).powi(2)) - 0.4;
+            if !r.lava && d < hw + plain + 400.0 {
+                // The bank, and the channel climbing up to it over its last few metres: the ground has no step
+                // at the water's edge, so the shore is a smooth curve along the river (a step drawn on a grid of
+                // points comes out as a staircase).
+                let dd = d.max(hw);
+                let bank = level + 1.1 + (dd - hw) * 0.012 + (fbm(x / 70.0, y / 70.0, 67, 2) as f64 - 0.5) * 0.5;
+                let w = 1.0 - smooth(hw, hw + plain, dd);
+                let out = (h + (bank - h) * w).max(level + 0.7 + (dd - hw).min(4.0) * 0.1);
+                h = if d < hw {
+                    let c = chan(d);
+                    c + (out - c) * smooth(hw - (hw * 0.4).min(6.0), hw, d)
+                } else {
+                    out
+                };
+            } else if d < hw {
+                h = chan(d);
             } else if r.lava && d < hw + 950.0 {
                 // molten rock runs in a gorge: black rock walls rising steeply from the flow, opening into a
                 // wider valley where it cuts through high ground (no slot through the mountains)
                 let e = d - hw;
                 let wall = level + 1.5 + e * 0.45 + (e / 110.0).powi(2) * 38.0 + (fbm(x / 18.0, y / 18.0, 69, 3) as f64 - 0.5) * 3.0;
                 h = h.min(wall).max(level + 0.8);
-            } else if d < hw + plain + 400.0 && !r.lava {
-                let bank = level + 1.1 + (d - hw) * 0.012 + (fbm(x / 70.0, y / 70.0, 67, 2) as f64 - 0.5) * 0.5;
-                let w = 1.0 - smooth(hw, hw + plain, d);
-                h = h + (bank - h) * w;
-                h = h.max(level + 0.7 + (d - hw).min(4.0) * 0.1);
             }
         }
         for (sh, lk) in &self.lakes {
@@ -580,6 +589,10 @@ impl Land {
             let level = lk.level * FT;
             if sd > 0.0 {
                 h = level - (0.6 + sd * 0.05).min(lk.depth * FT);
+                if !lk.lava {
+                    // climbing to the shore over its last few metres: no step at the water's edge
+                    h += (level + 0.6 - h) * (1.0 - smooth(0.0, 6.0, sd));
+                }
             } else if lk.lava && sd > -90.0 {
                 // a lava lake's shore: a rim of black rock standing up round it
                 let rim = level + 1.2 + (-sd) * 0.3 + (fbm(x / 20.0, y / 20.0, 73, 3) as f64 - 0.5) * 3.0;
@@ -606,6 +619,10 @@ impl Land {
             } else if sd < 0.0 {
                 let fall = if c.shore > 0.0 { 0.6 } else { 0.08 };
                 h = level - (0.5 + (-sd - reef) * fall + if reef > 0.0 { 2.4 } else { 0.0 }).min(c.depth * FT);
+            }
+            if sd < 0.0 {
+                // up to the beach over the last few metres: no step at the water's edge
+                h += (level + 0.4 - h) * (1.0 - smooth(0.0, 6.0, -sd));
             } else if sd < if c.shore > 0.0 { c.shore * FT } else { 600.0 } {
                 let reach = if c.shore > 0.0 { c.shore * FT } else { 600.0 };
                 let shore = level + 0.4 + sd * 0.012;
@@ -660,23 +677,28 @@ impl Land {
     }
 
     fn water_level_near(&self, x: f64, y: f64) -> Option<f64> {
+        self.water_level_around(x, y, 0.0)
+    }
+
+    /// The same, reaching `pad` metres further up the banks.
+    fn water_level_around(&self, x: f64, y: f64, pad: f64) -> Option<f64> {
         for (l, r) in &self.rivers {
-            if l.near_box(x, y, 200.0) && l.dist(x, y).0 < r.width[0].max(r.width[1]) * FT {
+            if l.near_box(x, y, 200.0 + pad) && l.dist(x, y).0 < r.width[0].max(r.width[1]) * FT + pad {
                 return Some(r.level * FT);
             }
         }
         for (sh, lk) in &self.lakes {
-            if sh.line.near_box(x, y, 50.0) && sh.sdist(x, y) > -30.0 {
+            if sh.line.near_box(x, y, 50.0 + pad) && sh.sdist(x, y) > -30.0 - pad {
                 return Some(lk.level * FT);
             }
         }
         for (sh, m) in &self.marshes {
-            if sh.line.near_box(x, y, 50.0) && sh.sdist(x, y) > -300.0 {
+            if sh.line.near_box(x, y, 50.0 + pad) && sh.sdist(x, y) > -300.0 - pad {
                 return Some(m.level * FT);
             }
         }
         if let Some((sd, c)) = self.sea(x, y) {
-            if sd < 40.0 {
+            if sd < 40.0 + pad {
                 return Some(c.level * FT);
             }
         }
@@ -1314,8 +1336,13 @@ fn painted(kind: usize, lk: &Look, n: usize) -> Vec<u8> {
                     for k in 0..3 {
                         p[k] *= 1.0 + band;
                     }
-                    if (pn(u, v, 7, 47) - 0.5).abs() < 0.012 {
-                        *p = [dark[0] * 0.6, dark[1] * 0.6, dark[2] * 0.6];
+                    // seams in the rock: soft, unbroken lines (a hard one-pixel line breaks into dots once it's filtered)
+                    let seam = 1.0 - ((pn(u, v, 7, 47) - 0.5).abs() - 0.006).max(0.0) / 0.014;
+                    if seam > 0.0 {
+                        let a = seam.min(1.0) * 0.28;
+                        for k in 0..3 {
+                            p[k] = p[k] * (1.0 - a) + dark[k] * 0.75 * a;
+                        }
                     }
                 }
             }
@@ -1426,7 +1453,7 @@ impl Ground {
         // no fields up a cliff: the rock shows through where the ground is too steep to plough
         // and none inside a town's walls
         // nor under water (the river runs over the field's edge: its bed shows through)
-        let drowned = fid > 0 && self.land.water_level_near(x, y).map(|l| self.land.height(x, y) < l + 0.2).unwrap_or(false);
+        let drowned = fid > 0 && self.land.water_level_near(x, y).map(|l| self.land.height(x, y) < l + 0.6).unwrap_or(false);
         if fid > 0 && !walled && !drowned {
             let l = &self.land;
             let (hx, hy) = (l.height(x + 4.0, y) - l.height(x - 4.0, y), l.height(x, y + 4.0) - l.height(x, y - 4.0));
@@ -1781,6 +1808,43 @@ fn main() {
         if fx + fy <= 1.0 { za + (zb - za) * fx + (zc - za) * fy } else { zd + (zc - zd) * (1.0 - fx) + (zb - zd) * (1.0 - fy) }
     };
     let far_mesh = make(far_half, far_n, half, 2.0);
+    // The near ground cut into tiles, so a view can swap the tiles round the eye for a finer patch (below).
+    let tile_n = (near_n / 50).max(1);
+    let tb = |k: usize| k * near_n / tile_n;
+    let mut near_tiles: Vec<([usize; 4], MeshData)> = Vec::new();
+    for tj in 0..tile_n {
+        for ti in 0..tile_n {
+            let (i0, i1, j0, j1) = (tb(ti), tb(ti + 1), tb(tj), tb(tj + 1));
+            let w = i1 - i0 + 1;
+            let mut verts = Vec::with_capacity(w * (j1 - j0 + 1));
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    verts.push(near_mesh.vertices[j * (near_n + 1) + i]);
+                }
+            }
+            let mut idx = Vec::new();
+            for j in 0..(j1 - j0) {
+                for i in 0..(i1 - i0) {
+                    let a = (j * w + i) as u32;
+                    let (b, c) = (a + 1, a + w as u32);
+                    idx.extend([a, b, c, b, c + 1, c]);
+                }
+            }
+            near_tiles.push(([i0, i1, j0, j1], MeshData { vertices: verts, indices: idx, ..MeshData::default() }));
+        }
+    }
+    // and its skirt, on its own
+    let skirt_mesh = {
+        let grid = near_n * near_n * 6;
+        let mut map = std::collections::HashMap::new();
+        let mut verts = Vec::new();
+        let mut idx = Vec::new();
+        for &k in &near_mesh.indices[grid..] {
+            let e = *map.entry(k).or_insert_with(|| { verts.push(near_mesh.vertices[k as usize]); verts.len() as u32 - 1 });
+            idx.push(e);
+        }
+        MeshData { vertices: verts, indices: idx, ..MeshData::default() }
+    };
     eprintln!("ground built ({:.0} s)", t0.elapsed().as_secs_f32());
 
     let pics: Vec<(Vec<u8>, usize, f32, [f32; 3])> = (0..KINDS).map(|k| {
@@ -1825,10 +1889,12 @@ fn main() {
     eprintln!("ground pictures ({:.0} s)", t0.elapsed().as_secs_f32());
     r.set_virtual_texture(ground.clone(), hearth_render::vt::VtArea { min: glam::Vec2::splat(-half as f32), size: glam::Vec2::splat(2.0 * half as f32) });
     let shade = Some([0.62, 0.68, 0.86]);
-    let mut objs: Vec<Object> = vec![
-        Object { mesh: r.add_mesh(&near_mesh).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(near_tex), virtual_texture: true, shade, ..toon([1.0, 1.0, 1.0]) } },
-        Object { mesh: r.add_mesh(&far_mesh).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(far_tex), shade, ..toon([1.0, 1.0, 1.0]) } },
-    ];
+    let near_mat = Material { texture: Some(near_tex), virtual_texture: true, shade, ..toon([1.0, 1.0, 1.0]) };
+    let mut objs: Vec<Object> = near_tiles.iter().map(|(_, m)| Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: near_mat.clone() }).collect();
+    let n_near = objs.len() + 1;
+    objs.push(Object { mesh: r.add_mesh(&skirt_mesh).unwrap(), transform: Mat4::IDENTITY, material: near_mat.clone() });
+    objs.push(Object { mesh: r.add_mesh(&far_mesh).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(far_tex), shade, ..toon([1.0, 1.0, 1.0]) } });
+    drop(near_tiles);
     let cov = land.cover.as_ref().unwrap();
     let on_road = |x: f64, y: f64, pad: f64| -> bool {
         let (d, k) = cov.road_dist(x, y);
@@ -2552,20 +2618,47 @@ fn main() {
                 }
             }
         };
+        // a lava river: a ribbon along its line, cross-section by cross-section, reaching well under the gorge's walls
+        // so its edge is wherever the rock rises out of it (a smooth shore, not the cells' steps); uv is metres along
+        // the flow and across it. Lamps sit along both banks, just above the lava, so the walls glow with its heat.
         for (l, river) in land.rivers.iter().filter(|(_, r)| r.lava) {
-            let w = river.width[0].max(river.width[1]) * FT;
-            add(&mut rivers_m, [l.lo[0] - w, l.lo[1] - w], [l.hi[0] + w, l.hi[1] + w], river.level * FT, &|x, y| {
-                let (d, s) = l.dist(x, y);
-                let t = s / l.len().max(1.0);
-                d < (river.width[0] + (river.width[1] - river.width[0]) * t) * FT * 0.62
-            }, &|x, y| {
-                // along the flow, and across it (which side of the line: its direction turned left)
-                let (d, s) = l.dist(x, y);
-                let (_, dir) = l.at(s);
-                let (p, _) = l.at(s);
-                let side = ((x - p[0]) * -dir[1] + (y - p[1]) * dir[0]).signum();
-                [s as f32, (d * side) as f32]
-            }, &mut lights);
+            let len = l.len();
+            let level = river.level * FT;
+            let across = 8usize;
+            let mut s = 0.0;
+            let mut row = 0usize;
+            let mut lamp_s = 0.0;
+            loop {
+                let t = (s / len.max(1.0)).min(1.0);
+                let hw = (river.width[0] + (river.width[1] - river.width[0]) * t) * FT / 2.0;
+                let (p, dir) = l.at(s);
+                let left = [-dir[1], dir[0]];
+                let base = rivers_m.vertices.len() as u32;
+                for k in 0..=across {
+                    let a = (k as f64 / across as f64 * 2.0 - 1.0) * hw * 1.45;
+                    let (x, y) = (p[0] + left[0] * a, p[1] + left[1] * a);
+                    rivers_m.vertices.push(Vertex { pos: [x as f32, y as f32, (level - Land::drop(x, y)) as f32], normal: [0.0, 0.0, 1.0], uv: [s as f32, a as f32] });
+                }
+                if row > 0 {
+                    let prev = base - (across as u32 + 1);
+                    for k in 0..across as u32 {
+                        rivers_m.indices.extend([prev + k, base + k, base + k + 1, prev + k, base + k + 1, prev + k + 1]);
+                    }
+                }
+                if s >= lamp_s && std::env::var("NO_LAVA_LAMPS").is_err() {
+                    for side in [-1.0f64, 1.0] {
+                        let a = side * hw * (1.05 + 0.1 * side.max(0.0));
+                        let (x, y) = (p[0] + left[0] * a, p[1] + left[1] * a);
+                        lights.push(hearth_render::PointLight { position: Vec3::new(x as f32, y as f32, (level - Land::drop(x, y)) as f32 + 2.5), color: [1.0, 0.40, 0.12], intensity: 260.0, range: 85.0, spot: None, shadows: false, size: 10.0, along: Vec3::ZERO, across: Vec3::ZERO });
+                    }
+                    lamp_s += 70.0;
+                }
+                row += 1;
+                if s >= len {
+                    break;
+                }
+                s = (s + 4.0).min(len);
+            }
         }
         for (sh, lake) in land.lakes.iter().filter(|(_, l)| l.lava) {
             add(&mut lakes_m, sh.line.lo, sh.line.hi, lake.level * FT, &|x, y| sh.sdist(x, y) > -6.0, &|x, y| [x as f32, y as f32], &mut lights);
@@ -2576,7 +2669,7 @@ fn main() {
             objs.push(Object { mesh: r.add_mesh(&rivers_m).unwrap(), transform: Mat4::IDENTITY, material: m });
         }
         if !lakes_m.indices.is_empty() {
-            let m = r.lava_material(hearth_render::looks::Lava { glow, flow: 0.0, plate: 7.0, heat: 0.3 }).expect("the lava look");
+            let m = r.lava_material(hearth_render::looks::Lava { glow, flow: 0.0, plate: 7.0, heat: 0.4 }).expect("the lava look");
             objs.push(Object { mesh: r.add_mesh(&lakes_m).unwrap(), transform: Mat4::IDENTITY, material: m });
         }
         eprintln!("{} lava lamps", lights.len());
@@ -2611,7 +2704,71 @@ fn main() {
         let mut scene_objs = objs.clone();
         if v.name == "map" {
             // straight down over the whole region: the ground's own picture (the streamed pages are for up close)
-            scene_objs[0].material.virtual_texture = false;
+            for o in scene_objs.iter_mut().take(n_near) {
+                o.material.virtual_texture = false;
+            }
+        } else if std::env::var("NO_FINE_SHORE").is_err() {
+            // Round the eye the ground's 8 m squares are swapped for a patch four times finer along the shores: a
+            // bank drawn in 8 m triangles meets the water in a run of straight edges with corners, and the foam
+            // traced that. Away from the water the patch keeps the squares' own shape, so what stands on the ground
+            // (set on it as the squares draw it) still stands on it.
+            let (ti, tj) = (((eye.x as f64 + half) / (2.0 * half) * tile_n as f64).floor() as i64, ((eye.y as f64 + half) / (2.0 * half) * tile_n as f64).floor() as i64);
+            let tl = tile_n as i64;
+            let (a0, a1, b0, b1) = ((ti - 1).clamp(0, tl - 1), (ti + 1).clamp(0, tl - 1), (tj - 1).clamp(0, tl - 1), (tj + 1).clamp(0, tl - 1));
+            if ti >= 0 && tj >= 0 && ti < tl && tj < tl {
+                let mut keep = Vec::new();
+                for (k, o) in scene_objs.drain(..).enumerate() {
+                    let (x, y) = ((k % tile_n) as i64, (k / tile_n) as i64);
+                    if k + 1 < n_near && x >= a0 && x <= a1 && y >= b0 && y <= b1 {
+                        continue;
+                    }
+                    keep.push(o);
+                }
+                scene_objs = keep;
+                let (i0, i1, j0, j1) = (tb(a0 as usize), tb(a1 as usize + 1), tb(b0 as usize), tb(b1 as usize + 1));
+                let sub = 4usize;
+                let (nx, ny) = ((i1 - i0) * sub, (j1 - j0) * sub);
+                let fstep = near_step / sub as f64;
+                let mut hs = vec![0f32; (nx + 1) * (ny + 1)];
+                for j in 0..=ny {
+                    for i in 0..=nx {
+                        let (x, y) = (-half + i0 as f64 * near_step + i as f64 * fstep, -half + j0 as f64 * near_step + j as f64 * fstep);
+                        let coarse = mz(x, y);
+                        let edge = (i.min(j).min(nx - i).min(ny - j) as f32 / sub as f32).clamp(0.0, 1.0);
+                        let mut z = coarse;
+                        if edge > 0.0 {
+                            if let Some(l) = land.water_level_around(x, y, 60.0) {
+                                let exact = gz(x, y);
+                                let dz = (exact as f64 - (l - Land::drop(x, y))).abs();
+                                let wgt = 1.0 - ((dz - 8.0) / 8.0).clamp(0.0, 1.0) as f32;
+                                z = coarse + (exact - coarse) * wgt * edge;
+                            }
+                        }
+                        hs[j * (nx + 1) + i] = z;
+                    }
+                }
+                let mut verts = Vec::with_capacity(hs.len());
+                for j in 0..=ny {
+                    for i in 0..=nx {
+                        let h = |a: usize, b: usize| hs[b * (nx + 1) + a];
+                        let zx = h((i + 1).min(nx), j) - h(i.saturating_sub(1), j);
+                        let zy = h(i, (j + 1).min(ny)) - h(i, j.saturating_sub(1));
+                        let nrm = Vec3::new(-zx / (2.0 * fstep) as f32, -zy / (2.0 * fstep) as f32, 1.0).normalize();
+                        let (x, y) = (-half + i0 as f64 * near_step + i as f64 * fstep, -half + j0 as f64 * near_step + j as f64 * fstep);
+                        verts.push(Vertex { pos: [x as f32, y as f32, h(i, j)], normal: nrm.into(), uv: [((x + half) / (2.0 * half)) as f32, 1.0 - ((y + half) / (2.0 * half)) as f32] });
+                    }
+                }
+                let mut idx = Vec::with_capacity(nx * ny * 6);
+                for j in 0..ny {
+                    for i in 0..nx {
+                        let a = (j * (nx + 1) + i) as u32;
+                        let (b, c) = (a + 1, a + (nx + 1) as u32);
+                        idx.extend([a, b, c, b, c + 1, c]);
+                    }
+                }
+                let fine = r.add_mesh(&MeshData { vertices: verts, indices: idx, ..MeshData::default() }).unwrap();
+                scene_objs.insert(0, Object { mesh: fine, transform: Mat4::IDENTITY, material: near_mat.clone() });
+            }
         }
         let mut near = 0;
         for t in &trees {
@@ -2654,7 +2811,8 @@ fn main() {
                         continue;
                     }
                     let (x, y) = ((px + jx * step) as f64, (py + jy * step) as f64);
-                    if occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) || land.water_level_near(x, y).map(|l| land.height(x, y) < l + 0.5).unwrap_or(false) {
+                    if occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) || land.water_level_near(x, y).map(|l| land.height(x, y) < l + 1.2).unwrap_or(false) {
+                        // (a bare strip of bank: no blades standing up through the water or its foam)
                         continue;
                     }
                     let mut w = ground.base_weights(x, y);

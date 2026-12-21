@@ -10,7 +10,10 @@ fn lv_hash(p: vec2<f32>) -> vec2<f32> {
     return fract(sin(q) * 43758.5453);
 }
 
-fn lv_noise(p: vec2<f32>) -> f32 {
+// value noise turned off the axes: plain value noise shows straight lines along its grid, which a river running
+// along x picks out as a seam down its middle
+fn lv_noise(p0: vec2<f32>) -> f32 {
+    let p = vec2<f32>(0.8 * p0.x - 0.6 * p0.y, 0.6 * p0.x + 0.8 * p0.y) + vec2<f32>(13.7, 7.3);
     let i = floor(p);
     let f = fract(p);
     let u = f * f * (3.0 - 2.0 * f);
@@ -85,7 +88,8 @@ fn hearth_surface(s0: Surface) -> Surface {
     let small = (1.0 - smoothstep(ws * 0.35, ws, cs.y)) * 0.38 * (0.4 + open) * (width * 0.55 / ws) * (1.0 - smoothstep(0.15, 0.4, fw));
     let crack = max(big, small);
     // young crust: patches where the molten rock has only just skinned over
-    let young = smoothstep(0.66, 0.92, lv_noise(p * 0.09 - vec2<f32>(t * 0.012, 0.0)) * 0.75 + lv_noise(p * 0.3) * 0.25 + heat * 0.25);
+    let q = vec2<f32>(0.47 * p.x - 0.88 * p.y, 0.88 * p.x + 0.47 * p.y);
+    let young = smoothstep(0.66, 0.92, lv_noise(p * 0.09 - vec2<f32>(t * 0.012, 0.0)) * 0.5 + lv_noise(q * 0.13 + vec2<f32>(5.0, 1.0)) * 0.3 + lv_noise(p * 0.3) * 0.2 + heat * 0.25);
     // each plate is warmer at its rim
     let rim = 1.0 - smoothstep(0.0, 0.22, c.y);
     var h = max(crack, young * 0.85);
@@ -100,7 +104,7 @@ fn hearth_surface(s0: Surface) -> Surface {
     hv = mix(hv, max(young * 0.85, 0.04 + heat * 0.04), far);
     // the crust: near-black rock with a faint warm cast, each plate a little different
     let crust = mix(vec3<f32>(0.030, 0.022, 0.022), vec3<f32>(0.085, 0.05, 0.038), lv_noise(p * 2.7) * 0.5 + c.z * 0.25 + cs.z * 0.15) * (0.8 + 0.4 * ropes);
-    s.albedo = crust * (1.0 - hv);
+    s.albedo = crust * 0.35 * (1.0 - hv);
     // the glow: deep red where it's barely hot, the material's own colour, a pale near-white core in the widest cracks
     // kept below white so the tone curve shows the colour, not a burnt-out blank
     let g = glow / max(max(glow.x, glow.y), 0.001);
@@ -110,7 +114,7 @@ fn hearth_surface(s0: Surface) -> Surface {
     var e = mix(deep, mid, smoothstep(0.25, 0.6, hv));
     e = mix(e, core, smoothstep(0.85, 1.0, hv) * 0.8);
     s.emissive = e * hv;
-    s.rough = mix(0.92, 0.45, hv);
+    s.rough = mix(0.97, 0.6, hv);
     s.metallic = 0.0;
     // the plates stand a little proud of the cracks: their edges tilt the surface
     let ex = 0.05;
