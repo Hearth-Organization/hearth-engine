@@ -659,15 +659,16 @@ fn main() {
         objs.push(Object { mesh: r.add_mesh(&ropes).unwrap(), transform: Mat4::IDENTITY, material: rope.clone() });
     }
     // molten rock: a glowing sheet, brightest in its cracks
+    // (the engine's shared lava look: drifting crust plates and hot cracks; uv is the world's x and y in metres, so
+    // neighbouring sheets join up seamlessly, and it creeps along x)
     if !floor.lava.is_empty() {
-        let lava_tex = r.add_texture(&lava(512), 512, 512).expect("lava");
+        let lava_m = r.lava_material(hearth_render::looks::Lava { glow: [9.0, 2.6, 0.5], flow: 0.15, plate: 1.4, heat: 0.4 }).expect("the lava look");
         for l in &floor.lava {
             let c = Vec3::from(l.center);
             let (hx, hy) = (l.size[0] * 0.5, l.size[1] * 0.5);
-            let v = |x: f32, y: f32, u: f32, w: f32| Vertex { pos: [c.x + x, c.y + y, c.z], normal: [0.0, 0.0, 1.0], uv: [u, w] };
-            let (ru, rv) = (l.size[0] / 22.0, l.size[1] / 22.0);
-            let m = MeshData { vertices: vec![v(-hx, -hy, 0.0, 0.0), v(hx, -hy, ru, 0.0), v(hx, hy, ru, rv), v(-hx, hy, 0.0, rv)], indices: vec![0, 1, 2, 0, 2, 3], ..MeshData::default() };
-            objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive_map: Some(lava_tex), emissive: [6.0, 6.0, 6.0], texture: Some(lava_tex), ..toon([1.0, 1.0, 1.0]) } });
+            let v = |x: f32, y: f32| Vertex { pos: [c.x + x, c.y + y, c.z], normal: [0.0, 0.0, 1.0], uv: [c.x + x, c.y + y] };
+            let m = MeshData { vertices: vec![v(-hx, -hy), v(hx, -hy), v(hx, hy), v(-hx, hy)], indices: vec![0, 1, 2, 0, 2, 3], ..MeshData::default() };
+            objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: lava_m.clone() });
         }
     }
     // ladders down rock walls: two rails and rungs, each step set against the wall where it really is
@@ -2055,22 +2056,6 @@ fn gravel(n: usize) -> Vec<u8> {
             let grit = 0.9 + hash(i as i64, j as i64, 47) * 0.2;
             let k = base * pebble * grit;
             put(&mut out, j * n + i, [0.30 * k, 0.27 * k, 0.24 * k]);
-        }
-    }
-    out
-}
-
-/// Molten rock: dark cooled crust broken by bright glowing cracks.
-fn lava(n: usize) -> Vec<u8> {
-    let mut out = vec![0u8; n * n * 4];
-    for j in 0..n {
-        for i in 0..n {
-            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
-            let a = pnoise(u, v, 5, 51);
-            let crack = 1.0 - ((a - 0.5).abs() * 9.0).clamp(0.0, 1.0);
-            let heat = (crack + pnoise(u, v, 13, 53) * 0.35).clamp(0.0, 1.0);
-            let c = [0.06 + heat * 1.0, 0.02 + heat * heat * 0.45, 0.01 + heat.powi(4) * 0.1];
-            put(&mut out, j * n + i, c);
         }
     }
     out

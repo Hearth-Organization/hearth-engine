@@ -29,6 +29,7 @@ mod post;
 pub mod rt;
 mod ssr;
 pub mod water;
+pub mod looks;
 pub mod vt;
 pub use compute::{ComputeId, ComputeRun};
 pub use gpu_particles::{GpuCollide, GpuEmitter};

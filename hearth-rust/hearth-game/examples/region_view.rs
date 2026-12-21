@@ -2524,12 +2524,14 @@ fn main() {
         waters.push(Water { center: Vec3::new(0.0, 0.0, (c.level * FT) as f32), size: [400_000.0, 400_000.0], color, absorb, reflections: 0.9, waves: 0.5, wave_length: 30.0, foam: 0.9, planar: true, ..Water::default() });
     }
 
-    // lava: a glowing surface over the channels and lakes of molten rock (crust floating on it, bright cracks),
-    // and lamps along it so it lights the rock round it
+    // lava: molten rock over the channels and lakes (the shared lava look: drifting crust plates, bright cracks), and
+    // lamps along it so it lights the rock round it. The rivers' surface runs its uv along the flow, so it moves
+    // downstream; the lakes only churn.
     let mut lights: Vec<hearth_render::PointLight> = Vec::new();
     {
-        let mut lava = MeshData::default();
-        let mut add = |lo: [f64; 2], hi: [f64; 2], level: f64, inside: &dyn Fn(f64, f64) -> bool, lights: &mut Vec<hearth_render::PointLight>| {
+        let mut rivers_m = MeshData::default();
+        let mut lakes_m = MeshData::default();
+        let add = |m: &mut MeshData, lo: [f64; 2], hi: [f64; 2], level: f64, inside: &dyn Fn(f64, f64) -> bool, uv: &dyn Fn(f64, f64) -> [f32; 2], lights: &mut Vec<hearth_render::PointLight>| {
             let cell = 6.0;
             let (nx, ny) = (((hi[0] - lo[0]) / cell).ceil() as usize + 1, ((hi[1] - lo[1]) / cell).ceil() as usize + 1);
             for j in 0..ny {
@@ -2538,12 +2540,12 @@ fn main() {
                     if !inside(x + cell / 2.0, y + cell / 2.0) || land.height(x + cell / 2.0, y + cell / 2.0) > level + 0.5 {
                         continue;
                     }
-                    let base = lava.vertices.len() as u32;
+                    let base = m.vertices.len() as u32;
                     for (dx, dy) in [(0.0, 0.0), (cell, 0.0), (cell, cell), (0.0, cell)] {
                         let (px, py) = (x + dx, y + dy);
-                        lava.vertices.push(Vertex { pos: [px as f32, py as f32, (level - Land::drop(px, py)) as f32], normal: [0.0, 0.0, 1.0], uv: [(px / 24.0) as f32, (py / 24.0) as f32] });
+                        m.vertices.push(Vertex { pos: [px as f32, py as f32, (level - Land::drop(px, py)) as f32], normal: [0.0, 0.0, 1.0], uv: uv(px, py) });
                     }
-                    lava.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                    m.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
                     if (i % 22 == 0) && (j % 22 == 0) {
                         lights.push(hearth_render::PointLight { position: Vec3::new(x as f32, y as f32, (level - Land::drop(x, y)) as f32 + 12.0), color: [1.0, 0.42, 0.14], intensity: 220.0, range: 260.0, spot: None, shadows: false, size: 30.0, along: Vec3::ZERO, across: Vec3::ZERO });
                     }
@@ -2552,44 +2554,30 @@ fn main() {
         };
         for (l, river) in land.rivers.iter().filter(|(_, r)| r.lava) {
             let w = river.width[0].max(river.width[1]) * FT;
-            add([l.lo[0] - w, l.lo[1] - w], [l.hi[0] + w, l.hi[1] + w], river.level * FT, &|x, y| {
+            add(&mut rivers_m, [l.lo[0] - w, l.lo[1] - w], [l.hi[0] + w, l.hi[1] + w], river.level * FT, &|x, y| {
                 let (d, s) = l.dist(x, y);
                 let t = s / l.len().max(1.0);
                 d < (river.width[0] + (river.width[1] - river.width[0]) * t) * FT * 0.62
+            }, &|x, y| {
+                // along the flow, and across it (which side of the line: its direction turned left)
+                let (d, s) = l.dist(x, y);
+                let (_, dir) = l.at(s);
+                let (p, _) = l.at(s);
+                let side = ((x - p[0]) * -dir[1] + (y - p[1]) * dir[0]).signum();
+                [s as f32, (d * side) as f32]
             }, &mut lights);
         }
         for (sh, lake) in land.lakes.iter().filter(|(_, l)| l.lava) {
-            add(sh.line.lo, sh.line.hi, lake.level * FT, &|x, y| sh.sdist(x, y) > -6.0, &mut lights);
+            add(&mut lakes_m, sh.line.lo, sh.line.hi, lake.level * FT, &|x, y| sh.sdist(x, y) > -6.0, &|x, y| [x as f32, y as f32], &mut lights);
         }
-        if !lava.indices.is_empty() {
-            // the crust: dark plates, glowing cracks between them; what glows is drawn in the emissive picture
-            let n = 512usize;
-            let mut crust = Vec::with_capacity(n * n * 4);
-            let mut glow = Vec::with_capacity(n * n * 4);
-            for j in 0..n {
-                for i in 0..n {
-                    let (u, v) = (i as f64 / n as f64 * 6.0, j as f64 / n as f64 * 6.0);
-                    // cells: the distance to the nearest and second nearest plate middle (wrapping every 6)
-                    let (mut d1, mut d2) = (9.0f64, 9.0f64);
-                    for dj in -1..=1 {
-                        for di in -1..=1 {
-                            let (ci, cj) = (u.floor() as i64 + di, v.floor() as i64 + dj);
-                            let (cx, cy) = (ci as f64 + hash(ci.rem_euclid(6), cj.rem_euclid(6), 301) as f64, cj as f64 + hash(ci.rem_euclid(6), cj.rem_euclid(6), 303) as f64);
-                            let d = ((u - cx).powi(2) + (v - cy).powi(2)).sqrt();
-                            if d < d1 { d2 = d1; d1 = d; } else if d < d2 { d2 = d; }
-                        }
-                    }
-                    let edge = ((d2 - d1) / 0.16).clamp(0.0, 1.0) as f32;
-                    let hot = 1.0 - edge;
-                    let plate = 0.16 + 0.1 * vnoise(u * 3.0, v * 3.0, 307);
-                    crust.extend_from_slice(&[((plate + hot * 0.8) * 255.0) as u8, ((plate * 0.8 + hot * 0.35) * 255.0) as u8, ((plate * 0.75 + hot * 0.05) * 255.0) as u8, 255]);
-                    let g = hot * hot;
-                    glow.extend_from_slice(&[(g * 255.0) as u8, (g * 0.6 * 255.0) as u8, (g * 0.25 * 255.0) as u8, 255]);
-                }
-            }
-            let ct = r.add_texture(&crust, n as u32, n as u32).unwrap();
-            let gt = r.add_texture(&glow, n as u32, n as u32).unwrap();
-            objs.push(Object { mesh: r.add_mesh(&lava).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(ct), emissive_map: Some(gt), emissive: lk.lava, color: [1.0, 1.0, 1.0, 1.0], roughness: 0.8, kind: MaterialKind::Standard, ..Material::default() } });
+        let glow = lk.lava;
+        if !rivers_m.indices.is_empty() {
+            let m = r.lava_material(hearth_render::looks::Lava { glow, flow: 0.35, plate: 1.8, heat: 0.4 }).expect("the lava look");
+            objs.push(Object { mesh: r.add_mesh(&rivers_m).unwrap(), transform: Mat4::IDENTITY, material: m });
+        }
+        if !lakes_m.indices.is_empty() {
+            let m = r.lava_material(hearth_render::looks::Lava { glow, flow: 0.0, plate: 7.0, heat: 0.3 }).expect("the lava look");
+            objs.push(Object { mesh: r.add_mesh(&lakes_m).unwrap(), transform: Mat4::IDENTITY, material: m });
         }
         eprintln!("{} lava lamps", lights.len());
     }
