@@ -513,6 +513,13 @@ mod tests {
         assert!(whole(&palisade_run(Vec3::ZERO, Vec3::new(30.0, 5.0, 0.0), 6.0)));
         assert!(whole(&timber_tower(7, 10.0)));
         assert!(!iceberg(3, 10.0).indices.is_empty());
+        for k in 0..3 {
+            assert!(whole(&yurt(3.5, k)));
+        }
+        assert!(whole(&khan_court(3, 1.0)));
+        assert!(whole(&standing_stones(5, 12.0)));
+        let (r, t) = floating_stone(7, 60.0);
+        assert!(!r.indices.is_empty() && !t.indices.is_empty());
     }
 }
 
@@ -1541,4 +1548,208 @@ pub fn palisade_gate(seed: u64) -> Building {
     b.boxa(Surface::Timber, Vec3::new(-6.0, -1.2, 8.6), Vec3::new(6.0, 1.2, 9.0));
     b.boxa(Surface::Timber, Vec3::new(-6.0, -1.3, 9.0), Vec3::new(6.0, -1.1, 10.1));
     b.finish()
+}
+
+// ------------------------------------------------------------------------------------------------ the steppe's
+// pieces (Aurelan): felt tents, the khan's court, standing stones, the floating stones
+
+/// A round felt tent of radius `r`, its door on the front (-y) at y = -r from its middle (placed at (0, r)):
+/// a low lattice wall under felt, a shallow cone roof, a crown ring, coloured bands, a painted door.
+pub fn yurt(r: f32, seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let c = Vec3::new(0.0, r, 0.0);
+    let wall = 1.7 + r * 0.12;
+    b.cyl(Surface::Stone, c - Vec3::Z * 0.6, r + 0.2, 0.75, 20, true);
+    b.cyl(Surface::Plaster, c + Vec3::Z * 0.15, r, wall, 20, false);
+    // bands round the felt
+    b.cyl(Surface::Frame, c + Vec3::Z * (wall * 0.35), r + 0.04, 0.22, 20, false);
+    b.cyl(Surface::Frame, c + Vec3::Z * (wall - 0.1), r + 0.06, 0.3, 20, false);
+    b.cone(Surface::Plaster, c + Vec3::Z * (wall + 0.1), r + 0.25, r * 0.55, 20);
+    // ropes down the roof
+    for k in 0..8 {
+        let a = k as f32 / 8.0 * std::f32::consts::TAU + 0.2;
+        let p = c + Vec3::new(a.cos(), a.sin(), 0.0) * (r * 0.55) + Vec3::Z * (wall + 0.1 + r * 0.55 * 0.45);
+        b.boxr(Surface::Frame, p, Vec3::new(r * 0.95, 0.1, 0.08), Quat::from_rotation_z(a) * Quat::from_rotation_y(-0.5));
+    }
+    b.cyl(Surface::Timber, c + Vec3::Z * (wall + r * 0.5), r * 0.16, 0.35, 10, true);
+    // the door with its painted frame
+    b.boxa(Surface::Awning, Vec3::new(-0.6, -0.08, 0.15), Vec3::new(0.6, 0.12, 1.75));
+    b.boxa(Surface::Door, Vec3::new(-0.45, -0.14, 0.15), Vec3::new(0.45, 0.0, 1.6));
+    if rnd(&mut s) < 0.35 {
+        // a smoke pipe
+        b.cyl(Surface::Timber, c + Vec3::new(r * 0.25, 0.0, wall + r * 0.3), 0.1, 1.4, 6, true);
+    }
+    b.finish()
+}
+
+/// The khan's court (Aurelan's castles): a square of rammed-earth walls with corner towers and a gate, the great
+/// tent (a yurt eight times the size) in the middle, smaller tents and a ring of banner poles round it.
+pub fn khan_court(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let k = size;
+    let add = |b: &mut Builder, part: Building, at: glam::Mat4| {
+        for (sf, m) in part.parts {
+            let dst = b.mesh(sf);
+            let base = dst.vertices.len() as u32;
+            dst.vertices.extend(m.vertices.into_iter().map(|mut v| {
+                v.pos = at.transform_point3(Vec3::from(v.pos)).into();
+                v.normal = at.transform_vector3(Vec3::from(v.normal)).normalize().into();
+                v
+            }));
+            dst.indices.extend(m.indices.into_iter().map(|i| i + base));
+        }
+    };
+    let half = 55.0 * k;
+    let corners = [Vec3::new(-half, -half, 0.0), Vec3::new(half, -half, 0.0), Vec3::new(half, half, 0.0), Vec3::new(-half, half, 0.0)];
+    for i in 0..4 {
+        let (a, c) = (corners[i], corners[(i + 1) % 4]);
+        let runs = if i == 0 { vec![(a, Vec3::new(-7.0, -half, 0.0)), (Vec3::new(7.0, -half, 0.0), c)] } else { vec![(a, c)] };
+        for (p, q) in runs {
+            let dir = (q - p).normalize();
+            let len = (q - p).length();
+            let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+            b.boxr(Surface::Stone, (p + q) * 0.5 + Vec3::Z * 2.5, Vec3::new(len, 2.4, 6.0), rot);
+            battlements(&mut b, p + Vec3::Z * 5.5, q + Vec3::Z * 5.5, 0.6);
+        }
+    }
+    for c in corners {
+        b.boxa(Surface::Stone, c + Vec3::new(-3.5, -3.5, -1.0), c + Vec3::new(3.5, 3.5, 10.0));
+        b.cone(Surface::Plaster, c + Vec3::Z * 10.0, 4.6, 3.2, 12);
+    }
+    for sd in [-1.0f32, 1.0] {
+        let g = Vec3::new(sd * 10.5, -half, 0.0);
+        b.boxa(Surface::Stone, g + Vec3::new(-3.5, -3.5, -1.0), g + Vec3::new(3.5, 3.5, 11.0));
+        b.cone(Surface::Plaster, g + Vec3::Z * 11.0, 4.6, 3.6, 12);
+        b.boxa(Surface::Awning, g + Vec3::new(-1.2, -3.7, 4.0), g + Vec3::new(1.2, -3.55, 9.5));
+    }
+    // the great tent
+    add(&mut b, yurt(5.0, seed), glam::Mat4::from_translation(Vec3::new(0.0, 4.0 * k - 5.0 * 2.6 * k, 0.0)) * glam::Mat4::from_scale(Vec3::splat(2.6 * k)));
+    // the smaller tents in a ring
+    for i in 0..10 {
+        let a = i as f32 / 10.0 * std::f32::consts::TAU + 0.3;
+        if (a - 4.71).abs() < 0.5 {
+            continue; // keep the way to the gate open
+        }
+        let p = Vec3::new(a.cos(), a.sin(), 0.0) * (36.0 * k);
+        let rot = glam::Mat4::from_rotation_z(a + std::f32::consts::FRAC_PI_2);
+        add(&mut b, yurt(3.0 + rnd(&mut s) * 1.2, seed + i as u64), glam::Mat4::from_translation(p) * rot * glam::Mat4::from_translation(Vec3::new(0.0, -3.5, 0.0)));
+    }
+    // banner poles round the great tent
+    for i in 0..12 {
+        let a = i as f32 / 12.0 * std::f32::consts::TAU;
+        let p = Vec3::new(a.cos(), a.sin(), 0.0) * (22.0 * k) + Vec3::new(0.0, 4.0 * k, 0.0);
+        b.cyl(Surface::Timber, p, 0.15, 9.0, 6, true);
+        b.boxa(Surface::Awning, p + Vec3::new(0.1, -0.05, 6.0), p + Vec3::new(1.6, 0.05, 8.8));
+    }
+    b.finish()
+}
+
+/// A ring of standing stones round a tall carved pillar: the steppe's shrines.
+pub fn standing_stones(seed: u64, r: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let n = 9 + (rnd(&mut s) * 4.0) as u32;
+    for k in 0..n {
+        let a = k as f32 / n as f32 * std::f32::consts::TAU;
+        let h = 3.5 + rnd(&mut s) * 2.5;
+        let p = Vec3::new(a.cos(), a.sin(), 0.0) * r;
+        b.boxr(Surface::Stone, p + Vec3::Z * (h / 2.0 - 0.5), Vec3::new(1.2, 0.8, h), Quat::from_rotation_z(a) * Quat::from_rotation_y((rnd(&mut s) - 0.5) * 0.12));
+        if k % 3 == 0 {
+            // a lintel across to the next stone
+            let q = Vec3::new((a + 0.5 * std::f32::consts::TAU / n as f32).cos(), (a + 0.5 * std::f32::consts::TAU / n as f32).sin(), 0.0) * r;
+            b.boxr(Surface::Stone, q + Vec3::Z * (h - 0.2), Vec3::new(0.9, std::f32::consts::TAU * r / n as f32 + 1.2, 0.7), Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2) * Quat::from_rotation_z(std::f32::consts::FRAC_PI_2));
+        }
+    }
+    b.cyl(Surface::Stone, Vec3::new(0.0, 0.0, -0.5), 1.0, 11.0, 8, true);
+    b.cone(Surface::Frame, Vec3::new(0.0, 0.0, 10.5), 1.2, 2.0, 8);
+    for k in 0..4 {
+        let a = k as f32 * 1.5708;
+        b.boxr(Surface::Awning, Vec3::new(a.cos() * 1.6, a.sin() * 1.6, 7.5), Vec3::new(0.1, 1.2, 3.0), Quat::from_rotation_z(a));
+    }
+    b.finish()
+}
+
+/// A floating stone, `size` across: an upturned crag of rock tapering to a point below, a gently rounded grassy top,
+/// boulders and a few rocks hanging under it. Returns (rock, grass top); its top's middle is at z = 0.
+pub fn floating_stone(seed: u64, size: f32) -> (MeshData, MeshData) {
+    let mut s = seed | 1;
+    let mut rock = MeshData::default();
+    let mut top = MeshData::default();
+    // one crag: rings of jagged rock from the rim down to a point, each vertex pushed in or out on its own, and
+    // the rings themselves leaning, so it reads as broken rock torn from the ground
+    let crag = |rock: &mut MeshData, s: &mut u64, c: Vec3, size: f32, rim: &mut Vec<f32>| {
+        let segs = 16u32;
+        let rad: Vec<f32> = (0..segs).map(|_| 0.78 + rnd(s) * 0.36).collect();
+        let rings: Vec<(f32, f32)> = vec![(0.0, 1.0), (-0.08, 0.97), (-0.22, 0.86), (-0.4, 0.7), (-0.58, 0.55), (-0.78, 0.38), (-0.98, 0.22), (-1.18, 0.1)];
+        let lean = Vec3::new(rnd(s) - 0.5, rnd(s) - 0.5, 0.0) * size * 0.25;
+        let base = rock.vertices.len() as u32;
+        for (j, (z, r)) in rings.iter().enumerate() {
+            let t = j as f32 / (rings.len() - 1) as f32;
+            for k in 0..=segs {
+                let kk = (k % segs) as usize;
+                let a = k as f32 / segs as f32 * std::f32::consts::TAU;
+                let jag = if j == 0 { 1.0 } else { 0.8 + rnd(s) * 0.4 };
+                let jag = if k == segs { 1.0 } else { jag };
+                let rr = r * rad[kk] * size * 0.5 * jag;
+                let dz = if j == 0 { 0.0 } else { (rnd(s) - 0.5) * size * 0.06 };
+                let p = c + Vec3::new(a.cos() * rr, a.sin() * rr, z * size * 0.9 - 0.4 + dz) + lean * t * t;
+                let n = Vec3::new(a.cos(), a.sin(), -0.35 - t * 0.6).normalize();
+                rock.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: [k as f32 / segs as f32 * 4.0, j as f32] });
+            }
+        }
+        // close the seam: the last column copies the first
+        let row = segs + 1;
+        for j in 0..rings.len() as u32 {
+            let first = rock.vertices[(base + j * row) as usize];
+            rock.vertices[(base + j * row + segs) as usize].pos = first.pos;
+        }
+        for j in 0..(rings.len() as u32 - 1) {
+            for k in 0..segs {
+                let i = base + j * row + k;
+                rock.indices.extend([i, i + row + 1, i + 1, i, i + row, i + row + 1]);
+            }
+        }
+        let tip = rock.vertices.len() as u32;
+        rock.vertices.push(Vertex { pos: (c + Vec3::new(0.0, 0.0, -1.32 * size * 0.9) + lean).into(), normal: [0.0, 0.0, -1.0], uv: [0.5, 9.0] });
+        let last = base + (rings.len() as u32 - 1) * row;
+        for k in 0..segs {
+            rock.indices.extend([last + k, tip, last + k + 1]);
+        }
+        *rim = rad;
+    };
+    let mut rim = Vec::new();
+    crag(&mut rock, &mut s, Vec3::ZERO, size, &mut rim);
+    // a few smaller stones hanging below and beside it, held there by the same old magic
+    let bits = 2 + (rnd(&mut s) * 3.0) as u32;
+    for _ in 0..bits {
+        let a = rnd(&mut s) * std::f32::consts::TAU;
+        let d = size * (0.45 + rnd(&mut s) * 0.35);
+        let c = Vec3::new(a.cos() * d, a.sin() * d, -size * (0.35 + rnd(&mut s) * 0.6));
+        let mut r2 = Vec::new();
+        let small = size * (0.08 + rnd(&mut s) * 0.12);
+        crag(&mut rock, &mut s, c, small, &mut r2);
+    }
+    // the grassy top: a low dome over the rim, a little beyond it so the grass hangs over the edge
+    let segs = rim.len() as u32;
+    let mid = top.vertices.len() as u32;
+    top.vertices.push(Vertex { pos: [0.0, 0.0, size * 0.05], normal: [0.0, 0.0, 1.0], uv: [0.5, 0.5] });
+    for ring in 0..2u32 {
+        let f = if ring == 0 { 0.6 } else { 1.03 };
+        for k in 0..=segs {
+            let kk = (k % segs) as usize;
+            let a = k as f32 / segs as f32 * std::f32::consts::TAU;
+            let rr = rim[kk] * size * 0.5 * f;
+            let z = if ring == 0 { size * 0.035 } else { -0.3 };
+            top.vertices.push(Vertex { pos: [a.cos() * rr, a.sin() * rr, z], normal: Vec3::new(a.cos() * 0.25 * f, a.sin() * 0.25 * f, 1.0).normalize().into(), uv: [0.5 + a.cos() * 0.5, 0.5 + a.sin() * 0.5] });
+        }
+    }
+    let row = segs + 1;
+    for k in 0..segs {
+        top.indices.extend([mid, mid + 1 + k, mid + 2 + k]);
+        let (i, o) = (mid + 1 + k, mid + 1 + row + k);
+        top.indices.extend([i, o, o + 1, i, o + 1, i + 1]);
+    }
+    (rock, top)
 }
