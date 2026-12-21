@@ -247,7 +247,7 @@ fn main() {
     let mut objs = Vec::new();
     for (idx, tex) in [(walls, wall_tex), (flags, flag_tex), (natural, rock_tex), (loose, gravel_tex)] {
         if !idx.is_empty() {
-            objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: idx, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(tex), shade, ..toon([1.0, 1.0, 1.0]) } });
+            objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: idx, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(tex), shade, uv_scale: 3.0, ..toon([1.0, 1.0, 1.0]) } });
         }
     }
     // rope bridges: planks on a sagging line, posts at each end, hand ropes
@@ -316,10 +316,11 @@ fn main() {
             add_shard(&mut m, base, dir, c.size * (0.5 + h(5)), c.size * 0.16 * (0.7 + h(6) * 0.6));
         }
         objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [c.color[0] * 2.5, c.color[1] * 2.5, c.color[2] * 2.5], roughness: 0.2, ..toon([c.color[0] * 0.6 + 0.3, c.color[1] * 0.6 + 0.3, c.color[2] * 0.6 + 0.3]) } });
-        crystal_lights.push(PointLight { position: Vec3::from(c.at) + Vec3::Z * if c.down { -c.size } else { c.size }, color: c.color, intensity: 10.0 * c.size, range: 14.0 * c.size.max(1.0), spot: None, shadows: false, size: c.size, along: Vec3::ZERO, across: Vec3::ZERO });
+        crystal_lights.push(PointLight { position: Vec3::from(c.at) + Vec3::Z * if c.down { -c.size } else { c.size }, color: c.color, intensity: 7.0 * c.size, range: 14.0 * c.size.max(1.0), spot: None, shadows: false, size: c.size, along: Vec3::ZERO, across: Vec3::ZERO });
     }
     // torches: a flame on the wall and its warm, flickering-coloured light
     let mut lights = crystal_lights;
+    let (mut holders, mut handles) = (MeshData::default(), MeshData::default());
     for (k, t) in floor.torches.iter().enumerate() {
         // a torch hangs just off the wall: nudged out of the rock into the air if the file put it in the wall
         let mut p = Vec3::from(*t);
@@ -337,11 +338,28 @@ fn main() {
             p += g.normalize_or_zero() * 0.1;
         }
         objs.push(Object { mesh: flame, transform: Mat4::from_translation(p), material: Material { emissive: [6.0, 2.6, 0.7], ..toon([1.0, 0.6, 0.2]) } });
+        // its holder: an iron plate on the wall, an arm out, and the wooden torch it holds under the flame
+        let e = 0.05;
+        let out = Vec3::new(
+            cuts.field_at(&ground, p + Vec3::X * e) - cuts.field_at(&ground, p - Vec3::X * e),
+            cuts.field_at(&ground, p + Vec3::Y * e) - cuts.field_at(&ground, p - Vec3::Y * e),
+            0.0,
+        ).normalize_or_zero();
+        if out != Vec3::ZERO {
+            let side = out.cross(Vec3::Z);
+            add_box(&mut holders, p - out * 0.48 - Vec3::Z * 0.35, out * 0.03, side * 0.12, Vec3::Z * 0.2);
+            add_box(&mut holders, p - out * 0.25 - Vec3::Z * 0.42, out * 0.23, side * 0.025, Vec3::Z * 0.025);
+            add_box(&mut handles, p - Vec3::Z * 0.32 - out * 0.04, side * 0.035, out * 0.035 - Vec3::Z * 0.01, Vec3::Z * 0.26 + out * 0.04);
+        }
         let warm = 0.9 + hash(k as i64, 0, 5) * 0.2;
         lights.push(PointLight { position: p, color: [1.0, 0.62 * warm, 0.30], intensity: 22.0, range: 26.0, spot: None, shadows: false, size: 0.2, along: Vec3::ZERO, across: Vec3::ZERO });
     }
 
     let glow_ball = r.add_mesh(&ball(1.2)).unwrap();
+    if !holders.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&holders).unwrap(), transform: Mat4::IDENTITY, material: Material { metallic: 0.6, ..toon([0.16, 0.15, 0.15]) } });
+        objs.push(Object { mesh: r.add_mesh(&handles).unwrap(), transform: Mat4::IDENTITY, material: toon([0.30, 0.20, 0.12]) });
+    }
     for g in &floor.glows {
         objs.push(Object { mesh: glow_ball, transform: Mat4::from_translation(Vec3::new(g[0], g[1], g[2])), material: Material { emissive: [g[3] * 8.0, g[4] * 8.0, g[5] * 8.0], ..toon([g[3], g[4], g[5]]) } });
         lights.push(PointLight { position: Vec3::new(g[0], g[1], g[2]), color: [g[3], g[4], g[5]], intensity: 400.0, range: 120.0, spot: None, shadows: false, size: 2.0, along: Vec3::ZERO, across: Vec3::ZERO });
@@ -366,9 +384,9 @@ fn main() {
         let right = fwd.cross(Vec3::Z).normalize_or_zero();
         match v.carry.as_deref() {
             Some("torch") => {
-                let p = eye + right * 0.55 + fwd * 1.4 - Vec3::Z * 0.6;
+                let p = eye + right * 0.75 + fwd * 1.9 - Vec3::Z * 0.75;
                 lights_here.push(PointLight { position: p, color: [1.0, 0.6, 0.28], intensity: 16.0, range: 16.0, spot: None, shadows: false, size: 0.15, along: Vec3::ZERO, across: Vec3::ZERO });
-                objs_here.push(Object { mesh: flame, transform: Mat4::from_translation(p), material: Material { emissive: [6.0, 2.6, 0.7], ..toon([1.0, 0.6, 0.2]) } });
+                objs_here.push(Object { mesh: flame, transform: Mat4::from_scale_rotation_translation(Vec3::splat(0.7), glam::Quat::IDENTITY, p), material: Material { emissive: [6.0, 2.6, 0.7], ..toon([1.0, 0.6, 0.2]) } });
             }
             Some("magic") => {
                 let p = eye - right * 0.8 + fwd * 2.2 + Vec3::Z * 0.4;
@@ -496,8 +514,9 @@ fn rock(n: usize) -> Vec<u8> {
             let tone = 0.75 + hash(layer, 0, 21) * 0.4;
             let edge = 1.0 - (1.0 - (band - 0.5).abs() * 2.0).powf(10.0) * 0.45; // dark seams between layers
             let mottle = 0.8 + pnoise(u, v, 8, 13) * 0.3 + pnoise(u, v, 32, 17) * 0.15;
-            let crack = (pnoise(u, v, 6, 19) - 0.5).abs();
-            let crack = 0.55 + 0.45 * (crack * 30.0).clamp(0.0, 1.0);
+            // a few fine fractures across the layers (thin, short, not contour lines)
+            let f = pnoise(u, v, 10, 19);
+            let crack = if pnoise(u, v, 3, 29) > 0.62 { 0.6 + 0.4 * ((f - 0.5).abs() * 60.0).clamp(0.0, 1.0) } else { 1.0 };
             let grit = 0.92 + hash(i as i64, j as i64, 23) * 0.16;
             let warm = hash(layer, 1, 25) * 0.08;
             let k = tone * edge * mottle * crack * grit;

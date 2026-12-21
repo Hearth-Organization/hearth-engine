@@ -936,7 +936,21 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         let fade = 1.0 - smoothstep(12.0, 20.0, to_eye);
         suv = relief_uv(suv0, normalize(frame.camera.xyz - i.world), normalize(i.normal), dp1, dp2, duv1, duv2, object.relief.x * fade);
     }
-    let tex = textureSampleGrad(base_tex, base_sampler, suv, duv1, duv2);
+    var tex = textureSampleGrad(base_tex, base_sampler, suv, duv1, duv2);
+    // Laid on by world position (`Material::uv_scale`): the picture from the three sides blended by which way the
+    // surface faces (triplanar), so rock dug into any shape (caves, craters) shows no stretching or seams.
+    if (object.wear.x > 0.0) {
+        let k = 1.0 / object.wear.x;
+        let p = i.world * k;
+        let d1 = dp1 * k;
+        let d2 = dp2 * k;
+        var w = pow(abs(normalize(i.normal)), vec3<f32>(4.0));
+        w = w / max(w.x + w.y + w.z, 1e-4);
+        let tx = textureSampleGrad(base_tex, base_sampler, vec2<f32>(p.y, -p.z), vec2<f32>(d1.y, -d1.z), vec2<f32>(d2.y, -d2.z));
+        let ty = textureSampleGrad(base_tex, base_sampler, vec2<f32>(p.x, -p.z), vec2<f32>(d1.x, -d1.z), vec2<f32>(d2.x, -d2.z));
+        let tz = textureSampleGrad(base_tex, base_sampler, p.xy, d1.xy, d2.xy);
+        tex = tx * w.x + ty * w.y + tz * w.z;
+    }
     // a little kinder than the depth pass's cut: a pixel the depth pass kept but this pass threw away would leave a
     // hole through to the sky (white specks in tree crowns), since what's behind it was already hidden
     if (object.motion.y > 0.0 && tex.a * object.color.a < object.motion.y * 0.75) {
