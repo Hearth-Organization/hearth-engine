@@ -2,6 +2,7 @@
 //! cracks and hollows), town houses (plaster, timber, tiled roofs, lit windows), market goods, paving.
 
 use glam::{Vec2, Vec3};
+use hearth_game::interiors;
 use hearth_game::terrain_cuts::CutField;
 use hearth_render::{MeshData, Vertex};
 use serde::Deserialize;
@@ -353,6 +354,9 @@ pub struct House {
     /// Picks its colours and its little differences.
     #[serde(default)]
     pub seed: u64,
+    /// Rooms inside that you can walk into (the door stands open, the windows are glass).
+    #[serde(default)]
+    pub open: bool,
 }
 
 fn yes() -> bool {
@@ -374,6 +378,10 @@ pub struct HouseParts {
     pub props: Vec<(MeshData, [f32; 3])>,
     /// Warm lights: in each lit window and over each door (place, colour, strength).
     pub lights: Vec<(Vec3, [f32; 3], f32)>,
+    /// The panes of houses you can walk into.
+    pub glass: MeshData,
+    /// Those houses' rooms, and their walls' plaster inside.
+    pub interiors: Vec<(hearth_game::interiors::InteriorParts, [f32; 3], [f32; 3])>,
 }
 
 pub const PLASTERS: [[f32; 3]; 6] = [[0.86, 0.82, 0.74], [0.88, 0.78, 0.62], [0.84, 0.74, 0.66], [0.88, 0.76, 0.72], [0.74, 0.78, 0.8], [0.82, 0.8, 0.7]];
@@ -405,7 +413,8 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
     let (w, l, eave) = (h.size[0], h.size[1], h.size[2].max(4.2));
     let c = Vec3::new(h.at[0], h.at[1], ground);
     let storeys = if eave >= 7.5 { 2 } else { 1 };
-    let storey_h = (eave - 0.7) / storeys as f32;
+    // storeys of a height you'd live in (the eaves come down to suit)
+    let storey_h = ((eave - 0.7) / storeys as f32).min(3.5);
     let jut = if storeys == 2 { 0.45 } else { 0.0 };
     let (mut plas, mut paint, mut roof, mut flower) = (MeshData::default(), MeshData::default(), MeshData::default(), MeshData::default());
     let tm = &mut parts.timber;
@@ -413,11 +422,19 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
     add_box(&mut parts.stone, c + Vec3::Z * 0.25, Vec3::X * (w * 0.5 + 0.12), Vec3::Y * (l * 0.5 + 0.12), Vec3::Z * 0.55);
     // each storey: a plaster box, its frame, its windows
     let door_side = h.door.as_str();
+    // a house you can walk into: its storeys and its holes, for the rooms' builder
+    let mut shell_storeys = Vec::new();
+    let mut openings = Vec::new();
+    let mut door_opening = None;
     for s in 0..storeys {
         let z0 = c.z + 0.7 + s as f32 * storey_h;
         let grow = if s == 1 { jut } else { 0.0 };
         let (hw, hl) = (w * 0.5 + grow, l * 0.5 + grow);
-        add_box(&mut plas, Vec3::new(c.x, c.y, z0 + storey_h * 0.5), Vec3::X * hw, Vec3::Y * hl, Vec3::Z * storey_h * 0.5);
+        if h.open {
+            shell_storeys.push(interiors::Storey { floor: z0, height: storey_h, half: [hw, hl] });
+        } else {
+            add_box(&mut plas, Vec3::new(c.x, c.y, z0 + storey_h * 0.5), Vec3::X * hw, Vec3::Y * hl, Vec3::Z * storey_h * 0.5);
+        }
         // the jetty: joists' ends showing under the upper storey
         if s == 1 {
             add_box(tm, Vec3::new(c.x, c.y, z0 - 0.12), Vec3::X * (hw + 0.05), Vec3::Y * (hl + 0.05), Vec3::Z * 0.14);
@@ -452,7 +469,11 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
                 if is_door {
                     // a plank door in a frame, a step, and a little roof over it on brackets
                     let dc = mid + Vec3::Z * (z0 + 1.05);
-                    add_box(&mut paint, dc + out * 0.02, along * 0.62, out * 0.05, Vec3::Z * 1.05);
+                    if h.open {
+                        door_opening = Some(interiors::Opening { side: interiors::Side::from_name(side).unwrap(), storey: 0, at: t * (len - 0.3), half_width: 0.64, bottom: 0.0, top: 2.12 });
+                    } else {
+                        add_box(&mut paint, dc + out * 0.02, along * 0.62, out * 0.05, Vec3::Z * 1.05);
+                    }
                     add_box(tm, dc + out * 0.06 + along * 0.7, along * 0.08, out * 0.06, Vec3::Z * 1.15);
                     add_box(tm, dc + out * 0.06 - along * 0.7, along * 0.08, out * 0.06, Vec3::Z * 1.15);
                     add_box(tm, dc + out * 0.06 + Vec3::Z * 1.15, along * 0.78, out * 0.06, Vec3::Z * 0.1);
@@ -515,11 +536,16 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
                     continue;
                 }
                 // a window: frame, panes (lit or dark), shutters open against the wall, sometimes a box of flowers
-                let wz = z0 + storey_h * 0.55;
+                let wz = z0 + (storey_h * 0.55).min(1.65);
                 let (ww, wh) = (0.55, 0.62);
-                let lit = h.lit && r(100 + s as u64 * 10 + k as u64) < 0.8;
+                let lit = h.lit && r(100 + s as u64 * 10 + k as u64) < 0.8 && !h.open;
                 let pane = mid + Vec3::Z * wz - out * 0.02;
-                add_box(if lit { &mut parts.windows } else { &mut parts.dark_windows }, pane, along * ww, out * 0.04, Vec3::Z * wh);
+                if h.open {
+                    openings.push(interiors::Opening { side: interiors::Side::from_name(side).unwrap(), storey: s, at: t * (len - 0.3), half_width: ww + 0.02, bottom: (storey_h * 0.55).min(1.65) - wh - 0.02, top: (storey_h * 0.55).min(1.65) + wh + 0.02 });
+                    add_box(&mut parts.glass, pane - out * 0.06, along * ww, out * 0.012, Vec3::Z * wh);
+                } else {
+                    add_box(if lit { &mut parts.windows } else { &mut parts.dark_windows }, pane, along * ww, out * 0.04, Vec3::Z * wh);
+                }
                 add_box(tm, pane + out * 0.06, along * 0.03, out * 0.03, Vec3::Z * wh);
                 add_box(tm, pane + out * 0.06, along * ww, out * 0.03, Vec3::Z * 0.03);
                 for e in [-1.0f32, 1.0] {
@@ -543,7 +569,7 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
                     for q in 0..7 {
                         let t = q as f32 / 6.0 - 0.5;
                         let at = bx + along * t * ww * 1.75 + Vec3::Z * (0.3 + r(410 + q) * 0.16) + out * (r(420 + q) - 0.5) * 0.16;
-                        bloom_head(&mut fl, &mut hearts, at, 0.2 + r(400 + q) * 0.07, out, r(430 + q), add_box);
+                        bloom_head(&mut fl, &mut hearts, at, 0.13 + r(400 + q) * 0.05, out, r(430 + q), add_box);
                         // its stem
                         add_box(&mut flower, at - Vec3::Z * 0.1, along * 0.008, out * 0.008, Vec3::Z * 0.1);
                     }
@@ -551,7 +577,7 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
                     parts.flowers.push((hearts, [0.95, 0.78, 0.25]));
                     // leaves spilling over the box's edge
                     for q in 0..3 {
-                        fern(&mut flower, bx + along * (q as f32 - 1.0) * ww * 0.6 + Vec3::Z * 0.1, 0.45, (s * 31 + k * 7 + q) as i64 + h.seed as i64 * 101, add_box);
+                        fern(&mut flower, bx + along * (q as f32 - 1.0) * ww * 0.6 + Vec3::Z * 0.1, 0.45, s as i64 * 31 + k as i64 * 7 + q as i64 + h.seed as i64 * 101, add_box);
                     }
                 }
             }
@@ -616,8 +642,24 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
         let side = out.cross(Vec3::Z);
         let half = if dx != 0.0 { hw } else { hl };
         let base = Vec3::new(c.x, c.y, c.z + 3.2) + out * half + side * 1.6;
-        add_box(tm, base + out * 0.5, out * 0.55, side * 0.03, Vec3::Z * 0.03);
-        add_box(&mut paint, base + out * 0.75 - Vec3::Z * 0.45, out * 0.35, side * 0.03, Vec3::Z * 0.28);
+        // a bracket out from the wall with a brace under it, the board hanging from it on two short chains
+        add_box(tm, base + out * 0.55, out * 0.6, side * 0.05, Vec3::Z * 0.05);
+        let (b0, b1) = (base + out * 0.08 - Vec3::Z * 0.55, base + out * 0.6);
+        add_box(tm, (b0 + b1) * 0.5, (b1 - b0) * 0.5, side * 0.04, (b1 - b0).cross(side).normalize() * 0.04);
+        for e in [0.5f32, 1.0] {
+            add_box(tm, base + out * e - Vec3::Z * 0.12, out * 0.012, side * 0.012, Vec3::Z * 0.1);
+        }
+        add_box(&mut paint, base + out * 0.75 - Vec3::Z * 0.5, out * 0.38, side * 0.04, Vec3::Z * 0.28);
+        add_box(tm, base + out * 0.75 - Vec3::Z * 0.5, out * 0.42, side * 0.03, Vec3::Z * 0.32);
+    }
+    if h.open {
+        if let Some(door) = door_opening {
+            let shell = interiors::Shell { center: [c.x, c.y], storeys: shell_storeys, wall: 0.25, door, windows: openings };
+            let cloth = [PAINTS[pick(11, 6)], [0.62, 0.22, 0.2], [0.9, 0.88, 0.8], [0.85, 0.8, 0.66]];
+            let inside = [0.93, 0.89, 0.8];
+            let style = interiors::Style { plaster_out: plaster_c, plaster_in: inside, cloth, seed: h.seed };
+            parts.interiors.push((interiors::build(&shell, &style), plaster_c, inside));
+        }
     }
     parts.plaster.push((plas, plaster_c));
     parts.roofs.push((roof, roof_c));

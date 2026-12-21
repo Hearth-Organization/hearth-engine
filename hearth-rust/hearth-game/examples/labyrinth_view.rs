@@ -1297,6 +1297,29 @@ fn main() {
         for (at, c, i) in parts.lights {
             lights.push(PointLight { position: at, color: c, intensity: i * 4.0, range: 9.0, spot: None, shadows: false, size: 0.4, along: Vec3::ZERO, across: Vec3::ZERO });
         }
+        // houses you can walk into: glass in the windows, and their rooms
+        put(&parts.glass, Material { color: [0.75, 0.82, 0.85, 0.22], roughness: 0.05, kind: MaterialKind::Glass, ..Material::default() });
+        for (rooms, out_c, in_c) in &parts.interiors {
+            put(&rooms.outer_walls, Material { texture: Some(plaster_tex), uv_scale: 2.5, painted_detail: 0.5, damp: 0.45, damp_height: 1.6, damp_softness: 0.3, ..toon(*out_c) });
+            put(&rooms.inner_walls, Material { texture: Some(plaster_tex), uv_scale: 2.5, painted_detail: 0.3, ..toon(*in_c) });
+            put(&rooms.floors, Material { texture: Some(timber_tex), uv_scale: 1.1, ..toon([0.72, 0.58, 0.46]) });
+            put(&rooms.timber, Material { texture: Some(timber_tex), uv_scale: 1.6, ..toon([0.5, 0.42, 0.38]) });
+            put(&rooms.furniture, Material { texture: Some(timber_tex), uv_scale: 1.3, ..toon([0.68, 0.52, 0.4]) });
+            put(&rooms.stone, Material { texture: Some(wall_tex), uv_scale: 1.2, ..toon([0.8, 0.76, 0.72]) });
+            put(&rooms.iron, toon([0.12, 0.11, 0.11]));
+            put(&rooms.flames, Material { emissive: [2.4, 1.3, 0.45], ..toon([1.0, 0.8, 0.4]) });
+            for (m, c) in &rooms.things {
+                put(m, toon(*c));
+            }
+            for &(at, c, i, reach) in &rooms.lights {
+                lights.push(PointLight { position: at, color: c, intensity: i, range: reach, spot: None, shadows: false, size: 0.3, along: Vec3::ZERO, across: Vec3::ZERO });
+            }
+            let tris: usize = [&rooms.outer_walls, &rooms.inner_walls, &rooms.floors, &rooms.timber, &rooms.furniture, &rooms.stone, &rooms.iron, &rooms.flames].iter().map(|m| m.indices.len() / 3).sum::<usize>() + rooms.things.iter().map(|(m, _)| m.indices.len() / 3).sum::<usize>();
+            eprintln!("rooms of an open house: {} triangles, {} lamps", tris, rooms.lights.len());
+            for room in &rooms.rooms {
+                eprintln!("room: {} from {:?} to {:?}", room.name, room.min.to_array(), room.max.to_array());
+            }
+        }
     }
     // strings of paper lanterns: a sagging cord, lanterns hanging from it, each a small warm light
     let (mut cord_m, mut lantern_m) = (MeshData::default(), MeshData::default());
@@ -1861,6 +1884,9 @@ fn main() {
             }
             _ => {}
         }
+        // the lamps that reach the camera's surroundings first (the renderer lights every pixel with the first few
+        // and lists the rest by where they reach): nearest by how far their reach falls short of the camera
+        lights_here.sort_by(|a, b| (a.position.distance(eye) - a.range).total_cmp(&(b.position.distance(eye) - b.range)));
         let scene = Scene {
             camera: Camera { eye, target: look, fov: *fov, near: 0.1, far: 2000.0, ..Camera::default() },
             sun: None,
