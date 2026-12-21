@@ -79,6 +79,8 @@ struct Coast {
     depth: f64,
     /// Feet of shallow reef shelf off the beach before the sea floor drops away.
     reef: f64,
+    /// Feet over which the land eases down to the beach (0: the usual 2,000); small for fjords' sheer sides.
+    shore: f64,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -543,10 +545,12 @@ impl Land {
                 // a gentle beach into the lagoon
                 h = h.max(level - (-sd) * 0.06 - 0.3);
             } else if sd < 0.0 {
-                h = level - (0.5 + (-sd - reef) * 0.08 + if reef > 0.0 { 2.4 } else { 0.0 }).min(c.depth * FT);
-            } else if sd < 600.0 {
+                let fall = if c.shore > 0.0 { 0.6 } else { 0.08 };
+                h = level - (0.5 + (-sd - reef) * fall + if reef > 0.0 { 2.4 } else { 0.0 }).min(c.depth * FT);
+            } else if sd < if c.shore > 0.0 { c.shore * FT } else { 600.0 } {
+                let reach = if c.shore > 0.0 { c.shore * FT } else { 600.0 };
                 let shore = level + 0.4 + sd * 0.012;
-                let w = 1.0 - smooth(0.0, 600.0, sd);
+                let w = 1.0 - smooth(0.0, reach, sd);
                 h = h + (shore - h) * w;
             }
         }
@@ -787,6 +791,8 @@ struct Look {
     elven: bool,
     /// The islands' ways: clear turquoise sea, white sand, stilt huts in the villages, jungle.
     tropical: bool,
+    /// The north's ways: longhouses, stave halls, palisades and timber towers, snow down to the shore.
+    northern: bool,
     /// Palm fronds.
     palm: [f32; 3],
     /// How many lone trees stand on open ground, and how thick the grass grows up close (1 = Valdmere's).
@@ -857,6 +863,7 @@ fn look(name: &str, time: &str) -> Look {
         desert: false,
         elven: false,
         tropical: false,
+        northern: false,
         palm: [0.30, 0.48, 0.12],
         wild_trees: 1.0,
         tufts: 1.0,
@@ -998,6 +1005,37 @@ fn look(name: &str, time: &str) -> Look {
             lk.frame = [0.40, 0.80, 0.78];
             lk.tropical = true;
             lk.wild_trees = 0.6;
+        }
+        // the northern continent: snow to the shore, black rock cliffs into the fjords, dark pines, a low sun
+        "hrimgard" => {
+            kinds[0] = ([0.36, 0.40, 0.30], [0.22, 0.26, 0.20], [0.50, 0.54, 0.42]);
+            kinds[1] = ([0.32, 0.28, 0.24], [0.20, 0.17, 0.15], [0.44, 0.40, 0.35]);
+            kinds[2] = ([0.30, 0.31, 0.34], [0.15, 0.16, 0.19], [0.46, 0.47, 0.50]);
+            kinds[3] = ([0.90, 0.93, 0.98], [0.70, 0.78, 0.90], [1.00, 1.00, 1.00]);
+            kinds[4] = ([0.56, 0.52, 0.40], [0.40, 0.37, 0.28], [0.70, 0.66, 0.52]);
+            kinds[5] = ([0.32, 0.30, 0.26], [0.20, 0.19, 0.16], [0.44, 0.42, 0.36]);
+            kinds[9] = ([0.48, 0.48, 0.50], [0.30, 0.30, 0.33], [0.62, 0.62, 0.64]);
+            kinds[10] = ([0.60, 0.60, 0.62], [0.44, 0.44, 0.47], [0.80, 0.82, 0.86]);
+            kinds[11] = ([0.34, 0.34, 0.36], [0.20, 0.20, 0.22], [0.48, 0.48, 0.50]);
+            lk.pine = [0.07, 0.20, 0.14];
+            lk.leaf = [[0.30, 0.42, 0.22], [0.34, 0.46, 0.22], [0.28, 0.40, 0.24]];
+            lk.trunk = [0.24, 0.18, 0.14];
+            lk.water = [0.02, 0.07, 0.10];
+            lk.sky = Sky { zenith: [0.10, 0.22, 0.52], horizon: [0.86, 0.80, 0.78], ground: [0.6, 0.6, 0.65], physical: false, stars: 0.0, clouds: 0.55, moon: 0.0 };
+            lk.fog = Fog { color: [0.78, 0.82, 0.90], density: 0.00006, height_falloff: 0.0004, base_height: 0.0, max: 0.72, sun_glow: 0.45 };
+            lk.sun = Sun { direction: Vec3::new(0.6, 0.55, -0.3).normalize(), color: [1.0, 0.86, 0.70], intensity: 2.8 };
+            lk.ambient = [0.36, 0.40, 0.52];
+            lk.snow_line = -400.0;
+            lk.tree_line = 900.0;
+            lk.plants = [([0.30, 0.30, 0.22], [0.72, 0.70, 0.56]), ([0.55, 0.42, 0.18], [0.95, 0.82, 0.46]), ([0.16, 0.30, 0.08], [0.50, 0.68, 0.24]), ([0.30, 0.30, 0.22], [0.72, 0.70, 0.56]), ([0.46, 0.42, 0.30], [0.84, 0.80, 0.64])];
+            lk.stone = [0.80, 0.82, 0.86];
+            lk.plaster = [0.92, 0.97, 1.05];
+            lk.slate = [0.62, 0.58, 0.54];
+            lk.timber = [0.62, 0.46, 0.34];
+            lk.frame = [0.90, 0.78, 0.50];
+            lk.northern = true;
+            lk.wild_trees = 0.5;
+            lk.tufts = 0.25;
         }
         _ => {}
     }
@@ -1678,7 +1716,7 @@ fn main() {
         let k = c.size.max(0.3) as f32;
         let rot = (c.facing as f32).to_radians();
         let z = gz(x, y);
-        let keep = if lk.elven { hearth_game::landmarks::elf_palace(c.seed + 1, k) } else if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
+        let keep = if lk.northern { hearth_game::landmarks::jarls_hall(c.seed + 1, k) } else if lk.elven { hearth_game::landmarks::elf_palace(c.seed + 1, k) } else if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
         built.add(&keep, Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.3)) * Mat4::from_rotation_z(rot));
         let half_c = 80.0 * k;
         let mut v = -half_c;
@@ -1693,7 +1731,9 @@ fn main() {
     }
     // the house kinds: 64 townhouses, made once and placed many times
     let specs: Vec<hearth_game::town::HouseSpec> = (0..64u64).map(|k| hearth_game::town::HouseSpec::random(k * 7919 + 13)).collect();
-    let houses: Vec<Building> = if lk.elven {
+    let houses: Vec<Building> = if lk.northern {
+        specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::longhouse(sp.width, sp.depth, k as u64 * 11 + 1)).collect()
+    } else if lk.elven {
         specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::elf_house(sp.width, sp.depth, k as u64 * 17 + 3)).collect()
     } else if lk.desert {
         specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::desert_house(sp.width, sp.depth, k as u64 * 13 + 5)).collect()
@@ -1710,7 +1750,7 @@ fn main() {
             let size = if t.kind == "capital" { 1.6 } else if village { 0.8 } else { 1.1 };
             let (x, y) = (cx + 28.0 * size, cy + 6.0);
             let rot = (hash(t.seed as i64, 1, 3) * 4.0).floor() * std::f32::consts::FRAC_PI_2;
-            let temple = if lk.elven { hearth_game::landmarks::elf_temple(t.seed, size as f32) } else if lk.desert { hearth_game::landmarks::domed_temple(t.seed, size as f32) } else { hearth_game::landmarks::temple(t.seed, size as f32) };
+            let temple = if lk.northern { hearth_game::landmarks::stave_hall(t.seed, size as f32) } else if lk.elven { hearth_game::landmarks::elf_temple(t.seed, size as f32) } else if lk.desert { hearth_game::landmarks::domed_temple(t.seed, size as f32) } else { hearth_game::landmarks::temple(t.seed, size as f32) };
             built.add(&temple, Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.4)) * Mat4::from_rotation_z(rot));
             claim(&mut occupied, Vec3::new(x as f32, y as f32 - 14.0, 0.0), 0.0, 30.0 * size as f32, 52.0 * size as f32, false);
             // the square itself stays open, with a fountain in it
@@ -1760,7 +1800,9 @@ fn main() {
                             gz(x + u * ca - v * sa, y + u * sa + v * ca)
                         }).fold(f32::MAX, f32::min);
                         let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.2)) * Mat4::from_rotation_z(rot);
-                        if village && lk.tropical {
+                        if village && lk.northern {
+                            built.add_tinted(&houses[k], tr, spec.shutter_tint, spec.awning_tint);
+                        } else if village && lk.tropical {
                             built.add(&hearth_game::landmarks::stilt_hut(spec.width, spec.depth, k as u64 * 7 + t.seed), tr);
                         } else if village && !lk.desert && !lk.elven && hash(s as i64, 9, t.seed) < 0.5 {
                             built.add(&hearth_game::landmarks::cottage(k as u64 * 31 + t.seed), tr * Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0)));
@@ -1811,10 +1853,13 @@ fn main() {
                 if !near_gate(mid) && !near_gate(a) && !near_gate(b) {
                     let pa = Vec3::new(a[0] as f32, a[1] as f32, 0.0);
                     let pb = Vec3::new(b[0] as f32, b[1] as f32, 0.0);
-                    built.add(&hearth_game::landmarks::wall_run(Vec3::ZERO, pb - pa, 11.0, -1.0), Mat4::from_translation(pa + Vec3::Z * (za.min(zb))));
+                    let run = if lk.northern { hearth_game::landmarks::palisade_run(Vec3::ZERO, pb - pa, 6.5) } else { hearth_game::landmarks::wall_run(Vec3::ZERO, pb - pa, 11.0, -1.0) };
+                    built.add(&run, Mat4::from_translation(pa + Vec3::Z * (za.min(zb))));
                 }
                 if !near_gate(a) {
-                    let tower = if lk.desert {
+                    let tower = if lk.northern {
+                        hearth_game::landmarks::timber_tower(t.seed + i as u64, 11.0)
+                    } else if lk.desert {
                         let mut b = hearth_game::town::Builder::new();
                         let mut sd = (t.seed + i as u64) | 1;
                         hearth_game::landmarks::desert_tower(&mut b, Vec3::ZERO, 3.4, 15.0, &mut sd);
@@ -1832,7 +1877,7 @@ fn main() {
                 let along = (*ang).sin() * out[1] + (*ang).cos() * out[0];
                 let a = if along > 0.0 { *ang } else { *ang + std::f64::consts::PI };
                 let rot = (a - std::f64::consts::FRAC_PI_2) as f32 + std::f32::consts::PI;
-                let gate = if lk.desert { hearth_game::landmarks::desert_gate(t.seed + 77) } else { hearth_game::town::city_gate(t.seed + 77) };
+                let gate = if lk.northern { hearth_game::landmarks::palisade_gate(t.seed + 77) } else if lk.desert { hearth_game::landmarks::desert_gate(t.seed + 77) } else { hearth_game::town::city_gate(t.seed + 77) };
                 built.add(&gate, Mat4::from_translation(Vec3::new(g[0] as f32, g[1] as f32, z - 0.4)) * Mat4::from_rotation_z(rot) * Mat4::from_translation(Vec3::new(0.0, -4.5, 0.0)));
             }
         }
@@ -1841,13 +1886,18 @@ fn main() {
     for th in &land.f.things {
         let (x, y) = (th.at[0] * FT, th.at[1] * FT);
         let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.3)) * Mat4::from_rotation_z((th.facing as f32).to_radians());
-        if matches!(th.kind.as_str(), "boat" | "pier" | "lighthouse") {
+        if matches!(th.kind.as_str(), "boat" | "pier" | "lighthouse" | "iceberg") {
             let sea = land.coast.as_ref().map(|c| c.1.level).or(land.islands.first().map(|c| c.1.level)).unwrap_or(0.0) * FT;
             let at_sea = (sea - Land::drop(x, y)) as f32;
             let rot = Mat4::from_rotation_z((th.facing as f32).to_radians());
             match th.kind.as_str() {
                 "boat" => built.add_tinted(&hearth_game::landmarks::boat(th.seed, 9.0 + (th.seed % 5) as f32 * 2.0), Mat4::from_translation(Vec3::new(x as f32, y as f32, at_sea - 0.15)) * rot, [1.0, 1.0, 1.0], if th.seed % 3 == 0 { [0.95, 0.93, 0.88] } else if th.seed % 3 == 1 { [0.85, 0.35, 0.28] } else { [0.30, 0.62, 0.70] }),
                 "pier" => built.add(&hearth_game::landmarks::pier(70.0, 3.2), Mat4::from_translation(Vec3::new(x as f32, y as f32, at_sea + 1.2)) * rot),
+                "iceberg" => {
+                    let size = 14.0 + (th.seed % 7) as f32 * 4.0;
+                    let ice = Building { parts: vec![(Surface::Plaster, hearth_game::landmarks::iceberg(th.seed, size))] };
+                    built.add(&ice, Mat4::from_translation(Vec3::new(x as f32, y as f32, at_sea)) * rot);
+                }
                 _ => {
                     built.add_tinted(&hearth_game::landmarks::lighthouse(th.seed), Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.3)) * rot, [1.0, 1.0, 1.0], [0.82, 0.18, 0.16]);
                     claim(&mut occupied, Vec3::new(x as f32, y as f32 - 30.0, 0.0), 0.0, 60.0, 60.0, false);
@@ -1857,10 +1907,12 @@ fn main() {
         }
         let b = match th.kind.as_str() {
             "windmill" => hearth_game::landmarks::windmill(th.seed + 3),
+            "temple" if lk.northern => hearth_game::landmarks::stave_hall(th.seed + 5, 1.0),
             "temple" if lk.elven => hearth_game::landmarks::elf_temple(th.seed + 5, 1.3),
             "temple" if lk.desert => hearth_game::landmarks::domed_temple(th.seed + 5, 0.8),
             "temple" => hearth_game::landmarks::temple(th.seed + 5, 1.0),
             _ if lk.desert => hearth_game::landmarks::desert_house(10.0, 11.0, th.seed + 7),
+            _ if lk.northern => hearth_game::landmarks::longhouse(10.0, 8.0, th.seed + 7),
             _ if lk.elven => hearth_game::landmarks::elf_house(10.0, 11.0, th.seed + 7),
             _ => hearth_game::landmarks::cottage(th.seed + 7),
         };
@@ -1870,7 +1922,9 @@ fn main() {
             // a barn beside the house
             let mut s = th.seed | 1;
             let _ = &mut s;
-            if lk.elven {
+            if lk.northern {
+                built.add(&hearth_game::landmarks::longhouse(9.0, 7.0, th.seed + 101), tr * Mat4::from_translation(Vec3::new(18.0, 4.0, 0.0)));
+            } else if lk.elven {
                 built.add(&hearth_game::landmarks::elf_house(9.0, 9.0, th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 0.0, 0.0)));
             } else if lk.desert {
                 built.add(&hearth_game::landmarks::desert_house(12.0, 9.0, th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 0.0, 0.0)));
@@ -2041,6 +2095,7 @@ fn main() {
             } else {
                 // open ground: copses and lone trees
                 p = (((fbm(x / 240.0, y / 240.0, 199, 4) - 0.6) * 1.8).clamp(0.0, 0.5) + 0.006) * lk.wild_trees;
+                pine = lk.northern;
             }
             if hash(x as i64, y as i64, 9) < p {
                 let z = mz(x, y);

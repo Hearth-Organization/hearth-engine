@@ -505,6 +505,14 @@ mod tests {
         assert!(whole(&boat(5, 10.0)));
         assert!(whole(&lighthouse(7)));
         assert!(whole(&pier(60.0, 3.0)));
+        for k in 0..3 {
+            assert!(whole(&longhouse(9.0, 8.0, k)));
+        }
+        assert!(whole(&stave_hall(3, 1.0)));
+        assert!(whole(&jarls_hall(5, 1.0)));
+        assert!(whole(&palisade_run(Vec3::ZERO, Vec3::new(30.0, 5.0, 0.0), 6.0)));
+        assert!(whole(&timber_tower(7, 10.0)));
+        assert!(!iceberg(3, 10.0).indices.is_empty());
     }
 }
 
@@ -1280,5 +1288,257 @@ pub fn pier(len: f32, w: f32) -> Building {
             b.boxa(Surface::Timber, Vec3::new(side * (w / 2.0 - 0.15) - 0.15, y - 0.15, -6.0), Vec3::new(side * (w / 2.0 - 0.15) + 0.15, y + 0.15, 0.9));
         }
     }
+    b.finish()
+}
+
+// ------------------------------------------------------------------------------------------------ the north's
+// pieces (Hrimgard): longhouses, a tiered stave hall, the jarl's hall, palisades and timber towers, icebergs
+
+/// A northern longhouse, `w` along the street by `d` deep, its long side and door on y = 0: low timber walls on a
+/// stone footing, a steep shingled roof sweeping down near the ground, crossed carved boards at the gable tops,
+/// a smoke hole, a porch over the door.
+pub fn longhouse(w: f32, d: f32, seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let (w, d) = (w.max(6.0), d.clamp(6.0, 9.0));
+    let h = 2.6 + rnd(&mut s) * 0.6;
+    let c = Vec3::new(0.0, d / 2.0, 0.0);
+    b.boxa(Surface::Stone, c + Vec3::new(-w / 2.0, -d / 2.0, -1.0), c + Vec3::new(w / 2.0, d / 2.0, 0.5));
+    b.boxa(Surface::Timber, c + Vec3::new(-w / 2.0 + 0.1, -d / 2.0 + 0.1, 0.5), c + Vec3::new(w / 2.0 - 0.1, d / 2.0 - 0.1, h));
+    // posts along the walls
+    let n = (w / 2.4) as u32;
+    for k in 0..=n {
+        let x = -w / 2.0 + 0.2 + k as f32 * (w - 0.4) / n as f32;
+        for y in [-d / 2.0 + 0.02, d / 2.0 - 0.02] {
+            b.boxa(Surface::Door, c + Vec3::new(x - 0.14, y - 0.14, 0.4), c + Vec3::new(x + 0.14, y + 0.14, h));
+        }
+    }
+    // small shuttered windows
+    for k in 0..(n / 2).max(1) {
+        let x = -w / 2.0 + w * (k as f32 + 0.75) / ((n / 2).max(1) as f32 + 0.5);
+        if x.abs() < 1.6 {
+            continue;
+        }
+        b.boxa(Surface::Glass, c + Vec3::new(x - 0.35, -d / 2.0 - 0.02, 1.2), c + Vec3::new(x + 0.35, -d / 2.0 + 0.1, 1.8));
+        b.boxa(Surface::Shutter, c + Vec3::new(x - 0.85, -d / 2.0 - 0.08, 1.15), c + Vec3::new(x - 0.4, -d / 2.0 + 0.02, 1.85));
+    }
+    // the roof: steep, low eaves, wide overhang
+    let rise = d * 0.85;
+    // the roof lies under snow: its thatch and shingles show only at the eaves
+    gable_roof(&mut b, c, w, d, h, rise, 0.45, Surface::Plaster, Surface::Timber);
+    b.boxa(Surface::Slate, c + Vec3::new(-w / 2.0 - 0.45, -d / 2.0 - 0.5, h - 0.35), c + Vec3::new(w / 2.0 + 0.45, -d / 2.0 - 0.2, h - 0.05));
+    b.boxa(Surface::Slate, c + Vec3::new(-w / 2.0 - 0.45, d / 2.0 + 0.2, h - 0.35), c + Vec3::new(w / 2.0 + 0.45, d / 2.0 + 0.5, h - 0.05));
+    // crossed carved boards at each gable top
+    for end in [-1.0f32, 1.0] {
+        let top = c + Vec3::new(end * (w / 2.0 + 0.45), 0.0, h + rise + 0.2);
+        for side in [-1.0f32, 1.0] {
+            b.boxr(Surface::Door, top + Vec3::new(0.0, side * 0.7, 0.6), Vec3::new(0.18, 0.25, 2.2), Quat::from_rotation_x(side * 0.6));
+        }
+    }
+    // a smoke hole's little roof on the ridge
+    b.boxa(Surface::Plaster, c + Vec3::new(-0.7, -0.6, h + rise - 0.2), c + Vec3::new(0.7, 0.6, h + rise + 0.5));
+    // the porch over the door
+    b.boxa(Surface::Door, Vec3::new(-0.7, -0.15, 0.0), Vec3::new(0.7, 0.15, 2.2));
+    let mut porch = Builder::new();
+    gable_roof(&mut porch, Vec3::ZERO, 2.4, 2.2, 2.5, 1.4, 0.2, Surface::Plaster, Surface::Timber);
+    for (sf, m) in porch.finish().parts {
+        let dst = b.mesh(sf);
+        let base = dst.vertices.len() as u32;
+        // the porch's ridge runs out from the wall (along y): turn it a quarter round
+        dst.vertices.extend(m.vertices.into_iter().map(|mut v| {
+            let p = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2) * Vec3::from(v.pos) + Vec3::new(0.0, -1.0, 0.0);
+            v.pos = p.into();
+            v.normal = (Quat::from_rotation_z(std::f32::consts::FRAC_PI_2) * Vec3::from(v.normal)).into();
+            v
+        }));
+        dst.indices.extend(m.indices.into_iter().map(|i| i + base));
+    }
+    for x in [-1.1f32, 1.1] {
+        b.boxa(Surface::Door, Vec3::new(x - 0.1, -2.1, 0.0), Vec3::new(x + 0.1, -1.9, 2.5));
+    }
+    b.finish()
+}
+
+/// A square-tiered roof: `tiers` steep pyramids stacked and shrinking, each on a short wall.
+fn tiered_roof(b: &mut Builder, c: Vec3, r: f32, tiers: u32) {
+    let mut z = c.z;
+    let mut rr = r;
+    for t in 0..tiers {
+        b.cone(Surface::Slate, Vec3::new(c.x, c.y, z), rr * 1.4, rr * 1.1, 4);
+        z += rr * 0.75;
+        rr *= 0.62;
+        if t + 1 < tiers {
+            b.boxa(Surface::Timber, Vec3::new(c.x - rr, c.y - rr, z - 0.2), Vec3::new(c.x + rr, c.y + rr, z + rr * 0.9));
+            z += rr * 0.9;
+        }
+    }
+    b.cyl(Surface::Frame, Vec3::new(c.x, c.y, z + rr * 0.6), 0.15, 2.4, 6, true);
+}
+
+/// The north's temple: a stave hall of dark timber under three tiers of steep shingled roofs, a covered walk
+/// round its foot, carved crossed boards on the gables, a door on the front (-y).
+pub fn stave_hall(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let k = size;
+    let r = 7.0 * k;
+    let c = Vec3::new(0.0, r + 4.0 * k, 0.0);
+    b.boxa(Surface::Stone, c + Vec3::new(-r - 3.0 * k, -r - 3.0 * k, -1.2), c + Vec3::new(r + 3.0 * k, r + 3.0 * k, 0.6));
+    b.boxa(Surface::Timber, c + Vec3::new(-r, -r, 0.6), c + Vec3::new(r, r, 7.0 * k));
+    // the covered walk round it: low walls, a lean-to roof
+    b.boxa(Surface::Timber, c + Vec3::new(-r - 2.6 * k, -r - 2.6 * k, 0.6), c + Vec3::new(r + 2.6 * k, -r - 2.3 * k, 2.4 * k));
+    b.cone(Surface::Slate, c + Vec3::Z * (2.4 * k), (r + 3.0 * k) * 1.414, 3.8 * k, 4);
+    tiered_roof(&mut b, c + Vec3::Z * (7.0 * k), r, 3);
+    for (i, a) in [0.0f32, 1.5708, 3.1416, 4.7124].iter().enumerate() {
+        let out = Vec3::new(a.cos(), a.sin(), 0.0);
+        let p = c + out * (r + 0.1) + Vec3::Z * (4.0 * k);
+        b.boxr(Surface::Glass, p, Vec3::new(0.2, 1.0 * k, 1.6 * k), Quat::from_rotation_z(*a));
+        // dragon-headed crossed boards over each face
+        let top = c + out * (r * 1.25) + Vec3::Z * (9.0 * k);
+        for side in [-1.0f32, 1.0] {
+            b.boxr(Surface::Door, top + Vec3::Z * (0.4 * k), Vec3::new(0.25, 0.25, 2.4 * k), Quat::from_rotation_z(*a) * Quat::from_rotation_x(side * 0.55) * Quat::from_rotation_z(i as f32 * 0.0));
+        }
+    }
+    b.boxa(Surface::Door, c + Vec3::new(-1.0 * k, -r - 2.9 * k, 0.6), c + Vec3::new(1.0 * k, -r - 2.5 * k, 3.4 * k));
+    let _ = rnd(&mut s);
+    b.finish()
+}
+
+/// A run of palisade from `a` to `c` (wall bottoms), `h` tall: sharpened logs side by side on a bank.
+pub fn palisade_run(a: Vec3, c: Vec3, h: f32) -> Building {
+    let mut b = Builder::new();
+    let dir = (c - a).normalize();
+    let len = (c - a).length();
+    let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+    b.boxr(Surface::Stone, (a + c) * 0.5 + Vec3::Z * 0.2, Vec3::new(len, 2.6, 1.6), rot);
+    let n = (len / 0.55).ceil() as u32;
+    for k in 0..n {
+        let p = a + dir * ((k as f32 + 0.5) * len / n as f32);
+        let hh = h * (0.92 + ((k * 7) % 5) as f32 * 0.03);
+        b.cyl(Surface::Timber, p, 0.27, hh, 6, false);
+        b.cone(Surface::Timber, p + Vec3::Z * hh, 0.27, 0.6, 6);
+    }
+    // the walkway behind
+    let inn = Vec3::new(-dir.y, dir.x, 0.0);
+    b.boxr(Surface::Timber, (a + c) * 0.5 + inn * 1.0 + Vec3::Z * (h - 1.6), Vec3::new(len, 1.4, 0.2), rot);
+    b.finish()
+}
+
+/// A square timber watchtower `h` tall on four legs, a walled platform and a steep little roof.
+pub fn timber_tower(seed: u64, h: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let r = 2.4;
+    for (x, y) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        b.boxa(Surface::Timber, Vec3::new(x * r - 0.2, y * r - 0.2, -1.0), Vec3::new(x * r + 0.2, y * r + 0.2, h));
+    }
+    for z in [h * 0.33, h * 0.66] {
+        b.boxa(Surface::Timber, Vec3::new(-r, -r, z), Vec3::new(r, r, z + 0.2));
+    }
+    b.boxa(Surface::Timber, Vec3::new(-r - 0.4, -r - 0.4, h - 2.6), Vec3::new(r + 0.4, r + 0.4, h - 1.4));
+    b.boxa(Surface::Timber, Vec3::new(-r - 0.4, -r - 0.4, h - 2.8), Vec3::new(r + 0.4, r + 0.4, h - 2.6));
+    b.cone(Surface::Slate, Vec3::new(0.0, 0.0, h), (r + 0.8) * 1.414, 3.0 + rnd(&mut s), 4);
+    b.finish()
+}
+
+/// The jarl's hall (Hrimgard's castles): a great longhouse with a tall roof inside a ring of palisade with timber
+/// towers, a gate on the front (-y), smaller halls and a stave hall round the yard.
+pub fn jarls_hall(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let k = size;
+    let add = |b: &mut Builder, part: Building, at: glam::Mat4| {
+        for (sf, m) in part.parts {
+            let dst = b.mesh(sf);
+            let base = dst.vertices.len() as u32;
+            dst.vertices.extend(m.vertices.into_iter().map(|mut v| {
+                v.pos = at.transform_point3(Vec3::from(v.pos)).into();
+                v.normal = at.transform_vector3(Vec3::from(v.normal)).normalize().into();
+                v
+            }));
+            dst.indices.extend(m.indices.into_iter().map(|i| i + base));
+        }
+    };
+    // the great hall: a longhouse scaled up
+    add(&mut b, longhouse(36.0, 9.0, seed), glam::Mat4::from_translation(Vec3::new(0.0, 8.0 * k, 0.0)) * glam::Mat4::from_scale(Vec3::new(1.15 * k, 1.5 * k, 1.9 * k)));
+    // smaller halls along the sides
+    for side in [-1.0f32, 1.0] {
+        add(&mut b, longhouse(16.0, 7.0, seed + 3 + side as u64), glam::Mat4::from_translation(Vec3::new(side * 30.0 * k, -6.0 * k, 0.0)) * glam::Mat4::from_rotation_z(side * std::f32::consts::FRAC_PI_2));
+    }
+    add(&mut b, stave_hall(seed + 9, 0.7 * k), glam::Mat4::from_translation(Vec3::new(-22.0 * k, 26.0 * k, 0.0)));
+    // the palisade ring, with towers and the gate
+    let rad = 48.0 * k;
+    let n = 16;
+    for i in 0..n {
+        let a0 = -std::f32::consts::FRAC_PI_2 + i as f32 / n as f32 * std::f32::consts::TAU;
+        let a1 = a0 + std::f32::consts::TAU / n as f32;
+        let (p, q) = (Vec3::new(a0.cos(), a0.sin(), 0.0) * rad, Vec3::new(a1.cos(), a1.sin(), 0.0) * rad);
+        if i == 0 {
+            // the gate: a gap between two towers
+            let mid = (p + q) * 0.5;
+            let dir = (q - p).normalize();
+            add(&mut b, palisade_run(p, mid - dir * 3.5, 6.0), glam::Mat4::IDENTITY);
+            add(&mut b, palisade_run(mid + dir * 3.5, q, 6.0), glam::Mat4::IDENTITY);
+            for sd in [-1.0f32, 1.0] {
+                add(&mut b, timber_tower(seed + 20 + i as u64, 11.0), glam::Mat4::from_translation(mid + dir * (sd * 5.8)));
+            }
+            b.boxa(Surface::Timber, mid + Vec3::new(-6.0, -1.0, 8.6), mid + Vec3::new(6.0, 1.0, 9.0));
+            continue;
+        }
+        add(&mut b, palisade_run(p, q, 6.0), glam::Mat4::IDENTITY);
+        if i % 4 == 0 {
+            add(&mut b, timber_tower(seed + 30 + i as u64, 10.0 + rnd(&mut s) * 2.0), glam::Mat4::from_translation(p));
+        }
+    }
+    b.finish()
+}
+
+/// An iceberg at the waterline (z = 0): a jagged white block, most of it under water.
+pub fn iceberg(seed: u64, size: f32) -> MeshData {
+    let mut s = seed | 1;
+    let mut m = MeshData::default();
+    let segs = 9u32;
+    let rings = [(-0.9f32, 0.75f32), (0.0, 1.0), (0.35, 0.9), (0.7, 0.55), (0.95, 0.2)];
+    let jag: Vec<f32> = (0..segs).map(|_| 0.7 + rnd(&mut s) * 0.5).collect();
+    let tops: Vec<f32> = (0..segs).map(|_| 0.75 + rnd(&mut s) * 0.5).collect();
+    for (j, (z, r)) in rings.iter().enumerate() {
+        for k in 0..=segs {
+            let kk = (k % segs) as usize;
+            let a = k as f32 / segs as f32 * std::f32::consts::TAU;
+            let rr = r * jag[kk] * size;
+            let zz = if *z > 0.0 { z * size * 0.8 * tops[kk] } else { z * size * 0.8 };
+            let n = Vec3::new(a.cos(), a.sin(), 0.3 + j as f32 * 0.2).normalize();
+            m.vertices.push(Vertex { pos: [a.cos() * rr, a.sin() * rr, zz], normal: n.into(), uv: [k as f32 / segs as f32, j as f32 / 4.0] });
+        }
+    }
+    let row = segs + 1;
+    for j in 0..(rings.len() as u32 - 1) {
+        for k in 0..segs {
+            let i = j * row + k;
+            m.indices.extend([i, i + 1, i + row + 1, i, i + row + 1, i + row]);
+        }
+    }
+    let top = m.vertices.len() as u32;
+    m.vertices.push(Vertex { pos: [0.0, 0.0, size * 0.85], normal: [0.0, 0.0, 1.0], uv: [0.5, 1.0] });
+    let last = (rings.len() as u32 - 1) * row;
+    for k in 0..segs {
+        m.indices.extend([last + k, last + k + 1, top]);
+    }
+    m
+}
+
+/// A palisade town's gate: two timber towers either side of the road (along y), a walkway over it.
+pub fn palisade_gate(seed: u64) -> Building {
+    let mut b = Builder::new();
+    for (i, sd) in [-1.0f32, 1.0].iter().enumerate() {
+        for (sf, m) in timber_tower(seed + i as u64, 12.0).parts {
+            let dst = b.mesh(sf);
+            let base = dst.vertices.len() as u32;
+            dst.vertices.extend(m.vertices.into_iter().map(|mut v| { v.pos[0] += sd * 6.0; v }));
+            dst.indices.extend(m.indices.into_iter().map(|i| i + base));
+        }
+    }
+    b.boxa(Surface::Timber, Vec3::new(-6.0, -1.2, 8.6), Vec3::new(6.0, 1.2, 9.0));
+    b.boxa(Surface::Timber, Vec3::new(-6.0, -1.3, 9.0), Vec3::new(6.0, -1.1, 10.1));
     b.finish()
 }
