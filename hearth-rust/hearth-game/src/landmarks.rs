@@ -1257,6 +1257,49 @@ pub fn wreck(seed: u64, len: f32) -> Building {
     b.finish()
 }
 
+/// The sky temple of the steppe peoples, `r` m in radius, standing on a floating stone: a round stepped platform,
+/// a ring of white columns under a painted beam, a rotunda with a gilded dome and a needle spire, four small
+/// pavilions under curved hip roofs at the corners, prayer poles with long banners.
+pub fn sky_temple(seed: u64, r: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    for (i, rr) in [r, r * 0.9, r * 0.8].iter().enumerate() {
+        b.cyl(Surface::Stone, Vec3::new(0.0, 0.0, -1.0 + i as f32 * 0.8), *rr, 1.8, 32, true);
+    }
+    let z = 1.6;
+    let cr = r * 0.62;
+    let n = 16;
+    for i in 0..n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        let p = Vec3::new(a.cos() * cr, a.sin() * cr, z);
+        b.cyl(Surface::Plaster, p, r * 0.035 + 0.3, r * 0.22, 10, false);
+    }
+    b.cyl(Surface::Frame, Vec3::new(0.0, 0.0, z + r * 0.22), cr + 1.0, r * 0.04, 32, true);
+    b.cyl(Surface::Plaster, Vec3::new(0.0, 0.0, z), cr * 0.55, r * 0.36, 24, true);
+    round_windows(&mut b, Vec3::ZERO, cr * 0.55, z + r * 0.16, 8, 1.4, r * 0.1, 0.2);
+    dome(&mut b, Surface::Frame, Vec3::new(0.0, 0.0, z + r * 0.36), cr * 0.58, 1.0, 24);
+    b.cone(Surface::Frame, Vec3::new(0.0, 0.0, z + r * 0.36 + cr * 0.55), 0.6, r * 0.35, 8);
+    for k in 0..4 {
+        let a = k as f32 * std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_4;
+        let c = Vec3::new(a.cos() * r * 0.78, a.sin() * r * 0.78, z);
+        let w = r * 0.16;
+        for (px, py) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            b.boxa(Surface::Plaster, c + Vec3::new(px * w - 0.3, py * w - 0.3, 0.0), c + Vec3::new(px * w + 0.3, py * w + 0.3, w * 1.4));
+        }
+        hip_roof(&mut b, c, w * 2.0, w * 2.0, w * 1.4, w * 1.1, w * 0.3, Surface::Terracotta);
+        b.cone(Surface::Frame, c + Vec3::Z * (w * 2.5), 0.3, w * 0.8, 6);
+    }
+    // prayer poles round the edge with long banners
+    for i in 0..10 {
+        let a = (i as f32 + 0.5) / 10.0 * std::f32::consts::TAU;
+        let p = Vec3::new(a.cos() * r * 0.95, a.sin() * r * 0.95, z);
+        let h = r * 0.3 + rnd(&mut s) * r * 0.1;
+        b.boxa(Surface::Timber, p + Vec3::new(-0.15, -0.15, 0.0), p + Vec3::new(0.15, 0.15, h));
+        b.boxr(Surface::Awning, p + Vec3::new(0.0, 0.0, h - r * 0.08) + Vec3::new(-a.sin(), a.cos(), 0.0) * 1.0, Vec3::new(0.08, 2.0, r * 0.14), Quat::from_rotation_z(a));
+    }
+    b.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1318,6 +1361,7 @@ mod tests {
         assert!(whole(&dwarf_gate(3, 1.0)));
         assert!(whole(&mine_mouth(5)));
         assert!(whole(&wreck(7, 16.0)));
+        assert!(whole(&sky_temple(5, 40.0)));
         assert!(whole(&stave_hall(3, 1.0)));
         assert!(whole(&jarls_hall(5, 1.0)));
         assert!(whole(&palisade_run(Vec3::ZERO, Vec3::new(30.0, 5.0, 0.0), 6.0)));

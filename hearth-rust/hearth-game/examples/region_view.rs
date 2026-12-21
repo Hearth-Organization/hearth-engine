@@ -120,6 +120,8 @@ struct Floating {
     height: f64,
     /// A ring of standing stones on its top.
     shrine: bool,
+    /// The sky temple on its top.
+    temple: bool,
     seed: u64,
 }
 
@@ -2065,6 +2067,9 @@ fn main() {
         if fl.shrine {
             built.add(&hearth_game::landmarks::standing_stones(fl.seed + 3, ((fl.size * FT) as f32 * 0.16).min(14.0)), at * Mat4::from_translation(Vec3::new(0.0, 0.0, (fl.size * FT) as f32 * 0.04)));
         }
+        if fl.temple {
+            built.add(&hearth_game::landmarks::sky_temple(fl.seed + 5, ((fl.size * FT) as f32 * 0.3).min(100.0)), at * Mat4::from_translation(Vec3::new(0.0, 0.0, (fl.size * FT) as f32 * 0.03)));
+        }
     }
     // bridges where the roads cross the rivers
     let mut bridges = 0;
@@ -2276,7 +2281,7 @@ fn main() {
         for i in 0..n {
             let a = hash(i as i64, fl.seed as i64, 271) * std::f32::consts::TAU;
             let d = size * 0.38 * hash(i as i64, fl.seed as i64, 277).sqrt();
-            if fl.shrine && d < size * 0.2 {
+            if (fl.shrine || fl.temple) && d < size * if fl.temple { 0.35 } else { 0.2 } {
                 continue;
             }
             let k = (hash(i as i64, fl.seed as i64, 281) * 997.0) as usize;
