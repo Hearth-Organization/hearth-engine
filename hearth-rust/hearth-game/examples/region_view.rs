@@ -1803,7 +1803,7 @@ fn main() {
             let size = if t.kind == "capital" { 1.6 } else if village { 0.8 } else { 1.1 };
             let (x, y) = (cx + 28.0 * size, cy + 6.0);
             let rot = (hash(t.seed as i64, 1, 3) * 4.0).floor() * std::f32::consts::FRAC_PI_2;
-            let temple = if lk.steppe { hearth_game::landmarks::standing_stones(t.seed, 10.0 * size as f32) } else if lk.northern { hearth_game::landmarks::stave_hall(t.seed, size as f32) } else if lk.elven { hearth_game::landmarks::elf_temple(t.seed, size as f32) } else if lk.desert { hearth_game::landmarks::domed_temple(t.seed, size as f32) } else { hearth_game::landmarks::temple(t.seed, size as f32) };
+            let temple = if lk.steppe { hearth_game::landmarks::standing_stones(t.seed, 10.0 * size as f32) } else if lk.tropical { hearth_game::landmarks::island_temple(t.seed, size as f32) } else if lk.demon { hearth_game::landmarks::demon_temple(t.seed, size as f32) } else if lk.northern { hearth_game::landmarks::stave_hall(t.seed, size as f32) } else if lk.elven { hearth_game::landmarks::elf_temple(t.seed, size as f32) } else if lk.desert { hearth_game::landmarks::domed_temple(t.seed, size as f32) } else { hearth_game::landmarks::temple(t.seed, size as f32) };
             built.add(&temple, Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.4)) * Mat4::from_rotation_z(rot));
             claim(&mut occupied, Vec3::new(x as f32, y as f32 - 14.0, 0.0), 0.0, 30.0 * size as f32, 52.0 * size as f32, false);
             // the square itself stays open, with a fountain in it
@@ -1918,6 +1918,11 @@ fn main() {
                         let mut sd = (t.seed + i as u64) | 1;
                         hearth_game::landmarks::desert_tower(&mut b, Vec3::ZERO, 3.2, 12.0, &mut sd);
                         b.finish()
+                    } else if lk.tropical {
+                        let mut b = hearth_game::town::Builder::new();
+                        let mut sd = (t.seed + i as u64) | 1;
+                        hearth_game::landmarks::desert_tower(&mut b, Vec3::ZERO, 3.4, 13.0, &mut sd);
+                        b.finish()
                     } else if lk.northern {
                         hearth_game::landmarks::timber_tower(t.seed + i as u64, 11.0)
                     } else if lk.desert {
@@ -1938,7 +1943,7 @@ fn main() {
                 let along = (*ang).sin() * out[1] + (*ang).cos() * out[0];
                 let a = if along > 0.0 { *ang } else { *ang + std::f64::consts::PI };
                 let rot = (a - std::f64::consts::FRAC_PI_2) as f32 + std::f32::consts::PI;
-                let gate = if lk.steppe { hearth_game::landmarks::desert_gate(t.seed + 77) } else if lk.northern { hearth_game::landmarks::palisade_gate(t.seed + 77) } else if lk.desert { hearth_game::landmarks::desert_gate(t.seed + 77) } else { hearth_game::town::city_gate(t.seed + 77) };
+                let gate = if lk.steppe { hearth_game::landmarks::desert_gate(t.seed + 77) } else if lk.northern { hearth_game::landmarks::palisade_gate(t.seed + 77) } else if lk.desert || lk.tropical { hearth_game::landmarks::desert_gate(t.seed + 77) } else { hearth_game::town::city_gate(t.seed + 77) };
                 built.add(&gate, Mat4::from_translation(Vec3::new(g[0] as f32, g[1] as f32, z - 0.4)) * Mat4::from_rotation_z(rot) * Mat4::from_translation(Vec3::new(0.0, -4.5, 0.0)));
             }
         }
@@ -1972,6 +1977,8 @@ fn main() {
             "temple" if lk.northern => hearth_game::landmarks::stave_hall(th.seed + 5, 1.0),
             "temple" if lk.elven => hearth_game::landmarks::elf_temple(th.seed + 5, 1.3),
             "temple" if lk.desert => hearth_game::landmarks::domed_temple(th.seed + 5, 0.8),
+            "temple" if lk.tropical => hearth_game::landmarks::island_temple(th.seed + 5, 1.0),
+            "temple" if lk.demon => hearth_game::landmarks::demon_temple(th.seed + 5, 1.0),
             "temple" => hearth_game::landmarks::temple(th.seed + 5, 1.0),
             _ if lk.desert => hearth_game::landmarks::desert_house(10.0, 11.0, th.seed + 7),
             _ if lk.northern => hearth_game::landmarks::longhouse(10.0, 8.0, th.seed + 7),

@@ -660,6 +660,129 @@ pub fn demon_house(w: f32, d: f32, seed: u64) -> Building {
     b.finish()
 }
 
+/// An island temple, its front on y = 0, running back along +y: a coral-stone platform with wide steps, a white
+/// colonnade all round a hall, two tiers of steep hipped roof over it all with a painted finial, and a slender open
+/// bell tower beside the steps. `size` scales it (1: about 60 by 100 ft).
+pub fn island_temple(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let k = size;
+    let (w, d) = (18.0 * k, 30.0 * k);
+    let plat = 1.4 * k;
+    let colh = 6.5 * k;
+    b.boxa(Surface::Stone, Vec3::new(-w / 2.0 - 1.0, -1.0, -1.5), Vec3::new(w / 2.0 + 1.0, d + 1.0, plat));
+    for i in 0..4 {
+        let y = -1.0 - (i as f32 + 1.0) * 0.6;
+        b.boxa(Surface::Stone, Vec3::new(-w * 0.3, y, -1.5), Vec3::new(w * 0.3, y + 0.62, plat - (i as f32 + 1.0) * plat / 4.5));
+    }
+    // the hall within, with its doors and shuttered openings
+    let (hw, hd) = (w - 6.0 * k, d - 6.0 * k);
+    b.boxa(Surface::Plaster, Vec3::new(-hw / 2.0, 3.0 * k, plat), Vec3::new(hw / 2.0, 3.0 * k + hd, plat + colh));
+    b.boxa(Surface::Door, Vec3::new(-1.5 * k, 3.0 * k - 0.1, plat), Vec3::new(1.5 * k, 3.0 * k, plat + 4.0 * k));
+    for side in [-1.0f32, 1.0] {
+        shuttered_row(&mut b, Vec3::new(side * (hw / 2.0 + 0.02), 5.0 * k, plat + 1.6 * k), Vec3::new(side * (hw / 2.0 + 0.02), 3.0 * k + hd - 2.0 * k, plat + 1.6 * k), Vec3::X * side, 4, 1.2 * k, 2.8 * k);
+    }
+    // the colonnade
+    let nx = 5;
+    let ny = 8;
+    for i in 0..=nx {
+        for j in 0..=ny {
+            if i != 0 && i != nx && j != 0 && j != ny {
+                continue;
+            }
+            let p = Vec3::new(-w / 2.0 + i as f32 * w / nx as f32, j as f32 * d / ny as f32, plat);
+            b.cyl(Surface::Plaster, p, 0.45 * k, colh, 10, false);
+            b.boxa(Surface::Frame, p + Vec3::new(-0.7 * k, -0.7 * k, colh - 0.5 * k), p + Vec3::new(0.7 * k, 0.7 * k, colh));
+            b.boxa(Surface::Stone, p + Vec3::new(-0.7 * k, -0.7 * k, 0.0), p + Vec3::new(0.7 * k, 0.7 * k, 0.4 * k));
+        }
+    }
+    // a painted beam round the top of the colonnade
+    let z = plat + colh;
+    b.boxa(Surface::Frame, Vec3::new(-w / 2.0 - 0.5, -0.5, z), Vec3::new(w / 2.0 + 0.5, d + 0.5, z + 0.8 * k));
+    // two tiers of roof, their ridges along y: build along x and turn
+    let mut roof = Builder::new();
+    hip_roof(&mut roof, Vec3::ZERO, d + 1.0, w + 1.0, 0.0, 5.0 * k, 1.6 * k, Surface::Terracotta);
+    roof.boxa(Surface::Plaster, Vec3::new(-d * 0.32, -w * 0.28, 2.4 * k), Vec3::new(d * 0.32, w * 0.28, 5.6 * k));
+    hip_roof(&mut roof, Vec3::ZERO, d * 0.64, w * 0.56, 5.6 * k, 6.0 * k, 1.2 * k, Surface::Terracotta);
+    // the finials: a painted post at each end of the upper ridge
+    let ridge = (d * 0.64 / 2.0 + 1.2 * k) - (w * 0.56 / 2.0 + 1.2 * k);
+    for e in [-1.0f32, 1.0] {
+        roof.boxa(Surface::Frame, Vec3::new(e * ridge - 0.3, -0.3, 11.0 * k), Vec3::new(e * ridge + 0.3, 0.3, 13.6 * k));
+        roof.cone(Surface::Frame, Vec3::new(e * ridge, 0.0, 13.6 * k), 0.7, 1.4 * k, 8);
+    }
+    merge_turned(&mut b, roof, Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(0.0, d / 2.0, z + 0.8 * k));
+    // the bell tower: four slim posts, a bell deck, a little hipped roof
+    let bx = w / 2.0 + 5.0 * k * if rnd(&mut s) < 0.5 { 1.0 } else { -1.0 };
+    let bc = Vec3::new(bx, 2.0 * k, 0.0);
+    let th = 15.0 * k;
+    b.boxa(Surface::Stone, bc + Vec3::new(-2.2 * k, -2.2 * k, -1.5), bc + Vec3::new(2.2 * k, 2.2 * k, 1.2 * k));
+    for (px, py) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+        b.boxa(Surface::Plaster, bc + Vec3::new(px * 1.6 * k - 0.35, py * 1.6 * k - 0.35, 1.2 * k), bc + Vec3::new(px * 1.6 * k + 0.35, py * 1.6 * k + 0.35, th));
+    }
+    for zz in [th * 0.45, th * 0.75] {
+        b.boxa(Surface::Frame, bc + Vec3::new(-1.95 * k, -1.95 * k, zz), bc + Vec3::new(1.95 * k, 1.95 * k, zz + 0.4));
+    }
+    b.cyl(Surface::Door, bc + Vec3::Z * (th - 2.6 * k), 0.8 * k, 1.6 * k, 10, true);
+    hip_roof(&mut b, bc, 3.6 * k, 3.6 * k, th, 3.2 * k, 0.6 * k, Surface::Terracotta);
+    b.finish()
+}
+
+/// A demon-land temple, its front on y = 0, running back along +y: a tall nave of black basalt under a very steep
+/// slate roof bristling with iron spikes, rows of thin pointed fins down its sides, a red rose window between two
+/// sharp towers with horned spires at the front. `size` scales it (1: about 50 by 110 ft).
+pub fn demon_temple(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let k = size;
+    let (w, d, h) = (14.0 * k, 32.0 * k, 15.0 * k);
+    b.boxa(Surface::Stone, Vec3::new(-w / 2.0, 0.0, -1.5), Vec3::new(w / 2.0, d, h));
+    let rise = 13.0 * k;
+    let mut roof = Builder::new();
+    gable_roof(&mut roof, Vec3::ZERO, d, w, 0.0, rise, 0.6, Surface::Slate, Surface::Stone);
+    let n = (d / 2.2) as u32;
+    for i in 0..=n {
+        let x = -d / 2.0 + i as f32 * d / n as f32;
+        roof.cone(Surface::Door, Vec3::new(x, 0.0, rise - 0.1), 0.18 * k, 1.8 * k, 5);
+    }
+    merge_turned(&mut b, roof, Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(0.0, d / 2.0, h));
+    // the side fins, each ending in a spike, with tall pointed windows between
+    for side in [-1.0f32, 1.0] {
+        window_row(&mut b, Vec3::new(side * w / 2.0, 4.0 * k, 3.0 * k), Vec3::new(side * w / 2.0, d - 3.0 * k, 3.0 * k), Vec3::X * side, 6, 1.4 * k, 7.0 * k, true);
+        for i in 0..7 {
+            let y = 2.0 * k + i as f32 * (d - 4.0 * k) / 6.0;
+            b.boxa(Surface::Stone, Vec3::new(side * w / 2.0 - 0.5, y - 0.45, 0.0), Vec3::new(side * (w / 2.0 + 2.2 * k), y + 0.45, h * 0.7));
+            b.boxr(Surface::Stone, Vec3::new(side * (w / 2.0 + 1.0 * k), y, h * 0.7 + 2.0 * k), Vec3::new(2.4 * k, 0.9, 5.0 * k), Quat::from_rotation_y(-side * 0.35));
+            b.cone(Surface::Door, Vec3::new(side * (w / 2.0 + 0.3 * k), y, h * 0.7 + 4.2 * k), 0.4 * k, 3.0 * k, 5);
+        }
+    }
+    // the front: two towers, the doors, the rose window
+    let th = 30.0 * k + rnd(&mut s) * 6.0 * k;
+    for side in [-1.0f32, 1.0] {
+        let c = Vec3::new(side * (w / 2.0 + 1.0 * k), 0.5 * k, 0.0);
+        let tw = 6.0 * k;
+        b.boxa(Surface::Stone, c + Vec3::new(-tw / 2.0, -tw / 2.0, -1.5), c + Vec3::new(tw / 2.0, tw / 2.0, th));
+        window_row(&mut b, c + Vec3::new(-tw / 2.0 + 0.8, -tw / 2.0, th * 0.55), c + Vec3::new(tw / 2.0 - 0.8, -tw / 2.0, th * 0.55), -Vec3::Y, 1, 1.2 * k, 5.0 * k, true);
+        b.cone(Surface::Slate, c + Vec3::Z * th, tw * 0.62, 16.0 * k, 4);
+        // horns curving out from the spire's foot
+        for hs in [-1.0f32, 1.0] {
+            let at = c + Vec3::new(hs * tw * 0.5, 0.0, th + 1.0 * k);
+            b.boxr(Surface::Door, at + Vec3::new(hs * 0.8 * k, 0.0, 1.4 * k), Vec3::new(0.5 * k, 0.5 * k, 3.4 * k), Quat::from_rotation_y(hs * 0.6));
+            b.boxr(Surface::Door, at + Vec3::new(hs * 1.4 * k, 0.0, 3.6 * k), Vec3::new(0.35 * k, 0.35 * k, 2.0 * k), Quat::from_rotation_y(-hs * 0.2));
+        }
+    }
+    b.boxa(Surface::Stone, Vec3::new(-3.0 * k, -0.6, 0.0), Vec3::new(3.0 * k, 0.02, 8.0 * k));
+    for side in [-1.0f32, 1.0] {
+        b.boxr(Surface::Stone, Vec3::new(side * 1.3 * k, -0.4, 8.8 * k), Vec3::new(3.6 * k, 0.6, 1.0 * k), Quat::from_rotation_y(side * 0.7));
+    }
+    b.boxa(Surface::Door, Vec3::new(-2.0 * k, -0.7, 0.0), Vec3::new(2.0 * k, -0.5, 6.8 * k));
+    // the rose window: a red diamond in a stone ring, high on the front
+    let rz = h + rise * 0.35;
+    b.tri(Surface::Stone, Vec3::new(-w / 2.0, -0.02, h), Vec3::new(w / 2.0, -0.02, h), Vec3::new(0.0, -0.02, h + rise), -Vec3::Y);
+    b.boxr(Surface::Frame, Vec3::new(0.0, -0.1, rz), Vec3::new(4.2 * k, 0.2, 4.2 * k), Quat::from_rotation_y(std::f32::consts::FRAC_PI_4));
+    b.boxr(Surface::Glass, Vec3::new(0.0, -0.2, rz), Vec3::new(3.4 * k, 0.2, 3.4 * k), Quat::from_rotation_y(std::f32::consts::FRAC_PI_4));
+    b.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -709,6 +832,8 @@ mod tests {
             assert!(whole(&island_house(9.0, 10.0, k)));
             assert!(whole(&demon_house(9.0, 10.0, k)));
         }
+        assert!(whole(&island_temple(3, 1.0)));
+        assert!(whole(&demon_temple(5, 1.0)));
         assert!(whole(&stave_hall(3, 1.0)));
         assert!(whole(&jarls_hall(5, 1.0)));
         assert!(whole(&palisade_run(Vec3::ZERO, Vec3::new(30.0, 5.0, 0.0), 6.0)));
