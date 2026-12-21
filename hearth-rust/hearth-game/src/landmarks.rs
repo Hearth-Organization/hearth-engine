@@ -23,7 +23,7 @@ pub fn gable_roof(b: &mut Builder, c: Vec3, w: f32, d: f32, z0: f32, rise: f32, 
     let ang = rise.atan2(half);
     for side in [-1.0f32, 1.0] {
         let mid = c + Vec3::new(0.0, side * half / 2.0, z0 + rise / 2.0);
-        let rot = Quat::from_rotation_x(side * ang);
+        let rot = Quat::from_rotation_x(-side * ang);
         b.boxr(roof, mid, Vec3::new(w + 2.0 * o, slope, 0.35), rot);
     }
     for end in [-1.0f32, 1.0] {
@@ -463,6 +463,203 @@ pub fn fountain(size: f32) -> Building {
     b.finish()
 }
 
+// ------------------------------------------------------------------------------------------------ town houses
+// for the islands (Kaelthos) and the demon lands (Mordessa)
+
+/// Another builder's parts turned by `rot` and moved by `off`, added into `b`.
+fn merge_turned(b: &mut Builder, from: Builder, rot: Quat, off: Vec3) {
+    for (sf, m) in from.finish().parts {
+        let dst = b.mesh(sf);
+        let base = dst.vertices.len() as u32;
+        dst.vertices.extend(m.vertices.into_iter().map(|mut v| {
+            v.pos = (rot * Vec3::from(v.pos) + off).into();
+            v.normal = (rot * Vec3::from(v.normal)).into();
+            v
+        }));
+        dst.indices.extend(m.indices.into_iter().map(|i| i + base));
+    }
+}
+
+/// Tall louvred openings: dark glass between a pair of painted shutters folded back against the wall, from `a` to
+/// `c` (the wall face at the sill's height), facing `out`.
+fn shuttered_row(b: &mut Builder, a: Vec3, c: Vec3, out: Vec3, n: u32, w: f32, h: f32) {
+    let dir = (c - a).normalize();
+    let len = (c - a).length();
+    let rot = Quat::from_rotation_z(dir.y.atan2(dir.x));
+    for k in 0..n {
+        let p = a + dir * (len * (k as f32 + 0.5) / n as f32) + out * 0.05 + Vec3::Z * (h / 2.0);
+        b.boxr(Surface::Glass, p, Vec3::new(w, 0.14, h), rot);
+        for side in [-1.0f32, 1.0] {
+            b.boxr(Surface::Frame, p + dir * side * (w * 0.75 + 0.06) + out * 0.06, Vec3::new(w * 0.5, 0.08, h + 0.1), rot);
+        }
+        // a small sill and a head board
+        b.boxr(Surface::Plaster, p - Vec3::Z * (h / 2.0 + 0.08) + out * 0.1, Vec3::new(w + 0.3, 0.24, 0.14), rot);
+        b.boxr(Surface::Frame, p + Vec3::Z * (h / 2.0 + 0.12) + out * 0.08, Vec3::new(w + 0.4, 0.18, 0.2), rot);
+    }
+}
+
+/// An island town house, `w` along the street (x) by `d` deep (+y), its front on y = 0: lime-washed walls on a
+/// coral-stone footing, a shady veranda across the front on painted posts, tall shuttered openings, a steep thatch
+/// hip roof with a wide overhang; taller ones carry a balcony over the veranda and some a lookout on the roof.
+pub fn island_house(w: f32, d: f32, seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let (w, d) = (w.clamp(6.0, 12.0), d.clamp(7.0, 12.0));
+    let floors = 1 + (rnd(&mut s) * 1.8) as u32;
+    let fh = 3.2;
+    let lift = 0.7;
+    let porch = 2.2;
+    let h = lift + floors as f32 * fh;
+    // the footing and the house behind its veranda
+    b.boxa(Surface::Stone, Vec3::new(-w / 2.0, 0.0, -1.2), Vec3::new(w / 2.0, d, lift));
+    b.boxa(Surface::Plaster, Vec3::new(-w / 2.0 + 0.1, porch, lift), Vec3::new(w / 2.0 - 0.1, d - 0.1, h));
+    // the veranda's floor boards, its posts and rail, steps up in the middle
+    b.boxa(Surface::Timber, Vec3::new(-w / 2.0, 0.0, lift - 0.05), Vec3::new(w / 2.0, porch, lift + 0.08));
+    let posts = ((w / 2.4).round() as u32).max(2);
+    for k in 0..=posts {
+        let x = -w / 2.0 + 0.2 + k as f32 * (w - 0.4) / posts as f32;
+        b.boxa(Surface::Frame, Vec3::new(x - 0.11, 0.1, lift), Vec3::new(x + 0.11, 0.32, lift + fh - 0.1));
+    }
+    for (x0, x1) in [(-w / 2.0 + 0.2, -0.9), (0.9, w / 2.0 - 0.2)] {
+        b.boxa(Surface::Frame, Vec3::new(x0, 0.16, lift + 0.85), Vec3::new(x1, 0.26, lift + 0.95));
+        b.boxa(Surface::Frame, Vec3::new(x0, 0.18, lift + 0.15), Vec3::new(x1, 0.24, lift + 0.25));
+    }
+    for k in 0..3 {
+        let y = -0.35 * (k as f32 + 1.0);
+        b.boxa(Surface::Stone, Vec3::new(-0.9, y, 0.0), Vec3::new(0.9, y + 0.36, lift - 0.24 * (k as f32 + 1.0) + 0.06));
+    }
+    // the door and the openings on each floor
+    b.boxa(Surface::Door, Vec3::new(-0.6, porch - 0.08, lift), Vec3::new(0.6, porch + 0.02, lift + 2.3));
+    b.boxa(Surface::Frame, Vec3::new(-0.8, porch - 0.1, lift + 2.3), Vec3::new(0.8, porch, lift + 2.5));
+    let per = ((w - 2.0) / 2.6).floor().max(1.0) as u32;
+    for f in 0..floors {
+        let z = lift + f as f32 * fh + 0.8;
+        if f == 0 {
+            for side in [-1.0f32, 1.0] {
+                let (x0, x1) = if side < 0.0 { (-w / 2.0 + 0.6, -1.0) } else { (1.0, w / 2.0 - 0.6) };
+                shuttered_row(&mut b, Vec3::new(x0, porch - 0.02, z), Vec3::new(x1, porch - 0.02, z), -Vec3::Y, (per / 2).max(1), 0.9, 1.7);
+            }
+        } else {
+            shuttered_row(&mut b, Vec3::new(-w / 2.0 + 0.6, porch - 0.02, z), Vec3::new(w / 2.0 - 0.6, porch - 0.02, z), -Vec3::Y, per, 0.9, 1.8);
+        }
+        for side in [-1.0f32, 1.0] {
+            shuttered_row(&mut b, Vec3::new(side * (w / 2.0 - 0.08), porch + 1.0, z), Vec3::new(side * (w / 2.0 - 0.08), d - 1.0, z), Vec3::X * side, ((d - porch) / 3.2).max(1.0) as u32, 0.8, 1.6);
+        }
+    }
+    if floors >= 2 {
+        // the veranda's roof is the balcony's floor, with its own rail
+        let z = lift + fh;
+        b.boxa(Surface::Timber, Vec3::new(-w / 2.0, 0.0, z - 0.1), Vec3::new(w / 2.0, porch, z + 0.12));
+        b.boxa(Surface::Frame, Vec3::new(-w / 2.0, 0.0, z + 0.9), Vec3::new(w / 2.0, 0.12, z + 1.0));
+        let n = (w / 0.5) as u32;
+        for k in 0..=n {
+            let x = -w / 2.0 + 0.1 + k as f32 * (w - 0.2) / n as f32;
+            b.boxa(Surface::Frame, Vec3::new(x - 0.04, 0.02, z + 0.12), Vec3::new(x + 0.04, 0.1, z + 0.9));
+        }
+        for x in [-w / 2.0 + 0.2, w / 2.0 - 0.2] {
+            b.boxa(Surface::Frame, Vec3::new(x - 0.09, 0.1, z), Vec3::new(x + 0.09, 0.28, h - 0.1));
+        }
+    } else {
+        // a lean-to thatch over the veranda
+        let rise = 0.9;
+        let slope = (porch * porch + rise * rise).sqrt() + 0.6;
+        b.boxr(Surface::Terracotta, Vec3::new(0.0, porch / 2.0 - 0.2, lift + fh + rise / 2.0 - 0.05), Vec3::new(w + 0.6, slope, 0.3), Quat::from_rotation_x(rise.atan2(porch)));
+    }
+    // the steep thatch over the whole, wide enough to shade the front
+    let rise = (w.min(d) * 0.55).clamp(2.6, 4.8);
+    hip_roof(&mut b, Vec3::new(0.0, d / 2.0, 0.0), w, d, h, rise, 0.8, Surface::Terracotta);
+    if floors >= 2 && rnd(&mut s) < 0.4 {
+        // a small lookout on the ridge, open on four sides under its own little thatch
+        let z = h + rise * 0.55;
+        let c = Vec3::new(0.0, d / 2.0, 0.0);
+        b.boxa(Surface::Timber, c + Vec3::new(-1.1, -1.1, z - 0.6), c + Vec3::new(1.1, 1.1, z));
+        for (px, py) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            b.boxa(Surface::Frame, c + Vec3::new(px - 0.08, py - 0.08, z), c + Vec3::new(px + 0.08, py + 0.08, z + 1.8));
+        }
+        hip_roof(&mut b, c, 2.2, 2.2, z + 1.8, 1.3, 0.4, Surface::Terracotta);
+    }
+    b.finish()
+}
+
+/// A demon-land town house, `w` along the street (x) by `d` deep (+y), its front on y = 0: a dark basalt ground
+/// floor, the upper storeys jettied out over the street in dark plaster, tall pointed windows in red frames, a
+/// steep slate roof with a sharp gable to the street, iron spikes along the ridge and horned finials.
+pub fn demon_house(w: f32, d: f32, seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let (w, d) = (w.clamp(6.0, 12.0), d.clamp(7.0, 12.0));
+    let floors = 2 + (rnd(&mut s) * 1.9) as u32;
+    let fh = 3.3;
+    let jet = 0.6;
+    let h = floors as f32 * fh;
+    // basalt ground floor, then the upper floors standing out over it
+    b.boxa(Surface::Stone, Vec3::new(-w / 2.0, 0.0, -1.2), Vec3::new(w / 2.0, d, fh));
+    b.boxa(Surface::Plaster, Vec3::new(-w / 2.0 - 0.15, -jet, fh), Vec3::new(w / 2.0 + 0.15, d, h));
+    // the beams under the jetty and bands of dark timber at each floor
+    let n = (w / 1.2) as u32;
+    for k in 0..=n {
+        let x = -w / 2.0 + 0.1 + k as f32 * (w - 0.2) / n as f32;
+        b.boxa(Surface::Timber, Vec3::new(x - 0.12, -jet, fh - 0.3), Vec3::new(x + 0.12, 0.2, fh));
+    }
+    for f in 1..floors {
+        let z = f as f32 * fh;
+        b.boxa(Surface::Timber, Vec3::new(-w / 2.0 - 0.2, -jet - 0.06, z - 0.15), Vec3::new(w / 2.0 + 0.2, -jet + 0.02, z + 0.15));
+    }
+    // a pointed stone doorway with an iron-bound door, and a lamp of red glass beside it
+    let dx = (rnd(&mut s) - 0.5) * (w - 3.0).max(0.0) * 0.6;
+    b.boxa(Surface::Stone, Vec3::new(dx - 0.9, -0.2, 0.0), Vec3::new(dx + 0.9, 0.02, 2.6));
+    for side in [-1.0f32, 1.0] {
+        b.boxr(Surface::Stone, Vec3::new(dx + side * 0.35, -0.12, 2.85), Vec3::new(0.95, 0.28, 0.3), Quat::from_rotation_y(side * 0.75));
+    }
+    b.boxa(Surface::Door, Vec3::new(dx - 0.6, -0.26, 0.0), Vec3::new(dx + 0.6, -0.12, 2.3));
+    b.boxa(Surface::Glass, Vec3::new(dx + 1.1, -0.5, 2.0), Vec3::new(dx + 1.4, -0.2, 2.5));
+    // windows: narrow and pointed, red frames
+    let per = ((w - 1.5) / 2.0).floor().max(1.0) as u32;
+    for f in 0..floors {
+        let (z, y) = if f == 0 { (1.0, -0.02) } else { (f as f32 * fh + 0.7, -jet - 0.02) };
+        let m = if f == 0 { (per / 2).max(1) } else { per };
+        let (x0, x1) = if f == 0 {
+            if dx > 0.0 { (-w / 2.0 + 0.6, dx - 1.3) } else { (dx + 1.6, w / 2.0 - 0.6) }
+        } else {
+            (-w / 2.0 + 0.6, w / 2.0 - 0.6)
+        };
+        window_row(&mut b, Vec3::new(x0, y, z), Vec3::new(x1, y, z), -Vec3::Y, m, 0.7, if f == 0 { 1.4 } else { 1.9 }, true);
+        if d > 8.0 && f > 0 {
+            for side in [-1.0f32, 1.0] {
+                window_row(&mut b, Vec3::new(side * (w / 2.0 + 0.17), 1.5, z), Vec3::new(side * (w / 2.0 + 0.17), d - 1.5, z), Vec3::X * side, 2, 0.6, 1.6, true);
+            }
+        }
+    }
+    // the steep main roof along the street and a sharp cross gable facing it
+    let rise = d * 0.95;
+    gable_roof(&mut b, Vec3::new(0.0, d / 2.0 - jet / 2.0, 0.0), w + 0.3, d + jet, h, rise, 0.35, Surface::Slate, Surface::Plaster);
+    let gw = (w * 0.5).min(5.0);
+    let mut cross = Builder::new();
+    let glen = d * 0.55 + jet;
+    gable_roof(&mut cross, Vec3::ZERO, glen, gw, 0.0, gw * 1.3, 0.3, Surface::Slate, Surface::Plaster);
+    merge_turned(&mut b, cross, Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(0.0, -jet + glen / 2.0, h));
+    // the cross gable's front wall up into its peak, with a round window
+    b.tri(Surface::Plaster, Vec3::new(-gw / 2.0, -jet - 0.01, h), Vec3::new(gw / 2.0, -jet - 0.01, h), Vec3::new(0.0, -jet - 0.01, h + gw * 1.3), -Vec3::Y);
+    b.boxr(Surface::Frame, Vec3::new(0.0, -jet - 0.03, h + gw * 0.45), Vec3::new(gw * 0.3, 0.1, gw * 0.3), Quat::from_rotation_y(std::f32::consts::FRAC_PI_4));
+    b.boxr(Surface::Glass, Vec3::new(0.0, -jet - 0.08, h + gw * 0.45), Vec3::new(gw * 0.22, 0.1, gw * 0.22), Quat::from_rotation_y(std::f32::consts::FRAC_PI_4));
+    // iron spikes along the ridge, a horned finial on each gable peak
+    let spikes = (w / 1.4) as u32;
+    for k in 0..=spikes {
+        let x = -w / 2.0 + k as f32 * w / spikes as f32;
+        b.cone(Surface::Door, Vec3::new(x, d / 2.0 - jet / 2.0, h + rise - 0.1), 0.12, 0.9, 5);
+    }
+    for top in [Vec3::new(0.0, -jet - 0.3, h + gw * 1.3), Vec3::new(-w / 2.0 - 0.2, d / 2.0 - jet / 2.0, h + rise), Vec3::new(w / 2.0 + 0.2, d / 2.0 - jet / 2.0, h + rise)] {
+        for side in [-1.0f32, 1.0] {
+            b.boxr(Surface::Door, top + Vec3::new(side * 0.35, 0.0, 0.5), Vec3::new(0.14, 0.14, 1.3), Quat::from_rotation_y(side * 0.45));
+            b.boxr(Surface::Door, top + Vec3::new(side * 0.75, 0.0, 1.15), Vec3::new(0.1, 0.1, 0.6), Quat::from_rotation_y(-side * 0.25));
+        }
+    }
+    // a tall chimney of basalt
+    let cx = if dx > 0.0 { -w / 2.0 + 1.0 } else { w / 2.0 - 1.0 };
+    b.boxa(Surface::Stone, Vec3::new(cx - 0.5, d - 2.0, h), Vec3::new(cx + 0.5, d - 1.0, h + rise * 0.9));
+    b.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,6 +704,10 @@ mod tests {
         assert!(whole(&pier(60.0, 3.0)));
         for k in 0..3 {
             assert!(whole(&longhouse(9.0, 8.0, k)));
+        }
+        for k in 0..6 {
+            assert!(whole(&island_house(9.0, 10.0, k)));
+            assert!(whole(&demon_house(9.0, 10.0, k)));
         }
         assert!(whole(&stave_hall(3, 1.0)));
         assert!(whole(&jarls_hall(5, 1.0)));
@@ -1336,10 +1537,14 @@ pub fn longhouse(w: f32, d: f32, seed: u64) -> Building {
     b.boxa(Surface::Slate, c + Vec3::new(-w / 2.0 - 0.45, -d / 2.0 - 0.5, h - 0.35), c + Vec3::new(w / 2.0 + 0.45, -d / 2.0 - 0.2, h - 0.05));
     b.boxa(Surface::Slate, c + Vec3::new(-w / 2.0 - 0.45, d / 2.0 + 0.2, h - 0.35), c + Vec3::new(w / 2.0 + 0.45, d / 2.0 + 0.5, h - 0.05));
     // crossed carved boards at each gable top
+    // (the barge boards run up each slope and on past the ridge, crossing there like horns)
+    let half = d / 2.0 + 0.45;
+    let a = rise.atan2(half);
     for end in [-1.0f32, 1.0] {
-        let top = c + Vec3::new(end * (w / 2.0 + 0.45), 0.0, h + rise + 0.2);
+        let top = c + Vec3::new(end * (w / 2.0 + 0.5), 0.0, h + rise + 0.3);
         for side in [-1.0f32, 1.0] {
-            b.boxr(Surface::Door, top + Vec3::new(0.0, side * 0.7, 0.6), Vec3::new(0.18, 0.25, 2.2), Quat::from_rotation_x(side * 0.6));
+            let dir = Vec3::new(0.0, -side * a.cos(), a.sin());
+            b.boxr(Surface::Door, top - dir * 0.4, Vec3::new(0.2, 3.2, 0.28), Quat::from_rotation_x(-side * a));
         }
     }
     // a smoke hole's little roof on the ridge

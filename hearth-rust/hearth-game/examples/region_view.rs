@@ -811,6 +811,8 @@ struct Look {
     northern: bool,
     /// The steppe's ways: felt tents, the khan's court, standing stones.
     steppe: bool,
+    /// The demon lands' ways: dark jettied houses with steep spiked roofs.
+    demon: bool,
     /// Palm fronds.
     palm: [f32; 3],
     /// How many lone trees stand on open ground, and how thick the grass grows up close (1 = Valdmere's).
@@ -883,6 +885,7 @@ fn look(name: &str, time: &str) -> Look {
         tropical: false,
         northern: false,
         steppe: false,
+        demon: false,
         palm: [0.30, 0.48, 0.12],
         wild_trees: 1.0,
         tufts: 1.0,
@@ -926,6 +929,7 @@ fn look(name: &str, time: &str) -> Look {
             lk.slate = [0.22, 0.19, 0.26];
             lk.timber = [0.22, 0.14, 0.14];
             lk.frame = [0.50, 0.14, 0.12];
+            lk.demon = true;
         }
         // the desert continent: golden sand seas, sandstone, a dusty blue sky, green only where water reaches
         "sahrun" => {
@@ -1782,6 +1786,10 @@ fn main() {
         specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::elf_house(sp.width, sp.depth, k as u64 * 17 + 3)).collect()
     } else if lk.desert {
         specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::desert_house(sp.width, sp.depth, k as u64 * 13 + 5)).collect()
+    } else if lk.tropical {
+        specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::island_house(sp.width, sp.depth, k as u64 * 19 + 7)).collect()
+    } else if lk.demon {
+        specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::demon_house(sp.width, sp.depth, k as u64 * 23 + 11)).collect()
     } else {
         specs.iter().map(hearth_game::town::house).collect()
     };
@@ -1822,11 +1830,14 @@ fn main() {
                     let k = (hash((s * 3.0) as i64, (side * 5.0) as i64 + t.seed as i64, 7) * 63.0) as usize;
                     let spec = &specs[k];
                     let gap = if village { 8.0 + hash(s as i64, 3, t.seed) as f64 * 14.0 } else if d < rad * 0.55 { 0.15 } else { 1.2 + hash(s as i64, 5, t.seed) as f64 * 3.0 };
+                    // houses whose eaves stand out past their walls keep that much apart (terraced houses touch)
+                    let eave = if lk.northern { 0.55 } else if lk.tropical { 0.9 } else if lk.demon { 0.55 } else { 0.0 };
+                    let gap = gap + 2.0 * eave as f64;
                     let n = [-dir[1] * side, dir[0] * side];
                     let set = hw + 1.0 + if village { 3.0 } else { 0.0 };
                     let (x, y) = (p[0] + n[0] * set, p[1] + n[1] * set);
                     let rot = (n[1].atan2(n[0]) - std::f64::consts::FRAC_PI_2) as f32;
-                    let wd = spec.width + 0.4;
+                    let wd = spec.width + 0.4 + 2.0 * eave;
                     // stay off other roads and the water, and out of each other's way
                     let back = (x + n[0] * spec.depth as f64 * 0.8, y + n[1] * spec.depth as f64 * 0.8);
                     let wet = land.water_level_near(back.0, back.1).is_some() || land.water_level_near(x, y).is_some();
