@@ -174,3 +174,24 @@ fn where_the_voxels_meet_the_height_terrain_no_seam_shows() {
         assert!(share < most, "{name}: {differ} pixels differ where the cut part meets the height terrain ({:.2}%): a seam shows", share * 100.0);
     }
 }
+
+/// Neverdeep's ground: a crater dug into any ground (a height function), its hole made of whole squares of the
+/// ground's grid, the pit deep in the middle and the surface meeting the ground at the hole's edge.
+#[test]
+fn a_crater_is_dug_into_any_ground_and_meets_it_at_the_hole_edge() {
+    use hearth_game::terrain_cuts::{CutEdit, GroundCuts};
+    let ground = |x: f32, y: f32| 100.0 + x * 0.05 + y * 0.02;
+    let mut g = GroundCuts::new(0.5);
+    g.cut(CutEdit::Dig { at: [3.0, -2.0, 100.0], radius: 5.0 });
+    let s = g.surface(&ground, 20.0).expect("a surface");
+    assert_eq!(s.hole, [-20.0, -20.0, 20.0, 20.0], "whole 20 m squares round the crater");
+    assert!(!s.indices.is_empty());
+    let low = s.positions.iter().map(|p| p.z - ground(p.x, p.y)).fold(f32::MAX, f32::min);
+    assert!(low < -4.0, "the pit goes down: {low}");
+    // where the hole meets the ground, the surface lies on the ground
+    for p in s.positions.iter().filter(|p| (p.x - s.hole[0]).abs() < 0.6) {
+        assert!((p.z - ground(p.x, p.y)).abs() < 0.3, "at the edge {p:?}");
+    }
+    assert!(g.field_at(&ground, glam::Vec3::new(3.0, -2.0, 98.0)) > 0.0, "air in the crater");
+    assert!(g.field_at(&ground, glam::Vec3::new(15.0, 10.0, 99.0)) < 0.0, "solid ground beside it");
+}

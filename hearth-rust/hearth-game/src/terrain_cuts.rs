@@ -263,3 +263,84 @@ pub fn rail_tunnel(t: &mut Terrain, picture: Option<&HeightPicture>, from: Vec2,
     let mid = |p: Vec2| Vec3::new(p.x, p.y, rail_height + floor);
     t.cut(CutEdit::Tunnel { from: mid(from).to_array(), to: mid(to).to_array(), radius, floor }, picture);
 }
+
+/// Cuts in any ground given as a height function, not only a `Terrain`'s grid: a planet's streamed ground
+/// (Neverdeep), where blasts leave craters and people dig pits, cellars and tunnels. The ground's own mesh leaves a
+/// hole of whole squares (`align` across, on its grid) under the cuts, and this fills it with the dug surface; the
+/// voxels take their height from the same function, so the two meet exactly at the hole's edge.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GroundCuts {
+    pub cuts: Vec<CutEdit>,
+    /// The voxels' size (metres).
+    pub cell: f32,
+}
+
+/// The dug surface: its points and triangles, the hole the ground's mesh leaves for it (x low, y low, x high,
+/// y high) and every triangle again for physics.
+pub struct CutSurface {
+    pub positions: Vec<Vec3>,
+    pub indices: Vec<u32>,
+    pub hole: [f32; 4],
+}
+
+impl GroundCuts {
+    pub fn new(cell: f32) -> GroundCuts {
+        GroundCuts { cuts: Vec::new(), cell }
+    }
+
+    /// Adds a cut (after the others: a fill after a dig puts ground back).
+    pub fn cut(&mut self, edit: CutEdit) {
+        self.cuts.push(edit);
+    }
+
+    /// The hole in the ground's grid (squares `align` across, from the origin) that holds every cut.
+    pub fn hole(&self, align: f32) -> Option<[f32; 4]> {
+        let (lo, hi) = self.cuts.iter().map(|c| c.reach()).reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))?;
+        let a = align.max(self.cell);
+        Some([((lo.x - self.cell * 2.0) / a).floor() * a, ((lo.y - self.cell * 2.0) / a).floor() * a, ((hi.x + self.cell * 2.0) / a).ceil() * a, ((hi.y + self.cell * 2.0) / a).ceil() * a])
+    }
+
+    /// Above the ground positive, inside it negative, after the cuts.
+    pub fn field_at(&self, ground: &dyn Fn(f32, f32) -> f32, p: Vec3) -> f32 {
+        let f = p.z - ground(p.x, p.y);
+        self.cuts.iter().fold(f, |f, c| c.apply(f, p))
+    }
+
+    /// The dug surface over the hole (None without cuts, or past about 16 million voxels).
+    pub fn surface(&self, ground: &dyn Fn(f32, f32) -> f32, align: f32) -> Option<CutSurface> {
+        let hole = self.hole(align)?;
+        let cell = self.cell.max(0.05);
+        // a voxel past the hole on every side, so the surface reaches all the way to its edge
+        let (x0, y0, x1, y1) = (hole[0] - cell, hole[1] - cell, hole[2] + cell, hole[3] + cell);
+        let (nx, ny) = (((x1 - x0) / cell).ceil() as usize + 1, ((y1 - y0) / cell).ceil() as usize + 1);
+        let ground_grid: Vec<f32> = (0..ny).flat_map(|y| (0..nx).map(move |x| (x, y))).map(|(x, y)| ground(x0 + x as f32 * cell, y0 + y as f32 * cell)).collect();
+        let (mut zlo, mut zhi) = ground_grid.iter().fold((f32::MAX, f32::MIN), |(a, b), &g| (a.min(g), b.max(g)));
+        for c in &self.cuts {
+            let (l, h) = c.reach();
+            zlo = zlo.min(l.z);
+            zhi = zhi.max(h.z);
+        }
+        let lo = Vec3::new(x0, y0, zlo - cell * 3.0);
+        let nz = ((zhi + cell * 3.0 - lo.z) / cell).ceil() as usize + 1;
+        if nx * ny * nz > 16_000_000 {
+            return None;
+        }
+        let mut field = vec![0.0f32; nx * ny * nz];
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let p = lo + Vec3::new(x as f32, y as f32, z as f32) * cell;
+                    let f = p.z - ground_grid[y * nx + x];
+                    field[(z * ny + y) * nx + x] = self.cuts.iter().fold(f, |f, c| c.apply(f, p));
+                }
+            }
+        }
+        let dist = |p: Vec3| self.field_at(ground, p);
+        let (positions, all) = hearth_charmaker::nets(&field, [nx, ny, nz], lo, cell, &dist, 1);
+        // drawn: the triangles over the hole (the ground's own mesh draws the rest)
+        let pad = cell * 0.5;
+        let inside = |p: Vec3| p.x > hole[0] - pad && p.x < hole[2] + pad && p.y > hole[1] - pad && p.y < hole[3] + pad;
+        let indices = all.chunks(3).filter(|t| inside((positions[t[0] as usize] + positions[t[1] as usize] + positions[t[2] as usize]) / 3.0)).flatten().copied().collect();
+        Some(CutSurface { positions, indices, hole })
+    }
+}

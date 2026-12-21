@@ -370,6 +370,40 @@ fn main() {
     let ground_z = |x: f64, y: f64, fine: bool| spot.ground_z(x, y, fine);
 
     // the near ground: 10 km across at 20 m; the far land: 600 km across at 1.2 km, its middle cut out
+    // Destructible ground (hearth_game::terrain_cuts::GroundCuts, like Iron Horizon's tunnels): a blast crater and a
+    // smaller one by the road, and a pit dug down beside it. The near ground leaves a hole of whole squares under them
+    // and the dug surface fills it, its height taken from the near ground's own triangles so the two meet exactly.
+    let near_n = 500usize;
+    let near_half = 5000.0;
+    let near_step = 2.0 * near_half / near_n as f64;
+    let mesh_z = |x: f64, y: f64| -> f32 {
+        // the near mesh's height inside its square, on the same two triangles it's drawn with
+        let (gx, gy) = ((x + near_half) / near_step, (y + near_half) / near_step);
+        let (i, j) = (gx.floor(), gy.floor());
+        let (fx, fy) = ((gx - i) as f32, (gy - j) as f32);
+        let corner = |di: f64, dj: f64| ground_z(-near_half + (i + di) * near_step, -near_half + (j + dj) * near_step, true);
+        let (za, zb, zc, zd) = (corner(0.0, 0.0), corner(1.0, 0.0), corner(0.0, 1.0), corner(1.0, 1.0));
+        if fx + fy <= 1.0 { za + (zb - za) * fx + (zc - za) * fy } else { zd + (zc - zd) * (1.0 - fx) + (zb - zd) * (1.0 - fy) }
+    };
+    let mut cuts = hearth_game::terrain_cuts::GroundCuts::new(0.5);
+    if std::env::var("NOCUTS").is_err() {
+        use hearth_game::terrain_cuts::CutEdit;
+        let at = |x: f32, y: f32, below: f32| [x, y, mesh_z(x as f64, y as f64) - below];
+        // a blast throws its earth up into a raised lip round the crater, then digs the bowl
+        // (wide, low balls mostly under the ground, close together: a smooth bank, not lumps)
+        for k in 0..28 {
+            let a = k as f32 / 28.0 * std::f32::consts::TAU;
+            let (x, y) = (-14.0 + a.cos() * 8.6, -116.0 + a.sin() * 8.6);
+            cuts.cut(CutEdit::Fill { at: at(x, y, 3.6 - (k % 4) as f32 * 0.15), radius: 4.4 });
+        }
+        cuts.cut(CutEdit::Dig { at: at(-14.0, -116.0, 3.5), radius: 8.0 });
+        cuts.cut(CutEdit::Dig { at: at(13.0, -126.0, 1.6), radius: 3.6 });
+        for k in 0..4 {
+            cuts.cut(CutEdit::Dig { at: at(8.0, -100.0, k as f32 * 2.6), radius: 2.2 });
+        }
+    }
+    let cut = cuts.surface(&|x, y| mesh_z(x as f64, y as f64), near_step as f32);
+    let skip = cut.as_ref().map(|c| c.hole);
     let make = |half: f64, n: usize, hole: f64, fine: bool| -> MeshData {
         let mut verts = Vec::with_capacity((n + 1) * (n + 1));
         let step = 2.0 * half / n as f64;
@@ -390,6 +424,11 @@ fn main() {
                 if hole > 0.0 && x.abs() < hole && y.abs() < hole {
                     continue;
                 }
+                if let (true, Some(h)) = (fine, skip) {
+                    if x > h[0] as f64 && x < h[2] as f64 && y > h[1] as f64 && y < h[3] as f64 {
+                        continue; // under the cuts: the dug surface is drawn here
+                    }
+                }
                 let a = (j * (n + 1) + i) as u32;
                 let (b, c) = (a + 1, a + (n + 1) as u32);
                 idx.extend([a, b, c, b, c + 1, c]);
@@ -397,9 +436,8 @@ fn main() {
         }
         MeshData { vertices: verts, indices: idx, ..MeshData::default() }
     };
-    let near_half = 5000.0;
     let far_half = 300_000.0;
-    let near_mesh = make(near_half, 500, 0.0, true);
+    let near_mesh = make(near_half, near_n, 0.0, true);
     let far_mesh = make(far_half, 500, near_half - 1300.0, false);
 
     // their ground pictures: the map's colour, with grass and soil worked in close up
@@ -501,6 +539,32 @@ fn main() {
         Object { mesh: r.add_mesh(&far_mesh).unwrap(), transform: if std::env::var("NOFAR").is_ok() { Mat4::from_translation(Vec3::new(0.0, 0.0, -1.0e5)) } else { Mat4::IDENTITY }, material: Material { texture: Some(far_tex), shade: Some([0.62, 0.68, 0.86]), ..toon([1.0, 1.0, 1.0]) } },
     ];
 
+    // the dug surface: what's still at the old ground's level is ground (the streamed pages), what's dug or thrown up is soil
+    if let Some(c) = &cut {
+        let mut nrm = vec![Vec3::ZERO; c.positions.len()];
+        for t in c.indices.chunks(3) {
+            let (a, b, d) = (c.positions[t[0] as usize], c.positions[t[1] as usize], c.positions[t[2] as usize]);
+            let f = (b - a).cross(d - a);
+            for &k in t {
+                nrm[k as usize] += f;
+            }
+        }
+        let verts: Vec<Vertex> = c.positions.iter().zip(&nrm).map(|(p, n)| {
+            let n = if n.z < 0.0 { -n.normalize_or_zero() } else { n.normalize_or_zero() };
+            Vertex { pos: p.to_array(), normal: n.to_array(), uv: [(p.x + p.z * 0.6) / 4.0, (p.y + p.z * 0.6) / 4.0] }
+        }).collect();
+        let (mut top, mut dug) = (Vec::new(), Vec::new());
+        for t in c.indices.chunks(3) {
+            let m = (c.positions[t[0] as usize] + c.positions[t[1] as usize] + c.positions[t[2] as usize]) / 3.0;
+            let in_dig = cuts.cuts.iter().any(|c| matches!(c, hearth_game::terrain_cuts::CutEdit::Dig { at, radius } if m.distance(Vec3::from(*at)) < radius + 0.6));
+            if in_dig || (m.z - mesh_z(m.x as f64, m.y as f64)).abs() > 0.3 { dug.extend_from_slice(t) } else { top.extend_from_slice(t) }
+        }
+        let soil = r.add_texture(&painted(1, 512), 512, 512).expect("soil");
+        eprintln!("dug ground: {} triangles", c.indices.len() / 3);
+        objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: top, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(near_tex), virtual_texture: true, shade: Some([0.62, 0.68, 0.86]), ..toon([1.0, 1.0, 1.0]) } });
+        objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts, indices: dug, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(soil), shade: Some([0.55, 0.58, 0.78]), ..toon([0.92, 0.86, 0.80]) } });
+    }
+
     // anime trees where the map's ground is wooded (dark green), in clumps, thinning to single trees at the edges
     let leaf_tex = r.add_texture(&hearth_game::anime_trees::leaf_picture(256), 256, 256).unwrap();
     let variants: Vec<[MeshId; 5]> = (0..6u64).map(|k| {
@@ -519,6 +583,11 @@ fn main() {
             gx += cell;
             if x.abs() < 90.0 && (-40.0..160.0).contains(&y) {
                 continue; // the castle and its road
+            }
+            if let Some(h) = skip {
+                if x > h[0] as f64 - 8.0 && x < h[2] as f64 + 8.0 && y > h[1] as f64 - 8.0 && y < h[3] as f64 + 8.0 {
+                    continue; // not standing in the craters
+                }
             }
             let (lo, la) = lonlat(x, y);
             // woods in clumps on the lower slopes, thinning out toward the tree line
@@ -592,6 +661,8 @@ fn main() {
             // on the road below the gate, looking up at it and the mountains behind
             "stand" => (Vec3::new(8.0, -120.0, z0 + 1.7), Vec3::new(0.0, 200.0, ground_z(0.0, 200.0, true) + 40.0)),
             // the third-person camera (over the shoulder, a few feet behind and above the player), walking up the road
+            // the blast crater and the dug pit, from just behind the player
+            "crater" => (Vec3::new(4.0, -146.0, ground_z(4.0, -146.0, true) + 3.2), Vec3::new(-2.0, -112.0, ground_z(-2.0, -112.0, true) - 1.5)),
             "third" => (Vec3::new(1.2, -150.0, ground_z(1.2, -150.0, true) + 2.4), Vec3::new(0.4, -138.0, ground_z(0.4, -138.0, true) + 1.5)),
             // up the valley toward the Crown Spine's peaks
             "peaks" => (Vec3::new(-150.0, -400.0, ground_z(-150.0, -400.0, true) + 1.7), Vec3::new(2000.0, 40_000.0, ground_z(2000.0, 40_000.0, false) + 1200.0)),
