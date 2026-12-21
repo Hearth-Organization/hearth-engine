@@ -4,7 +4,7 @@
 //!
 //! cargo run --release -p hearth-game --example labyrinth_view -- floor.json out-folder [view,view...]
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use hearth_game::terrain_cuts::{CutEdit, GroundCuts};
 use hearth_render::{Camera, Fog, Material, MaterialKind, MeshData, Object, PointLight, Post, Renderer, Scene, Vertex};
 use serde::Deserialize;
@@ -90,6 +90,22 @@ struct Ladder {
     depth: f32,
     toward: [f32; 2],
 }
+#[derive(Deserialize)]
+struct Stair {
+    from: [f32; 3],
+    to: [f32; 3],
+    width: f32,
+    height: f32,
+}
+/// A carved stone doorway: two pillars and a round arch of blocks, standing on the floor below `at`, facing along
+/// `facing` (the way you walk through it).
+#[derive(Deserialize)]
+struct Arch {
+    at: [f32; 3],
+    facing: [f32; 2],
+    width: f32,
+    height: f32,
+}
 /// A rope hanging from an anchor (an iron spike) straight down `length` metres.
 #[derive(Deserialize)]
 struct Rope {
@@ -147,6 +163,14 @@ struct Floor {
     /// Torches lying where they were dropped or thrown (x, y, z above the floor: they fall to it).
     #[serde(default)]
     dropped: Vec<[f32; 3]>,
+    #[serde(default)]
+    arches: Vec<Arch>,
+    /// What's left of earlier adventurers (x, y, z above the floor): bones, a skull, a rusted blade, a shield.
+    #[serde(default)]
+    remains: Vec<[f32; 3]>,
+    /// Carved stairs: from `from` (the top step's floor) down to `to` (the bottom step's floor), this wide and high.
+    #[serde(default)]
+    stairs: Vec<Stair>,
     views: std::collections::BTreeMap<String, View>,
 }
 
@@ -211,6 +235,25 @@ fn main() {
     for b in &floor.blocks {
         cuts.cut(if b.fill { CutEdit::FillBox { min: b.min, max: b.max } } else if b.rough > 0.0 { CutEdit::Rift { min: b.min, max: b.max, rough: b.rough } } else { CutEdit::DigBox { min: b.min, max: b.max } });
     }
+    for st in &floor.stairs {
+        // one carved box per step, each a little lower: flat treads, a stepped ceiling
+        let (a, c) = (Vec3::from(st.from), Vec3::from(st.to));
+        let run = Vec2::new(c.x - a.x, c.y - a.y);
+        let n = (run.length() / 0.9).ceil().max(1.0) as usize;
+        let dir = run.normalize_or_zero();
+        let side = Vec2::new(-dir.y, dir.x);
+        for k in 0..n {
+            let t0 = k as f32 / n as f32;
+            let t1 = (k + 1) as f32 / n as f32;
+            let p0 = Vec2::new(a.x, a.y) + run * t0;
+            let p1 = Vec2::new(a.x, a.y) + run * t1;
+            let floor_z = a.z + (c.z - a.z) * t0;
+            let corners = [p0 + side * st.width * 0.5, p0 - side * st.width * 0.5, p1 + side * st.width * 0.5, p1 - side * st.width * 0.5];
+            let lo = corners.iter().fold(Vec2::splat(f32::MAX), |m, p| m.min(*p));
+            let hi = corners.iter().fold(Vec2::splat(f32::MIN), |m, p| m.max(*p));
+            cuts.cut(CutEdit::DigBox { min: [lo.x, lo.y, floor_z], max: [hi.x, hi.y, floor_z + st.height] });
+        }
+    }
     for b in &floor.burrows {
         for w in b.points.windows(2) {
             let (a, c) = (Vec3::from(w[0]), Vec3::from(w[1]));
@@ -273,7 +316,14 @@ fn main() {
             continue; // the ground above: not seen from down here
         }
         // carved stone inside the dug boxes (halls), natural rock everywhere else
-        let carved = floor.blocks.iter().any(|b| !b.fill && b.rough == 0.0 && (0..3).all(|i| m[i] > b.min[i] - 0.6 && m[i] < b.max[i] + 0.6));
+        let carved = floor.blocks.iter().any(|b| !b.fill && b.rough == 0.0 && (0..3).all(|i| m[i] > b.min[i] - 0.6 && m[i] < b.max[i] + 0.6))
+            || floor.stairs.iter().any(|st| {
+                let (a, c) = (Vec3::from(st.from), Vec3::from(st.to));
+                let ab = Vec2::new(c.x - a.x, c.y - a.y);
+                let t = ((Vec2::new(m.x - a.x, m.y - a.y)).dot(ab) / ab.length_squared().max(1e-4)).clamp(0.0, 1.0);
+                let on = Vec2::new(a.x, a.y) + ab * t;
+                on.distance(Vec2::new(m.x, m.y)) < st.width * 0.5 + 0.7 && m.z > a.z.min(c.z) - 1.0 && m.z < a.z.max(c.z) + st.height + 1.0
+            });
         let up = (nrm[t[0] as usize] + nrm[t[1] as usize] + nrm[t[2] as usize]).normalize_or_zero().z;
         if carved && up > 0.8 { flags.extend_from_slice(t) } else if carved { walls.extend_from_slice(t) } else if up > 0.8 { loose.extend_from_slice(t) } else { natural.extend_from_slice(t) }
     }
@@ -442,6 +492,84 @@ fn main() {
     if !holders.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&holders).unwrap(), transform: Mat4::IDENTITY, material: Material { metallic: 0.6, ..toon([0.16, 0.15, 0.15]) } });
         objs.push(Object { mesh: r.add_mesh(&handles).unwrap(), transform: Mat4::IDENTITY, material: toon([0.30, 0.20, 0.12]) });
+    }
+    // doorways: pillars and an arch of carved blocks with a keystone
+    let mut arch_m = MeshData::default();
+    for ar in &floor.arches {
+        let mut base = Vec3::from(ar.at);
+        while cuts.field_at(&ground, base) > 0.0 && base.z > ar.at[2] - 20.0 {
+            base.z -= 0.05;
+        }
+        let f = Vec3::new(ar.facing[0], ar.facing[1], 0.0).normalize_or_zero();
+        let side = f.cross(Vec3::Z);
+        let (hw, post) = (ar.width * 0.5, ar.height - ar.width * 0.5);
+        for sgn in [-1.0f32, 1.0] {
+            let c = base + side * sgn * (hw + 0.35);
+            add_box(&mut arch_m, c + Vec3::Z * 0.15, side * 0.5, f * 0.5, Vec3::Z * 0.15); // plinth
+            add_box(&mut arch_m, c + Vec3::Z * post * 0.5, side * 0.35, f * 0.4, Vec3::Z * post * 0.5);
+            add_box(&mut arch_m, c + Vec3::Z * (post - 0.1), side * 0.45, f * 0.48, Vec3::Z * 0.12); // capital
+        }
+        let n = 11;
+        for k in 0..n {
+            let a0 = std::f32::consts::PI * (k as f32 + 0.5) / n as f32;
+            let r = hw + 0.35;
+            let c = base + Vec3::Z * post + side * (a0.cos() * r) + Vec3::Z * (a0.sin() * r);
+            let tangent = side * -a0.sin() + Vec3::Z * a0.cos();
+            let out = side * a0.cos() + Vec3::Z * a0.sin();
+            let big = if k == n / 2 { 1.35 } else { 1.0 };
+            add_box(&mut arch_m, c, tangent * (r * std::f32::consts::PI / n as f32 * 0.47), f * 0.42 * big, out * 0.35 * big);
+        }
+    }
+    if !arch_m.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&arch_m).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(wall_tex), uv_scale: 1.2, shade, ..toon([1.0, 0.97, 0.94]) } });
+    }
+    // remains of earlier adventurers: a few bones, a skull, a rusted blade, a dented shield
+    let (mut bone_m, mut iron_m, mut wood_m) = (MeshData::default(), MeshData::default(), MeshData::default());
+    for (k, rm) in floor.remains.iter().enumerate() {
+        let mut p = Vec3::from(*rm);
+        while cuts.field_at(&ground, p) > 0.0 && p.z > rm[2] - 20.0 {
+            p.z -= 0.05;
+        }
+        let h = |j: u64| hash(k as i64, j as i64, 61);
+        for b in 0..5 {
+            let a = h(b) * std::f32::consts::TAU;
+            let along = Vec3::new(a.cos(), a.sin(), 0.0);
+            let at = p + Vec3::new(h(b + 10) - 0.5, h(b + 20) - 0.5, 0.0) * 1.2 + Vec3::Z * 0.04;
+            let len = 0.18 + h(b + 30) * 0.22;
+            add_box(&mut bone_m, at, along * len, along.cross(Vec3::Z) * 0.025, Vec3::Z * 0.025);
+            for e in [-1.0f32, 1.0] {
+                add_box(&mut bone_m, at + along * len * e, Vec3::X * 0.04, Vec3::Y * 0.04, Vec3::Z * 0.035);
+            }
+        }
+        // the skull: a round crown and a jaw
+        let skull = p + Vec3::new(h(40) - 0.5, h(41) - 0.5, 0.0) * 0.8 + Vec3::Z * 0.1;
+        let ball_m = ball(0.1);
+        let base = bone_m.vertices.len() as u32;
+        bone_m.vertices.extend(ball_m.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.15, 0.65) + skull).to_array(), ..*v }));
+        bone_m.indices.extend(ball_m.indices.iter().map(|i| i + base));
+        add_box(&mut bone_m, skull + Vec3::new(0.0, 0.08, -0.07), Vec3::X * 0.06, Vec3::Y * 0.04, Vec3::Z * 0.025);
+        // a rusted blade with its cross-guard and grip, lying across the bones
+        let a = h(50) * std::f32::consts::TAU;
+        let along = Vec3::new(a.cos(), a.sin(), 0.0);
+        let across = along.cross(Vec3::Z);
+        let blade = p + across * 0.4 + Vec3::Z * 0.03;
+        add_box(&mut iron_m, blade, along * 0.42, across * 0.035, Vec3::Z * 0.008);
+        add_box(&mut iron_m, blade - along * 0.43, across * 0.12, along * 0.015, Vec3::Z * 0.015);
+        add_box(&mut wood_m, blade - along * 0.53, along * 0.09, across * 0.018, Vec3::Z * 0.018);
+        // a round shield, leaning flat on the ground
+        if k % 2 == 0 {
+            let sh = p - across * 0.5 + Vec3::Z * 0.03;
+            let disc = ball(0.32);
+            let base = wood_m.vertices.len() as u32;
+            wood_m.vertices.extend(disc.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 0.09) + sh).to_array(), ..*v }));
+            wood_m.indices.extend(disc.indices.iter().map(|i| i + base));
+            add_box(&mut iron_m, sh + Vec3::Z * 0.04, Vec3::X * 0.06, Vec3::Y * 0.06, Vec3::Z * 0.03);
+        }
+    }
+    for (m, mat) in [(bone_m, toon([0.82, 0.78, 0.66])), (iron_m, Material { metallic: 0.5, ..toon([0.36, 0.24, 0.17]) }), (wood_m, toon([0.34, 0.22, 0.13]))] {
+        if !m.indices.is_empty() {
+            objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: mat });
+        }
     }
     // dropped torches: the stick lying on the floor, still burning at one end
     let mut sticks = MeshData::default();
