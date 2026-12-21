@@ -666,47 +666,158 @@ fn main() {
         lights.push(PointLight { position: fire + Vec3::Z * 0.3, color: [br[3], br[4], br[5]], intensity: 45.0, range: 30.0, spot: None, shadows: false, size: 0.4, along: Vec3::ZERO, across: Vec3::ZERO });
     }
     let mut stalks = MeshData::default();
-    let (mut capcols, mut capmesh): (Vec<[f32; 3]>, Vec<MeshData>) = (Vec::new(), Vec::new());
-    let mut gills: Vec<(MeshData, [f32; 3])> = Vec::new();
+    let (mut capcols, mut capmesh, mut gillmesh): (Vec<[f32; 3]>, Vec<MeshData>, Vec<MeshData>) = (Vec::new(), Vec::new(), Vec::new());
+    let mut spots = MeshData::default();
+    let mut shrooms: Vec<(Vec3, f32, f32, [f32; 3], u32)> = Vec::new();
     for (k, mu) in floor.mushrooms.iter().enumerate() {
-        let mut p = Vec3::new(mu[0], mu[1], mu[2]);
-        while cuts.field_at(&ground, p) > 0.0 && p.z > mu[2] - 30.0 {
-            p.z -= 0.05;
-        }
-        let (hgt, cap, col) = (mu[3], mu[4], [mu[5], mu[6], mu[7]]);
-        let lean = Vec3::new(hash(k as i64, 1, 71) - 0.5, hash(k as i64, 2, 71) - 0.5, 0.0) * hgt * 0.25;
-        let top = p + Vec3::Z * hgt + lean;
-        // the stalk: thick at the foot, thinner up, gently curved
-        let n = 6;
-        for i in 0..n {
-            let (t0, t1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
-            let at = |t: f32| p + (top - p) * t + lean * (t * (1.0 - t)) * -0.8;
-            bone(&mut stalks, at(t0), at(t1), cap * 0.16 * (1.25 - t0 * 0.5), false);
-        }
-        // the cap: a broad dome, and its glowing underside
-        let dome = ball(cap);
-        let ci = match capcols.iter().position(|c: &[f32; 3]| *c == col) { Some(i) => i, None => { capcols.push(col); capmesh.push(MeshData::default()); capcols.len() - 1 } };
-        let caps = &mut capmesh[ci];
-        let base = caps.vertices.len() as u32;
-        caps.vertices.extend(dome.vertices.iter().filter(|_| true).map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 0.42) + top).to_array(), ..*v }));
-        caps.indices.extend(dome.indices.iter().map(|i| i + base));
-        let mut g = MeshData::default();
-        let disc = ball(cap * 0.92);
-        g.vertices.extend(disc.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 0.08) + top - Vec3::Z * cap * 0.08).to_array(), ..*v }));
-        g.indices.extend(disc.indices.iter().copied());
-        gills.push((g, col));
-        if k % 2 == 0 || hgt > 4.0 {
-            lights.push(PointLight { position: top - Vec3::Z * cap * 0.4, color: col, intensity: 4.0 * cap, range: 6.0 * cap + 4.0, spot: None, shadows: false, size: cap * 0.5, along: Vec3::ZERO, across: Vec3::ZERO });
+        let col = [mu[5], mu[6], mu[7]];
+        shrooms.push((Vec3::new(mu[0], mu[1], mu[2]), mu[3], mu[4], col, k as u32 * 7 + 1));
+        // a little cluster of small ones around each big one's foot
+        let n = 2 + (hash(k as i64, 5, 33) * 4.0) as u32;
+        for j in 0..n {
+            let a = hash(k as i64, j as i64, 34) * 6.283;
+            let d = mu[4] * 0.25 + 0.6 + hash(k as i64, j as i64, 35) * 1.6;
+            let h = 0.35 + hash(k as i64, j as i64, 36) * 0.9;
+            shrooms.push((Vec3::new(mu[0] + a.cos() * d, mu[1] + a.sin() * d, mu[2]), h, 0.22 + h * 0.3, col, k as u32 * 7 + 2 + j));
         }
     }
-    if !stalks.indices.is_empty() {
-        objs.push(Object { mesh: r.add_mesh(&stalks).unwrap(), transform: Mat4::IDENTITY, material: toon([0.78, 0.74, 0.66]) });
-        for (caps, col) in capmesh.iter().zip(&capcols) {
-            let tint = [0.18 + col[0] * 0.35, 0.16 + col[1] * 0.35, 0.22 + col[2] * 0.35];
-            objs.push(Object { mesh: r.add_mesh(caps).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 0.55, col[1] * 0.55, col[2] * 0.55], ..toon(tint) } });
+    for &(foot, hgt, cap, col, seed) in &shrooms {
+        let sd = seed as i64;
+        let mut p = foot;
+        while cuts.field_at(&ground, p) > 0.0 && p.z > foot.z - 30.0 {
+            p.z -= 0.05;
         }
-        for (g, col) in gills {
-            objs.push(Object { mesh: r.add_mesh(&g).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 2.2, col[1] * 2.2, col[2] * 2.2], ..toon(col) } });
+        p.z -= 0.15;
+        let lean = Vec3::new(hash(sd, 1, 71) - 0.5, hash(sd, 2, 71) - 0.5, 0.0) * hgt * 0.35;
+        let stem = cap * 0.14 + 0.04;
+        // the stalk's centre line: rises, leans, and bows a little
+        let centre = |t: f32| p + Vec3::Z * hgt * t + lean * (t * t);
+        let top = centre(1.0);
+        let tilt = (centre(1.0) - centre(0.9)).normalize();
+        let (segs, rows) = (22usize, 18usize);
+        // stalk: a bulb at the foot, slim waist, a slight frill (ring) under the cap
+        let mut grid_rows = Vec::new();
+        for i in 0..=rows {
+            let t = i as f32 / rows as f32;
+            let c = centre(t);
+            let r = stem * (1.0 + 1.1 * (1.0 - t).powi(7) - 0.12 * t + 0.35 * (-((t - 0.86) / 0.035).powi(2)).exp());
+            let fwd = (centre((t + 0.02).min(1.0)) - centre((t - 0.02).max(0.0))).normalize();
+            let side = fwd.cross(Vec3::X).normalize_or(Vec3::Y);
+            let up = fwd.cross(side);
+            let mut row = Vec::new();
+            for j in 0..segs {
+                let a = j as f32 / segs as f32 * 6.283;
+                let w = 1.0 + 0.04 * (a * 3.0 + t * 9.0 + seed as f32).sin();
+                row.push(c + (side * a.cos() + up * a.sin()) * r * w);
+            }
+            grid_rows.push((row, c));
+        }
+        lathe_grid(&mut stalks, &grid_rows, false);
+        // the cap: a broad dome that curls down at a wavy rim
+        let ci = match capcols.iter().position(|c| *c == col) {
+            Some(i) => i,
+            None => {
+                capcols.push(col);
+                capmesh.push(MeshData::default());
+                gillmesh.push(MeshData::default());
+                capcols.len() - 1
+            }
+        };
+        let side = tilt.cross(Vec3::X).normalize_or(Vec3::Y);
+        let up2 = tilt.cross(side);
+        let dome = cap * (0.42 + hash(sd, 3, 72) * 0.25);
+        let flat = |r: f32, a: f32, z: f32| top + (side * a.cos() + up2 * a.sin()) * r + tilt * z;
+        let cseg = 40usize;
+        let mut cap_rows = Vec::new();
+        for i in 0..=14 {
+            let u = i as f32 / 14.0;
+            let mut row = Vec::new();
+            for j in 0..cseg {
+                let a = j as f32 / cseg as f32 * 6.283;
+                let wav = 1.0 + 0.05 * (a * 5.0 + seed as f32).sin() * u.powi(3) + 0.03 * (a * 11.0).sin() * u.powi(4);
+                let r = cap * (u * 1.02).min(1.0) * wav;
+                let z = dome * (1.0 - u.powf(2.3)) - cap * 0.16 * ((u - 0.8) / 0.2).clamp(0.0, 1.0).powi(2);
+                row.push(flat(r, a, z));
+            }
+            cap_rows.push((row, top));
+        }
+        lathe_grid(&mut capmesh[ci], &cap_rows, false);
+        // the gills underneath: radial ridges from the rim in to the stalk, glowing
+        let mut gill_rows = Vec::new();
+        for i in 0..=10 {
+            let u = 1.0 - i as f32 / 10.0;
+            let mut row = Vec::new();
+            for j in 0..(cseg * 3) {
+                let a = j as f32 / (cseg * 3) as f32 * 6.283;
+                let wav = 1.0 + 0.05 * (a * 5.0 + seed as f32).sin() * u.powi(3);
+                let r = (stem + (cap * 0.97 - stem) * u) * wav;
+                let ridge = (a * 60.0).sin().abs() * cap * 0.035 * (u * (1.0 - u) * 4.0);
+                let z = -cap * 0.15 * u.powi(2) + dome * 0.12 * (1.0 - u) - ridge;
+                row.push(flat(r, a, z));
+            }
+            gill_rows.push((row, top));
+        }
+        lathe_grid(&mut gillmesh[ci], &gill_rows, true);
+        // pale spots on the big caps
+        if hgt > 1.4 {
+            let n = 6 + (hash(sd, 4, 73) * 8.0) as u32;
+            for j in 0..n {
+                let u = 0.15 + hash(sd, j as i64, 74) * 0.65;
+                let a = hash(sd, j as i64, 75) * 6.283;
+                let z = dome * (1.0 - u.powf(2.3));
+                let at = flat(cap * u, a, z + cap * 0.005);
+                let sr = cap * (0.05 + hash(sd, j as i64, 76) * 0.06);
+                let b = ball(sr);
+                let base = spots.vertices.len() as u32;
+                spots.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 0.35) + at).to_array(), ..*v }));
+                spots.indices.extend(b.indices.iter().map(|i| i + base));
+            }
+        }
+        if hgt > 3.0 {
+            lights.push(PointLight { position: top - tilt * cap * 0.35, color: col, intensity: 3.5 * cap, range: 6.0 * cap + 4.0, spot: None, shadows: false, size: cap * 0.5, along: Vec3::ZERO, across: Vec3::ZERO });
+        }
+    }
+    // drifting glowing spores in the air above each grove, and glowing moss patches on the ground
+    let (mut spore, mut moss) = (MeshData::default(), MeshData::default());
+    for (k, mu) in floor.mushrooms.iter().enumerate() {
+        let sd = k as i64;
+        for j in 0..(14 + (mu[3] * 4.0) as i64) {
+            let a = hash(sd, j, 81) * 6.283;
+            let d = hash(sd, j, 82) * (mu[4] * 2.5 + 2.0);
+            let at = Vec3::new(mu[0] + a.cos() * d, mu[1] + a.sin() * d, mu[2] + 0.5 + hash(sd, j, 83) * mu[3] * 1.3);
+            if cuts.field_at(&ground, at) > 0.0 {
+                continue;
+            }
+            let b = ball(0.05 + hash(sd, j, 84) * 0.06);
+            let base = spore.vertices.len() as u32;
+            spore.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) + at).to_array(), ..*v }));
+            spore.indices.extend(b.indices.iter().map(|i| i + base));
+        }
+        for j in 0..0 {
+            let a = hash(sd, j, 85) * 6.283;
+            let d = hash(sd, j, 86) * (mu[4] + 1.5);
+            let mut at = Vec3::new(mu[0] + a.cos() * d, mu[1] + a.sin() * d, mu[2]);
+            while cuts.field_at(&ground, at) > 0.0 && at.z > mu[2] - 30.0 {
+                at.z -= 0.05;
+            }
+            let rr = 0.6 + hash(sd, j, 87) * 1.4;
+            let b = ball(rr);
+            let base = moss.vertices.len() as u32;
+            moss.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 0.8, 0.05) + at).to_array(), ..*v }));
+            moss.indices.extend(b.indices.iter().map(|i| i + base));
+        }
+    }
+    if !spore.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&spore).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [2.0, 2.4, 1.8], ..toon([0.9, 1.0, 0.8]) } });
+        let _ = &moss;
+    }
+    if !stalks.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&stalks).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.03, 0.04, 0.05], ..toon([0.80, 0.78, 0.72]) } });
+        objs.push(Object { mesh: r.add_mesh(&spots).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.6, 0.65, 0.6], ..toon([0.95, 0.95, 0.9]) } });
+        for ((caps, gills), col) in capmesh.iter().zip(&gillmesh).zip(&capcols) {
+            let deep = [col[0] * 0.45 + 0.06, col[1] * 0.45 + 0.05, col[2] * 0.45 + 0.10];
+            objs.push(Object { mesh: r.add_mesh(caps).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 0.28, col[1] * 0.28, col[2] * 0.28], ..toon(deep) } });
+            objs.push(Object { mesh: r.add_mesh(gills).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [col[0] * 1.15, col[1] * 1.15, col[2] * 1.15], ..toon(*col) } });
         }
     }
     if !iron.indices.is_empty() {
@@ -770,6 +881,36 @@ fn main() {
 }
 
 /// A small round flame.
+/// Rings of points around a centre line, joined into a smooth surface (closed around each ring), normals facing away
+/// from each ring's centre (or toward it when `inward`; flipped for the underside of a cap).
+fn lathe_grid(m: &mut MeshData, rows: &[(Vec<Vec3>, Vec3)], inward: bool) {
+    let n = rows[0].0.len();
+    let base = m.vertices.len() as u32;
+    for (i, (row, c)) in rows.iter().enumerate() {
+        for j in 0..n {
+            let along = rows[(i + 1).min(rows.len() - 1)].0[j] - rows[i.saturating_sub(1)].0[j];
+            let around = row[(j + 1) % n] - row[(j + n - 1) % n];
+            let mut nrm = around.cross(along).normalize_or(Vec3::Z);
+            let out = (row[j] - *c).normalize_or(Vec3::Z);
+            if inward {
+                if nrm.z > 0.0 {
+                    nrm = -nrm;
+                }
+            } else if nrm.dot(out) < 0.0 {
+                nrm = -nrm;
+            }
+            m.vertices.push(Vertex { pos: row[j].to_array(), normal: nrm.to_array(), uv: [j as f32 / n as f32, i as f32 / rows.len() as f32] });
+        }
+    }
+    for i in 0..rows.len() as u32 - 1 {
+        for j in 0..n as u32 {
+            let (a, b) = (base + i * n as u32 + j, base + i * n as u32 + (j + 1) % n as u32);
+            let (c, d) = (a + n as u32, b + n as u32);
+            m.indices.extend([a, b, d, a, d, c, a, d, b, a, c, d]);
+        }
+    }
+}
+
 fn ball(radius: f32) -> MeshData {
     let (rings, segs) = (8u32, 12u32);
     let mut vertices = Vec::new();
