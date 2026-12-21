@@ -2470,8 +2470,10 @@ fn main() {
         } else {
             let (ex, ey) = (v.eye[0] * FT, v.eye[1] * FT);
             let (tx, ty) = (v.look[0] * FT, v.look[1] * FT);
-            let ez = gz(ex, ey) + (v.eye[2] * FT) as f32;
-            let tz = gz(tx, ty) + (v.look[2] * FT) as f32;
+            // heights are over the ground, or over the water where there is water
+            let top = |x: f64, y: f64| { let g = gz(x, y); land.water_level_near(x, y).map(|w| g.max((w - Land::drop(x, y)) as f32)).unwrap_or(g) };
+            let ez = top(ex, ey) + (v.eye[2] * FT) as f32;
+            let tz = top(tx, ty) + (v.look[2] * FT) as f32;
             (Vec3::new(ex as f32, ey as f32, ez), Vec3::new(tx as f32, ty as f32, tz), if v.fov > 0.0 { v.fov as f32 } else { 55.0 }, Vec3::Z)
         };
         let mut scene_objs = objs.clone();
