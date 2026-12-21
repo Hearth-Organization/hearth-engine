@@ -3197,13 +3197,22 @@ impl Renderer {
 
     /// How many virtual texture pages are on the card now (None: no virtual texture).
     pub fn virtual_texture_pages(&self) -> Option<usize> {
-        self.vt.as_ref().map(|v| v.cache.resident.len())
+        self.vt.as_ref().map(|v| v.cache.resident.len().saturating_sub(v.cache.pending_uploads()))
+    }
+
+    /// Asks for and uploads the virtual texture's pages this camera needs, without drawing (a loading screen, or a
+    /// still that should be sharp from its first frame).
+    pub fn stream_virtual_texture(&mut self, cam: &Camera) {
+        self.update_virtual_texture(cam);
+        // hand the uploads to the card now (with no frame drawn they'd pile up in staging memory)
+        self.queue.submit([]);
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
     }
 
     fn update_virtual_texture(&mut self, cam: &Camera) {
         let Some(v) = self.vt.as_mut() else { return };
         let ppr = self.render_size[1].max(1) as f32 / cam.fov.to_radians().max(0.01);
-        v.cache.update(cam.eye, ppr);
+        v.cache.update_view(cam.eye, Some(cam.target - cam.eye), ppr);
         for _ in 0..vt::UPLOADS_PER_FRAME {
             let Some((slot, texels)) = v.cache.uploads.pop_front() else { break };
             let cp = v.cache.cache_pages;
@@ -3214,7 +3223,9 @@ impl Renderer {
                 wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(vt::PAGE * 4), rows_per_image: Some(vt::PAGE) },
                 wgpu::Extent3d { width: vt::PAGE, height: vt::PAGE, depth_or_array_layers: 1 },
             );
+            v.cache.mark_uploaded(slot);
         }
+        v.cache.refresh_table();
         if v.sent != v.cache.table_version {
             for (m, level) in v.cache.table.iter().enumerate() {
                 let n = (v.cache.pages >> m).max(1);

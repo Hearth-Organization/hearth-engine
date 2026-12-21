@@ -1007,7 +1007,9 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
     if (object.kind.w > 0.5 && frame.vt_more.z > 0.5) {
         let vuv = (i.world.xy - frame.vt.xy) / max(frame.vt.zw, vec2<f32>(0.001));
         let texels = frame.vt_more.x * 128.0;
-        let rate = max(length(dpdx(vuv)), length(dpdy(vuv))) * texels;
+        // the texel rate by the pixel's area, not its longest side: ground seen at a low angle stretches a pixel far
+        // along the view, and its longest side would blur everything past a few yards (anisotropic, like Iron Horizon)
+        let rate = sqrt(length(dpdx(vuv)) * length(dpdy(vuv))) * texels;
         let g = vt_color(i.world.xy, log2(max(rate, 1.0)));
         if (g.a > 0.0) {
             albedo = object.color.rgb * g.rgb;

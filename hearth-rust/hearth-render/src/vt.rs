@@ -112,6 +112,7 @@ pub struct VtCache {
     pub resident: HashMap<(u32, u32, u32), u32>,
     slot_used: Vec<u64>,
     slot_page: Vec<Option<(u32, u32, u32)>>,
+    ready: Vec<bool>,
     pub frame: u64,
     asked: HashSet<(u32, u32, u32)>,
     to_load: Sender<(u32, u32, u32)>,
@@ -158,7 +159,7 @@ impl VtCache {
         }
         let slots = (cache_pages * cache_pages) as usize;
         let table = (0..mips).map(|m| vec![[0, 0, 255, 0]; ((pages >> m).max(1) * (pages >> m).max(1)) as usize]).collect();
-        let mut c = VtCache { source, area, pages, mips, resident: HashMap::new(), slot_used: vec![0; slots], slot_page: vec![None; slots], frame: 0, asked: HashSet::new(), to_load, loaded, uploads: VecDeque::new(), table, table_dirty: true, table_version: 0, cache_pages };
+        let mut c = VtCache { source, area, pages, mips, resident: HashMap::new(), slot_used: vec![0; slots], slot_page: vec![None; slots], ready: vec![false; slots], frame: 0, asked: HashSet::new(), to_load, loaded, uploads: VecDeque::new(), table, table_dirty: true, table_version: 0, cache_pages };
         // the blurriest page, always there
         c.ask((mips - 1, 0, 0));
         c
@@ -181,8 +182,19 @@ impl VtCache {
     /// Works out what the camera needs (a grid of points over the area, near ones sharp), asks for what's missing,
     /// takes in what has loaded, and updates the page table.
     pub fn update(&mut self, eye: glam::Vec3, pixels_per_radian: f32) {
+        self.update_view(eye, None, pixels_per_radian);
+    }
+
+    /// Like `update`, knowing which way the camera looks: every page in view is asked for at the size it's seen at
+    /// (rings out from the camera, sharp near and blurrier far), the blurry ones first, within what the cache holds.
+    pub fn update_view(&mut self, eye: glam::Vec3, forward: Option<glam::Vec3>, pixels_per_radian: f32) {
         self.frame += 1;
-        let grid = 24;
+        if let Some(fwd) = forward {
+            self.want_in_view(eye, fwd, pixels_per_radian);
+        }
+        // without a view direction: a grid of points over the area (with one, the rings above already cover what's
+        // seen, and the grid's extra pages would push them out of the cache)
+        let grid = if forward.is_some() { 0 } else { 24 };
         for gy in 0..grid {
             for gx in 0..grid {
                 let p = self.area.min + self.area.size * Vec2::new((gx as f32 + 0.5) / grid as f32, (gy as f32 + 0.5) / grid as f32);
@@ -204,11 +216,14 @@ impl VtCache {
         while let Ok((key, page)) = self.loaded.try_recv() {
             self.asked.remove(&key);
             let Some(texels) = page else { continue };
-            let slot = self.free_slot();
+            // a full cache of pages all in use this frame: drop this one rather than throw out one that's on screen
+            // (and never pile up loads faster than they go to the card)
+            let Some(slot) = self.free_slot() else { continue };
             if let Some(old) = self.slot_page[slot as usize].take() {
                 self.resident.remove(&old);
             }
             self.slot_page[slot as usize] = Some(key);
+            self.ready[slot as usize] = false;
             self.slot_used[slot as usize] = self.frame;
             self.resident.insert(key, slot);
             self.uploads.push_back((slot, texels));
@@ -216,6 +231,59 @@ impl VtCache {
         }
         if self.table_dirty {
             self.rebuild_table();
+        }
+    }
+
+    fn want_in_view(&mut self, eye: glam::Vec3, fwd: glam::Vec3, pixels_per_radian: f32) {
+        // about a texel every three pixels: soft painted ground needs no more, and it keeps the rings in the cache
+        let ppr = pixels_per_radian * 0.35;
+        let texel = self.area.size.x / (self.pages * PAGE) as f32;
+        let e = Vec2::new(eye.x, eye.y);
+        let f = Vec2::new(fwd.x, fwd.y);
+        let level = f.length() / fwd.length().max(1e-6);
+        let f = f.normalize_or_zero();
+        let budget = (self.cache_pages * self.cache_pages) as usize * 3 / 4;
+        let mut wanted = 0usize;
+        for m in (0..self.mips).rev() {
+            let n = (self.pages >> m).max(1);
+            let page = self.area.size.x / n as f32;
+            // mip m is wanted out to this far (beyond it the next blurrier one is enough)
+            let reach = texel * ppr * 2f32.powi(m as i32 + 1);
+            let inner = if m == 0 { 0.0 } else { reach * 0.5 };
+            let r = reach + page;
+            let lo = ((e - self.area.min - Vec2::splat(r)) / page).floor().max(Vec2::ZERO);
+            let hi = ((e - self.area.min + Vec2::splat(r)) / page).ceil().min(Vec2::splat(n as f32));
+            let mut keys = Vec::new();
+            for y in lo.y as u32..hi.y as u32 {
+                for x in lo.x as u32..hi.x as u32 {
+                    let c = self.area.min + (Vec2::new(x as f32, y as f32) + 0.5) * page;
+                    let rel = c - e;
+                    let flat = rel.length();
+                    // (by distance across the ground: the camera's height above it isn't known here, and eye.z is
+                    // above sea level, so counting it would make every page look far away up in the hills)
+                    let d = flat;
+                    let diag = page * 0.75;
+                    if d - diag > reach || d + diag < inner {
+                        continue;
+                    }
+                    // in front (a wide wedge), unless the camera looks mostly down or the page is right here
+                    if level > 0.3 && flat > diag * 2.0 && rel.dot(f) < 0.3 * flat - diag {
+                        continue;
+                    }
+                    keys.push((m, x, y));
+                }
+            }
+            if wanted + keys.len() > budget {
+                break;
+            }
+            wanted += keys.len();
+            for key in keys {
+                if let Some(&slot) = self.resident.get(&key) {
+                    self.slot_used[slot as usize] = self.frame;
+                } else {
+                    self.ask(key);
+                }
+            }
         }
     }
 
@@ -233,13 +301,34 @@ impl VtCache {
         }
     }
 
-    fn free_slot(&self) -> u32 {
-        // an empty slot, else the least recently used one that isn't the blurriest page
+    /// The renderer has put this slot's page on the card: the table may point at it now (never before, or the ground
+    /// would show an empty slot while the page is still on its way up).
+    pub fn mark_uploaded(&mut self, slot: u32) {
+        if let Some(r) = self.ready.get_mut(slot as usize) {
+            *r = true;
+            self.table_dirty = true;
+        }
+    }
+
+    /// Updates the page table if pages came or went since it was last made.
+    pub fn refresh_table(&mut self) {
+        if self.table_dirty {
+            self.rebuild_table();
+        }
+    }
+
+    /// Pages loaded but not yet on the card.
+    pub fn pending_uploads(&self) -> usize {
+        self.uploads.len()
+    }
+
+    fn free_slot(&self) -> Option<u32> {
+        // an empty slot, else the least recently used one that isn't the blurriest page nor wanted this frame
         if let Some(k) = self.slot_page.iter().position(|p| p.is_none()) {
-            return k as u32;
+            return Some(k as u32);
         }
         let top = self.mips - 1;
-        (0..self.slot_page.len()).filter(|&k| self.slot_page[k].is_some_and(|p| p.0 != top)).min_by_key(|&k| self.slot_used[k]).unwrap_or(0) as u32
+        (0..self.slot_page.len()).filter(|&k| self.slot_page[k].is_some_and(|p| p.0 != top) && self.slot_used[k] < self.frame).min_by_key(|&k| self.slot_used[k]).map(|k| k as u32)
     }
 
     /// The page table: each page points at its own slot, or the best blurrier page loaded so far.
@@ -248,7 +337,7 @@ impl VtCache {
             let n = (self.pages >> m).max(1);
             for y in 0..n {
                 for x in 0..n {
-                    let entry = match self.resident.get(&(m, x, y)) {
+                    let entry = match self.resident.get(&(m, x, y)).filter(|&&slot| self.ready[slot as usize]) {
                         Some(&slot) => [(slot % self.cache_pages) as u8, (slot / self.cache_pages) as u8, m as u8, 255],
                         None if m + 1 < self.mips => self.table[(m + 1) as usize][((y / 2) * (n / 2).max(1) + x / 2) as usize],
                         None => [0, 0, 255, 0],
@@ -296,6 +385,12 @@ mod tests {
         let far_mip = c.mip_for(900.0, 900.0);
         assert!(near_mip < far_mip, "sharper near: {near_mip} vs {far_mip}");
         assert!(c.resident.keys().any(|k| k.0 <= near_mip + 1), "sharp pages came in near the camera");
+        // nothing is on the card yet, so the table points at nothing (never at a slot still waiting for its page)
+        assert!(c.table[0].iter().all(|e| e[3] == 0), "points only at uploaded pages");
+        while let Some((slot, _)) = c.uploads.pop_front() {
+            c.mark_uploaded(slot);
+        }
+        c.refresh_table();
         // every entry of the sharpest size's table points at a loaded page
         assert!(c.table[0].iter().all(|e| e[3] == 255 && c.resident.contains_key(&(e[2] as u32, 0, 0)) || e[3] == 255), "table filled");
         assert_eq!(mips(1), 1);

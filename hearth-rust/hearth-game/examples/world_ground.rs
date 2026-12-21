@@ -80,6 +80,256 @@ fn fbm(x: f64, y: f64, k: u64, oct: u32) -> f32 {
     s / t
 }
 
+/// The spot: the map's land round a place, with the rules that add what the map can't hold.
+struct Spot {
+    land: Land,
+    clon: f64,
+    clat: f64,
+    coslat: f64,
+    base: f64,
+}
+
+impl Spot {
+    /// Longitude and latitude of a point x metres east and y north of the place.
+    fn lonlat(&self, x: f64, y: f64) -> (f64, f64) {
+        (self.clon + x / (M_PER_DEG * self.coslat), self.clat + y / M_PER_DEG)
+    }
+    /// Rolling ground the map is too coarse to hold: hills a few hundred feet, bumps a few feet.
+    fn detail(&self, x: f64, y: f64) -> f32 {
+        (fbm(x / 1800.0, y / 1800.0, 11, 5) - 0.5) * 90.0 + (fbm(x / 90.0, y / 90.0, 23, 3) - 0.5) * 3.0
+    }
+    /// Mountains the map only holds as broad swells: ridges and peaks raised in proportion to the height there.
+    fn peaks(&self, x: f64, y: f64, h: f64) -> f64 {
+        let amp = (h / 4200.0).clamp(0.0, 1.0).powf(1.5) * 2400.0;
+        if amp <= 0.0 {
+            return 0.0;
+        }
+        let ridge = |s: f64, k: u64| { let n = fbm(x / s, y / s, k, 4) as f64; let r = 1.0 - (2.0 * n - 1.0).abs(); r * r };
+        (ridge(9000.0, 101) * 0.7 + ridge(2600.0, 131) * 0.3 - 0.35) * amp
+    }
+    /// Height above the sea (metres), with the mountains' peaks.
+    fn elevation(&self, x: f64, y: f64) -> f64 {
+        let (lo, la) = self.lonlat(x, y);
+        let hm = self.land.height(lo, la) as f64;
+        hm + self.peaks(x, y, hm)
+    }
+    /// The ground's height in the local frame (the place at 0), bending away with the planet.
+    fn ground_z(&self, x: f64, y: f64, fine: bool) -> f32 {
+        let (lo, la) = self.lonlat(x, y);
+        let hm = self.land.height(lo, la) as f64;
+        let h = hm + self.peaks(x, y, hm) - self.base - self.peaks(0.0, 0.0, self.base);
+        let drop = (x * x + y * y) / (2.0 * R_M);
+        (h - drop) as f32 + if fine { self.detail(x, y) } else { 0.0 }
+    }
+}
+
+/// A painted ground picture (seamless, n x n, sRGB RGBA) for a kind of ground, in the anime look: flat colour in
+/// soft patches, then brush marks (grass blades, pebbles, rock facets and cracks, snow sparkle) drawn wrapping round.
+fn painted(kind: usize, n: usize) -> Vec<u8> {
+    let mut img = vec![[0f32; 3]; n * n];
+    // periodic noise, so the picture repeats without a seam
+    let pn = |x: f32, y: f32, cells: i64, k: u64| -> f32 {
+        let (gx, gy) = (x * cells as f32, y * cells as f32);
+        let (xi, yi) = (gx.floor() as i64, gy.floor() as i64);
+        let (fx, fy) = (gx - xi as f32, gy - yi as f32);
+        let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+        let h = |a: i64, b: i64| hash(a.rem_euclid(cells), b.rem_euclid(cells), k);
+        let a = h(xi, yi) + (h(xi + 1, yi) - h(xi, yi)) * sx;
+        let b = h(xi, yi + 1) + (h(xi + 1, yi + 1) - h(xi, yi + 1)) * sx;
+        a + (b - a) * sy
+    };
+    let (base, dark, lite): ([f32; 3], [f32; 3], [f32; 3]) = match kind {
+        // (as they're stored: the colours of real ground in photos, not cartoon green)
+        0 => ([0.37, 0.43, 0.22], [0.23, 0.29, 0.13], [0.54, 0.57, 0.31]), // grass
+        1 => ([0.46, 0.35, 0.24], [0.30, 0.22, 0.15], [0.62, 0.50, 0.36]), // dirt
+        2 => ([0.50, 0.49, 0.50], [0.30, 0.30, 0.33], [0.70, 0.70, 0.71]), // rock
+        4 => ([0.66, 0.59, 0.40], [0.47, 0.41, 0.27], [0.80, 0.73, 0.52]), // dry, golden grass
+        5 => ([0.36, 0.35, 0.24], [0.22, 0.22, 0.15], [0.50, 0.46, 0.32]), // scrub and heather
+        _ => ([0.90, 0.93, 0.98], [0.70, 0.78, 0.90], [1.00, 1.00, 1.00]), // snow
+    };
+    for j in 0..n {
+        for i in 0..n {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            let patch = pn(u, v, 4, 3 + kind as u64) * 0.6 + pn(u, v, 9, 5 + kind as u64) * 0.4;
+            let t = ((patch - 0.5) * 2.2).clamp(-1.0, 1.0);
+            let c = if t < 0.0 { [base[0] + (dark[0] - base[0]) * -t * 0.5, base[1] + (dark[1] - base[1]) * -t * 0.5, base[2] + (dark[2] - base[2]) * -t * 0.5] } else { [base[0] + (lite[0] - base[0]) * t * 0.35, base[1] + (lite[1] - base[1]) * t * 0.35, base[2] + (lite[2] - base[2]) * t * 0.35] };
+            img[j * n + i] = c;
+        }
+    }
+    let mut put = |x: f32, y: f32, c: [f32; 3], a: f32| {
+        let (xi, yi) = ((x.round() as i64).rem_euclid(n as i64) as usize, (y.round() as i64).rem_euclid(n as i64) as usize);
+        let p = &mut img[yi * n + xi];
+        for k in 0..3 {
+            p[k] += (c[k] - p[k]) * a;
+        }
+    };
+    let mut seed = 0x51EDu64 + kind as u64 * 7919;
+    let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as f32) / (1u64 << 31) as f32 };
+    match kind {
+        0 | 4 | 5 => {
+            // grass blades: short curved strokes leaning one way, dark ones under, light ones on top
+            for pass in 0..2 {
+                for _ in 0..(n * n / 30) {
+                    let (x, y) = (rnd() * n as f32, rnd() * n as f32);
+                    let len = 5.0 + rnd() * 9.0;
+                    let lean = -0.5 + rnd() * 0.5;
+                    let c = if pass == 0 { [dark[0] * (0.9 + rnd() * 0.2), dark[1], dark[2]] } else { [lite[0] * (0.85 + rnd() * 0.2), lite[1] * (0.9 + rnd() * 0.15), lite[2]] };
+                    let steps = (len * 1.5) as usize;
+                    for s in 0..steps {
+                        let f = s as f32 / steps as f32;
+                        put(x + lean * f * len + f * f * 2.0 * lean, y - f * len, c, 0.75 * (1.0 - f * 0.5));
+                    }
+                }
+            }
+        }
+        1 => {
+            for _ in 0..(n * n / 260) {
+                let (x, y, r) = (rnd() * n as f32, rnd() * n as f32, 1.5 + rnd() * 3.5);
+                let c = [lite[0] * (0.8 + rnd() * 0.3), lite[1] * (0.8 + rnd() * 0.3), lite[2] * (0.8 + rnd() * 0.3)];
+                for dy in -(r as i32) - 1..=(r as i32) + 1 {
+                    for dx in -(r as i32) - 1..=(r as i32) + 1 {
+                        let d = ((dx * dx + dy * dy) as f32).sqrt();
+                        if d <= r {
+                            let shade = if dy < 0 { 1.0 } else { 0.8 };
+                            put(x + dx as f32, y + dy as f32, [c[0] * shade, c[1] * shade, c[2] * shade], 0.9);
+                        }
+                    }
+                }
+            }
+        }
+        2 => {
+            // facets: flat lit and shaded planes, then dark cracks
+            for j in 0..n {
+                for i in 0..n {
+                    let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+                    let f = pn(u * 1.0 + pn(u, v, 3, 41) * 0.2, v, 6, 43);
+                    let band = ((f * 5.0).floor() / 5.0 - 0.5) * 0.35;
+                    let p = &mut img[j * n + i];
+                    for k in 0..3 {
+                        p[k] *= 1.0 + band;
+                    }
+                    let crack = (pn(u, v, 7, 47) - 0.5).abs();
+                    if crack < 0.012 {
+                        for k in 0..3 {
+                            p[k] = dark[k] * 0.6;
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            for _ in 0..(n * n / 400) {
+                put(rnd() * n as f32, rnd() * n as f32, [1.0, 1.0, 1.0], 1.0);
+            }
+        }
+    }
+    img.iter().flat_map(|c| [(c[0].clamp(0.0, 1.0) * 255.0) as u8, (c[1].clamp(0.0, 1.0) * 255.0) as u8, (c[2].clamp(0.0, 1.0) * 255.0) as u8, 255]).collect()
+}
+
+/// The ground's pages for the renderer's virtual texture: each texel the painted pictures blended by what the ground
+/// is there (grass, worn dirt, bare rock on the heights and steep slopes, snow up top), sharp right up close.
+struct GroundPages {
+    spot: std::sync::Arc<Spot>,
+    half: f64,
+    pages: u32,
+    /// The kinds' pictures (sRGB RGBA), their size in pixels, the metres each covers, and their average colour.
+    pics: Vec<(Vec<u8>, usize, f32, [f32; 3])>,
+}
+
+impl GroundPages {
+    /// How much of each kind (green grass, dirt, rock, snow, dry golden grass, scrub) at a point. Like real land
+    /// seen from the air: green meadows in the damp hollows, golden dry grass on the open slopes, dark scrub in
+    /// patches, bare soil where it's worn, rock and snow up high.
+    fn weights(&self, x: f64, y: f64) -> [f32; 6] {
+        let s = &self.spot;
+        let e = s.elevation(x, y) + (fbm(x / 700.0, y / 700.0, 61, 4) as f64 - 0.5) * 600.0;
+        let d = 6.0;
+        let slope = (((s.ground_z(x + d, y, true) - s.ground_z(x - d, y, true)) as f64).powi(2) + ((s.ground_z(x, y + d, true) - s.ground_z(x, y - d, true)) as f64).powi(2)).sqrt() / (2.0 * d);
+        let snow = ((e - 3800.0) / 250.0).clamp(0.0, 1.0) as f32;
+        let rock = (((e - 3000.0) / 600.0).clamp(0.0, 1.0).max(((slope - 0.55) / 0.25).clamp(0.0, 1.0))) as f32 * (1.0 - snow);
+        let dirt = ((fbm(x / 35.0, y / 35.0, 77, 4) - 0.64) * 5.0).clamp(0.0, 1.0) * (1.0 - rock) * (1.0 - snow);
+        let rest = (1.0 - snow - rock - dirt).max(0.0);
+        // dry and damp land in big swathes (miles across), damp where the ground lies low
+        let damp = fbm(x / 5200.0, y / 5200.0, 151, 4) + fbm(x / 900.0, y / 900.0, 157, 3) * 0.35 - ((s.elevation(x, y) - 800.0) / 3000.0) as f32; // (the same rule as the far land's colours, so they meet without a seam)
+        let dry = ((0.20 - damp) * 4.0).clamp(0.0, 1.0);
+        let scrub = ((fbm(x / 260.0, y / 260.0, 163, 4) - 0.6) * 4.0).clamp(0.0, 1.0) * 0.8;
+        let grass = rest * (1.0 - dry) * (1.0 - scrub);
+        let golden = rest * dry * (1.0 - scrub);
+        [grass, dirt, rock, snow, golden, rest * scrub]
+    }
+}
+
+impl hearth_render::vt::PageSource for GroundPages {
+    fn pages(&self) -> u32 {
+        self.pages
+    }
+    fn page(&self, mip: u32, px: u32, py: u32) -> Option<Vec<u8>> {
+        use hearth_render::vt::PAGE;
+        let n = (self.pages >> mip).max(1);
+        if px >= n || py >= n {
+            return None;
+        }
+        let size = 2.0 * self.half;
+        let page_size = size / n as f64;
+        let texel = (page_size / PAGE as f64) as f32;
+        let (x0, y0) = (-self.half + px as f64 * page_size, -self.half + py as f64 * page_size);
+        // the kinds' weights on a 9 x 9 grid over the page, smoothly between
+        const GN: usize = 9;
+        let grid: Vec<[f32; 6]> = (0..GN * GN).map(|k| self.weights(x0 + page_size * (k % GN) as f64 / (GN - 1) as f64, y0 + page_size * (k / GN) as f64 / (GN - 1) as f64)).collect();
+        let mut out = vec![0u8; (PAGE * PAGE * 4) as usize];
+        if std::env::var("VTDBG").is_ok() {
+            let c = [[255u8, 0, 0], [255, 160, 0], [255, 255, 0], [0, 255, 0], [0, 255, 255], [0, 0, 255], [160, 0, 255], [255, 0, 255], [255, 255, 255], [0, 0, 0], [90, 90, 90]][mip.min(10) as usize];
+            for (i, t) in out.chunks_mut(4).enumerate() {
+                let edge = i % 128 < 3 || i / 128 < 3;
+                t.copy_from_slice(&[if edge { 0 } else { c[0] }, if edge { 0 } else { c[1] }, if edge { 0 } else { c[2] }, 255]);
+            }
+            return Some(out);
+        }
+        for ty in 0..PAGE {
+            for tx in 0..PAGE {
+                let (fx, fy) = ((tx as f64 + 0.5) / PAGE as f64, (ty as f64 + 0.5) / PAGE as f64);
+                let (wx, wy) = (x0 + fx * page_size, y0 + fy * page_size);
+                let (gx, gy) = (fx * (GN - 1) as f64, fy * (GN - 1) as f64);
+                let (i0, j0) = ((gx as usize).min(GN - 2), (gy as usize).min(GN - 2));
+                let (ax, ay) = ((gx - i0 as f64) as f32, (gy - j0 as f64) as f32);
+                // the large-scale light and dark patches the eye reads from far off
+                let patch = 0.86 + fbm(wx / 80.0, wy / 80.0, 141, 3) * 0.28;
+                let mut c = [0f32; 3];
+                for k in 0..6 {
+                    let w = (grid[j0 * GN + i0][k] * (1.0 - ax) + grid[j0 * GN + i0 + 1][k] * ax) * (1.0 - ay) + (grid[(j0 + 1) * GN + i0][k] * (1.0 - ax) + grid[(j0 + 1) * GN + i0 + 1][k] * ax) * ay;
+                    if w <= 1e-4 {
+                        continue;
+                    }
+                    let (pic, pn, metres, avg) = &self.pics[k];
+                    let per = metres / *pn as f32;
+                    let _ = per;
+                    let p = if texel > metres / 4.0 {
+                        *avg
+                    } else {
+                        let u = (wx as f32 / metres).rem_euclid(1.0);
+                        let v = 1.0 - (wy as f32 / metres).rem_euclid(1.0);
+                        let (ix, iy) = (((u * *pn as f32) as usize).min(pn - 1), ((v * *pn as f32) as usize).min(pn - 1));
+                        let o = (iy * pn + ix) * 4;
+                        [pic[o] as f32, pic[o + 1] as f32, pic[o + 2] as f32]
+                    };
+                    for ch in 0..3 {
+                        c[ch] += p[ch] * w;
+                    }
+                }
+                // a patchwork of meadows a few hundred feet across, each its own shade: lusher, more olive, sun-bleached
+                let m = fbm(wx / 120.0, wy / 120.0, 171, 3);
+                let tint = if m < 0.5 { let f = (0.5 - m) * 2.0; [1.0 - 0.10 * f, 1.0 + 0.02 * f, 1.0 - 0.12 * f] } else { let f = (m - 0.5) * 2.0; [1.0 + 0.10 * f, 1.0 + 0.02 * f, 1.0 + 0.04 * f] };
+                let o = ((ty * PAGE + tx) * 4) as usize;
+                for ch in 0..3 {
+                    out[o + ch] = (c[ch] * patch * tint[ch]).round().clamp(0.0, 255.0) as u8;
+                }
+                out[o + 3] = 255;
+            }
+        }
+        Some(out)
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let folder = std::path::PathBuf::from(args.get(1).expect("the land folder"));
@@ -98,29 +348,13 @@ fn main() {
     };
     let (clon, clat): (f64, f64) = std::env::var("PLACE").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((-14.0, 55.2));
     let coslat = clat.to_radians().cos();
-    // a local frame at the spot: x east, y north, metres; the planet bends away (drop = d² / 2R)
-    let lonlat = |x: f64, y: f64| (clon + x / (M_PER_DEG * coslat), clat + y / M_PER_DEG);
     let base = land.height(clon, clat) as f64;
-    let detail = |x: f64, y: f64| -> f32 {
-        // rolling ground the map is too coarse to hold: hills a few hundred feet, bumps a few feet
-        (fbm(x / 1800.0, y / 1800.0, 11, 5) - 0.5) * 90.0 + (fbm(x / 90.0, y / 90.0, 23, 3) - 0.5) * 3.0
-    };
-    // mountains the map only holds as broad swells: ridges and peaks raised in proportion to the height there
-    let peaks = |x: f64, y: f64, h: f64| -> f64 {
-        let amp = (h / 4200.0).clamp(0.0, 1.0).powf(1.5) * 2400.0;
-        if amp <= 0.0 {
-            return 0.0;
-        }
-        let ridge = |s: f64, k: u64| { let n = fbm(x / s, y / s, k, 4) as f64; let r = 1.0 - (2.0 * n - 1.0).abs(); r * r };
-        (ridge(9000.0, 101) * 0.7 + ridge(2600.0, 131) * 0.3 - 0.35) * amp
-    };
-    let ground_z = |x: f64, y: f64, fine: bool| -> f32 {
-        let (lo, la) = lonlat(x, y);
-        let hm = land.height(lo, la) as f64;
-        let h = hm + peaks(x, y, hm) - base - peaks(0.0, 0.0, base);
-        let drop = (x * x + y * y) / (2.0 * R_M);
-        (h - drop) as f32 + if fine { detail(x, y) } else { 0.0 }
-    };
+    // a local frame at the spot: x east, y north, metres; the planet bends away (drop = d² / 2R)
+    let spot = std::sync::Arc::new(Spot { land, clon, clat, coslat, base });
+    let land = &spot.land;
+    let lonlat = |x: f64, y: f64| spot.lonlat(x, y);
+    let peaks = |x: f64, y: f64, h: f64| spot.peaks(x, y, h);
+    let ground_z = |x: f64, y: f64, fine: bool| spot.ground_z(x, y, fine);
 
     // the near ground: 10 km across at 20 m; the far land: 600 km across at 1.2 km, its middle cut out
     let make = |half: f64, n: usize, hole: f64, fine: bool| -> MeshData {
@@ -167,19 +401,27 @@ fn main() {
                 let elev = hm + peaks(x, y, hm);
                 // the ground's own colours by height (meadow, high pasture, bare rock, snow), tinted by the map
                 let t = |a: [f32; 3], b: [f32; 3], f: f32| -> [f32; 3] { let f = f.clamp(0.0, 1.0); [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f] };
-                let meadow = [0.16, 0.34, 0.06];
-                let pasture = [0.24, 0.32, 0.10];
-                let rock = [0.22, 0.20, 0.19];
-                let snow = [0.80, 0.84, 0.90];
+                // real ground's colours as photos from the air show them (stored sRGB, made linear): green only in
+                // the damp lowlands, olive and straw on the open slopes, brown scrub, grey rock, snow
+                let lin = |r: f32, g: f32, b: f32| [(r / 255.0).powf(2.2), (g / 255.0).powf(2.2), (b / 255.0).powf(2.2)];
+                let meadow = lin(84.0, 100.0, 52.0);
+                let olive = lin(112.0, 112.0, 68.0);
+                let straw = lin(152.0, 136.0, 92.0);
+                let pasture = lin(104.0, 98.0, 66.0);
+                let rock = lin(118.0, 113.0, 106.0);
+                let snow = lin(236.0, 240.0, 246.0);
                 let wob = (fbm(x / 700.0, y / 700.0, 61, 4) as f64 - 0.5) * 700.0;
                 let e = (elev + wob) as f32;
-                let mut c = t(meadow, pasture, (e - 1500.0) / 1200.0);
+                let damp = fbm(x / 5200.0, y / 5200.0, 151, 4) + fbm(x / 900.0, y / 900.0, 157, 3) * 0.35 - ((elev - 800.0) / 3000.0) as f32;
+                let dry = ((0.20 - damp) * 4.0).clamp(0.0, 1.0);
+                let low = t(t(meadow, olive, dry * 1.6), straw, (dry - 0.6) * 2.5);
+                let mut c = t(low, pasture, (e - 1500.0) / 1200.0);
                 c = t(c, rock, (e - 2900.0) / 700.0);
                 c = t(c, snow, (e - 3900.0) / 300.0);
                 if hm < 2.0 {
                     c = map; // the sea and its shore keep the map's colours
                 } else {
-                    c = t(c, map, 0.25);
+                    c = t(c, map, 0.12);
                 }
                 if fine {
                     // grass in patches of lighter and darker green, worn soil here and there
@@ -202,9 +444,45 @@ fn main() {
     let toon = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], roughness: 0.9, kind: MaterialKind::Toon, ink: false, ..Material::default() };
     let near_tex = r.add_texture(&picture(near_half, 2048, true), 2048, 2048).expect("near ground");
     let far_tex = r.add_texture(&picture(far_half, 2048, false), 2048, 2048).expect("far ground");
-    let mut objs = vec![
-        Object { mesh: r.add_mesh(&near_mesh).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(near_tex), shade: Some([0.62, 0.68, 0.86]), ..toon([1.0, 1.0, 1.0]) } },
-        Object { mesh: r.add_mesh(&far_mesh).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(far_tex), shade: Some([0.70, 0.74, 0.90]), ..toon([1.0, 1.0, 1.0]) } },
+    // the painted ground pictures, streamed sharp up close over the near ground (hearth_render::vt)
+    let pics: Vec<(Vec<u8>, usize, f32, [f32; 3])> = [(0usize, 6.0f32), (1, 5.0), (2, 10.0), (3, 8.0), (4, 6.0), (5, 7.0)].iter().map(|&(k, metres)| {
+        let n = 512;
+        let p = painted(k, n);
+        let mut avg = [0f32; 3];
+        for c in p.chunks(4) {
+            for ch in 0..3 {
+                avg[ch] += c[ch] as f32;
+            }
+        }
+        (p, n, metres, avg.map(|v| v / (n * n) as f32))
+    }).collect();
+    let pages = GroundPages { spot: spot.clone(), half: near_half, pages: 1024, pics };
+    if std::env::var("DUMP").is_ok() {
+        use hearth_render::vt::PageSource;
+        for (k, (p, n, _, _)) in pages.pics.iter().enumerate() {
+            image::save_buffer(format!("/tmp/wg/pic{k}.png"), p, *n as u32, *n as u32, image::ColorType::Rgba8).unwrap();
+        }
+        let mut d: Vec<f32> = Vec::new();
+        for j in 0..60 {
+            for i in 0..60 {
+                let (x, y) = (-60_000.0 + i as f64 * 2000.0, -60_000.0 + j as f64 * 2000.0);
+                let e = pages.spot.elevation(x, y);
+                d.push(fbm(x / 5200.0, y / 5200.0, 151, 4) + fbm(x / 900.0, y / 900.0, 157, 3) * 0.35 - ((e - 800.0) / 3000.0) as f32);
+            }
+        }
+        d.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        eprintln!("damp percentiles 10/30/50/70/90: {:?}", [d[360], d[1080], d[1800], d[2520], d[3240]]);
+        for mip in [0u32, 2, 4] {
+            let n = 1024 >> mip;
+            let pg = pages.page(mip, n / 2, n / 2 - 1).unwrap();
+            image::save_buffer(format!("/tmp/wg/page{mip}.png"), &pg, 128, 128, image::ColorType::Rgba8).unwrap();
+        }
+        return;
+    }
+    r.set_virtual_texture(std::sync::Arc::new(pages), hearth_render::vt::VtArea { min: glam::Vec2::splat(-near_half as f32), size: glam::Vec2::splat(2.0 * near_half as f32) });
+    let mut objs: Vec<Object> = vec![
+        Object { mesh: r.add_mesh(&near_mesh).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(near_tex), virtual_texture: true, shade: Some([0.62, 0.68, 0.86]), ..toon([1.0, 1.0, 1.0]) } },
+        Object { mesh: r.add_mesh(&far_mesh).unwrap(), transform: if std::env::var("NOFAR").is_ok() { Mat4::from_translation(Vec3::new(0.0, 0.0, -1.0e5)) } else { Mat4::IDENTITY }, material: Material { texture: Some(far_tex), shade: Some([0.70, 0.74, 0.90]), ..toon([1.0, 1.0, 1.0]) } },
     ];
 
     // anime trees where the map's ground is wooded (dark green), in clumps, thinning to single trees at the edges
@@ -297,6 +575,8 @@ fn main() {
         let (eye, target) = match shot.as_str() {
             // on the road below the gate, looking up at it and the mountains behind
             "stand" => (Vec3::new(8.0, -120.0, z0 + 1.7), Vec3::new(0.0, 200.0, ground_z(0.0, 200.0, true) + 40.0)),
+            // the third-person camera (over the shoulder, a few feet behind and above the player), walking up the road
+            "third" => (Vec3::new(1.2, -150.0, ground_z(1.2, -150.0, true) + 2.4), Vec3::new(0.4, -138.0, ground_z(0.4, -138.0, true) + 1.5)),
             // up the valley toward the Crown Spine's peaks
             "peaks" => (Vec3::new(-150.0, -400.0, ground_z(-150.0, -400.0, true) + 1.7), Vec3::new(2000.0, 40_000.0, ground_z(2000.0, 40_000.0, false) + 1200.0)),
             // turned round: down over the foothills toward the lowlands
@@ -317,6 +597,21 @@ fn main() {
             post: Post { ink: 0.0, flat_tone: true, bloom: 0.08, bloom_threshold: 0.85, saturation: 1.05, contrast: 1.05, warmth: 0.05, vignette: 0.08, ao: 0.6, smooth_edges: true, reflections: 0.0, bounce: 0.0, ..Post::default() },
             ..Scene::default()
         };
+        // the ground's pages stream in over a few frames: draw until they've settled
+        let mut last = usize::MAX;
+        let mut same = 0;
+        // (asked for and uploaded without drawing frames: a frame of this many trees takes seconds on the CPU)
+        for _ in 0..3000 {
+            r.stream_virtual_texture(&scene.camera);
+            let now = r.virtual_texture_pages().unwrap_or(0);
+            same = if now == last && now > 1 { same + 1 } else { 0 };
+            last = now;
+            if same >= 20 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        eprintln!("{} ground pages", last);
         let img = r.render(&scene).expect("a frame");
         let f = out.join(format!("{shot}.png"));
         image::save_buffer(&f, &img, w, ht, image::ColorType::Rgba8).expect("saving");
