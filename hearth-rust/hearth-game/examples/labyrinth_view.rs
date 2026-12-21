@@ -75,6 +75,27 @@ struct Block {
     #[serde(default)]
     rough: f32,
 }
+/// A natural tunnel winding through points (a burrow, a side cave): rough balls dug along the way.
+#[derive(Deserialize)]
+struct Burrow {
+    points: Vec<[f32; 3]>,
+    radius: f32,
+    #[serde(default)]
+    rough: f32,
+}
+/// A ladder down a rock wall: from `top`, going down `depth` metres, set against the wall found toward `toward`.
+#[derive(Deserialize)]
+struct Ladder {
+    top: [f32; 3],
+    depth: f32,
+    toward: [f32; 2],
+}
+/// A rope hanging from an anchor (an iron spike) straight down `length` metres.
+#[derive(Deserialize)]
+struct Rope {
+    top: [f32; 3],
+    length: f32,
+}
 /// Glowing molten rock (the bottom of a chasm): its middle and size.
 #[derive(Deserialize)]
 struct Lava {
@@ -117,6 +138,15 @@ struct Floor {
     mist: Vec<Mist>,
     #[serde(default)]
     lava: Vec<Lava>,
+    #[serde(default)]
+    burrows: Vec<Burrow>,
+    #[serde(default)]
+    ladders: Vec<Ladder>,
+    #[serde(default)]
+    ropes: Vec<Rope>,
+    /// Torches lying where they were dropped or thrown (x, y, z above the floor: they fall to it).
+    #[serde(default)]
+    dropped: Vec<[f32; 3]>,
     views: std::collections::BTreeMap<String, View>,
 }
 
@@ -180,6 +210,19 @@ fn main() {
     }
     for b in &floor.blocks {
         cuts.cut(if b.fill { CutEdit::FillBox { min: b.min, max: b.max } } else if b.rough > 0.0 { CutEdit::Rift { min: b.min, max: b.max, rough: b.rough } } else { CutEdit::DigBox { min: b.min, max: b.max } });
+    }
+    for b in &floor.burrows {
+        for w in b.points.windows(2) {
+            let (a, c) = (Vec3::from(w[0]), Vec3::from(w[1]));
+            let n = (a.distance(c) / (b.radius * 0.6)).ceil().max(1.0) as usize;
+            for k in 0..n {
+                let p = a + (c - a) * (k as f32 / n as f32);
+                cuts.cut(if b.rough > 0.0 { CutEdit::Cave { at: p.to_array(), radius: b.radius, rough: b.rough } } else { CutEdit::Dig { at: p.to_array(), radius: b.radius } });
+            }
+        }
+        if let Some(l) = b.points.last() {
+            cuts.cut(CutEdit::Cave { at: *l, radius: b.radius, rough: b.rough });
+        }
     }
     for r in &floor.rocks {
         cuts.cut(CutEdit::Boulder { at: [r[0], r[1], r[2]], radius: r[3], rough: 0.35 });
@@ -304,6 +347,46 @@ fn main() {
             objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive_map: Some(lava_tex), emissive: [6.0, 6.0, 6.0], texture: Some(lava_tex), ..toon([1.0, 1.0, 1.0]) } });
         }
     }
+    // ladders down rock walls: two rails and rungs, each step set against the wall where it really is
+    let mut ladder_m = MeshData::default();
+    for l in &floor.ladders {
+        let dir = Vec3::new(l.toward[0], l.toward[1], 0.0).normalize_or_zero();
+        let side = dir.cross(Vec3::Z);
+        let wall_at = |z: f32| -> Vec3 {
+            let start = Vec3::new(l.top[0], l.top[1], z);
+            let mut d = 0.0;
+            while d < 20.0 && cuts.field_at(&ground, start + dir * d) > 0.0 {
+                d += 0.1;
+            }
+            start + dir * (d - 0.35)
+        };
+        let steps = (l.depth / 0.4) as usize;
+        let pts: Vec<Vec3> = (0..=steps).map(|k| wall_at(l.top[2] - k as f32 * 0.4)).collect();
+        for k in 0..steps {
+            for sgn in [-1.0f32, 1.0] {
+                let (a, c) = (pts[k] + side * sgn * 0.28, pts[k + 1] + side * sgn * 0.28);
+                add_box(&mut ladder_m, (a + c) * 0.5, (c - a) * 0.5, side * 0.03, dir * 0.03);
+            }
+            add_box(&mut ladder_m, pts[k], side * 0.28, dir * 0.025, Vec3::Z * 0.025);
+        }
+    }
+    for rp in &floor.ropes {
+        let top = Vec3::from(rp.top);
+        add_box(&mut ladder_m, top + Vec3::Z * 0.1, Vec3::X * 0.06, Vec3::Y * 0.06, Vec3::Z * 0.15);
+        let n = (rp.length / 0.5) as usize;
+        for k in 0..n {
+            let sway = |t: f32| Vec3::new((t * 3.1).sin(), (t * 2.3).cos() - 1.0, 0.0) * 0.08 * t;
+            let (t0, t1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
+            let (a, c) = (top - Vec3::Z * rp.length * t0 + sway(t0), top - Vec3::Z * rp.length * t1 + sway(t1));
+            add_box(&mut ladder_m, (a + c) * 0.5, (c - a) * 0.5, Vec3::X * 0.03, Vec3::Y * 0.03);
+            if k % 4 == 3 {
+                add_box(&mut ladder_m, c, Vec3::X * 0.06, Vec3::Y * 0.06, Vec3::Z * 0.06); // a knot to climb by
+            }
+        }
+    }
+    if !ladder_m.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&ladder_m).unwrap(), transform: Mat4::IDENTITY, material: toon([0.40, 0.28, 0.17]) });
+    }
     // glowing crystal clusters, each with its own light
     let mut crystal_lights = Vec::new();
     for (ci, c) in floor.crystals.iter().enumerate() {
@@ -359,6 +442,24 @@ fn main() {
     if !holders.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&holders).unwrap(), transform: Mat4::IDENTITY, material: Material { metallic: 0.6, ..toon([0.16, 0.15, 0.15]) } });
         objs.push(Object { mesh: r.add_mesh(&handles).unwrap(), transform: Mat4::IDENTITY, material: toon([0.30, 0.20, 0.12]) });
+    }
+    // dropped torches: the stick lying on the floor, still burning at one end
+    let mut sticks = MeshData::default();
+    for (k, d) in floor.dropped.iter().enumerate() {
+        let mut p = Vec3::from(*d);
+        while cuts.field_at(&ground, p) > 0.0 && p.z > d[2] - 20.0 {
+            p.z -= 0.05;
+        }
+        let a = hash(k as i64, 7, 1) * std::f32::consts::TAU;
+        let along = Vec3::new(a.cos(), a.sin(), 0.15).normalize();
+        let c = p + Vec3::Z * 0.06;
+        add_box(&mut sticks, c, along * 0.33, along.cross(Vec3::Z).normalize() * 0.035, Vec3::Z * 0.035);
+        let fire = c + along * 0.36 + Vec3::Z * 0.12;
+        objs.push(Object { mesh: flame, transform: Mat4::from_scale_rotation_translation(Vec3::splat(0.8), glam::Quat::IDENTITY, fire), material: Material { emissive: [6.0, 2.6, 0.7], ..toon([1.0, 0.6, 0.2]) } });
+        lights.push(PointLight { position: fire + Vec3::Z * 0.2, color: [1.0, 0.58, 0.26], intensity: 14.0, range: 14.0, spot: None, shadows: false, size: 0.15, along: Vec3::ZERO, across: Vec3::ZERO });
+    }
+    if !sticks.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&sticks).unwrap(), transform: Mat4::IDENTITY, material: toon([0.30, 0.20, 0.12]) });
     }
     for g in &floor.glows {
         objs.push(Object { mesh: glow_ball, transform: Mat4::from_translation(Vec3::new(g[0], g[1], g[2])), material: Material { emissive: [g[3] * 8.0, g[4] * 8.0, g[5] * 8.0], ..toon([g[3], g[4], g[5]]) } });
