@@ -1300,6 +1300,47 @@ pub fn sky_temple(seed: u64, r: f32) -> Building {
     b.finish()
 }
 
+/// A demon city's wall tower: square black stone under a four-sided spire, horned, with battlements.
+pub fn demon_wall_tower(seed: u64, h: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let w = 7.0 + rnd(&mut s) * 1.2;
+    b.boxa(Surface::Stone, Vec3::new(-w / 2.0 - 0.6, -w / 2.0 - 0.6, -3.0), Vec3::new(w / 2.0 + 0.6, w / 2.0 + 0.6, 1.0));
+    horned_tower(&mut b, Vec3::ZERO, w, h + 4.0 + rnd(&mut s) * 3.0, 9.0 + rnd(&mut s) * 4.0);
+    b.finish()
+}
+
+/// A demon city's gate: two horned towers either side of a passage under a pointed arch with stone fangs hanging
+/// in it, battlements over it. The road runs along y through the passage.
+pub fn demon_gate(seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let th = 19.0 + rnd(&mut s) * 3.0;
+    for side in [-1.0f32, 1.0] {
+        horned_tower(&mut b, Vec3::new(side * 8.6, 0.0, 0.0), 7.6, th, 11.0);
+    }
+    // the bridge over the passage
+    b.boxa(Surface::Stone, Vec3::new(-4.9, -3.6, 8.2), Vec3::new(4.9, 3.6, 13.4));
+    for y in [-3.6f32, 3.6] {
+        battlements(&mut b, Vec3::new(-4.9, y, 13.4), Vec3::new(4.9, y, 13.4), 0.6);
+        // the arch's pointed head
+        for side in [-1.0f32, 1.0] {
+            b.boxr(Surface::Stone, Vec3::new(side * 2.4, y, 7.6), Vec3::new(4.4, 7.0, 1.2), Quat::from_rotation_y(-side * 0.55));
+        }
+        // fangs hanging in the arch
+        for j in 0..4 {
+            let x = -2.7 + j as f32 * 1.8;
+            b.cone(Surface::Stone, Vec3::new(x, y, 8.3), 0.45, -1.8 - (j % 2) as f32 * 0.6, 5);
+        }
+    }
+    // spikes along the bridge's outer face
+    for j in 0..5 {
+        let x = -3.6 + j as f32 * 1.8;
+        b.boxr(Surface::Door, Vec3::new(x, -4.3, 11.5), Vec3::new(0.3, 1.6, 0.3), Quat::from_rotation_x(0.5));
+    }
+    b.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1325,6 +1366,8 @@ mod tests {
         }
         assert!(whole(&domed_temple(13, 1.0)));
         assert!(whole(&desert_gate(15)));
+        assert!(whole(&demon_gate(21)));
+        assert!(whole(&demon_wall_tower(23, 11.0)));
         assert!(whole(&desert_palace(17, 1.0)));
         let (f, t) = palm(1, 12.0);
         assert!(!f.indices.is_empty() && !t.indices.is_empty());

@@ -1965,6 +1965,8 @@ fn main() {
                         let mut sd = (t.seed + i as u64) | 1;
                         hearth_game::landmarks::desert_tower(&mut b, Vec3::ZERO, 3.4, 13.0, &mut sd);
                         b.finish()
+                    } else if lk.demon {
+                        hearth_game::landmarks::demon_wall_tower(t.seed + i as u64, 11.0)
                     } else if lk.northern {
                         hearth_game::landmarks::timber_tower(t.seed + i as u64, 11.0)
                     } else if lk.desert {
@@ -1985,7 +1987,7 @@ fn main() {
                 let along = (*ang).sin() * out[1] + (*ang).cos() * out[0];
                 let a = if along > 0.0 { *ang } else { *ang + std::f64::consts::PI };
                 let rot = (a - std::f64::consts::FRAC_PI_2) as f32 + std::f32::consts::PI;
-                let gate = if lk.steppe { hearth_game::landmarks::desert_gate(t.seed + 77) } else if lk.northern { hearth_game::landmarks::palisade_gate(t.seed + 77) } else if lk.desert || lk.tropical { hearth_game::landmarks::desert_gate(t.seed + 77) } else { hearth_game::town::city_gate(t.seed + 77) };
+                let gate = if lk.demon { hearth_game::landmarks::demon_gate(t.seed + 77) } else if lk.steppe { hearth_game::landmarks::desert_gate(t.seed + 77) } else if lk.northern { hearth_game::landmarks::palisade_gate(t.seed + 77) } else if lk.desert || lk.tropical { hearth_game::landmarks::desert_gate(t.seed + 77) } else { hearth_game::town::city_gate(t.seed + 77) };
                 built.add(&gate, Mat4::from_translation(Vec3::new(g[0] as f32, g[1] as f32, z - 0.4)) * Mat4::from_rotation_z(rot) * Mat4::from_translation(Vec3::new(0.0, -4.5, 0.0)));
             }
         }
