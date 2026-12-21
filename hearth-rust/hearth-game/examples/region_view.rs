@@ -467,7 +467,9 @@ impl Land {
             let crest = 0.7 + 0.6 * fbm(s / 2400.0, 0.5, 43, 3) as f64;
             if r.mesa {
                 // flat tops on cliffs, a lower bench and the top tier, broken into buttes by the noise in `f`
-                let tiers = smooth(0.30, 0.40, f) * 0.62 + smooth(0.55, 0.63, f) * 0.38;
+                // `sharp` on a mesa makes its cliffs steeper (0: the old gentle slopes, 1: near sheer walls)
+                let k = 1.0 - 0.85 * r.sharp.clamp(0.0, 1.0);
+                let tiers = smooth(0.35 - 0.05 * k, 0.35 + 0.05 * k, f) * 0.62 + smooth(0.59 - 0.04 * k, 0.59 + 0.04 * k, f) * 0.38;
                 let top = 0.92 + 0.08 * fbm(x / 500.0, y / 500.0, 49, 2) as f64;
                 h += r.height * FT * (0.8 + 0.2 * crest) * tiers * top;
                 continue;
@@ -1408,9 +1410,11 @@ impl Ground {
             blend(w, LITTER, 0.82);
         }
         // inside a walled town: paving and packed earth; in a village's middle: worn earth
+        let mut walled = false;
         for t in &self.land.towns {
             let d = ((x - t.at[0] * FT).powi(2) + (y - t.at[1] * FT).powi(2)).sqrt() / (t.radius * FT);
             if t.walls && d < 1.0 {
+                walled = true;
                 let pave = if d < 0.12 { 1.0 } else { ((fbm(x / 14.0, y / 14.0, 173, 3) - 0.35) * 3.0).clamp(0.0, 1.0) };
                 blend(w, TRACK, 0.9 * (1.0 - pave));
                 blend(w, COBBLE, 0.9 * pave);
@@ -1419,7 +1423,13 @@ impl Ground {
             }
         }
         let fid = cov.field[at];
-        if fid > 0 {
+        // no fields up a cliff: the rock shows through where the ground is too steep to plough
+        // and none inside a town's walls
+        if fid > 0 && !walled {
+            let l = &self.land;
+            let (hx, hy) = (l.height(x + 4.0, y) - l.height(x - 4.0, y), l.height(x, y + 4.0) - l.height(x, y - 4.0));
+            let slope = (hx * hx + hy * hy).sqrt() / 8.0;
+            let steep = ((slope - 0.35) / 0.25).clamp(0.0, 1.0) as f32;
             let edge = cov.field_edge[at] as f32 / 10.0;
             let inner = ((edge - 1.2) / 1.0).clamp(0.0, 1.0);
             let h = hash(fid as i64, 3, 97);
@@ -1432,7 +1442,7 @@ impl Ground {
                 _ => [WHEAT, CROP, PLOWED, MEADOW, WHEAT, CROP, GOLDEN][(h * 7.0) as usize % 7],
             };
             angle = farm.map(|(_, a)| a.angle as f32).unwrap_or(0.0) + if hash(fid as i64, 5, 99) < 0.3 { 90.0 } else { 0.0 };
-            blend(w, k, inner * 0.97);
+            blend(w, k, inner * 0.97 * (1.0 - steep));
         }
         let (d, rk) = cov.road_dist(x, y);
         let edge_d = d - 12.0;
@@ -2308,6 +2318,11 @@ fn main() {
                 }
             }
             if hash(x as i64, y as i64, 9) < p {
+                // nothing grows up a cliff face
+                let (hx, hy) = (land.height(x + 3.0, y) - land.height(x - 3.0, y), land.height(x, y + 3.0) - land.height(x, y - 3.0));
+                if (hx * hx + hy * hy).sqrt() / 6.0 > 1.1 {
+                    continue;
+                }
                 let z = mz(x, y);
                 let k = (hash(x as i64, y as i64, 13) * 997.0) as usize;
                 let size = if giant && lk.tropical { 30.0 + hash(x as i64, y as i64, 17) * 14.0 } else if giant { 50.0 + hash(x as i64, y as i64, 17) * 40.0 } else if pine { 14.0 + hash(x as i64, y as i64, 17) * 10.0 } else if palm { 10.0 + hash(x as i64, y as i64, 17) * 9.0 } else { 9.0 + hash(x as i64, y as i64, 17) * 7.0 };
@@ -2654,7 +2669,7 @@ fn main() {
                     let grass = w[GRASS] + w[MEADOW] + w[SCRUB] * 0.6;
                     let (kind, amount, tall) = if w[WHEAT] > 0.5 { (1, w[WHEAT], 1.05) } else if w[CROP] > 0.5 { (2, w[CROP], 0.5) } else if w[GOLDEN] > grass.max(0.3) { (4, w[GOLDEN], 0.55) } else if w[MEADOW] > 0.45 && hash(x as i64, y as i64, 229) < 0.35 { (3, w[MEADOW], 0.5) } else { (0, grass + w[LITTER] * 0.3, 0.45) };
                     // the desert's sand grows only a thin scatter of grass; fields and crops keep theirs
-                    let amount = if kind == 0 || kind == 4 { amount * lk.tufts } else { amount };
+                    let amount = if kind == 0 || kind == 4 || (lk.desert && kind == 3) { amount * lk.tufts } else { amount };
                     // reed beds: tall and thick along a marsh's pools
                     let marsh = land.marshes.iter().find(|(sh, _)| sh.sdist(x, y) > -200.0).map(|(_, m)| m.level * FT);
                     let (kind, amount, tall) = match marsh {
