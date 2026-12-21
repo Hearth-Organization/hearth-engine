@@ -212,7 +212,7 @@ struct RegionFile {
     dunes: Vec<Dunes>,
     /// Stones floating in the sky (Aurelan's).
     floating: Vec<Floating>,
-    /// The town houses' kind when not the look's own: "stilt" (huts on posts, for marsh and shore towns).
+    /// The town houses' kind when not the look's own: "stilt" (huts on posts, for marsh and shore towns), "dwarf".
     houses: String,
     /// How many lone trees stand on open ground, over the look's own (0: keep the look's).
     wild_trees: f64,
@@ -1789,7 +1789,9 @@ fn main() {
     // the house kinds: 64 townhouses, made once and placed many times
     let specs: Vec<hearth_game::town::HouseSpec> = (0..64u64).map(|k| hearth_game::town::HouseSpec::random(k * 7919 + 13)).collect();
     let stilts = land.f.houses == "stilt";
-    let houses: Vec<Building> = if stilts {
+    let houses: Vec<Building> = if land.f.houses == "dwarf" {
+        specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::dwarf_house(sp.width, sp.depth, k as u64 * 31 + 17)).collect()
+    } else if stilts {
         specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::stilt_hut(sp.width, sp.depth, k as u64 * 29 + 13)).collect()
     } else if lk.steppe {
         specs.iter().enumerate().map(|(k, sp)| hearth_game::landmarks::yurt((sp.width.min(sp.depth) / 2.3).clamp(2.6, 4.6), k as u64 * 13 + 9)).collect()
@@ -1988,6 +1990,8 @@ fn main() {
             "windmill" => hearth_game::landmarks::windmill(th.seed + 3),
             "spire" => hearth_game::landmarks::sun_spire(th.seed + 3),
             "ruins" => hearth_game::landmarks::sand_ruins(th.seed + 3, 1.0),
+            "hold_gate" => hearth_game::landmarks::dwarf_gate(th.seed + 3, 1.6),
+            "mine" => hearth_game::landmarks::mine_mouth(th.seed + 3),
             "temple" if lk.steppe => hearth_game::landmarks::standing_stones(th.seed + 5, 12.0),
             "temple" if lk.northern => hearth_game::landmarks::stave_hall(th.seed + 5, 1.0),
             "temple" if lk.elven => hearth_game::landmarks::elf_temple(th.seed + 5, 1.3),
@@ -2002,7 +2006,7 @@ fn main() {
             _ => hearth_game::landmarks::cottage(th.seed + 7),
         };
         built.add(&b, tr);
-        let room = match th.kind.as_str() { "spire" => 150.0, "ruins" => 90.0, _ => 24.0 };
+        let room = match th.kind.as_str() { "spire" => 150.0, "ruins" => 90.0, "hold_gate" => 180.0, "mine" => 30.0, _ => 24.0 };
         claim(&mut occupied, Vec3::new(x as f32, y as f32 - if room > 30.0 { 0.0 } else { 10.0 }, 0.0), 0.0, room, room, false);
         if th.kind == "farm" {
             // a barn beside the house

@@ -1114,6 +1114,120 @@ pub fn sand_ruins(seed: u64, size: f32) -> Building {
     b.finish()
 }
 
+/// A dwarf's house, `w` along the street (x) by `d` deep (+y), its front on y = 0: thick walls of big squared
+/// stones, a low steep slate roof, a round-headed door in a heavy stone frame, small deep windows with iron bars,
+/// a broad chimney.
+pub fn dwarf_house(w: f32, d: f32, seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let (w, d) = (w.clamp(6.0, 10.0), d.clamp(7.0, 11.0));
+    let h = 3.6 + rnd(&mut s) * 1.4;
+    b.boxa(Surface::Stone, Vec3::new(-w / 2.0, 0.0, -1.2), Vec3::new(w / 2.0, d, h));
+    b.boxa(Surface::Stone, Vec3::new(-w / 2.0 - 0.3, -0.3, -1.2), Vec3::new(w / 2.0 + 0.3, d + 0.3, 0.9));
+    gable_roof(&mut b, Vec3::new(0.0, d / 2.0, 0.0), w + 0.2, d, h, d * 0.42, 0.5, Surface::Slate, Surface::Stone);
+    // the door: round-headed, in a frame of big stones
+    let dx = (rnd(&mut s) - 0.5) * (w - 3.0) * 0.5;
+    b.boxa(Surface::Stone, Vec3::new(dx - 1.3, -0.35, 0.0), Vec3::new(dx + 1.3, 0.02, 2.7));
+    b.boxa(Surface::Door, Vec3::new(dx - 0.8, -0.42, 0.0), Vec3::new(dx + 0.8, -0.3, 2.1));
+    b.cyl(Surface::Door, Vec3::new(dx, -0.36, 2.1), 0.8, 0.0, 10, false);
+    for k in 0..5 {
+        let a = k as f32 / 4.0 * std::f32::consts::PI;
+        b.boxr(Surface::Stone, Vec3::new(dx - a.cos() * 1.1, -0.38, 2.1 + a.sin() * 1.0), Vec3::new(0.55, 0.4, 0.45), Quat::from_rotation_y(-(a - std::f32::consts::FRAC_PI_2)));
+    }
+    // small deep windows with bars
+    for side in [-1.0f32, 1.0] {
+        let x = dx + side * (w * 0.3).max(1.8);
+        if x.abs() > w / 2.0 - 0.8 {
+            continue;
+        }
+        b.boxa(Surface::Glass, Vec3::new(x - 0.4, -0.05, 1.2), Vec3::new(x + 0.4, 0.05, 2.0));
+        for i in 0..3 {
+            let bx = x - 0.25 + i as f32 * 0.25;
+            b.boxa(Surface::Door, Vec3::new(bx - 0.03, -0.12, 1.2), Vec3::new(bx + 0.03, -0.06, 2.0));
+        }
+        b.boxa(Surface::Stone, Vec3::new(x - 0.6, -0.25, 1.0), Vec3::new(x + 0.6, 0.0, 1.2));
+    }
+    // the broad chimney at one end
+    let cx = if dx > 0.0 { -w / 2.0 + 0.9 } else { w / 2.0 - 0.9 };
+    b.boxa(Surface::Stone, Vec3::new(cx - 0.8, d * 0.4, h - 1.0), Vec3::new(cx + 0.8, d * 0.6, h + d * 0.42 + 1.4));
+    b.finish()
+}
+
+/// The great gate of a dwarf hold, its face on y = 0 looking -Y, its body running 50 m back into the mountain:
+/// a carved stone front about 80 m wide and 55 m high with stepped sides, two colossal square pillars with carved
+/// bands and crowns, a door 24 m tall of dark metal between them, a wide stair and two fire bowls before it.
+/// `size` scales it.
+pub fn dwarf_gate(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let _ = rnd(&mut s);
+    let mut b = Builder::new();
+    let k = size;
+    let (w, h, depth) = (80.0 * k, 55.0 * k, 50.0 * k);
+    // the front, in three steps back like a mountain's face cut square
+    for (i, (fw, fh)) in [(w, h * 0.55), (w * 0.8, h * 0.8), (w * 0.55, h)].iter().enumerate() {
+        let y0 = i as f32 * 3.0 * k;
+        b.boxa(Surface::Stone, Vec3::new(-fw / 2.0, y0, -6.0), Vec3::new(fw / 2.0, depth, *fh));
+        b.boxa(Surface::Frame, Vec3::new(-fw / 2.0 - 0.6, y0 - 0.6, fh - 2.0 * k), Vec3::new(fw / 2.0 + 0.6, y0 + 1.0, fh - 0.8 * k));
+    }
+    // the pillars
+    for side in [-1.0f32, 1.0] {
+        let c = Vec3::new(side * 17.0 * k, -3.0 * k, 0.0);
+        let pw = 8.0 * k;
+        b.boxa(Surface::Stone, c + Vec3::new(-pw / 2.0, -pw / 2.0, -6.0), c + Vec3::new(pw / 2.0, pw / 2.0, h * 0.82));
+        for z in [h * 0.2, h * 0.42, h * 0.64] {
+            b.boxa(Surface::Frame, c + Vec3::new(-pw / 2.0 - 0.5, -pw / 2.0 - 0.5, z), c + Vec3::new(pw / 2.0 + 0.5, pw / 2.0 + 0.5, z + 1.4 * k));
+        }
+        // the crown: a block, a stepped cap
+        b.boxa(Surface::Stone, c + Vec3::new(-pw / 2.0 - 1.4, -pw / 2.0 - 1.4, h * 0.82), c + Vec3::new(pw / 2.0 + 1.4, pw / 2.0 + 1.4, h * 0.82 + 3.0 * k));
+        b.boxa(Surface::Stone, c + Vec3::new(-pw / 2.0 + 0.6, -pw / 2.0 + 0.6, h * 0.82 + 3.0 * k), c + Vec3::new(pw / 2.0 - 0.6, pw / 2.0 - 0.6, h * 0.82 + 7.0 * k));
+        // a fire bowl before each pillar
+        let f = c + Vec3::new(0.0, -10.0 * k, 0.0);
+        b.cyl(Surface::Stone, f, 1.2 * k, 3.0 * k, 10, true);
+        b.cyl(Surface::Door, f + Vec3::Z * 3.0 * k, 2.2 * k, 1.0 * k, 12, true);
+        b.cone(Surface::Glass, f + Vec3::Z * 4.0 * k, 1.6 * k, 2.6 * k, 8);
+    }
+    // the door, its frame and the great lintel
+    b.boxa(Surface::Stone, Vec3::new(-11.0 * k, -2.0 * k, 0.0), Vec3::new(11.0 * k, 0.5, 30.0 * k));
+    b.boxa(Surface::Door, Vec3::new(-8.0 * k, -2.3 * k, 0.0), Vec3::new(8.0 * k, -1.9 * k, 24.0 * k));
+    b.boxa(Surface::Frame, Vec3::new(-0.3 * k, -2.5 * k, 0.0), Vec3::new(0.3 * k, -2.2 * k, 24.0 * k));
+    for row in 0..4 {
+        let z = 4.0 * k + row as f32 * 5.5 * k;
+        b.boxa(Surface::Frame, Vec3::new(-8.0 * k, -2.45 * k, z), Vec3::new(8.0 * k, -2.25 * k, z + 0.5 * k));
+    }
+    b.boxa(Surface::Frame, Vec3::new(-13.0 * k, -3.0 * k, 30.0 * k), Vec3::new(13.0 * k, -1.0 * k, 33.0 * k));
+    // the stair: wide steps down from the door
+    for i in 0..10 {
+        let y = -4.0 * k - i as f32 * 1.6 * k;
+        b.boxa(Surface::Stone, Vec3::new(-14.0 * k - i as f32 * 0.8, y, -6.0), Vec3::new(14.0 * k + i as f32 * 0.8, y + 1.7 * k, -(i as f32) * 0.5 * k + 0.2));
+    }
+    b.finish()
+}
+
+/// A mine's mouth cut into a slope, facing -Y: a timber frame in a rough rock face, a dark opening, a cart track
+/// running out on sleepers, a spoil heap and a lamp post.
+pub fn mine_mouth(seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    b.boxa(Surface::Stone, Vec3::new(-7.0, 0.0, -4.0), Vec3::new(7.0, 10.0, 7.0));
+    b.boxa(Surface::Glass, Vec3::new(-1.8, -0.05, 0.0), Vec3::new(1.8, 0.3, 3.4));
+    for side in [-1.0f32, 1.0] {
+        b.boxa(Surface::Timber, Vec3::new(side * 2.1 - 0.25, -0.4, 0.0), Vec3::new(side * 2.1 + 0.25, 0.1, 3.8));
+    }
+    b.boxa(Surface::Timber, Vec3::new(-2.6, -0.45, 3.6), Vec3::new(2.6, 0.1, 4.1));
+    for i in 0..12 {
+        let y = -0.8 - i as f32 * 1.0;
+        b.boxa(Surface::Timber, Vec3::new(-0.9, y - 0.15, -0.2), Vec3::new(0.9, y + 0.15, 0.08));
+    }
+    for x in [-0.55f32, 0.55] {
+        b.boxa(Surface::Door, Vec3::new(x - 0.05, -12.5, 0.08), Vec3::new(x + 0.05, 0.0, 0.16));
+    }
+    let hx = 4.0 + rnd(&mut s) * 2.0;
+    b.boxr(Surface::Stone, Vec3::new(hx, -5.0, 0.0), Vec3::new(5.0, 4.0, 2.4), Quat::from_rotation_z(0.4) * Quat::from_rotation_x(0.2));
+    b.boxa(Surface::Timber, Vec3::new(-3.2, -1.2, 0.0), Vec3::new(-3.0, -1.0, 2.8));
+    b.boxa(Surface::Glass, Vec3::new(-3.35, -1.35, 2.8), Vec3::new(-2.85, -0.85, 3.3));
+    b.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1169,6 +1283,11 @@ mod tests {
         assert!(whole(&demon_castle(9, 1.0)));
         assert!(whole(&sun_spire(3)));
         assert!(whole(&sand_ruins(5, 1.0)));
+        for k in 0..4 {
+            assert!(whole(&dwarf_house(8.0, 10.0, k)));
+        }
+        assert!(whole(&dwarf_gate(3, 1.0)));
+        assert!(whole(&mine_mouth(5)));
         assert!(whole(&stave_hall(3, 1.0)));
         assert!(whole(&jarls_hall(5, 1.0)));
         assert!(whole(&palisade_run(Vec3::ZERO, Vec3::new(30.0, 5.0, 0.0), 6.0)));
