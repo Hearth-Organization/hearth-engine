@@ -537,6 +537,13 @@ fn main() {
     // is what glows, so nothing floats)
     let mut lava_glow: Vec<(Vec3, [f32; 3], f32)> = Vec::new();
     for l in &floor.lava {
+        // a wide lake lights its roof from below, however high: one broad soft lamp over its middle
+        let area = l.size[0] * l.size[1];
+        if area > 1500.0 {
+            let up = Vec3::new(l.center[0], l.center[1], l.center[2] + 5.0);
+            lights.push(PointLight { position: up, color: [1.0, 0.45, 0.16], intensity: area * 0.25, range: l.size[0].max(l.size[1]) * 1.1, spot: None, shadows: false, size: 40.0, along: Vec3::ZERO, across: Vec3::ZERO });
+            lava_glow.push((up, [1.0, 0.45, 0.16], area * 0.01));
+        }
         let (nx, ny) = ((l.size[0] / 16.0).ceil().max(1.0) as i32, (l.size[1] / 16.0).ceil().max(1.0) as i32);
         for i in 0..nx {
             for j in 0..ny {
@@ -887,7 +894,8 @@ fn main() {
     }
     // falling water: many thin streaks from the hole in the roof to the water, foam where it lands
     for (k, f) in floor.falls.iter().enumerate() {
-        let (mut fall_m, mut foam_m) = (MeshData::default(), MeshData::default());
+        // molten falls: hot streaks among darker cooling ones (crust), so it reads as pouring rock, not a lit sheet
+        let (mut fall_m, mut foam_m, mut crust_m) = (MeshData::default(), MeshData::default(), MeshData::default());
         let top = Vec3::from(f.top);
         let drop = top.z - f.bottom;
         let n = (f.width * 18.0) as i64;
@@ -904,7 +912,9 @@ fn main() {
                 let t = (z + len * 0.5) / drop;
                 let spread = 1.0 + t * 0.5;
                 let c = Vec3::new(top.x + (start.x - top.x) * spread, top.y + (start.y - top.y) * spread, start.z - z - len * 0.5);
-                add_box(&mut fall_m, c, Vec3::Z * len * 0.5, Vec3::X * (0.03 + h(5) * h(20 + q as u64) * 0.22), Vec3::Y * 0.03);
+                let into = if f.glow.is_some() && hash(k as i64 * 1000 + j, q as i64, 53) < 0.45 { &mut crust_m } else { &mut fall_m };
+                let wide = if f.glow.is_some() { 0.08 + h(5) * h(20 + q as u64) * 0.35 } else { 0.03 + h(5) * h(20 + q as u64) * 0.22 };
+                add_box(into, c, Vec3::Z * len * 0.5, Vec3::X * wide, Vec3::Y * if f.glow.is_some() { 0.08 } else { 0.03 });
                 z += drop / pieces as f32;
             }
         }
@@ -926,6 +936,9 @@ fn main() {
                 None => (Material { emissive: [0.18, 0.26, 0.32], ..toon([0.70, 0.82, 0.92]) }, Material { emissive: [0.20, 0.26, 0.30], ..toon([0.85, 0.92, 0.98]) }),
             };
             objs.push(Object { mesh: r.add_mesh(&fall_m).unwrap(), transform: Mat4::IDENTITY, material: stream });
+            if let (Some(g), false) = (f.glow, crust_m.indices.is_empty()) {
+                objs.push(Object { mesh: r.add_mesh(&crust_m).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [g[0] * 0.5, g[1] * 0.3, g[2] * 0.2], ..toon([0.16, 0.07, 0.04]) } });
+            }
             objs.push(Object { mesh: r.add_mesh(&foam_m).unwrap(), transform: Mat4::IDENTITY, material: splash });
         }
     }
