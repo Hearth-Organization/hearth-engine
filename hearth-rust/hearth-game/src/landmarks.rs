@@ -499,6 +499,12 @@ mod tests {
         assert!(whole(&tree_platform(2.0, 4.0, 3)));
         assert!(whole(&spiral_stair(2.0, 12.0)));
         assert!(whole(&tree_bridge(Vec3::new(30.0, 10.0, 2.0), 1.6)));
+        for k in 0..3 {
+            assert!(whole(&stilt_hut(8.0, 7.0, k)));
+        }
+        assert!(whole(&boat(5, 10.0)));
+        assert!(whole(&lighthouse(7)));
+        assert!(whole(&pier(60.0, 3.0)));
     }
 }
 
@@ -1129,6 +1135,149 @@ pub fn tree_bridge(to: Vec3, w: f32) -> Building {
             if k % 2 == 0 {
                 b.boxr(Surface::Frame, p + side * (sd * w / 2.0) + Vec3::Z * 0.5, Vec3::new(0.08, 0.08, 1.0), rot);
             }
+        }
+    }
+    b.finish()
+}
+
+// ------------------------------------------------------------------------------------------------ the islands'
+// pieces (Kaelthos): stilt huts under thatch, boats, a lighthouse, piers
+
+/// A steep four-sided thatch roof (a hip roof) over a `w` by `d` box whose walls end at `z0`, overhanging `o`.
+pub fn hip_roof(b: &mut Builder, c: Vec3, w: f32, d: f32, z0: f32, rise: f32, o: f32, s: Surface) {
+    let (hw, hd) = (w / 2.0 + o, d / 2.0 + o);
+    let ridge = (hw - hd).max(0.0);
+    let top = c + Vec3::Z * (z0 + rise);
+    let (r0, r1) = (top - Vec3::X * ridge, top + Vec3::X * ridge);
+    let e = c + Vec3::Z * (z0 - o * 0.4);
+    let (a, bb, cc, dd) = (e + Vec3::new(-hw, -hd, 0.0), e + Vec3::new(hw, -hd, 0.0), e + Vec3::new(hw, hd, 0.0), e + Vec3::new(-hw, hd, 0.0));
+    let n = |p: Vec3, q: Vec3, r: Vec3| (q - p).cross(r - p).normalize();
+    // front and back (trapezoids as two triangles each), the two ends
+    b.tri(s, a, bb, r1, n(a, bb, r1));
+    b.tri(s, a, r1, r0, n(a, r1, r0));
+    b.tri(s, cc, dd, r0, n(cc, dd, r0));
+    b.tri(s, cc, r0, r1, n(cc, r0, r1));
+    b.tri(s, bb, cc, r1, n(bb, cc, r1));
+    b.tri(s, dd, a, r0, n(dd, a, r0));
+    // the thatch's thickness at the eaves
+    b.boxa(s, e + Vec3::new(-hw, -hd, -0.25), e + Vec3::new(hw, -hd + 0.4, 0.05));
+    b.boxa(s, e + Vec3::new(-hw, hd - 0.4, -0.25), e + Vec3::new(hw, hd, 0.05));
+}
+
+/// An island hut on stilts, `w` by `d`, its front (with steps) on y = 0: a floor on posts, plank walls, wide
+/// openings, a deep thatch roof, a veranda across the front.
+pub fn stilt_hut(w: f32, d: f32, seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let (w, d) = (w.min(9.0), d.min(8.0));
+    let lift = 1.6 + rnd(&mut s) * 1.0;
+    let c = Vec3::new(0.0, d / 2.0 + 1.6, 0.0);
+    // the posts
+    for (px, py) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (0.0, -1.0), (0.0, 1.0)] {
+        let p = c + Vec3::new(px * (w / 2.0 - 0.2), py * (d / 2.0 + 1.4 * (py < 0.0) as i32 as f32 - 0.2), 0.0);
+        b.boxa(Surface::Timber, p + Vec3::new(-0.14, -0.14, -1.0), p + Vec3::new(0.14, 0.14, lift));
+    }
+    // the floor and the veranda
+    b.boxa(Surface::Timber, c + Vec3::new(-w / 2.0, -d / 2.0 - 1.6, lift), c + Vec3::new(w / 2.0, d / 2.0, lift + 0.2));
+    // the walls: planks, with wide openings and a door
+    let h = 2.4;
+    let z = lift + 0.2;
+    b.boxa(Surface::Timber, c + Vec3::new(-w / 2.0 + 0.2, d / 2.0 - 0.3, z), c + Vec3::new(w / 2.0 - 0.2, d / 2.0 - 0.1, z + h));
+    for side in [-1.0f32, 1.0] {
+        b.boxa(Surface::Timber, c + Vec3::new(side * (w / 2.0 - 0.3) - 0.1, -d / 2.0, z), c + Vec3::new(side * (w / 2.0 - 0.3) + 0.1, d / 2.0 - 0.2, z + h));
+        b.boxa(Surface::Glass, c + Vec3::new(side * (w / 2.0 - 0.18) - 0.05, -0.6, z + 0.9), c + Vec3::new(side * (w / 2.0 - 0.18) + 0.05, 0.6, z + 1.8));
+    }
+    b.boxa(Surface::Timber, c + Vec3::new(-w / 2.0 + 0.2, -d / 2.0, z), c + Vec3::new(-0.6, -d / 2.0 + 0.2, z + h));
+    b.boxa(Surface::Timber, c + Vec3::new(0.6, -d / 2.0, z), c + Vec3::new(w / 2.0 - 0.2, -d / 2.0 + 0.2, z + h));
+    b.boxa(Surface::Timber, c + Vec3::new(-0.6, -d / 2.0, z + 2.0), c + Vec3::new(0.6, -d / 2.0 + 0.2, z + h));
+    b.boxa(Surface::Door, c + Vec3::new(-0.55, -d / 2.0 + 0.05, z), c + Vec3::new(0.55, -d / 2.0 + 0.15, z + 2.0));
+    // the veranda's rail and the steps down
+    b.boxa(Surface::Frame, c + Vec3::new(-w / 2.0, -d / 2.0 - 1.6, z + 0.9), c + Vec3::new(-1.0, -d / 2.0 - 1.5, z + 1.0));
+    b.boxa(Surface::Frame, c + Vec3::new(1.0, -d / 2.0 - 1.6, z + 0.9), c + Vec3::new(w / 2.0, -d / 2.0 - 1.5, z + 1.0));
+    let steps = (lift / 0.3) as u32;
+    for k in 0..steps {
+        let y = -d / 2.0 - 1.6 - (k as f32 + 1.0) * 0.32;
+        b.boxa(Surface::Timber, c + Vec3::new(-0.7, y, lift - (k as f32 + 1.0) * 0.3), c + Vec3::new(0.7, y + 0.34, lift - (k as f32 + 1.0) * 0.3 + 0.1));
+    }
+    // the thatch, deep and steep, over the veranda too
+    let mut roof = Builder::new();
+    hip_roof(&mut roof, Vec3::ZERO, w, d + 1.6, 0.0, (w.min(d) * 0.75).max(2.6), 0.9, Surface::Terracotta);
+    let at = c + Vec3::new(0.0, -0.8, z + h);
+    for (sf, m) in roof.finish().parts {
+        let dst = b.mesh(sf);
+        let base = dst.vertices.len() as u32;
+        dst.vertices.extend(m.vertices.into_iter().map(|mut v| { v.pos = (Vec3::from(v.pos) + at).into(); v }));
+        dst.indices.extend(m.indices.into_iter().map(|i| i + base));
+    }
+    b.finish()
+}
+
+/// A sailing boat at the waterline (z = 0), bow along +x: a curved hull, a deck, a mast and a sail.
+pub fn boat(seed: u64, len: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let w = len * 0.32;
+    let n = 8;
+    for k in 0..n {
+        let t0 = k as f32 / n as f32;
+        let t1 = (k + 1) as f32 / n as f32;
+        let half = |t: f32| w / 2.0 * (1.0 - (2.0 * t - 1.0).powi(4)).max(0.0).sqrt().max(0.06);
+        let x0 = -len / 2.0 + t0 * len;
+        let x1 = -len / 2.0 + t1 * len;
+        let (h0, h1) = (half(t0), half(t1));
+        // each side's plank: from the keel up to the gunwale
+        for side in [-1.0f32, 1.0] {
+            let (a, bb) = (Vec3::new(x0, side * h0, 0.6), Vec3::new(x1, side * h1, 0.6));
+            let (c, d) = (Vec3::new(x1, side * h1 * 0.3, -0.7), Vec3::new(x0, side * h0 * 0.3, -0.7));
+            let nrm = Vec3::new(0.0, side, -0.4).normalize();
+            if side > 0.0 { b.tri(Surface::Timber, a, bb, c, nrm); b.tri(Surface::Timber, a, c, d, nrm); } else { b.tri(Surface::Timber, bb, a, d, nrm); b.tri(Surface::Timber, bb, d, c, nrm); }
+        }
+        b.boxa(Surface::Timber, Vec3::new(x0, -h0.min(h1) * 0.9, 0.35), Vec3::new(x1, h0.min(h1) * 0.9, 0.45));
+    }
+    // a painted band along the gunwale
+    b.boxa(Surface::Frame, Vec3::new(-len * 0.42, -w * 0.47, 0.5), Vec3::new(len * 0.42, -w * 0.44, 0.7));
+    b.boxa(Surface::Frame, Vec3::new(-len * 0.42, w * 0.44, 0.5), Vec3::new(len * 0.42, w * 0.47, 0.7));
+    let mast = len * (0.9 + rnd(&mut s) * 0.3);
+    b.cyl(Surface::Timber, Vec3::new(len * 0.05, 0.0, 0.4), 0.12 + len * 0.004, mast, 6, true);
+    // the sail: a tall triangle with a boom
+    b.boxa(Surface::Timber, Vec3::new(len * 0.05 - len * 0.45, -0.08, 1.6), Vec3::new(len * 0.05, 0.08, 1.75));
+    b.tri(Surface::Awning, Vec3::new(len * 0.05, 0.0, 1.8), Vec3::new(len * 0.05 - len * 0.44, 0.0, 1.8), Vec3::new(len * 0.05, 0.0, mast), Vec3::Y);
+    b.tri(Surface::Awning, Vec3::new(len * 0.05 - len * 0.44, 0.0, 1.8), Vec3::new(len * 0.05, 0.0, 1.8), Vec3::new(len * 0.05, 0.0, mast), -Vec3::Y);
+    b.tri(Surface::Awning, Vec3::new(len * 0.07, 0.0, 1.0), Vec3::new(len * 0.07, 0.0, mast * 0.9), Vec3::new(len * 0.46, 0.0, 0.7), Vec3::Y);
+    b.tri(Surface::Awning, Vec3::new(len * 0.07, 0.0, mast * 0.9), Vec3::new(len * 0.07, 0.0, 1.0), Vec3::new(len * 0.46, 0.0, 0.7), -Vec3::Y);
+    b.finish()
+}
+
+/// A lighthouse on its rock: a tapering white tower banded in red, a gallery, the lantern room, a dome.
+pub fn lighthouse(seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let h = 24.0 + rnd(&mut s) * 6.0;
+    b.cyl(Surface::Stone, Vec3::new(0.0, 0.0, -2.0), 6.0, 3.0, 20, true);
+    let bands = 6;
+    for k in 0..bands {
+        let z0 = 1.0 + k as f32 * (h - 1.0) / bands as f32;
+        let r = 3.4 - 1.2 * (k as f32 / bands as f32);
+        let sf = if k % 2 == 0 { Surface::Plaster } else { Surface::Awning };
+        b.cyl(sf, Vec3::new(0.0, 0.0, z0), r, (h - 1.0) / bands as f32, 18, false);
+    }
+    b.cyl(Surface::Stone, Vec3::new(0.0, 0.0, h), 3.0, 0.5, 18, true);
+    b.cyl(Surface::Frame, Vec3::new(0.0, 0.0, h + 0.5), 3.0, 0.9, 18, false);
+    b.cyl(Surface::Glass, Vec3::new(0.0, 0.0, h + 0.5), 1.6, 2.6, 12, false);
+    dome(&mut b, Surface::Slate, Vec3::new(0.0, 0.0, h + 3.1), 1.8, 1.0, 12);
+    b.boxa(Surface::Door, Vec3::new(-0.6, -3.45, 1.0), Vec3::new(0.6, -3.2, 3.2));
+    b.finish()
+}
+
+/// A wooden pier from (0, 0) out along +y, `len` long, on piles, deck at z = 0 (just above the water).
+pub fn pier(len: f32, w: f32) -> Building {
+    let mut b = Builder::new();
+    b.boxa(Surface::Timber, Vec3::new(-w / 2.0, 0.0, -0.25), Vec3::new(w / 2.0, len, 0.0));
+    let n = (len / 4.0) as u32;
+    for k in 0..=n {
+        let y = k as f32 * len / n as f32;
+        for side in [-1.0f32, 1.0] {
+            b.boxa(Surface::Timber, Vec3::new(side * (w / 2.0 - 0.15) - 0.15, y - 0.15, -6.0), Vec3::new(side * (w / 2.0 - 0.15) + 0.15, y + 0.15, 0.9));
         }
     }
     b.finish()

@@ -72,10 +72,13 @@ struct Lake {
 #[derive(Deserialize, Default, Clone)]
 #[serde(default)]
 struct Coast {
+    name: String,
     /// The land's outline; the sea is outside it.
     outline: Vec<[f64; 2]>,
     level: f64,
     depth: f64,
+    /// Feet of shallow reef shelf off the beach before the sea floor drops away.
+    reef: f64,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -182,6 +185,8 @@ struct RegionFile {
     rivers: Vec<River>,
     lakes: Vec<Lake>,
     coast: Option<Coast>,
+    /// More land in the sea (a coast's level and depth go for all of them).
+    islands: Vec<Coast>,
     woods: Vec<Area>,
     farmland: Vec<Area>,
     roads: Vec<Road>,
@@ -380,6 +385,7 @@ struct Land {
     rivers: Vec<(Line, River)>,
     lakes: Vec<(Shape, Lake)>,
     coast: Option<(Shape, Coast)>,
+    islands: Vec<(Shape, Coast)>,
     roads: Vec<(Line, Road, Vec<f64>)>,
     towns: Vec<Town>,
     castles: Vec<Castle>,
@@ -525,11 +531,19 @@ impl Land {
                 h = h.max(level + 0.5);
             }
         }
-        if let Some((sh, c)) = &self.coast {
-            let sd = sh.sdist(x, y);
+        if let Some((sd, c)) = self.sea(x, y) {
             let level = c.level * FT;
-            if sd < 0.0 {
-                h = level - (0.5 + (-sd) * 0.03).min(c.depth * FT);
+            let reef = c.reef * FT;
+            if sd < 0.0 && -sd < reef {
+                // the reef shelf: a shallow lagoon floor of sand and coral heads, a lip at its outer edge
+                let heads = ((fbm(x / 9.0, y / 9.0, 421, 3) as f64 - 0.55) * 4.0).clamp(0.0, 1.0) * 1.1;
+                let lip = smooth(reef * 0.75, reef * 0.95, -sd) * 0.9;
+                h = level - 1.6 - (fbm(x / 120.0, y / 120.0, 423, 3) as f64) * 1.2 + heads + lip - smooth(0.0, 25.0, -sd) * 0.0;
+                h = h.min(level - 0.35);
+                // a gentle beach into the lagoon
+                h = h.max(level - (-sd) * 0.06 - 0.3);
+            } else if sd < 0.0 {
+                h = level - (0.5 + (-sd - reef) * 0.08 + if reef > 0.0 { 2.4 } else { 0.0 }).min(c.depth * FT);
             } else if sd < 600.0 {
                 let shore = level + 0.4 + sd * 0.012;
                 let w = 1.0 - smooth(0.0, 600.0, sd);
@@ -555,12 +569,24 @@ impl Land {
                 return Some(lk.level * FT);
             }
         }
-        if let Some((sh, c)) = &self.coast {
-            if sh.sdist(x, y) < 40.0 {
+        if let Some((sd, c)) = self.sea(x, y) {
+            if sd < 40.0 {
                 return Some(c.level * FT);
             }
         }
         None
+    }
+
+    /// The nearest shore's signed distance (metres, + on land) and its coast, over the coast and the islands.
+    fn sea(&self, x: f64, y: f64) -> Option<(f64, &Coast)> {
+        let mut best: Option<(f64, &Coast)> = None;
+        for (sh, c) in self.coast.iter().chain(self.islands.iter()) {
+            let sd = sh.sdist(x, y);
+            if best.map(|(b, _)| sd > b).unwrap_or(true) {
+                best = Some((sd, c));
+            }
+        }
+        best
     }
 }
 
@@ -570,6 +596,7 @@ fn load(path: &std::path::Path) -> Land {
     let rivers = f.rivers.iter().map(|r| (Line::new(&r.points), r.clone())).collect();
     let lakes = f.lakes.iter().map(|l| (Shape::new(&l.outline), l.clone())).collect();
     let coast = f.coast.as_ref().map(|c| (Shape::new(&c.outline), c.clone()));
+    let islands = f.islands.iter().map(|c| (Shape::new(&c.outline), c.clone())).collect();
     let woods = f.woods.iter().map(|a| (Shape::new(&a.outline), a.clone())).collect();
     let farms = f.farmland.iter().map(|a| (Shape::new(&a.outline), a.clone())).collect();
     let dunes = f.dunes.iter().map(|d| (Shape::new(&d.outline), d.clone())).collect();
@@ -600,7 +627,7 @@ fn load(path: &std::path::Path) -> Land {
             }
         }
     }
-    let mut land = Land { f, ridges, rivers, lakes, coast, roads: Vec::new(), towns, castles, woods, farms, dunes, cover: None, pads: Vec::new() };
+    let mut land = Land { f, ridges, rivers, lakes, coast, islands, roads: Vec::new(), towns, castles, woods, farms, dunes, cover: None, pads: Vec::new() };
     // pads: towns sit on their middle's ground; castles on theirs
     let mut pads = Vec::new();
     for t in &land.towns {
@@ -758,6 +785,8 @@ struct Look {
     /// The elves' ways: round houses under flared spires, halls of slender towers, giant trees in the towns with
     /// platforms, stairs and walkways round and between them.
     elven: bool,
+    /// The islands' ways: clear turquoise sea, white sand, stilt huts in the villages, jungle.
+    tropical: bool,
     /// Palm fronds.
     palm: [f32; 3],
     /// How many lone trees stand on open ground, and how thick the grass grows up close (1 = Valdmere's).
@@ -827,6 +856,7 @@ fn look(name: &str, time: &str) -> Look {
         lava: [9.0, 2.6, 0.5],
         desert: false,
         elven: false,
+        tropical: false,
         palm: [0.30, 0.48, 0.12],
         wild_trees: 1.0,
         tufts: 1.0,
@@ -937,6 +967,37 @@ fn look(name: &str, time: &str) -> Look {
             lk.frame = [1.0, 0.84, 0.48];
             lk.elven = true;
             lk.wild_trees = 0.35;
+        }
+        // the island continent: jungle on volcanic hills, white beaches, turquoise lagoons over coral
+        "kaelthos" => {
+            kinds[0] = ([0.24, 0.50, 0.14], [0.12, 0.32, 0.07], [0.40, 0.66, 0.22]);
+            kinds[1] = ([0.42, 0.28, 0.18], [0.26, 0.16, 0.10], [0.56, 0.40, 0.27]);
+            kinds[2] = ([0.30, 0.29, 0.30], [0.16, 0.16, 0.18], [0.46, 0.45, 0.46]);
+            kinds[4] = ([0.64, 0.62, 0.34], [0.46, 0.44, 0.22], [0.78, 0.76, 0.48]);
+            kinds[5] = ([0.18, 0.40, 0.12], [0.09, 0.24, 0.06], [0.30, 0.54, 0.18]);
+            kinds[9] = ([0.86, 0.82, 0.74], [0.64, 0.60, 0.54], [0.96, 0.93, 0.86]);
+            kinds[10] = ([0.80, 0.70, 0.52], [0.62, 0.52, 0.37], [0.90, 0.82, 0.66]);
+            kinds[11] = ([0.93, 0.89, 0.76], [0.80, 0.75, 0.62], [0.99, 0.97, 0.88]);
+            kinds[3] = ([0.92, 0.46, 0.44], [0.62, 0.26, 0.34], [1.00, 0.70, 0.56]); // coral
+            kinds[12] = ([0.22, 0.26, 0.10], [0.12, 0.15, 0.06], [0.34, 0.38, 0.16]);
+            kinds[13] = ([0.30, 0.58, 0.18], [0.16, 0.38, 0.09], [0.48, 0.74, 0.26]);
+            lk.leaf = [[0.16, 0.58, 0.18], [0.24, 0.66, 0.16], [0.12, 0.52, 0.26]];
+            lk.leaf_dark = [0.03, 0.16, 0.08];
+            lk.trunk = [0.32, 0.24, 0.17];
+            lk.palm = [0.26, 0.58, 0.14];
+            lk.water = [0.01, 0.30, 0.34];
+            lk.absorb = [0.16, 0.035, 0.03];
+            lk.sky = Sky { zenith: [0.03, 0.26, 0.78], horizon: [0.70, 0.88, 0.98], ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.75, moon: 0.0 };
+            lk.fog = Fog { color: [0.70, 0.86, 0.96], density: 0.000045, height_falloff: 0.0004, base_height: 0.0, max: 0.7, sun_glow: 0.25 };
+            lk.sun = Sun { direction: Vec3::new(0.4, 0.3, -0.75).normalize(), color: [1.0, 0.96, 0.86], intensity: 3.4 };
+            lk.ambient = [0.34, 0.40, 0.48];
+            lk.plants = [([0.08, 0.28, 0.06], [0.44, 0.76, 0.22]), ([0.55, 0.42, 0.18], [0.95, 0.82, 0.46]), ([0.10, 0.32, 0.08], [0.44, 0.72, 0.22]), ([0.08, 0.30, 0.08], [0.46, 0.76, 0.24]), ([0.40, 0.42, 0.18], [0.80, 0.80, 0.44])];
+            lk.plaster = [1.0, 0.98, 0.94];
+            lk.terracotta = [1.0, 0.86, 0.62];
+            lk.timber = [0.86, 0.70, 0.52];
+            lk.frame = [0.40, 0.80, 0.78];
+            lk.tropical = true;
+            lk.wild_trees = 0.6;
         }
         _ => {}
     }
@@ -1119,6 +1180,17 @@ impl Ground {
     /// Each kind's share at a point from the land alone (height, slope, damp and dry, the water's edge).
     fn base_weights(&self, x: f64, y: f64) -> [f32; KINDS] {
         let l = &self.land;
+        // under the sea: pale sand, with coral on the reef shelf
+        if let Some((sd, c)) = l.sea(x, y) {
+            if sd < -3.0 {
+                let mut w = [0f32; KINDS];
+                let coral = if -sd < c.reef * FT { ((fbm(x / 14.0, y / 14.0, 427, 3) - 0.48) * 4.0).clamp(0.0, 1.0) } else { 0.0 };
+                // coral takes the snow's colour slot (no region with a reef has snow)
+                w[SNOW] = coral;
+                w[PEBBLES] = 1.0 - coral;
+                return w;
+            }
+        }
         let e = l.height(x, y) + l.f.base * FT;
         let ew = e + (fbm(x / 700.0, y / 700.0, 61, 4) as f64 - 0.5) * 600.0;
         let d = 6.0;
@@ -1688,7 +1760,9 @@ fn main() {
                             gz(x + u * ca - v * sa, y + u * sa + v * ca)
                         }).fold(f32::MAX, f32::min);
                         let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.2)) * Mat4::from_rotation_z(rot);
-                        if village && !lk.desert && !lk.elven && hash(s as i64, 9, t.seed) < 0.5 {
+                        if village && lk.tropical {
+                            built.add(&hearth_game::landmarks::stilt_hut(spec.width, spec.depth, k as u64 * 7 + t.seed), tr);
+                        } else if village && !lk.desert && !lk.elven && hash(s as i64, 9, t.seed) < 0.5 {
                             built.add(&hearth_game::landmarks::cottage(k as u64 * 31 + t.seed), tr * Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0)));
                         } else {
                             built.add_tinted(&houses[k], tr, spec.shutter_tint, spec.awning_tint);
@@ -1767,6 +1841,20 @@ fn main() {
     for th in &land.f.things {
         let (x, y) = (th.at[0] * FT, th.at[1] * FT);
         let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.3)) * Mat4::from_rotation_z((th.facing as f32).to_radians());
+        if matches!(th.kind.as_str(), "boat" | "pier" | "lighthouse") {
+            let sea = land.coast.as_ref().map(|c| c.1.level).or(land.islands.first().map(|c| c.1.level)).unwrap_or(0.0) * FT;
+            let at_sea = (sea - Land::drop(x, y)) as f32;
+            let rot = Mat4::from_rotation_z((th.facing as f32).to_radians());
+            match th.kind.as_str() {
+                "boat" => built.add_tinted(&hearth_game::landmarks::boat(th.seed, 9.0 + (th.seed % 5) as f32 * 2.0), Mat4::from_translation(Vec3::new(x as f32, y as f32, at_sea - 0.15)) * rot, [1.0, 1.0, 1.0], if th.seed % 3 == 0 { [0.95, 0.93, 0.88] } else if th.seed % 3 == 1 { [0.85, 0.35, 0.28] } else { [0.30, 0.62, 0.70] }),
+                "pier" => built.add(&hearth_game::landmarks::pier(70.0, 3.2), Mat4::from_translation(Vec3::new(x as f32, y as f32, at_sea + 1.2)) * rot),
+                _ => {
+                    built.add_tinted(&hearth_game::landmarks::lighthouse(th.seed), Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.3)) * rot, [1.0, 1.0, 1.0], [0.82, 0.18, 0.16]);
+                    claim(&mut occupied, Vec3::new(x as f32, y as f32 - 30.0, 0.0), 0.0, 60.0, 60.0, false);
+                }
+            }
+            continue;
+        }
         let b = match th.kind.as_str() {
             "windmill" => hearth_game::landmarks::windmill(th.seed + 3),
             "temple" if lk.elven => hearth_game::landmarks::elf_temple(th.seed + 5, 1.3),
@@ -1926,6 +2014,14 @@ fn main() {
                     palm = true;
                     pine = false;
                 }
+                if a.kind == "jungle" {
+                    // jungle: broad trees packed close, palms among them, the odd great emergent
+                    palm = hash(x as i64 * 5, y as i64 * 11, 257) < 0.22;
+                    pine = false;
+                    if !palm && hash(x as i64 * 3, y as i64 * 13, 263) < 0.04 {
+                        giant = true;
+                    }
+                }
                 if a.kind == "giant" {
                     // giants stand well apart, the ordinary wood growing thin beneath them
                     pine = false;
@@ -1949,7 +2045,7 @@ fn main() {
             if hash(x as i64, y as i64, 9) < p {
                 let z = mz(x, y);
                 let k = (hash(x as i64, y as i64, 13) * 997.0) as usize;
-                let size = if giant { 50.0 + hash(x as i64, y as i64, 17) * 40.0 } else if pine { 14.0 + hash(x as i64, y as i64, 17) * 10.0 } else if palm { 10.0 + hash(x as i64, y as i64, 17) * 9.0 } else { 9.0 + hash(x as i64, y as i64, 17) * 7.0 };
+                let size = if giant && lk.tropical { 30.0 + hash(x as i64, y as i64, 17) * 14.0 } else if giant { 50.0 + hash(x as i64, y as i64, 17) * 40.0 } else if pine { 14.0 + hash(x as i64, y as i64, 17) * 10.0 } else if palm { 10.0 + hash(x as i64, y as i64, 17) * 9.0 } else { 9.0 + hash(x as i64, y as i64, 17) * 7.0 };
                 trees.push(Tree { p: Vec3::new(x as f32, y as f32, z - 0.3), size, pine, palm, giant, k, dead, blood });
             }
         }
@@ -2113,8 +2209,9 @@ fn main() {
     for (c, r) in &fountains {
         waters.push(Water { center: *c, size: [r * 1.5, r * 1.5], color: [0.02, 0.10, 0.12], absorb: [0.6, 0.15, 0.1], reflections: 0.8, ripples: 1.2, ripple_size: 0.4, foam: 0.0, ..Water::default() });
     }
-    if let Some((_, c)) = &land.coast {
-        waters.push(Water { center: Vec3::new(0.0, 0.0, (c.level * FT) as f32), size: [400_000.0, 400_000.0], color: [0.01, 0.07, 0.14], absorb: [0.45, 0.08, 0.05], reflections: 0.9, waves: 0.5, wave_length: 30.0, foam: 0.6, ..Water::default() });
+    if let Some(c) = land.coast.as_ref().map(|c| &c.1).or(land.islands.first().map(|c| &c.1)) {
+        let (color, absorb) = if lk.tropical { (lk.water, lk.absorb) } else { ([0.01, 0.07, 0.14], [0.45, 0.08, 0.05]) };
+        waters.push(Water { center: Vec3::new(0.0, 0.0, (c.level * FT) as f32), size: [400_000.0, 400_000.0], color, absorb, reflections: 0.9, waves: 0.5, wave_length: 30.0, foam: 0.6, ..Water::default() });
     }
 
     // lava: a glowing surface over the channels and lakes of molten rock (crust floating on it, bright cracks),
