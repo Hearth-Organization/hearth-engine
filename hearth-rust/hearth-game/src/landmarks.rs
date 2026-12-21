@@ -1012,6 +1012,108 @@ pub fn demon_castle(seed: u64, size: f32) -> Building {
     b.finish()
 }
 
+/// The Sunspire: a colossal stepped tower of an empire the sand has buried, standing to about 720 ft. Its lower
+/// storeys lie under the dunes (it starts 60 ft below z = 0); seven shrinking tiers, each with rows of dark
+/// windows and a carved band, corners crumbled away here and there, a gilded dome and a needle on top.
+pub fn sun_spire(seed: u64) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let mut w = 58.0f32;
+    let mut z = -9.0f32;
+    for tier in 0..7 {
+        let h = 18.0 - tier as f32 * 1.2;
+        b.boxa(Surface::Plaster, Vec3::new(-w / 2.0, -w / 2.0, z), Vec3::new(w / 2.0, w / 2.0, z + h));
+        b.boxa(Surface::Frame, Vec3::new(-w / 2.0 - 0.4, -w / 2.0 - 0.4, z + h - 1.6), Vec3::new(w / 2.0 + 0.4, w / 2.0 + 0.4, z + h - 0.6));
+        // rows of tall dark windows round each face
+        for k in 0..4 {
+            let a = k as f32 * std::f32::consts::FRAC_PI_2;
+            let n = Vec3::new(a.cos(), a.sin(), 0.0);
+            let along = Vec3::new(-n.y, n.x, 0.0);
+            let m = ((w - 6.0) / 5.0) as i32;
+            for i in 0..m {
+                let t = (i as f32 + 0.5) / m as f32 - 0.5;
+                let c = n * (w / 2.0 + 0.02) + along * (t * (w - 6.0)) + Vec3::Z * (z + h * 0.45);
+                b.boxr(Surface::Glass, c, Vec3::new(1.6, 0.2, h * 0.45), Quat::from_rotation_z(a + std::f32::consts::FRAC_PI_2));
+            }
+            // a corner crumbled away: rubble blocks fallen on the tier below
+            if rnd(&mut s) < 0.45 {
+                let corner = n * (w / 2.0 - 2.0) + along * (w / 2.0 - 2.0);
+                b.boxr(Surface::Stone, corner + Vec3::Z * (z - 0.5), Vec3::new(3.5, 3.0, 2.2), Quat::from_rotation_z(rnd(&mut s) * 3.0));
+                b.boxr(Surface::Stone, corner + n * 2.5 + Vec3::Z * (z - 1.0), Vec3::new(2.4, 2.0, 1.6), Quat::from_rotation_z(rnd(&mut s) * 3.0));
+            }
+        }
+        z += h;
+        w *= 0.78;
+    }
+    // the crown: a drum, the gilded dome, a needle
+    b.cyl(Surface::Plaster, Vec3::new(0.0, 0.0, z), w * 0.42, 5.0, 20, false);
+    dome(&mut b, Surface::Frame, Vec3::new(0.0, 0.0, z + 5.0), w * 0.44, 1.0, 20);
+    b.cone(Surface::Frame, Vec3::new(0.0, 0.0, z + 5.0 + w * 0.4), 0.8, 18.0, 8);
+    // built at half size, then doubled: the blocks of its stones are giants' blocks too
+    let mut out = b.finish();
+    for (_, m) in out.parts.iter_mut() {
+        for v in m.vertices.iter_mut() {
+            v.pos = (Vec3::from(v.pos) * 2.0).into();
+        }
+    }
+    out
+}
+
+/// Ruins of the buried empire, about `40 * size` m across, half drowned in sand (all of it starts below z = 0):
+/// broken columns in rows, stumps of walls, a standing arch, fallen drums of columns, a dome sunk to its shoulders.
+pub fn sand_ruins(seed: u64, size: f32) -> Building {
+    let mut s = seed | 1;
+    let mut b = Builder::new();
+    let r = 40.0 * size;
+    // a colonnade: two rows, many broken short
+    let n = 8;
+    for row in [-1.0f32, 1.0] {
+        for i in 0..n {
+            let x = -r * 0.6 + i as f32 * (r * 1.2) / (n - 1) as f32;
+            let y = row * r * 0.18 - r * 0.25;
+            let h = if rnd(&mut s) < 0.35 { 10.0 + rnd(&mut s) * 3.0 } else { 1.0 + rnd(&mut s) * 6.0 };
+            b.cyl(Surface::Plaster, Vec3::new(x, y, -2.0), 0.9, h + 2.0, 12, true);
+            if h > 9.0 {
+                b.boxa(Surface::Frame, Vec3::new(x - 1.3, y - 1.3, h), Vec3::new(x + 1.3, y + 1.3, h + 0.9));
+            }
+        }
+    }
+    // a lintel still resting on two tall columns
+    b.boxa(Surface::Plaster, Vec3::new(-r * 0.6 - 1.4, -r * 0.43 - 1.4, 11.5), Vec3::new(-r * 0.6 + r * 1.2 / 7.0 + 1.4, -r * 0.43 + 1.4, 13.0));
+    b.cyl(Surface::Plaster, Vec3::new(-r * 0.6, -r * 0.43, -2.0), 0.9, 13.5, 12, true);
+    b.cyl(Surface::Plaster, Vec3::new(-r * 0.6 + r * 1.2 / 7.0, -r * 0.43, -2.0), 0.9, 13.5, 12, true);
+    // stumps of walls
+    for _ in 0..6 {
+        let c = Vec3::new((rnd(&mut s) - 0.5) * r * 1.6, r * 0.1 + rnd(&mut s) * r * 0.7, -2.0);
+        let len = 6.0 + rnd(&mut s) * 14.0;
+        let h = 1.5 + rnd(&mut s) * 6.0;
+        let a = (rnd(&mut s) * 2.0).floor() * std::f32::consts::FRAC_PI_2;
+        b.boxr(Surface::Plaster, c + Vec3::Z * (h / 2.0), Vec3::new(len, 1.4, h + 2.0), Quat::from_rotation_z(a));
+        // a doorway's broken frame in some
+        if rnd(&mut s) < 0.4 {
+            b.boxr(Surface::Glass, c + Vec3::Z * (h * 0.4), Vec3::new(1.6, 1.5, h * 0.7), Quat::from_rotation_z(a));
+        }
+    }
+    // a great arch standing alone
+    let ac = Vec3::new(r * 0.45, r * 0.55, -2.0);
+    for side in [-1.0f32, 1.0] {
+        b.boxa(Surface::Plaster, ac + Vec3::new(side * 5.0 - 1.6, -1.6, 0.0), ac + Vec3::new(side * 5.0 + 1.6, 1.6, 16.0));
+    }
+    for k in 0..7 {
+        let t = k as f32 / 6.0 * std::f32::consts::PI;
+        let p = ac + Vec3::new(-t.cos() * 5.0, 0.0, 16.0 + t.sin() * 4.5);
+        b.boxr(Surface::Plaster, p, Vec3::new(2.8, 3.2, 1.8), Quat::from_rotation_y(-(t - std::f32::consts::FRAC_PI_2)));
+    }
+    // fallen drums of columns lying in the sand
+    for _ in 0..9 {
+        let c = Vec3::new((rnd(&mut s) - 0.5) * r * 1.8, (rnd(&mut s) - 0.5) * r * 1.6, 0.3);
+        b.boxr(Surface::Plaster, c, Vec3::new(1.7, 1.7, 2.5 + rnd(&mut s) * 2.0), Quat::from_rotation_z(rnd(&mut s) * 3.0) * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2));
+    }
+    // a dome sunk to its shoulders
+    dome(&mut b, Surface::Plaster, Vec3::new(-r * 0.5, r * 0.6, -1.0), 7.5, 1.0, 16);
+    b.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1065,6 +1167,8 @@ mod tests {
         assert!(whole(&demon_temple(5, 1.0)));
         assert!(whole(&island_fort(7, 1.0)));
         assert!(whole(&demon_castle(9, 1.0)));
+        assert!(whole(&sun_spire(3)));
+        assert!(whole(&sand_ruins(5, 1.0)));
         assert!(whole(&stave_hall(3, 1.0)));
         assert!(whole(&jarls_hall(5, 1.0)));
         assert!(whole(&palisade_run(Vec3::ZERO, Vec3::new(30.0, 5.0, 0.0), 6.0)));

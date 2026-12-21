@@ -1986,6 +1986,8 @@ fn main() {
         }
         let b = match th.kind.as_str() {
             "windmill" => hearth_game::landmarks::windmill(th.seed + 3),
+            "spire" => hearth_game::landmarks::sun_spire(th.seed + 3),
+            "ruins" => hearth_game::landmarks::sand_ruins(th.seed + 3, 1.0),
             "temple" if lk.steppe => hearth_game::landmarks::standing_stones(th.seed + 5, 12.0),
             "temple" if lk.northern => hearth_game::landmarks::stave_hall(th.seed + 5, 1.0),
             "temple" if lk.elven => hearth_game::landmarks::elf_temple(th.seed + 5, 1.3),
@@ -2000,7 +2002,8 @@ fn main() {
             _ => hearth_game::landmarks::cottage(th.seed + 7),
         };
         built.add(&b, tr);
-        claim(&mut occupied, Vec3::new(x as f32, y as f32 - 10.0, 0.0), 0.0, 24.0, 24.0, false);
+        let room = match th.kind.as_str() { "spire" => 150.0, "ruins" => 90.0, _ => 24.0 };
+        claim(&mut occupied, Vec3::new(x as f32, y as f32 - if room > 30.0 { 0.0 } else { 10.0 }, 0.0), 0.0, room, room, false);
         if th.kind == "farm" {
             // a barn beside the house
             let mut s = th.seed | 1;
