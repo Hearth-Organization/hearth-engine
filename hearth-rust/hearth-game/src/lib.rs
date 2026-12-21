@@ -74,6 +74,7 @@ pub mod terrain;
 pub mod terrain_cuts;
 pub mod anime_trees;
 pub mod town;
+pub mod landmarks;
 pub mod trees;
 pub mod testing;
 pub mod whitebox;

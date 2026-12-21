@@ -1,0 +1,1853 @@
+//! A region of one of Neverdeep's continents at real 1 to 1 scale, built from its design file (Neverdeep
+//! `data/world/regions/*.json`): the land's hills, ridges and far mountains, rivers and lakes and the sea, farmland
+//! split into fields with hedgerows, woods, roads, walled towns and villages, castles, temples, windmills and
+//! bridges, all placed on purpose in the file; only the small detail (each field, tree, house and bump) is filled
+//! in by rules that follow it. Drawn in the anime look (toon shading, painted ground streamed sharp up close).
+//!
+//! `region_view <region.json> <pictures folder> [views]`: views are the file's (by name, comma-separated; default
+//! all), plus `map` (straight down over the whole region, for the region's map). SIZE=WxH (default 1920x1080).
+//! Positions in the file are feet east (x) and north (y) of the region's middle; heights are feet.
+
+use glam::{Mat4, Quat, Vec3};
+use hearth_game::town::{Building, Surface};
+use hearth_render::{Camera, Fog, Instanced, Material, MaterialKind, MeshData, Object, Post, Renderer, Scene, Sky, Sun, Vertex, Water};
+use serde::Deserialize;
+use std::collections::HashMap;
+
+const FT: f64 = 0.3048;
+const R_M: f64 = 6_371_000.0;
+
+// ------------------------------------------------------------------------------------------------ the design file
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Ridge {
+    name: String,
+    points: Vec<[f64; 2]>,
+    /// Feet above the ground around.
+    height: f64,
+    /// Feet from the crest to the foot.
+    width: f64,
+    /// 0 rounded hills, 1 sharp anime peaks.
+    sharp: f64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Hill {
+    name: String,
+    at: [f64; 2],
+    height: f64,
+    radius: f64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct River {
+    name: String,
+    points: Vec<[f64; 2]>,
+    /// Feet across where it enters and where it leaves.
+    width: [f64; 2],
+    /// The water's height (feet, the region's middle ground at 0).
+    level: f64,
+    depth: f64,
+    /// Feet of flat meadow along each bank.
+    plain: f64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Lake {
+    name: String,
+    outline: Vec<[f64; 2]>,
+    level: f64,
+    depth: f64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Coast {
+    /// The land's outline; the sea is outside it.
+    outline: Vec<[f64; 2]>,
+    level: f64,
+    depth: f64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Area {
+    name: String,
+    outline: Vec<[f64; 2]>,
+    /// Woods: broadleaf, pine, mixed. Farmland: the crops' mix (wheat, green, plowed, meadow, vines).
+    kind: String,
+    /// Woods: 0 to 1 how close the trees stand. Farmland: feet across a field.
+    density: f64,
+    /// Farmland: the fields' rows run this way (degrees from east).
+    angle: f64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Road {
+    name: String,
+    points: Vec<[f64; 2]>,
+    /// Feet across.
+    width: f64,
+    /// paved, dirt, street.
+    kind: String,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Town {
+    name: String,
+    at: [f64; 2],
+    /// capital, town, village.
+    kind: String,
+    /// Feet from the middle to the wall (or the last houses).
+    radius: f64,
+    walls: bool,
+    /// Rings of streets inside the walls (0: only the roads through it).
+    rings: u32,
+    seed: u64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Castle {
+    name: String,
+    at: [f64; 2],
+    size: f64,
+    /// Degrees: which way its gate faces (0 south).
+    facing: f64,
+    seed: u64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Thing {
+    name: String,
+    at: [f64; 2],
+    /// windmill, temple, farm.
+    kind: String,
+    facing: f64,
+    seed: u64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct View {
+    name: String,
+    /// x, y (feet) and feet above the ground.
+    eye: [f64; 3],
+    look: [f64; 3],
+    /// Degrees across the picture's height.
+    fov: f64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct RegionFile {
+    name: String,
+    continent: String,
+    look: String,
+    /// Longitude, latitude on the world map.
+    place: [f64; 2],
+    /// Feet from the middle to the detailed square's edge.
+    half: f64,
+    /// The middle ground's height above the sea (feet).
+    base: f64,
+    /// Feet up and down of the rolling ground between the designed hills.
+    rolling: f64,
+    ridges: Vec<Ridge>,
+    hills: Vec<Hill>,
+    rivers: Vec<River>,
+    lakes: Vec<Lake>,
+    coast: Option<Coast>,
+    woods: Vec<Area>,
+    farmland: Vec<Area>,
+    roads: Vec<Road>,
+    towns: Vec<Town>,
+    castles: Vec<Castle>,
+    things: Vec<Thing>,
+    views: Vec<View>,
+    /// day, evening.
+    time: String,
+}
+
+// ------------------------------------------------------------------------------------------------ noise
+
+fn hash(x: i64, y: i64, k: u64) -> f32 {
+    let mut h = (x as u64).wrapping_mul(0x9E3779B97F4A7C15) ^ (y as u64).wrapping_mul(0xC2B2AE3D27D4EB4F) ^ k.wrapping_mul(0x165667B19E3779F9);
+    h ^= h >> 31;
+    h = h.wrapping_mul(0xBF58476D1CE4E5B9);
+    h ^= h >> 29;
+    (h & 0xFFFFFF) as f32 / 16777215.0
+}
+fn vnoise(x: f64, y: f64, k: u64) -> f32 {
+    let (xi, yi) = (x.floor() as i64, y.floor() as i64);
+    let (fx, fy) = ((x - xi as f64) as f32, (y - yi as f64) as f32);
+    let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let a = hash(xi, yi, k) + (hash(xi + 1, yi, k) - hash(xi, yi, k)) * sx;
+    let b = hash(xi, yi + 1, k) + (hash(xi + 1, yi + 1, k) - hash(xi, yi + 1, k)) * sx;
+    a + (b - a) * sy
+}
+fn fbm(x: f64, y: f64, k: u64, oct: u32) -> f32 {
+    let (mut s, mut a, mut f, mut t) = (0.0, 1.0, 1.0, 0.0);
+    for o in 0..oct {
+        s += vnoise(x * f, y * f, k + o as u64) * a;
+        t += a;
+        a *= 0.5;
+        f *= 2.03;
+    }
+    s / t
+}
+fn ridged(x: f64, y: f64, k: u64, oct: u32) -> f64 {
+    let (mut s, mut a, mut f, mut t) = (0.0, 1.0, 1.0, 0.0);
+    for o in 0..oct {
+        let n = 1.0 - (2.0 * vnoise(x * f, y * f, k + o as u64) as f64 - 1.0).abs();
+        s += n * n * a;
+        t += a;
+        a *= 0.5;
+        f *= 2.1;
+    }
+    s / t
+}
+fn smooth(e0: f64, e1: f64, x: f64) -> f64 {
+    let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+// ------------------------------------------------------------------------------------------------ shapes
+
+/// A line through points (metres), with its lengths so far and its box.
+#[derive(Clone)]
+struct Line {
+    p: Vec<[f64; 2]>,
+    acc: Vec<f64>,
+    lo: [f64; 2],
+    hi: [f64; 2],
+}
+
+impl Line {
+    fn new(pts: &[[f64; 2]]) -> Line {
+        let p: Vec<[f64; 2]> = pts.iter().map(|q| [q[0] * FT, q[1] * FT]).collect();
+        let mut acc = vec![0.0];
+        for k in 1..p.len() {
+            let d = ((p[k][0] - p[k - 1][0]).powi(2) + (p[k][1] - p[k - 1][1]).powi(2)).sqrt();
+            acc.push(acc[k - 1] + d);
+        }
+        let mut lo = [f64::MAX; 2];
+        let mut hi = [f64::MIN; 2];
+        for q in &p {
+            for i in 0..2 {
+                lo[i] = lo[i].min(q[i]);
+                hi[i] = hi[i].max(q[i]);
+            }
+        }
+        Line { p, acc, lo, hi }
+    }
+    fn len(&self) -> f64 {
+        *self.acc.last().unwrap_or(&0.0)
+    }
+    fn near_box(&self, x: f64, y: f64, r: f64) -> bool {
+        x > self.lo[0] - r && x < self.hi[0] + r && y > self.lo[1] - r && y < self.hi[1] + r
+    }
+    /// Distance to the line and how far along it the nearest point is.
+    fn dist(&self, x: f64, y: f64) -> (f64, f64) {
+        let mut best = (f64::MAX, 0.0);
+        for k in 1..self.p.len() {
+            let (a, b) = (self.p[k - 1], self.p[k]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let l2 = dx * dx + dy * dy;
+            let t = if l2 > 0.0 { (((x - a[0]) * dx + (y - a[1]) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            let (px, py) = (a[0] + dx * t, a[1] + dy * t);
+            let d = ((x - px).powi(2) + (y - py).powi(2)).sqrt();
+            if d < best.0 {
+                best = (d, self.acc[k - 1] + t * l2.sqrt());
+            }
+        }
+        best
+    }
+    /// The point and direction `s` metres along.
+    fn at(&self, s: f64) -> ([f64; 2], [f64; 2]) {
+        let s = s.clamp(0.0, self.len());
+        for k in 1..self.p.len() {
+            if s <= self.acc[k] || k == self.p.len() - 1 {
+                let seg = (self.acc[k] - self.acc[k - 1]).max(1e-9);
+                let t = ((s - self.acc[k - 1]) / seg).clamp(0.0, 1.0);
+                let (a, b) = (self.p[k - 1], self.p[k]);
+                return ([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t], [(b[0] - a[0]) / seg, (b[1] - a[1]) / seg]);
+            }
+        }
+        (self.p[0], [1.0, 0.0])
+    }
+}
+
+/// A closed outline (metres): inside test and signed distance (+ inside).
+#[derive(Clone)]
+struct Shape {
+    line: Line,
+}
+
+impl Shape {
+    fn new(pts: &[[f64; 2]]) -> Shape {
+        let mut p = pts.to_vec();
+        if let Some(f) = p.first().cloned() {
+            p.push(f);
+        }
+        Shape { line: Line::new(&p) }
+    }
+    fn inside(&self, x: f64, y: f64) -> bool {
+        let p = &self.line.p;
+        let mut c = false;
+        for k in 1..p.len() {
+            let (a, b) = (p[k - 1], p[k]);
+            if (a[1] > y) != (b[1] > y) && x < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]) {
+                c = !c;
+            }
+        }
+        c
+    }
+    fn sdist(&self, x: f64, y: f64) -> f64 {
+        let d = self.line.dist(x, y).0;
+        if self.inside(x, y) { d } else { -d }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ the land
+
+/// What the ground is, cell by cell (2 m squares over the detailed square): fields, woods, roads.
+struct Cover {
+    n: usize,
+    half: f64,
+    cell: f64,
+    /// Field number (0: none) and metres to its edge (decimetres).
+    field: Vec<u16>,
+    field_edge: Vec<u8>,
+    /// Woods: which (0 none).
+    wood: Vec<u8>,
+    /// Metres to the nearest road's middle (decimetres, 255 far) and which road.
+    road_d: Vec<u8>,
+    road_k: Vec<u8>,
+}
+
+impl Cover {
+    fn idx(&self, x: f64, y: f64) -> Option<usize> {
+        let (i, j) = (((x + self.half) / self.cell).floor(), ((y + self.half) / self.cell).floor());
+        if i < 0.0 || j < 0.0 || i >= self.n as f64 || j >= self.n as f64 {
+            return None;
+        }
+        Some(j as usize * self.n + i as usize)
+    }
+    /// The road distance (metres) smoothly between cells.
+    fn road_dist(&self, x: f64, y: f64) -> (f64, usize) {
+        let (gx, gy) = ((x + self.half) / self.cell - 0.5, (y + self.half) / self.cell - 0.5);
+        let (i, j) = (gx.floor(), gy.floor());
+        if i < 0.0 || j < 0.0 || i >= (self.n - 1) as f64 || j >= (self.n - 1) as f64 {
+            return (25.5, 0);
+        }
+        let (fx, fy) = (gx - i, gy - j);
+        let k = j as usize * self.n + i as usize;
+        let v = |k: usize| self.road_d[k] as f64 / 10.0;
+        let d = (v(k) * (1.0 - fx) + v(k + 1) * fx) * (1.0 - fy) + (v(k + self.n) * (1.0 - fx) + v(k + self.n + 1) * fx) * fy;
+        (d, self.road_k[k] as usize)
+    }
+}
+
+struct Land {
+    f: RegionFile,
+    ridges: Vec<(Line, Ridge)>,
+    rivers: Vec<(Line, River)>,
+    lakes: Vec<(Shape, Lake)>,
+    coast: Option<(Shape, Coast)>,
+    roads: Vec<(Line, Road, Vec<f64>)>,
+    towns: Vec<Town>,
+    castles: Vec<Castle>,
+    woods: Vec<(Shape, Area)>,
+    farms: Vec<(Shape, Area)>,
+    cover: Option<Cover>,
+    /// The town and castle pads' heights (metres), worked out before the pads flatten the ground.
+    pads: Vec<([f64; 2], f64, f64, f64)>,
+}
+
+impl Land {
+    /// The ground before the towns, roads, rivers, lakes and sea shape it (metres, the middle near 0).
+    fn raw(&self, x: f64, y: f64) -> f64 {
+        let roll = self.f.rolling * FT;
+        let mut h = (fbm(x / 1700.0, y / 1700.0, 11, 5) as f64 - 0.5) * roll * 2.0 + (fbm(x / 260.0, y / 260.0, 23, 3) as f64 - 0.5) * roll * 0.25 + (fbm(x / 40.0, y / 40.0, 29, 3) as f64 - 0.5) * 0.6;
+        for (l, r) in &self.ridges {
+            let w = r.width * FT;
+            if !l.near_box(x, y, w * 1.3) {
+                continue;
+            }
+            let (d, s) = l.dist(x, y);
+            if d > w * 1.3 {
+                continue;
+            }
+            let f = 1.0 - smooth(0.0, w * 1.25, d + (fbm(x / 900.0, y / 900.0, 41, 3) as f64 - 0.5) * w * 0.5);
+            let crest = 0.7 + 0.6 * fbm(s / 2400.0, 0.5, 43, 3) as f64;
+            let peaks = ridged(x / 3200.0, y / 3200.0, 47, 5);
+            let body = f.powf(1.2 + r.sharp * 0.6);
+            h += r.height * FT * crest * body * (1.0 - r.sharp * 0.45 + r.sharp * 0.9 * peaks);
+        }
+        for hl in &self.f.hills {
+            let (dx, dy) = (x - hl.at[0] * FT, y - hl.at[1] * FT);
+            let rr = hl.radius * FT;
+            let d2 = (dx * dx + dy * dy) / (rr * rr);
+            if d2 < 9.0 {
+                h += hl.height * FT * (-d2 * 1.6).exp() * (0.85 + 0.3 * fbm(x / 300.0, y / 300.0, 53, 3) as f64);
+            }
+        }
+        h
+    }
+
+    /// The ground's height (metres, the middle near 0), every feature shaped in.
+    fn height(&self, x: f64, y: f64) -> f64 {
+        let mut h = self.raw(x, y);
+        // town and castle pads: the ground eased flat to the pad's height
+        for (c, r, level, dome) in &self.pads {
+            let d = ((x - c[0]).powi(2) + (y - c[1]).powi(2)).sqrt();
+            if d < r * 1.5 {
+                let w = 1.0 - smooth(r * 0.85, r * 1.5, d);
+                let gentle = (fbm(x / 160.0, y / 160.0, 59, 3) as f64 - 0.5) * 2.0;
+                let rise = dome * (1.0 - (d / r).min(1.0).powi(2));
+                h = h + (level + gentle + rise - h) * w;
+            }
+        }
+        // roads: graded to an even slope along them
+        for (l, r, prof) in &self.roads {
+            let hw = r.width * FT / 2.0;
+            if !l.near_box(x, y, hw + 14.0) {
+                continue;
+            }
+            let (d, s) = l.dist(x, y);
+            if d < hw + 14.0 {
+                let w = 1.0 - smooth(hw + 1.0, hw + 14.0, d);
+                let k = ((s / 20.0) as usize).min(prof.len().saturating_sub(2));
+                let f = (s / 20.0 - k as f64).clamp(0.0, 1.0);
+                let target = prof[k] + (prof[k + 1] - prof[k]) * f;
+                h = h + (target - h) * w;
+            }
+        }
+        // rivers: a channel below the water, flat meadows along the banks, nothing lower than the banks nearby
+        for (l, r) in &self.rivers {
+            let plain = r.plain * FT;
+            if !l.near_box(x, y, plain + 400.0) {
+                continue;
+            }
+            let (d, s) = l.dist(x, y);
+            let t = s / l.len().max(1.0);
+            let hw = (r.width[0] + (r.width[1] - r.width[0]) * t) * FT / 2.0 * (0.9 + 0.2 * fbm(s / 300.0, 0.0, 61, 2) as f64);
+            let level = r.level * FT;
+            if d < hw {
+                let f = d / hw;
+                h = level - r.depth * FT * (1.0 - f * f) - 0.4;
+            } else if d < hw + plain + 400.0 {
+                let bank = level + 1.1 + (d - hw) * 0.012 + (fbm(x / 70.0, y / 70.0, 67, 2) as f64 - 0.5) * 0.5;
+                let w = 1.0 - smooth(hw, hw + plain, d);
+                h = h + (bank - h) * w;
+                h = h.max(level + 0.7 + (d - hw).min(4.0) * 0.1);
+            }
+        }
+        for (sh, lk) in &self.lakes {
+            if !sh.line.near_box(x, y, 300.0) {
+                continue;
+            }
+            let sd = sh.sdist(x, y);
+            let level = lk.level * FT;
+            if sd > 0.0 {
+                h = level - (0.6 + sd * 0.05).min(lk.depth * FT);
+            } else if sd > -300.0 {
+                let shore = level + 0.6 + (-sd) * 0.02;
+                let w = 1.0 - smooth(0.0, 300.0, -sd);
+                h = h + (shore - h) * w;
+                h = h.max(level + 0.5);
+            }
+        }
+        if let Some((sh, c)) = &self.coast {
+            let sd = sh.sdist(x, y);
+            let level = c.level * FT;
+            if sd < 0.0 {
+                h = level - (0.5 + (-sd) * 0.03).min(c.depth * FT);
+            } else if sd < 600.0 {
+                let shore = level + 0.4 + sd * 0.012;
+                let w = 1.0 - smooth(0.0, 600.0, sd);
+                h = h + (shore - h) * w;
+            }
+        }
+        h
+    }
+
+    /// Where the planet bends away from the middle (metres down).
+    fn drop(x: f64, y: f64) -> f64 {
+        (x * x + y * y) / (2.0 * R_M)
+    }
+
+    fn water_level_near(&self, x: f64, y: f64) -> Option<f64> {
+        for (l, r) in &self.rivers {
+            if l.near_box(x, y, 200.0) && l.dist(x, y).0 < r.width[0].max(r.width[1]) * FT {
+                return Some(r.level * FT);
+            }
+        }
+        for (sh, lk) in &self.lakes {
+            if sh.line.near_box(x, y, 50.0) && sh.sdist(x, y) > -30.0 {
+                return Some(lk.level * FT);
+            }
+        }
+        if let Some((sh, c)) = &self.coast {
+            if sh.sdist(x, y) < 40.0 {
+                return Some(c.level * FT);
+            }
+        }
+        None
+    }
+}
+
+fn load(path: &std::path::Path) -> Land {
+    let f: RegionFile = serde_json::from_str(&std::fs::read_to_string(path).expect("the region's file")).expect("a region file");
+    let ridges = f.ridges.iter().map(|r| (Line::new(&r.points), r.clone())).collect();
+    let rivers = f.rivers.iter().map(|r| (Line::new(&r.points), r.clone())).collect();
+    let lakes = f.lakes.iter().map(|l| (Shape::new(&l.outline), l.clone())).collect();
+    let coast = f.coast.as_ref().map(|c| (Shape::new(&c.outline), c.clone()));
+    let woods = f.woods.iter().map(|a| (Shape::new(&a.outline), a.clone())).collect();
+    let farms = f.farmland.iter().map(|a| (Shape::new(&a.outline), a.clone())).collect();
+    let mut towns = f.towns.clone();
+    let castles = f.castles.clone();
+    let mut roads: Vec<(Line, Road, Vec<f64>)> = f.roads.iter().map(|r| (Line::new(&r.points), r.clone(), Vec::new())).collect();
+    // streets: rings inside the walled towns, and a street from the square out to each ring
+    for t in &mut towns {
+        if t.seed == 0 {
+            t.seed = t.name.bytes().fold(7u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64));
+        }
+        for k in 0..t.rings {
+            let rr = t.radius * (0.3 + 0.62 * (k as f64 + 1.0) / (t.rings as f64 + 0.6));
+            let n = 40;
+            let pts: Vec<[f64; 2]> = (0..=n).map(|i| {
+                let a = i as f64 / n as f64 * std::f64::consts::TAU + k as f64 * 0.3;
+                let wob = 1.0 + (fbm(a * 3.0, k as f64, t.seed, 2) as f64 - 0.5) * 0.12;
+                [t.at[0] + a.cos() * rr * wob, t.at[1] + a.sin() * rr * wob]
+            }).collect();
+            roads.push((Line::new(&pts), Road { name: format!("{} ring {}", t.name, k + 1), points: pts, width: 22.0, kind: "street".into() }, Vec::new()));
+        }
+        if t.rings > 0 {
+            let spokes = 6;
+            for i in 0..spokes {
+                let a = (i as f64 + 0.5) / spokes as f64 * std::f64::consts::TAU + (t.seed % 7) as f64 * 0.1;
+                let pts = vec![[t.at[0] + a.cos() * t.radius * 0.12, t.at[1] + a.sin() * t.radius * 0.12], [t.at[0] + a.cos() * t.radius * 0.9, t.at[1] + a.sin() * t.radius * 0.9]];
+                roads.push((Line::new(&pts), Road { name: format!("{} lane {}", t.name, i), points: pts, width: 16.0, kind: "street".into() }, Vec::new()));
+            }
+        }
+    }
+    let mut land = Land { f, ridges, rivers, lakes, coast, roads: Vec::new(), towns, castles, woods, farms, cover: None, pads: Vec::new() };
+    // pads: towns sit on their middle's ground; castles on theirs
+    let mut pads = Vec::new();
+    for t in &land.towns {
+        let c = [t.at[0] * FT, t.at[1] * FT];
+        // a walled town rises gently to its middle, so its roofs and towers step up toward the square
+        let r = t.radius * FT * if t.walls { 1.08 } else { 0.9 };
+        pads.push((c, r, land.raw(c[0], c[1]), if t.walls { r * 0.028 } else { 0.0 }));
+    }
+    for c in &land.castles {
+        let p = [c.at[0] * FT, c.at[1] * FT];
+        pads.push((p, 95.0 * c.size.max(0.3), land.raw(p[0], p[1]), 0.0));
+    }
+    land.pads = pads;
+    // the roads' even slopes: the ground every 20 m along, smoothed over 300 m
+    let mut done = Vec::new();
+    for (l, r, _) in &roads {
+        let n = (l.len() / 20.0) as usize + 2;
+        let raw: Vec<f64> = (0..n).map(|k| {
+            let (p, _) = l.at(k as f64 * 20.0);
+            let mut h = land.raw(p[0], p[1]);
+            for (c, rr, level, dome) in &land.pads {
+                let d = ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)).sqrt();
+                let w = 1.0 - smooth(rr * 0.85, rr * 1.5, d);
+                h += (level + dome * (1.0 - (d / rr).min(1.0).powi(2)) - h) * w;
+            }
+            h
+        }).collect();
+        let win = if r.kind == "street" { 2 } else { 7 };
+        let prof: Vec<f64> = (0..n).map(|k| {
+            let (a, b) = (k.saturating_sub(win), (k + win).min(n - 1));
+            raw[a..=b].iter().sum::<f64>() / (b - a + 1) as f64
+        }).collect();
+        done.push((l.clone(), r.clone(), prof));
+    }
+    land.roads = done;
+    land
+}
+
+/// Fields split from the farmland by rule (each a jittered cell in a grid turned to the rows' angle), woods and
+/// roads drawn into 2 m cells.
+fn make_cover(land: &Land, half: f64) -> Cover {
+    let cell = 2.0;
+    let n = (2.0 * half / cell) as usize;
+    let mut cov = Cover { n, half, cell, field: vec![0; n * n], field_edge: vec![0; n * n], wood: vec![0; n * n], road_d: vec![255; n * n], road_k: vec![0; n * n] };
+    // roads first (fields and woods stay off them)
+    for (k, (l, r, _)) in land.roads.iter().enumerate() {
+        let reach = r.width * FT / 2.0 + 24.0;
+        let steps = (l.len() / 1.0) as usize + 1;
+        for s in 0..=steps {
+            let (p, _) = l.at(s as f64);
+            let (i0, j0) = (((p[0] - reach + half) / cell).floor() as i64, ((p[1] - reach + half) / cell).floor() as i64);
+            let (i1, j1) = (((p[0] + reach + half) / cell).ceil() as i64, ((p[1] + reach + half) / cell).ceil() as i64);
+            if s % 8 != 0 {
+                continue;
+            }
+            for j in j0.max(0)..j1.min(n as i64) {
+                for i in i0.max(0)..i1.min(n as i64) {
+                    let (x, y) = (-half + (i as f64 + 0.5) * cell, -half + (j as f64 + 0.5) * cell);
+                    let d = l.dist(x, y).0 - r.width * FT / 2.0 + 12.0; // stored offset so the edge sits mid-range
+                    let q = (d.max(0.0) * 10.0).min(255.0) as u8;
+                    let at = j as usize * n + i as usize;
+                    if q < cov.road_d[at] {
+                        cov.road_d[at] = q;
+                        cov.road_k[at] = k as u8;
+                    }
+                }
+            }
+        }
+    }
+    for (w, (sh, _)) in land.woods.iter().enumerate() {
+        fill(&mut cov, sh, |cov, at, x, y| {
+            let wob = (fbm(x / 60.0, y / 60.0, 71, 3) as f64 - 0.5) * 60.0;
+            if sh.sdist(x, y) + wob > 0.0 {
+                cov.wood[at] = w as u8 + 1;
+            }
+        });
+    }
+    let mut next = 1u32;
+    for (sh, a) in &land.farms {
+        let size = a.density.max(200.0) * FT;
+        let (ca, sa) = (a.angle.to_radians().cos(), a.angle.to_radians().sin());
+        let base = next;
+        next += 5000;
+        fill(&mut cov, sh, |cov, at, x, y| {
+            if sh.sdist(x, y) < 6.0 {
+                return;
+            }
+            // the fields: long strips in bands turned to the rows' angle, each band's strips their own lengths, the
+            // edges bending gently (the old open-field patchwork)
+            let bend = (fbm(x / 900.0, y / 900.0, 85, 2) as f64 - 0.5) * 0.5;
+            let v = (-x * sa + y * ca) / size + bend;
+            let iv = v.floor() as i64;
+            let fv = v - iv as f64;
+            let len = 1.4 + 1.8 * hash(iv, 1, 81) as f64;
+            let u = (x * ca + y * sa) / (size * len) + hash(iv, 2, 83) as f64 * 7.0 + bend * 0.6;
+            let iu = u.floor() as i64;
+            let fu = u - iu as f64;
+            let edge = (fv.min(1.0 - fv) * size).min(fu.min(1.0 - fu) * size * len);
+            let id = base + ((iu * 73 + iv * 131).rem_euclid(4999)) as u32;
+            cov.field[at] = (id % 65535) as u16 + 1;
+            cov.field_edge[at] = (edge * 10.0).min(255.0) as u8;
+        });
+    }
+    cov
+}
+
+fn fill(cov: &mut Cover, sh: &Shape, mut f: impl FnMut(&mut Cover, usize, f64, f64)) {
+    let (n, half, cell) = (cov.n, cov.half, cov.cell);
+    let (i0, j0) = (((sh.line.lo[0] - 80.0 + half) / cell).floor().max(0.0) as usize, ((sh.line.lo[1] - 80.0 + half) / cell).floor().max(0.0) as usize);
+    let (i1, j1) = ((((sh.line.hi[0] + 80.0 + half) / cell).ceil() as usize).min(n), (((sh.line.hi[1] + 80.0 + half) / cell).ceil() as usize).min(n));
+    for j in j0..j1 {
+        let y = -half + (j as f64 + 0.5) * cell;
+        for i in i0..i1 {
+            let x = -half + (i as f64 + 0.5) * cell;
+            f(cov, j * n + i, x, y);
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ the look
+
+/// Each continent's colours: its ground's kinds, its trees, its sky.
+struct Look {
+    /// (base, dark, light) per ground kind, as stored (sRGB 0-1).
+    kinds: Vec<([f32; 3], [f32; 3], [f32; 3])>,
+    leaf: [[f32; 3]; 3],
+    leaf_dark: [f32; 3],
+    pine: [f32; 3],
+    water: [f32; 3],
+    absorb: [f32; 3],
+    sky: Sky,
+    fog: Fog,
+    sun: Sun,
+    ambient: [f32; 3],
+    snow_line: f64,
+    tree_line: f64,
+}
+
+// the ground kinds
+const GRASS: usize = 0;
+const DIRT: usize = 1;
+const ROCK: usize = 2;
+const SNOW: usize = 3;
+const GOLDEN: usize = 4;
+const SCRUB: usize = 5;
+const WHEAT: usize = 6;
+const CROP: usize = 7;
+const PLOWED: usize = 8;
+const COBBLE: usize = 9;
+const TRACK: usize = 10;
+const PEBBLES: usize = 11;
+const LITTER: usize = 12;
+const MEADOW: usize = 13;
+const KINDS: usize = 14;
+
+fn look(name: &str, time: &str) -> Look {
+    let evening = time == "evening";
+    let kinds = vec![
+        ([0.37, 0.45, 0.22], [0.23, 0.31, 0.13], [0.55, 0.60, 0.31]), // grass
+        ([0.46, 0.35, 0.24], [0.30, 0.22, 0.15], [0.62, 0.50, 0.36]), // dirt
+        ([0.52, 0.51, 0.52], [0.30, 0.30, 0.34], [0.72, 0.72, 0.73]), // rock
+        ([0.90, 0.93, 0.98], [0.70, 0.78, 0.90], [1.00, 1.00, 1.00]), // snow
+        ([0.66, 0.59, 0.40], [0.47, 0.41, 0.27], [0.80, 0.73, 0.52]), // golden grass
+        ([0.36, 0.36, 0.24], [0.22, 0.23, 0.15], [0.50, 0.47, 0.32]), // scrub
+        ([0.80, 0.66, 0.34], [0.58, 0.45, 0.22], [0.92, 0.82, 0.50]), // wheat
+        ([0.42, 0.56, 0.20], [0.26, 0.38, 0.12], [0.58, 0.70, 0.30]), // green crop
+        ([0.45, 0.33, 0.22], [0.28, 0.20, 0.13], [0.58, 0.45, 0.31]), // plowed
+        ([0.58, 0.55, 0.50], [0.36, 0.33, 0.30], [0.74, 0.71, 0.66]), // cobbles
+        ([0.60, 0.50, 0.36], [0.42, 0.34, 0.24], [0.74, 0.64, 0.48]), // a packed earth road
+        ([0.62, 0.60, 0.55], [0.40, 0.38, 0.35], [0.80, 0.78, 0.72]), // pebbles at the water
+        ([0.22, 0.24, 0.13], [0.12, 0.13, 0.08], [0.36, 0.34, 0.18]), // the woods' floor
+        ([0.44, 0.55, 0.24], [0.28, 0.38, 0.14], [0.62, 0.70, 0.34]), // lush meadow with flowers
+    ];
+    let _ = name;
+    Look {
+        kinds,
+        leaf: [[0.40, 0.58, 0.14], [0.45, 0.60, 0.16], [0.34, 0.52, 0.16]],
+        leaf_dark: [0.07, 0.17, 0.11],
+        pine: [0.13, 0.30, 0.13],
+        water: [0.02, 0.10, 0.12],
+        absorb: [0.40, 0.10, 0.08],
+        sky: Sky { zenith: if evening { [0.10, 0.18, 0.46] } else { [0.06, 0.28, 0.80] }, horizon: if evening { [0.98, 0.72, 0.52] } else { [0.78, 0.86, 0.96] }, ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.85, moon: 0.0 },
+        fog: Fog { color: if evening { [0.92, 0.74, 0.62] } else { [0.76, 0.85, 0.96] }, density: 0.00006, height_falloff: 0.0004, base_height: 0.0, max: 0.82, sun_glow: if evening { 0.5 } else { 0.2 } },
+        sun: Sun { direction: if evening { Vec3::new(0.75, 0.45, -0.22).normalize() } else { Vec3::new(0.45, 0.4, -0.62).normalize() }, color: if evening { [1.0, 0.78, 0.55] } else { [1.0, 0.95, 0.88] }, intensity: 3.0 },
+        ambient: if evening { [0.36, 0.32, 0.40] } else { [0.32, 0.36, 0.48] },
+        snow_line: 3800.0,
+        tree_line: 3200.0,
+    }
+}
+
+/// A painted ground picture (seamless, n x n, sRGB RGBA) of one kind: flat colour in soft patches, then its marks.
+fn painted(kind: usize, lk: &Look, n: usize) -> Vec<u8> {
+    let (base, dark, lite) = lk.kinds[kind];
+    let mut img = vec![[0f32; 3]; n * n];
+    let pn = |x: f32, y: f32, cells: i64, k: u64| -> f32 {
+        let (gx, gy) = (x * cells as f32, y * cells as f32);
+        let (xi, yi) = (gx.floor() as i64, gy.floor() as i64);
+        let (fx, fy) = (gx - xi as f32, gy - yi as f32);
+        let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+        let h = |a: i64, b: i64| hash(a.rem_euclid(cells), b.rem_euclid(cells), k);
+        let a = h(xi, yi) + (h(xi + 1, yi) - h(xi, yi)) * sx;
+        let b = h(xi, yi + 1) + (h(xi + 1, yi + 1) - h(xi, yi + 1)) * sx;
+        a + (b - a) * sy
+    };
+    let mix = |a: [f32; 3], b: [f32; 3], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t];
+    for j in 0..n {
+        for i in 0..n {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            let patch = pn(u, v, 4, 3 + kind as u64) * 0.6 + pn(u, v, 9, 5 + kind as u64) * 0.4;
+            let t = ((patch - 0.5) * 2.2).clamp(-1.0, 1.0);
+            img[j * n + i] = if t < 0.0 { mix(base, dark, -t * 0.5) } else { mix(base, lite, t * 0.35) };
+            // rows across the fields (along u): furrows and the crop's lines
+            if kind == WHEAT || kind == CROP || kind == PLOWED {
+                let rows = if kind == PLOWED { 64.0 } else { 40.0 };
+                let r = (v * rows).fract();
+                let furrow = if r < 0.35 { 0.72 } else if r < 0.5 { 0.86 } else { 1.0 + (r - 0.5) * 0.25 };
+                let c = &mut img[j * n + i];
+                for k in 0..3 {
+                    c[k] *= furrow;
+                }
+            }
+            if kind == COBBLE {
+                // cobbles: rounded stones in rows, dark gaps
+                let (gx, gy) = (u * 22.0, v * 30.0);
+                let row = gy.floor();
+                let gx = gx + if row as i64 % 2 == 0 { 0.0 } else { 0.5 };
+                let (fx, fy) = (gx.fract() - 0.5, gy.fract() - 0.5);
+                let d = (fx * fx * 1.4 + fy * fy).sqrt();
+                let tone = 0.85 + hash(gx.floor() as i64, row as i64, 91) * 0.3;
+                let c = &mut img[j * n + i];
+                if d > 0.44 {
+                    *c = mix(*c, dark, 0.8);
+                } else {
+                    for k in 0..3 {
+                        c[k] *= tone * (1.05 - d * 0.35);
+                    }
+                }
+            }
+        }
+    }
+    let mut put = |x: f32, y: f32, c: [f32; 3], a: f32| {
+        let (xi, yi) = ((x.round() as i64).rem_euclid(n as i64) as usize, (y.round() as i64).rem_euclid(n as i64) as usize);
+        let p = &mut img[yi * n + xi];
+        for k in 0..3 {
+            p[k] += (c[k] - p[k]) * a;
+        }
+    };
+    let mut seed = 0x51EDu64 + kind as u64 * 7919;
+    let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as f32) / (1u64 << 31) as f32 };
+    match kind {
+        GRASS | GOLDEN | SCRUB | MEADOW | CROP | WHEAT => {
+            for pass in 0..2 {
+                for _ in 0..(n * n / if kind == WHEAT || kind == CROP { 120 } else { 30 }) {
+                    let (x, y) = (rnd() * n as f32, rnd() * n as f32);
+                    let len = 5.0 + rnd() * 9.0;
+                    let lean = -0.5 + rnd() * 0.5;
+                    let c = if pass == 0 { dark } else { [lite[0] * (0.85 + rnd() * 0.2), lite[1] * (0.9 + rnd() * 0.15), lite[2]] };
+                    let steps = (len * 1.5) as usize;
+                    for s in 0..steps {
+                        let f = s as f32 / steps as f32;
+                        put(x + lean * f * len + f * f * 2.0 * lean, y - f * len, c, 0.7 * (1.0 - f * 0.5));
+                    }
+                }
+            }
+            if kind == MEADOW {
+                // flowers: small dabs of white, yellow and pale violet
+                for _ in 0..(n * n / 900) {
+                    let (x, y) = (rnd() * n as f32, rnd() * n as f32);
+                    let c = [[0.95, 0.95, 0.92], [0.96, 0.84, 0.30], [0.74, 0.62, 0.86]][(rnd() * 3.0) as usize % 3];
+                    for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)] {
+                        put(x + dx, y + dy, c, 0.9);
+                    }
+                }
+            }
+        }
+        DIRT | TRACK | PEBBLES | PLOWED => {
+            let count = if kind == PEBBLES { n * n / 60 } else { n * n / 260 };
+            for _ in 0..count {
+                let (x, y, r) = (rnd() * n as f32, rnd() * n as f32, if kind == PEBBLES { 1.5 + rnd() * 3.0 } else { 1.0 + rnd() * 2.5 });
+                let c = [lite[0] * (0.8 + rnd() * 0.3), lite[1] * (0.8 + rnd() * 0.3), lite[2] * (0.8 + rnd() * 0.3)];
+                for dy in -(r as i32) - 1..=(r as i32) + 1 {
+                    for dx in -(r as i32) - 1..=(r as i32) + 1 {
+                        let d = ((dx * dx + dy * dy) as f32).sqrt();
+                        if d <= r {
+                            let shade = if dy < 0 { 1.0 } else { 0.78 };
+                            put(x + dx as f32, y + dy as f32, [c[0] * shade, c[1] * shade, c[2] * shade], 0.9);
+                        }
+                    }
+                }
+            }
+            if kind == TRACK {
+                // two wheel ruts along u
+                for j in 0..n {
+                    let v = j as f32 / n as f32;
+                    for rut in [0.3f32, 0.7] {
+                        let d = (v - rut).abs();
+                        if d < 0.05 {
+                            for i in 0..n {
+                                let p = &mut img[j * n + i];
+                                for k in 0..3 {
+                                    p[k] *= 0.86 + d * 2.8;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        ROCK => {
+            for j in 0..n {
+                for i in 0..n {
+                    let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+                    let f = pn(u + pn(u, v, 3, 41) * 0.2, v, 6, 43);
+                    let band = ((f * 5.0).floor() / 5.0 - 0.5) * 0.35;
+                    let p = &mut img[j * n + i];
+                    for k in 0..3 {
+                        p[k] *= 1.0 + band;
+                    }
+                    if (pn(u, v, 7, 47) - 0.5).abs() < 0.012 {
+                        *p = [dark[0] * 0.6, dark[1] * 0.6, dark[2] * 0.6];
+                    }
+                }
+            }
+        }
+        LITTER => {
+            for _ in 0..(n * n / 120) {
+                let (x, y) = (rnd() * n as f32, rnd() * n as f32);
+                let c = [[0.42, 0.30, 0.14], [0.30, 0.34, 0.14], [0.50, 0.40, 0.18]][(rnd() * 3.0) as usize % 3];
+                for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+                    put(x + dx, y + dy, c, 0.8);
+                }
+            }
+        }
+        _ => {
+            for _ in 0..(n * n / 400) {
+                put(rnd() * n as f32, rnd() * n as f32, [1.0, 1.0, 1.0], 1.0);
+            }
+        }
+    }
+    img.iter().flat_map(|c| [(c[0].clamp(0.0, 1.0) * 255.0) as u8, (c[1].clamp(0.0, 1.0) * 255.0) as u8, (c[2].clamp(0.0, 1.0) * 255.0) as u8, 255]).collect()
+}
+
+// ------------------------------------------------------------------------------------------------ the ground's pages
+
+struct Ground {
+    land: std::sync::Arc<Land>,
+    look: std::sync::Arc<Look>,
+    half: f64,
+    pages: u32,
+    pics: Vec<(Vec<u8>, usize, f32, [f32; 3])>,
+}
+
+impl Ground {
+    /// Each kind's share at a point from the land alone (height, slope, damp and dry, the water's edge).
+    fn base_weights(&self, x: f64, y: f64) -> [f32; KINDS] {
+        let l = &self.land;
+        let e = l.height(x, y) + l.f.base * FT;
+        let ew = e + (fbm(x / 700.0, y / 700.0, 61, 4) as f64 - 0.5) * 600.0;
+        let d = 6.0;
+        let slope = ((l.height(x + d, y) - l.height(x - d, y)).powi(2) + (l.height(x, y + d) - l.height(x, y - d)).powi(2)).sqrt() / (2.0 * d);
+        let snow = ((ew - self.look.snow_line) / 250.0).clamp(0.0, 1.0) as f32;
+        let rock = (((ew - (self.look.snow_line - 800.0)) / 600.0).clamp(0.0, 1.0).max(((slope - 0.5) / 0.25).clamp(0.0, 1.0))) as f32 * (1.0 - snow);
+        let dirt = ((fbm(x / 35.0, y / 35.0, 77, 4) - 0.66) * 5.0).clamp(0.0, 1.0) * (1.0 - rock) * (1.0 - snow);
+        let mut rest = (1.0 - snow - rock - dirt).max(0.0);
+        let mut w = [0f32; KINDS];
+        // at the water: pebbles and wet ground
+        if let Some(level) = l.water_level_near(x, y) {
+            let above = l.height(x, y) - level;
+            let peb = (1.0 - (above / 1.4).clamp(0.0, 1.0)) as f32 * rest;
+            w[PEBBLES] = peb;
+            rest -= peb;
+        }
+        let damp = fbm(x / 5200.0, y / 5200.0, 151, 4) + fbm(x / 900.0, y / 900.0, 157, 3) * 0.35 - (e / 3000.0) as f32;
+        let dry = ((0.25 - damp) * 4.0).clamp(0.0, 1.0);
+        let scrub = ((fbm(x / 260.0, y / 260.0, 163, 4) - 0.62) * 4.0).clamp(0.0, 1.0) * 0.7;
+        let lush = ((fbm(x / 180.0, y / 180.0, 167, 3) - 0.55) * 4.0).clamp(0.0, 1.0) * (1.0 - dry);
+        w[GRASS] = rest * (1.0 - dry) * (1.0 - scrub) * (1.0 - lush);
+        w[MEADOW] = rest * (1.0 - scrub) * lush;
+        w[GOLDEN] = rest * dry * (1.0 - scrub) * (1.0 - lush);
+        w[SCRUB] = rest * scrub;
+        w[DIRT] = dirt;
+        w[ROCK] = rock;
+        w[SNOW] = snow;
+        w
+    }
+
+    /// The cover's kinds over the land's: fields, woods, roads (`fine`: at this exact point; else the cell's).
+    fn cover(&self, x: f64, y: f64, w: &mut [f32; KINDS]) -> f32 {
+        let Some(cov) = &self.land.cover else { return 0.0 };
+        let Some(at) = cov.idx(x, y) else { return 0.0 };
+        let mut angle = 0.0f32;
+        let blend = |w: &mut [f32; KINDS], k: usize, a: f32| {
+            for v in w.iter_mut() {
+                *v *= 1.0 - a;
+            }
+            w[k] += a;
+        };
+        if cov.wood[at] > 0 {
+            blend(w, LITTER, 0.82);
+        }
+        // inside a walled town: paving and packed earth; in a village's middle: worn earth
+        for t in &self.land.towns {
+            let d = ((x - t.at[0] * FT).powi(2) + (y - t.at[1] * FT).powi(2)).sqrt() / (t.radius * FT);
+            if t.walls && d < 1.0 {
+                let pave = if d < 0.12 { 1.0 } else { ((fbm(x / 14.0, y / 14.0, 173, 3) - 0.35) * 3.0).clamp(0.0, 1.0) };
+                blend(w, TRACK, 0.9 * (1.0 - pave));
+                blend(w, COBBLE, 0.9 * pave);
+            } else if !t.walls && d < 0.45 {
+                blend(w, DIRT, (0.55 * (1.0 - d / 0.45)) as f32);
+            }
+        }
+        let fid = cov.field[at];
+        if fid > 0 {
+            let edge = cov.field_edge[at] as f32 / 10.0;
+            let inner = ((edge - 1.2) / 1.0).clamp(0.0, 1.0);
+            let h = hash(fid as i64, 3, 97);
+            let farm = self.land.farms.iter().find(|(sh, _)| sh.inside(x, y));
+            let mix = farm.map(|(_, a)| a.kind.as_str()).unwrap_or("mixed");
+            let k = match mix {
+                "wheat" => if h < 0.6 { WHEAT } else if h < 0.85 { CROP } else { PLOWED },
+                "green" => if h < 0.6 { CROP } else if h < 0.8 { MEADOW } else { WHEAT },
+                "meadow" => if h < 0.7 { MEADOW } else { GRASS },
+                _ => [WHEAT, CROP, PLOWED, MEADOW, WHEAT, CROP, GOLDEN][(h * 7.0) as usize % 7],
+            };
+            angle = farm.map(|(_, a)| a.angle as f32).unwrap_or(0.0) + if hash(fid as i64, 5, 99) < 0.3 { 90.0 } else { 0.0 };
+            blend(w, k, inner * 0.97);
+        }
+        let (d, rk) = cov.road_dist(x, y);
+        let edge_d = d - 12.0;
+        if edge_d < 1.5 {
+            let road = &self.land.roads[rk.min(self.land.roads.len() - 1)].1;
+            let k = if road.kind == "dirt" { TRACK } else { COBBLE };
+            let a = (1.0 - ((edge_d + 0.6 + (fbm(x / 6.0, y / 6.0, 171, 3) as f64 - 0.5) * 0.6) / 1.6).clamp(0.0, 1.0)) as f32;
+            blend(w, k, a);
+            // the verges: worn earth along the road's edge
+            let verge = (1.0 - ((edge_d - 0.4).abs() / 1.6).clamp(0.0, 1.0)) as f32 * 0.45;
+            if k == TRACK || road.kind == "paved" {
+                blend(w, DIRT, verge * (1.0 - a));
+            }
+            if rk < self.land.roads.len() {
+                let (_, dir) = self.land.roads[rk].0.at(self.land.roads[rk].0.dist(x, y).1);
+                angle = (dir[1].atan2(dir[0]) as f32).to_degrees();
+            }
+        }
+        angle
+    }
+
+    fn far_colour(&self, x: f64, y: f64) -> [f32; 3] {
+        let mut w = self.base_weights(x, y);
+        self.cover(x, y, &mut w);
+        let mut c = [0f32; 3];
+        for k in 0..KINDS {
+            for ch in 0..3 {
+                c[ch] += self.pics[k].3[ch] * w[k];
+            }
+        }
+        c
+    }
+}
+
+impl hearth_render::vt::PageSource for Ground {
+    fn pages(&self) -> u32 {
+        self.pages
+    }
+    fn page(&self, mip: u32, px: u32, py: u32) -> Option<Vec<u8>> {
+        use hearth_render::vt::PAGE;
+        let n = (self.pages >> mip).max(1);
+        if px >= n || py >= n {
+            return None;
+        }
+        let size = 2.0 * self.half;
+        let page_size = size / n as f64;
+        let texel = (page_size / PAGE as f64) as f32;
+        let (x0, y0) = (-self.half + px as f64 * page_size, -self.half + py as f64 * page_size);
+        const GN: usize = 9;
+        let grid: Vec<[f32; KINDS]> = (0..GN * GN).map(|k| self.base_weights(x0 + page_size * (k % GN) as f64 / (GN - 1) as f64, y0 + page_size * (k / GN) as f64 / (GN - 1) as f64)).collect();
+        let mut out = vec![0u8; (PAGE * PAGE * 4) as usize];
+        for ty in 0..PAGE {
+            for tx in 0..PAGE {
+                let (fx, fy) = ((tx as f64 + 0.5) / PAGE as f64, (ty as f64 + 0.5) / PAGE as f64);
+                let (wx, wy) = (x0 + fx * page_size, y0 + fy * page_size);
+                let (gx, gy) = (fx * (GN - 1) as f64, fy * (GN - 1) as f64);
+                let (i0, j0) = ((gx as usize).min(GN - 2), (gy as usize).min(GN - 2));
+                let (ax, ay) = ((gx - i0 as f64) as f32, (gy - j0 as f64) as f32);
+                let mut w = [0f32; KINDS];
+                for k in 0..KINDS {
+                    w[k] = (grid[j0 * GN + i0][k] * (1.0 - ax) + grid[j0 * GN + i0 + 1][k] * ax) * (1.0 - ay) + (grid[(j0 + 1) * GN + i0][k] * (1.0 - ax) + grid[(j0 + 1) * GN + i0 + 1][k] * ax) * ay;
+                }
+                let angle = self.cover(wx, wy, &mut w).to_radians();
+                let (ca, sa) = (angle.cos() as f64, angle.sin() as f64);
+                let patch = 0.88 + fbm(wx / 80.0, wy / 80.0, 141, 3) * 0.24;
+                let mut c = [0f32; 3];
+                for k in 0..KINDS {
+                    if w[k] <= 1e-4 {
+                        continue;
+                    }
+                    let (pic, pn, metres, avg) = &self.pics[k];
+                    let p = if texel > metres / 4.0 {
+                        *avg
+                    } else {
+                        // rows and ruts follow the field's or road's way; the rest lie as they are
+                        let (ux, uy) = if matches!(k, WHEAT | CROP | PLOWED | TRACK | COBBLE) { (wx * ca + wy * sa, -wx * sa + wy * ca) } else { (wx, wy) };
+                        let u = (ux as f32 / metres).rem_euclid(1.0);
+                        let v = 1.0 - (uy as f32 / metres).rem_euclid(1.0);
+                        let (ix, iy) = (((u * *pn as f32) as usize).min(pn - 1), ((v * *pn as f32) as usize).min(pn - 1));
+                        let o = (iy * pn + ix) * 4;
+                        [pic[o] as f32, pic[o + 1] as f32, pic[o + 2] as f32]
+                    };
+                    for ch in 0..3 {
+                        c[ch] += p[ch] * w[k];
+                    }
+                }
+                let o = ((ty * PAGE + tx) * 4) as usize;
+                for ch in 0..3 {
+                    out[o + ch] = (c[ch] * patch).round().clamp(0.0, 255.0) as u8;
+                }
+                out[o + 3] = 255;
+            }
+        }
+        Some(out)
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ building
+
+/// Everything built, one mesh per surface (each house, wall and tower moved into place and added in).
+#[derive(Default)]
+struct Built {
+    parts: HashMap<Surface, MeshData>,
+    /// Each surface's colour tint where it isn't white (shutters, awnings by the house).
+    tinted: Vec<(Surface, [f32; 3], MeshData)>,
+}
+
+impl Built {
+    fn add(&mut self, b: &Building, t: Mat4) {
+        for (s, m) in &b.parts {
+            let dst = self.parts.entry(*s).or_default();
+            append(dst, m, t);
+        }
+    }
+    fn add_tinted(&mut self, b: &Building, t: Mat4, shutter: [f32; 3], awning: [f32; 3]) {
+        for (s, m) in &b.parts {
+            match s {
+                Surface::Shutter | Surface::Awning => {
+                    let tint = if *s == Surface::Shutter { shutter } else { awning };
+                    let mut mm = MeshData::default();
+                    append(&mut mm, m, t);
+                    self.tinted.push((*s, tint, mm));
+                }
+                _ => {
+                    let dst = self.parts.entry(*s).or_default();
+                    append(dst, m, t);
+                }
+            }
+        }
+    }
+}
+
+fn append(dst: &mut MeshData, m: &MeshData, t: Mat4) {
+    let base = dst.vertices.len() as u32;
+    let nm = Mat4::from_quat(Quat::from_mat4(&t));
+    for v in &m.vertices {
+        let p = t.transform_point3(Vec3::from(v.pos));
+        let n = nm.transform_vector3(Vec3::from(v.normal));
+        dst.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: v.uv });
+    }
+    dst.indices.extend(m.indices.iter().map(|i| i + base));
+}
+
+// ------------------------------------------------------------------------------------------------ grass and crops
+
+/// A painted card of plants (sRGB RGBA, cut out by alpha, the bottom at v = 1): 0 grass blades, 1 wheat stalks with
+/// their ears, 2 a low leafy crop, 3 grass with flowers, 4 dry golden grass.
+fn plants_picture(kind: usize, n: usize) -> Vec<u8> {
+    let mut img = vec![[0f32; 4]; n * n];
+    let mut seed = 0xA11CEu64 + kind as u64 * 977;
+    let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as f32) / (1u64 << 31) as f32 };
+    let (dark, lite): ([f32; 3], [f32; 3]) = match kind {
+        1 => ([0.55, 0.42, 0.18], [0.95, 0.82, 0.46]),
+        2 => ([0.16, 0.30, 0.08], [0.50, 0.68, 0.24]),
+        4 => ([0.46, 0.40, 0.20], [0.86, 0.78, 0.50]),
+        _ => ([0.16, 0.28, 0.08], [0.58, 0.70, 0.26]),
+    };
+    let blades = match kind { 1 => 70, 2 => 26, _ => 90 };
+    for b in 0..blades {
+        let x0 = 0.04 + rnd() * 0.92;
+        let tall = match kind { 1 => 0.7 + rnd() * 0.25, 2 => 0.35 + rnd() * 0.3, _ => 0.45 + rnd() * 0.5 };
+        let lean = (rnd() - 0.5) * 0.35;
+        let width = match kind { 2 => 0.05, 1 => 0.012, _ => 0.018 } * (0.8 + rnd() * 0.5);
+        let shade = 0.75 + rnd() * 0.25 + if b % 3 == 0 { -0.15 } else { 0.0 };
+        let steps = n;
+        for st in 0..steps {
+            let f = st as f32 / steps as f32; // 0 at the root, 1 at the tip
+            if f > tall {
+                break;
+            }
+            let ft = f / tall;
+            let x = x0 + lean * ft * ft;
+            let half = width * (1.0 - ft * if kind == 2 { 0.3 } else { 0.95 }) * 0.5;
+            let c = [dark[0] + (lite[0] - dark[0]) * ft, dark[1] + (lite[1] - dark[1]) * ft, dark[2] + (lite[2] - dark[2]) * ft];
+            let y = 1.0 - f;
+            let (i0, i1) = (((x - half) * n as f32) as i64, ((x + half) * n as f32) as i64 + 1);
+            for i in i0..=i1 {
+                if i < 0 || i >= n as i64 {
+                    continue;
+                }
+                let j = ((y * n as f32) as usize).min(n - 1);
+                img[j * n + i as usize] = [c[0] * shade, c[1] * shade, c[2] * shade, 1.0];
+            }
+        }
+        if kind == 1 {
+            // the ear: a fat golden head at the stalk's tip
+            let x = x0 + lean;
+            let (cy, h) = (1.0 - tall + 0.06, 0.12);
+            for j in ((cy - h / 2.0) * n as f32) as i64..((cy + h / 2.0) * n as f32) as i64 {
+                for i in ((x - 0.022) * n as f32) as i64..((x + 0.022) * n as f32) as i64 {
+                    if i >= 0 && j >= 0 && (i as usize) < n && (j as usize) < n {
+                        let grain = if (j / 3 + i / 2) % 2 == 0 { 1.0 } else { 0.86 };
+                        img[j as usize * n + i as usize] = [0.96 * grain, 0.80 * grain, 0.40 * grain, 1.0];
+                    }
+                }
+            }
+        }
+        if kind == 3 && b % 6 == 0 {
+            let x = x0 + lean;
+            let cy = 1.0 - tall;
+            let col = [[0.98, 0.97, 0.92], [0.98, 0.86, 0.30], [0.78, 0.64, 0.92], [0.96, 0.58, 0.62]][b / 6 % 4];
+            for j in ((cy - 0.03) * n as f32) as i64..((cy + 0.03) * n as f32) as i64 {
+                for i in ((x - 0.03) * n as f32) as i64..((x + 0.03) * n as f32) as i64 {
+                    let (dx, dy) = (i as f32 / n as f32 - x, j as f32 / n as f32 - cy);
+                    if i >= 0 && j >= 0 && (i as usize) < n && (j as usize) < n && dx * dx + dy * dy < 0.0008 {
+                        img[j as usize * n + i as usize] = [col[0], col[1], col[2], 1.0];
+                    }
+                }
+            }
+        }
+    }
+    img.iter().flat_map(|c| [(c[0].clamp(0.0, 1.0) * 255.0) as u8, (c[1].clamp(0.0, 1.0) * 255.0) as u8, (c[2].clamp(0.0, 1.0) * 255.0) as u8, (c[3] * 255.0) as u8]).collect()
+}
+
+/// A tuft: three crossed upright cards 1 wide and 1 tall, lit as if facing up (so a field of them shades as one).
+fn tuft_mesh() -> MeshData {
+    let mut m = MeshData::default();
+    for k in 0..3 {
+        let a = k as f32 / 3.0 * std::f32::consts::PI;
+        let (dx, dy) = (a.cos() * 0.5, a.sin() * 0.5);
+        let base = m.vertices.len() as u32;
+        let n = [0.0, 0.0, 1.0];
+        m.vertices.push(Vertex { pos: [-dx, -dy, 0.0], normal: n, uv: [0.0, 1.0] });
+        m.vertices.push(Vertex { pos: [dx, dy, 0.0], normal: n, uv: [1.0, 1.0] });
+        m.vertices.push(Vertex { pos: [dx * 1.15, dy * 1.15, 1.0], normal: n, uv: [1.0, 0.0] });
+        m.vertices.push(Vertex { pos: [-dx * 1.15, -dy * 1.15, 1.0], normal: n, uv: [0.0, 0.0] });
+        m.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    m
+}
+
+// ------------------------------------------------------------------------------------------------ main
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let path = std::path::PathBuf::from(args.get(1).expect("the region's file"));
+    let out = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "region".into()));
+    std::fs::create_dir_all(&out).expect("the pictures' folder");
+    let (w, ht) = std::env::var("SIZE").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((1920u32, 1080u32));
+    let t0 = std::time::Instant::now();
+    let mut land = load(&path);
+    let half = land.f.half * FT;
+    let lk = std::sync::Arc::new(look(&land.f.look, &land.f.time));
+    let wanted: Vec<String> = args.get(3).map(|s| s.split(',').map(String::from).collect()).unwrap_or_else(|| land.f.views.iter().map(|v| v.name.clone()).collect());
+    land.cover = Some(make_cover(&land, half));
+    eprintln!("cover drawn ({:.0} s)", t0.elapsed().as_secs_f32());
+    let land = std::sync::Arc::new(land);
+    let gz = |x: f64, y: f64| -> f32 { (land.height(x, y) - Land::drop(x, y)) as f32 };
+
+    // the ground's meshes: the detailed square at 8 m, the far land out to 190 miles at 1.2 km round it
+    let make = |half_m: f64, n: usize, hole: f64, sink: f32| -> MeshData {
+        let step = 2.0 * half_m / n as f64;
+        let hs: Vec<f32> = (0..(n + 1) * (n + 1)).map(|k| {
+            let (i, j) = (k % (n + 1), k / (n + 1));
+            gz(-half_m + i as f64 * step, -half_m + j as f64 * step)
+        }).collect();
+        let mut verts = Vec::with_capacity((n + 1) * (n + 1));
+        for j in 0..=n {
+            for i in 0..=n {
+                let z = hs[j * (n + 1) + i];
+                let zx = hs[j * (n + 1) + (i + 1).min(n)] - hs[j * (n + 1) + i.saturating_sub(1)];
+                let zy = hs[(j + 1).min(n) * (n + 1) + i] - hs[j.saturating_sub(1) * (n + 1) + i];
+                let nrm = Vec3::new(-zx / (2.0 * step) as f32, -zy / (2.0 * step) as f32, 1.0).normalize();
+                verts.push(Vertex { pos: [(-half_m + i as f64 * step) as f32, (-half_m + j as f64 * step) as f32, z - sink], normal: nrm.into(), uv: [i as f32 / n as f32, 1.0 - j as f32 / n as f32] });
+            }
+        }
+        let mut idx = Vec::new();
+        for j in 0..n {
+            for i in 0..n {
+                let (x, y) = (-half_m + (i as f64 + 0.5) * step, -half_m + (j as f64 + 0.5) * step);
+                if hole > 0.0 && x.abs() < hole && y.abs() < hole {
+                    continue;
+                }
+                let a = (j * (n + 1) + i) as u32;
+                let (b, c) = (a + 1, a + (n + 1) as u32);
+                idx.extend([a, b, c, b, c + 1, c]);
+            }
+        }
+        MeshData { vertices: verts, indices: idx, ..MeshData::default() }
+    };
+    let near_n = ((2.0 * half / 8.0) as usize).min(1400);
+    let near_mesh = make(half, near_n, 0.0, 0.0);
+    let near_step = 2.0 * half / near_n as f64;
+    let near_h: Vec<f32> = near_mesh.vertices.iter().map(|v| v.pos[2]).collect();
+    // the ground's height as the near mesh draws it (on its own two triangles a square), for setting things on it
+    let mz = |x: f64, y: f64| -> f32 {
+        let (gx, gy) = ((x + half) / near_step, (y + half) / near_step);
+        let (i, j) = (gx.floor().clamp(0.0, (near_n - 1) as f64) as usize, gy.floor().clamp(0.0, (near_n - 1) as f64) as usize);
+        let (fx, fy) = ((gx - i as f64).clamp(0.0, 1.0) as f32, (gy - j as f64).clamp(0.0, 1.0) as f32);
+        let c = |di: usize, dj: usize| near_h[(j + dj) * (near_n + 1) + i + di];
+        let (za, zb, zc, zd) = (c(0, 0), c(1, 0), c(0, 1), c(1, 1));
+        if fx + fy <= 1.0 { za + (zb - za) * fx + (zc - za) * fy } else { zd + (zc - zd) * (1.0 - fx) + (zb - zd) * (1.0 - fy) }
+    };
+    let far_half = 300_000.0;
+    let far_mesh = make(far_half, 600, half - 400.0, 2.0);
+    eprintln!("ground built ({:.0} s)", t0.elapsed().as_secs_f32());
+
+    let pics: Vec<(Vec<u8>, usize, f32, [f32; 3])> = (0..KINDS).map(|k| {
+        let n = 512;
+        let p = painted(k, &lk, n);
+        let metres = match k { ROCK => 10.0, SNOW => 8.0, COBBLE => 4.0, TRACK => 4.5, WHEAT | CROP => 9.0, PLOWED => 7.0, _ => 6.0 };
+        let mut avg = [0f32; 3];
+        for c in p.chunks(4) {
+            for ch in 0..3 {
+                avg[ch] += c[ch] as f32;
+            }
+        }
+        (p, n, metres, avg.map(|v| v / (n * n) as f32))
+    }).collect();
+    let ground = std::sync::Arc::new(Ground { land: land.clone(), look: lk.clone(), half, pages: 1024, pics });
+    let picture = |half_m: f64, n: usize| -> Vec<u8> {
+        let mut px = Vec::with_capacity(n * n * 4);
+        for j in 0..n {
+            for i in 0..n {
+                let (x, y) = (-half_m + (i as f64 + 0.5) / n as f64 * 2.0 * half_m, half_m - (j as f64 + 0.5) / n as f64 * 2.0 * half_m);
+                let mut c = ground.far_colour(x, y);
+                // the far land's own woods and fields (beyond the region, by rule)
+                if x.abs() > half || y.abs() > half {
+                    let wood = ((fbm(x / 4000.0, y / 4000.0, 181, 4) - 0.55) * 5.0).clamp(0.0, 0.8);
+                    let fields = fbm(x / 600.0, y / 600.0, 187, 2);
+                    let e = land.height(x, y) + land.f.base * FT;
+                    if e < lk.tree_line {
+                        c = [c[0] * (1.0 - wood) + 55.0 * wood, c[1] * (1.0 - wood) + 70.0 * wood, c[2] * (1.0 - wood) + 40.0 * wood];
+                        let f = 0.9 + fields * 0.2;
+                        c = [c[0] * f, c[1] * f, c[2] * f];
+                    }
+                }
+                px.extend_from_slice(&[c[0].clamp(0.0, 255.0) as u8, c[1].clamp(0.0, 255.0) as u8, c[2].clamp(0.0, 255.0) as u8, 255]);
+            }
+        }
+        px
+    };
+    let mut r = Renderer::headless(w, ht).expect("a graphics card (or lavapipe)");
+    let toon = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], roughness: 0.9, kind: MaterialKind::Toon, ink: false, ..Material::default() };
+    let near_tex = r.add_texture(&picture(half, 2048), 2048, 2048).expect("near ground");
+    let far_tex = r.add_texture(&picture(far_half, 2048), 2048, 2048).expect("far ground");
+    eprintln!("ground pictures ({:.0} s)", t0.elapsed().as_secs_f32());
+    r.set_virtual_texture(ground.clone(), hearth_render::vt::VtArea { min: glam::Vec2::splat(-half as f32), size: glam::Vec2::splat(2.0 * half as f32) });
+    let shade = Some([0.62, 0.68, 0.86]);
+    let mut objs: Vec<Object> = vec![
+        Object { mesh: r.add_mesh(&near_mesh).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(near_tex), virtual_texture: true, shade, ..toon([1.0, 1.0, 1.0]) } },
+        Object { mesh: r.add_mesh(&far_mesh).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(far_tex), shade, ..toon([1.0, 1.0, 1.0]) } },
+    ];
+    let cov = land.cover.as_ref().unwrap();
+    let on_road = |x: f64, y: f64, pad: f64| -> bool {
+        let (d, k) = cov.road_dist(x, y);
+        let _ = k;
+        d - 12.0 < pad
+    };
+
+    // ---------------------------------------------------------------- the built things
+    let mut built = Built::default();
+    let mut fountains: Vec<(Vec3, f32)> = Vec::new();
+    let mut occupied: std::collections::HashSet<(i64, i64)> = std::collections::HashSet::new();
+    let claim = |occ: &mut std::collections::HashSet<(i64, i64)>, c: Vec3, rot: f32, w: f32, d: f32, test: bool| -> bool {
+        // the footprint (front at y = 0, depth toward +y) in 2 m cells
+        let (ca, sa) = (rot.cos(), rot.sin());
+        let mut cells = Vec::new();
+        let mut u = -w / 2.0;
+        while u <= w / 2.0 {
+            let mut v = 0.0;
+            while v <= d {
+                let (x, y) = (c.x + u * ca - v * sa, c.y + u * sa + v * ca);
+                cells.push(((x / 2.0).floor() as i64, (y / 2.0).floor() as i64));
+                v += 1.5;
+            }
+            u += 1.5;
+        }
+        if test && cells.iter().any(|k| occ.contains(k)) {
+            return false;
+        }
+        occ.extend(cells);
+        true
+    };
+    // castles first (they claim their ground)
+    for c in &land.castles {
+        let (x, y) = (c.at[0] * FT, c.at[1] * FT);
+        let k = c.size.max(0.3) as f32;
+        let rot = (c.facing as f32).to_radians();
+        let z = gz(x, y);
+        built.add(&hearth_game::landmarks::castle(c.seed + 1, k), Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.3)) * Mat4::from_rotation_z(rot));
+        let half_c = 80.0 * k;
+        let mut v = -half_c;
+        while v < half_c {
+            let mut u = -half_c;
+            while u < half_c {
+                occupied.insert((((x as f32 + u) / 2.0).floor() as i64, ((y as f32 + v) / 2.0).floor() as i64));
+                u += 2.0;
+            }
+            v += 2.0;
+        }
+    }
+    // the house kinds: 64 townhouses, made once and placed many times
+    let specs: Vec<hearth_game::town::HouseSpec> = (0..64u64).map(|k| hearth_game::town::HouseSpec::random(k * 7919 + 13)).collect();
+    let houses: Vec<Building> = specs.iter().map(hearth_game::town::house).collect();
+    let mut house_count = 0;
+    for t in &land.towns {
+        let (cx, cy) = (t.at[0] * FT, t.at[1] * FT);
+        let rad = t.radius * FT;
+        let village = t.kind == "village";
+        // the temple on the square (or at the village's middle)
+        {
+            let size = if t.kind == "capital" { 1.6 } else if village { 0.8 } else { 1.1 };
+            let (x, y) = (cx + 28.0 * size, cy + 6.0);
+            let rot = (hash(t.seed as i64, 1, 3) * 4.0).floor() * std::f32::consts::FRAC_PI_2;
+            built.add(&hearth_game::landmarks::temple(t.seed, size as f32), Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.4)) * Mat4::from_rotation_z(rot));
+            claim(&mut occupied, Vec3::new(x as f32, y as f32 - 14.0, 0.0), 0.0, 30.0 * size as f32, 52.0 * size as f32, false);
+            // the square itself stays open, with a fountain in it
+            if !village {
+                let f = if t.kind == "capital" { 1.4 } else { 1.0 };
+                built.add(&hearth_game::landmarks::fountain(f), Mat4::from_translation(Vec3::new(cx as f32, cy as f32 - 8.0, gz(cx, cy - 8.0) - 0.2)));
+                fountains.push((Vec3::new(cx as f32, cy as f32 - 8.0, gz(cx, cy - 8.0) - 0.2 + 0.75 * f), 4.9 * f));
+            }
+            claim(&mut occupied, Vec3::new(cx as f32, cy as f32 - 26.0, 0.0), 0.0, 44.0, 52.0, false);
+        }
+        // houses along every road and street inside the town, both sides, fronts to the road
+        for (l, road, _) in &land.roads {
+            let hw = road.width * FT / 2.0;
+            let len = l.len();
+            for side in [-1.0f64, 1.0] {
+                let mut s = 4.0;
+                while s < len {
+                    let (p, dir) = l.at(s);
+                    let d = ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt();
+                    if d > rad * if village { 1.0 } else { 0.97 } {
+                        s += 8.0;
+                        continue;
+                    }
+                    let k = (hash((s * 3.0) as i64, (side * 5.0) as i64 + t.seed as i64, 7) * 63.0) as usize;
+                    let spec = &specs[k];
+                    let gap = if village { 8.0 + hash(s as i64, 3, t.seed) as f64 * 14.0 } else if d < rad * 0.55 { 0.15 } else { 1.2 + hash(s as i64, 5, t.seed) as f64 * 3.0 };
+                    let n = [-dir[1] * side, dir[0] * side];
+                    let set = hw + 1.0 + if village { 3.0 } else { 0.0 };
+                    let (x, y) = (p[0] + n[0] * set, p[1] + n[1] * set);
+                    let rot = (n[1].atan2(n[0]) - std::f64::consts::FRAC_PI_2) as f32;
+                    let wd = spec.width + 0.4;
+                    // stay off other roads and the water, and out of each other's way
+                    let back = (x + n[0] * spec.depth as f64 * 0.8, y + n[1] * spec.depth as f64 * 0.8);
+                    let wet = land.water_level_near(back.0, back.1).is_some() || land.water_level_near(x, y).is_some();
+                    let on_other = { let (dd, kk) = cov.road_dist(back.0, back.1); dd - 12.0 < 1.5 && land.roads[kk.min(land.roads.len() - 1)].0.p != l.p };
+                    let rows = if t.walls && d < rad * 0.9 { 2 } else { 1 };
+                    for row in 0..rows {
+                    let back_set = row as f64 * (spec.depth as f64 + 2.5);
+                    let (x, y) = (x + n[0] * back_set, y + n[1] * back_set);
+                    let front = Vec3::new(x as f32, y as f32, 0.0);
+                    let back = (x + n[0] * spec.depth as f64 * 0.8, y + n[1] * spec.depth as f64 * 0.8);
+                    let on_other = on_other || { let (dd, kk) = cov.road_dist(back.0, back.1); dd - 12.0 < 1.5 && land.roads[kk.min(land.roads.len() - 1)].0.p != l.p };
+                    if !wet && !on_other && claim(&mut occupied, front, rot, wd, spec.depth + 0.5, true) {
+                        let z = [(0.0f64, 0.0f64), (-0.5, 0.0), (0.5, 0.0), (0.0, 1.0)].iter().map(|(a, b)| {
+                            let (u, v) = (*a * spec.width as f64, *b * spec.depth as f64);
+                            let (ca, sa) = ((rot as f64).cos(), (rot as f64).sin());
+                            gz(x + u * ca - v * sa, y + u * sa + v * ca)
+                        }).fold(f32::MAX, f32::min);
+                        let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.2)) * Mat4::from_rotation_z(rot);
+                        if village && hash(s as i64, 9, t.seed) < 0.5 {
+                            built.add(&hearth_game::landmarks::cottage(k as u64 * 31 + t.seed), tr * Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0)));
+                        } else {
+                            built.add_tinted(&houses[k], tr, spec.shutter_tint, spec.awning_tint);
+                        }
+                        house_count += 1;
+                    }
+                    }
+                    s += spec.width as f64 + gap;
+                }
+            }
+        }
+        // the wall: a ring of runs between towers, broken where roads come through for the gates
+        if t.walls {
+            let n = ((std::f64::consts::TAU * rad) / 70.0).round().max(8.0) as usize;
+            let ring: Vec<[f64; 2]> = (0..n).map(|i| {
+                let a = i as f64 / n as f64 * std::f64::consts::TAU;
+                let wob = 1.0 + (fbm(a * 2.0, 1.0, t.seed + 5, 2) as f64 - 0.5) * 0.08;
+                [cx + a.cos() * rad * wob, cy + a.sin() * rad * wob]
+            }).collect();
+            // where the roads (not streets) cross the ring
+            let mut gates: Vec<([f64; 2], f64)> = Vec::new();
+            for (l, road, _) in &land.roads {
+                if road.kind == "street" {
+                    continue;
+                }
+                let len = l.len();
+                let mut s = 0.0;
+                let mut was_in = None;
+                while s <= len {
+                    let (p, dir) = l.at(s);
+                    let inside = ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt() < rad;
+                    if let Some(w) = was_in {
+                        if w != inside {
+                            gates.push((p, dir[1].atan2(dir[0])));
+                        }
+                    }
+                    was_in = Some(inside);
+                    s += 2.0;
+                }
+            }
+            let near_gate = |p: [f64; 2]| gates.iter().any(|(g, _)| ((p[0] - g[0]).powi(2) + (p[1] - g[1]).powi(2)).sqrt() < 46.0);
+            for i in 0..n {
+                let (a, b) = (ring[i], ring[(i + 1) % n]);
+                let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                let (za, zb) = (gz(a[0], a[1]), gz(b[0], b[1]));
+                if !near_gate(mid) && !near_gate(a) && !near_gate(b) {
+                    let pa = Vec3::new(a[0] as f32, a[1] as f32, 0.0);
+                    let pb = Vec3::new(b[0] as f32, b[1] as f32, 0.0);
+                    built.add(&hearth_game::landmarks::wall_run(Vec3::ZERO, pb - pa, 11.0, -1.0), Mat4::from_translation(pa + Vec3::Z * (za.min(zb))));
+                }
+                if !near_gate(a) {
+                    built.add(&hearth_game::landmarks::wall_tower(t.seed + i as u64, 11.0), Mat4::from_translation(Vec3::new(a[0] as f32, a[1] as f32, za)));
+                }
+            }
+            for (g, ang) in &gates {
+                let z = gz(g[0], g[1]);
+                // the gate's front faces out of town (its -Y), the road through it along Y
+                let out = [g[0] - cx, g[1] - cy];
+                let along = (*ang).sin() * out[1] + (*ang).cos() * out[0];
+                let a = if along > 0.0 { *ang } else { *ang + std::f64::consts::PI };
+                let rot = (a - std::f64::consts::FRAC_PI_2) as f32 + std::f32::consts::PI;
+                built.add(&hearth_game::town::city_gate(t.seed + 77), Mat4::from_translation(Vec3::new(g[0] as f32, g[1] as f32, z - 0.4)) * Mat4::from_rotation_z(rot) * Mat4::from_translation(Vec3::new(0.0, -4.5, 0.0)));
+            }
+        }
+    }
+    // windmills, farms and temples standing alone
+    for th in &land.f.things {
+        let (x, y) = (th.at[0] * FT, th.at[1] * FT);
+        let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.3)) * Mat4::from_rotation_z((th.facing as f32).to_radians());
+        let b = match th.kind.as_str() {
+            "windmill" => hearth_game::landmarks::windmill(th.seed + 3),
+            "temple" => hearth_game::landmarks::temple(th.seed + 5, 1.0),
+            _ => hearth_game::landmarks::cottage(th.seed + 7),
+        };
+        built.add(&b, tr);
+        claim(&mut occupied, Vec3::new(x as f32, y as f32 - 10.0, 0.0), 0.0, 24.0, 24.0, false);
+        if th.kind == "farm" {
+            // a barn beside the house
+            let mut s = th.seed | 1;
+            let _ = &mut s;
+            built.add(&hearth_game::landmarks::cottage(th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 6.0, 0.0)) * Mat4::from_scale(Vec3::new(1.4, 1.5, 1.3)));
+            claim(&mut occupied, Vec3::new(x as f32 + 16.0, y as f32 - 4.0, 0.0), 0.0, 24.0, 24.0, false);
+        }
+    }
+    // bridges where the roads cross the rivers
+    let mut bridges = 0;
+    for (l, road, _) in &land.roads {
+        for (rl, river) in &land.rivers {
+            let len = l.len();
+            let mut s = 0.0;
+            let mut prev: Option<bool> = None;
+            let mut enter = 0.0;
+            while s <= len {
+                let (p, _) = l.at(s);
+                let (d, rs) = rl.dist(p[0], p[1]);
+                let t = rs / rl.len().max(1.0);
+                let hw = (river.width[0] + (river.width[1] - river.width[0]) * t) * FT / 2.0 * 1.1;
+                let wet = d < hw;
+                if prev == Some(false) && wet {
+                    enter = s;
+                }
+                if prev == Some(true) && !wet {
+                    let mid = (enter + s) / 2.0;
+                    let (p, dir) = l.at(mid);
+                    let span = (s - enter) + 16.0;
+                    let level = river.level * FT;
+                    let z = (level - Land::drop(p[0], p[1])) as f32;
+                    let rot = dir[1].atan2(dir[0]) as f32;
+                    built.add(&hearth_game::landmarks::stone_bridge(span as f32, (road.width * FT) as f32 + 1.2, 6.0), Mat4::from_translation(Vec3::new(p[0] as f32, p[1] as f32, z + 1.1)) * Mat4::from_rotation_z(rot));
+                    bridges += 1;
+                }
+                prev = Some(wet);
+                s += 1.0;
+            }
+        }
+    }
+    eprintln!("{house_count} houses, {bridges} bridges ({:.0} s)", t0.elapsed().as_secs_f32());
+    let tpics = hearth_game::town::Pictures::make(1024);
+    let mut mats = HashMap::new();
+    for (surf, rgba) in &tpics.pictures {
+        let t = r.add_texture(rgba, tpics.size, tpics.size).expect("a picture");
+        mats.insert(*surf, Material { texture: Some(t), shade: Some([0.62, 0.64, 0.80]), roughness: if *surf == Surface::Glass { 0.3 } else { 0.9 }, ..toon([1.0, 1.0, 1.0]) });
+    }
+    for (surf, mesh) in &built.parts {
+        if mesh.indices.is_empty() {
+            continue;
+        }
+        let mut m = mats[surf].clone();
+        if *surf == Surface::Awning {
+            m.color = [0.62, 0.16, 0.16, 1.0];
+        }
+        objs.push(Object { mesh: r.add_mesh(mesh).unwrap(), transform: Mat4::IDENTITY, material: m });
+    }
+    // shutters and awnings by colour: merge those of one colour
+    let mut by_tint: HashMap<(Surface, [u32; 3]), MeshData> = HashMap::new();
+    for (s, tint, m) in &built.tinted {
+        let key = (*s, tint.map(|v| (v * 1000.0) as u32));
+        append(by_tint.entry(key).or_default(), m, Mat4::IDENTITY);
+    }
+    for ((s, tint), m) in &by_tint {
+        let mut mat = mats[s].clone();
+        mat.color = [tint[0] as f32 / 1000.0, tint[1] as f32 / 1000.0, tint[2] as f32 / 1000.0, 1.0];
+        objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: mat });
+    }
+
+    // ---------------------------------------------------------------- trees, hedges
+    // every tree's place, by rule: the woods (close together), along the fields' hedgerows, along the rivers, alone
+    struct Tree {
+        p: Vec3,
+        size: f32,
+        pine: bool,
+        k: usize,
+    }
+    let mut trees: Vec<Tree> = Vec::new();
+    let mut hedges: Vec<Mat4> = Vec::new();
+    let step = 7.0;
+    let mut gy = -half + 4.0;
+    while gy < half - 4.0 {
+        let mut gx = -half + 4.0;
+        while gx < half - 4.0 {
+            let (jx, jy) = (hash(gx as i64, gy as i64, 3) as f64, hash(gx as i64, gy as i64, 5) as f64);
+            let (x, y) = (gx + (jx - 0.5) * step, gy + (jy - 0.5) * step);
+            gx += step;
+            let Some(at) = cov.idx(x, y) else { continue };
+            let e = land.height(x, y) + land.f.base * FT;
+            if e > lk.tree_line + (fbm(x / 400.0, y / 400.0, 191, 3) as f64 - 0.5) * 300.0 {
+                continue;
+            }
+            if land.water_level_near(x, y).is_some() || on_road(x, y, 2.5) {
+                continue;
+            }
+            if occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) {
+                continue;
+            }
+            let in_town = land.towns.iter().any(|t| ((x - t.at[0] * FT).powi(2) + (y - t.at[1] * FT).powi(2)).sqrt() < t.radius * FT * if t.walls { 1.12 } else { 0.8 });
+            if in_town {
+                continue;
+            }
+            let wood = cov.wood[at];
+            let field = cov.field[at];
+            let mut p = 0.0f32;
+            let mut pine = false;
+            if wood > 0 {
+                let a = &land.woods[wood as usize - 1].1;
+                p = (a.density as f32).clamp(0.05, 1.0) * (0.75 + 0.5 * fbm(x / 120.0, y / 120.0, 193, 3));
+                pine = a.kind == "pine" || (a.kind == "mixed" && fbm(x / 300.0, y / 300.0, 197, 3) > 0.55) || e > lk.tree_line - 600.0;
+            } else if field > 0 {
+                let edge = cov.field_edge[at] as f32 / 10.0;
+                if edge < 1.4 {
+                    p = 0.09; // a hedgerow tree now and then
+                }
+            } else {
+                // open ground: copses and lone trees
+                p = ((fbm(x / 240.0, y / 240.0, 199, 4) - 0.6) * 1.8).clamp(0.0, 0.5) + 0.006;
+            }
+            if hash(x as i64, y as i64, 9) < p {
+                let z = mz(x, y);
+                let k = (hash(x as i64, y as i64, 13) * 997.0) as usize;
+                let size = if pine { 14.0 + hash(x as i64, y as i64, 17) * 10.0 } else { 9.0 + hash(x as i64, y as i64, 17) * 7.0 };
+                trees.push(Tree { p: Vec3::new(x as f32, y as f32, z - 0.3), size, pine, k });
+            }
+        }
+        gy += step;
+    }
+    // hedgerows: bushes along the fields' edges
+    let hstep = 2.6;
+    let mut gy = -half + 2.0;
+    while gy < half - 2.0 {
+        let mut gx = -half + 2.0;
+        while gx < half - 2.0 {
+            let (x, y) = (gx + (hash(gx as i64, gy as i64, 31) as f64 - 0.5) * 1.2, gy + (hash(gx as i64, gy as i64, 37) as f64 - 0.5) * 1.2);
+            gx += hstep;
+            let Some(at) = cov.idx(x, y) else { continue };
+            if cov.field[at] == 0 || cov.field_edge[at] > 7 || on_road(x, y, 1.5) {
+                continue;
+            }
+            if hash(x as i64 * 3, y as i64 * 7, 41) < 0.12 {
+                continue; // a gap
+            }
+            let s = 0.8 + hash(x as i64, y as i64, 43) * 0.6;
+            hedges.push(Mat4::from_scale_rotation_translation(Vec3::new(s * 1.2, s * 1.2, s * 1.1), Quat::from_rotation_z(hash(x as i64, y as i64, 47) * 6.0), Vec3::new(x as f32, y as f32, mz(x, y) - 0.4)));
+        }
+        gy += hstep;
+    }
+    eprintln!("{} trees, {} hedge bushes ({:.0} s)", trees.len(), hedges.len(), t0.elapsed().as_secs_f32());
+    // far trees and the hedges: instanced simple crowns
+    let crown = r.add_mesh(&hearth_game::landmarks::far_crown(5)).unwrap();
+    let crown_b = r.add_mesh(&hearth_game::landmarks::far_crown(9)).unwrap();
+    let (pine_crown, pine_trunk) = hearth_game::landmarks::pine(3, 1.0);
+    let pine_c = r.add_mesh(&pine_crown).unwrap();
+    let pine_t = r.add_mesh(&pine_trunk).unwrap();
+    let leaf_far = |c: [f32; 3]| Material { shade: Some([0.28, 0.38, 0.60]), ..toon([c[0] * 0.42, c[1] * 0.52, c[2] * 0.55]) };
+    let mut broad_places: [Vec<Mat4>; 2] = [Vec::new(), Vec::new()];
+    let mut pine_places = Vec::new();
+    for t in &trees {
+        if t.pine {
+            pine_places.push(Mat4::from_scale_rotation_translation(Vec3::splat(t.size), Quat::from_rotation_z(t.k as f32), t.p));
+        } else {
+            // the crown sits up on its trunk
+            broad_places[t.k % 2].push(Mat4::from_scale_rotation_translation(Vec3::new(t.size * 0.42, t.size * 0.42, t.size * 0.36), Quat::from_rotation_z(t.k as f32), t.p + Vec3::Z * t.size * 0.36));
+        }
+    }
+    let mut instanced = Vec::new();
+    let near_reach = 520.0;
+    for (i, places) in broad_places.iter().enumerate() {
+        if places.is_empty() {
+            continue;
+        }
+        let set = r.add_instances(places).unwrap();
+        instanced.push(Instanced { mesh: if i == 0 { crown } else { crown_b }, material: leaf_far(lk.leaf[i]), set, max_distance: 9000.0, min_distance: near_reach, crowd: None });
+    }
+    if !pine_places.is_empty() {
+        let set = r.add_instances(&pine_places).unwrap();
+        instanced.push(Instanced { mesh: pine_c, material: leaf_far(lk.pine), set, max_distance: 9000.0, min_distance: 0.0, crowd: None });
+        instanced.push(Instanced { mesh: pine_t, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon([0.20, 0.15, 0.11]) }, set, max_distance: 1500.0, min_distance: 0.0, crowd: None });
+    }
+    if !hedges.is_empty() {
+        let set = r.add_instances(&hedges).unwrap();
+        instanced.push(Instanced { mesh: crown_b, material: leaf_far([0.26, 0.40, 0.12]), set, max_distance: 4000.0, min_distance: 0.0, crowd: None });
+    }
+    // near broadleaf trees: the full anime trees (bark, dark cores, painted leaf clumps)
+    let leaf_tex = r.add_texture(&hearth_game::anime_trees::leaf_picture(256), 256, 256).unwrap();
+    let variants: Vec<[hearth_render::MeshId; 5]> = (0..6u64).map(|k| {
+        let t = hearth_game::anime_trees::anime_tree(k * 31 + 7, 1.0);
+        [r.add_mesh(&t.bark).unwrap(), r.add_mesh(&t.cores).unwrap(), r.add_mesh(&t.leaves).unwrap(), r.add_mesh(&t.flecks).unwrap(), r.add_mesh(&t.shadow_leaves).unwrap()]
+    }).collect();
+    // the water: each river in short reaches, each lake, the sea
+    let mut waters = Vec::new();
+    for (l, river) in &land.rivers {
+        let len = l.len();
+        let mut s = 0.0;
+        while s < len {
+            let s1 = (s + 240.0).min(len);
+            let (a, _) = l.at(s);
+            let (b, _) = l.at(s1);
+            let t = s / len;
+            let hw = (river.width[0] + (river.width[1] - river.width[0]) * t) * FT / 2.0 * 1.3 + 6.0;
+            let (lo, hi) = ([a[0].min(b[0]) - hw, a[1].min(b[1]) - hw], [a[0].max(b[0]) + hw, a[1].max(b[1]) + hw]);
+            let (_, dir) = l.at((s + s1) / 2.0);
+            let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+            waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (river.level * FT - Land::drop(c[0], c[1])) as f32), size: [(hi[0] - lo[0]) as f32, (hi[1] - lo[1]) as f32], color: lk.water, absorb: lk.absorb, flow: [(dir[0] * 0.6) as f32, (dir[1] * 0.6) as f32], ripples: 0.8, ripple_size: 1.6, reflections: 0.8, foam: 0.4, ..Water::default() });
+            s = s1;
+        }
+    }
+    for (sh, lake) in &land.lakes {
+        let (lo, hi) = (sh.line.lo, sh.line.hi);
+        let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (lake.level * FT - Land::drop(c[0], c[1])) as f32), size: [(hi[0] - lo[0]) as f32 + 40.0, (hi[1] - lo[1]) as f32 + 40.0], color: lk.water, absorb: lk.absorb, reflections: 0.9, ripples: 0.6, foam: 0.3, ..Water::default() });
+    }
+    for (c, r) in &fountains {
+        waters.push(Water { center: *c, size: [r * 1.5, r * 1.5], color: [0.02, 0.10, 0.12], absorb: [0.6, 0.15, 0.1], reflections: 0.8, ripples: 1.2, ripple_size: 0.4, foam: 0.0, ..Water::default() });
+    }
+    if let Some((_, c)) = &land.coast {
+        waters.push(Water { center: Vec3::new(0.0, 0.0, (c.level * FT) as f32), size: [400_000.0, 400_000.0], color: [0.01, 0.07, 0.14], absorb: [0.45, 0.08, 0.05], reflections: 0.9, waves: 0.5, wave_length: 30.0, foam: 0.6, ..Water::default() });
+    }
+
+    // the plants up close: one picture and material each
+    let plant_mats: Vec<Material> = (0..5).map(|k| {
+        let t = r.add_texture(&plants_picture(k, 256), 256, 256).unwrap();
+        Material { texture: Some(t), alpha_cutoff: 0.45, double_sided: true, shade: Some([0.45, 0.55, 0.78]), ..toon([1.0, 1.0, 1.0]) }
+    }).collect();
+
+    // ---------------------------------------------------------------- the views
+    let mut views: Vec<View> = land.f.views.clone();
+    views.push(View { name: "map".into(), eye: [0.0, 0.0, 0.0], look: [0.0, 0.0, 0.0], fov: 0.0 });
+    for want in &wanted {
+        let Some(v) = views.iter().find(|v| &v.name == want) else {
+            eprintln!("no view called {want}");
+            continue;
+        };
+        let (eye, target, fov, up) = if v.name == "map" {
+            let hgt = half / (7.0f64).to_radians().tan();
+            (Vec3::new(0.0, 0.0, hgt as f32), Vec3::new(0.0, 0.0, 0.0), 14.0f32, Vec3::Y)
+        } else {
+            let (ex, ey) = (v.eye[0] * FT, v.eye[1] * FT);
+            let (tx, ty) = (v.look[0] * FT, v.look[1] * FT);
+            let ez = gz(ex, ey) + (v.eye[2] * FT) as f32;
+            let tz = gz(tx, ty) + (v.look[2] * FT) as f32;
+            (Vec3::new(ex as f32, ey as f32, ez), Vec3::new(tx as f32, ty as f32, tz), if v.fov > 0.0 { v.fov as f32 } else { 55.0 }, Vec3::Z)
+        };
+        let mut scene_objs = objs.clone();
+        let mut near = 0;
+        for t in &trees {
+            if t.pine || t.p.distance(eye) > near_reach || v.name == "map" {
+                continue;
+            }
+            let [bark, cores, leaves, flecks, dark] = variants[t.k % variants.len()];
+            let tr = Mat4::from_scale_rotation_translation(Vec3::splat(t.size), Quat::from_rotation_z(t.k as f32 * 1.7), t.p);
+            let lit = lk.leaf[t.k % 3];
+            let sh = Some([0.18, 0.32, 0.58]);
+            scene_objs.push(Object { mesh: bark, transform: tr, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon([0.20, 0.15, 0.11]) } });
+            scene_objs.push(Object { mesh: cores, transform: tr, material: Material { shade: Some([0.55, 0.65, 0.85]), ..toon([0.06, 0.15, 0.10]) } });
+            scene_objs.push(Object { mesh: leaves, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: sh, ..toon(lit) } });
+            scene_objs.push(Object { mesh: dark, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: Some([0.6, 0.7, 0.85]), ..toon(lk.leaf_dark) } });
+            scene_objs.push(Object { mesh: flecks, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: sh, ..toon([0.56, 0.70, 0.22]) } });
+            near += 1;
+        }
+        let mut inst = instanced.clone();
+        // grass, wheat, crops and flowers round the camera, by what the ground is at each spot
+        if v.name != "map" {
+            let mut sets: Vec<Vec<Mat4>> = vec![Vec::new(); 5];
+            let fwd = Vec3::new(target.x - eye.x, target.y - eye.y, 0.0).normalize_or_zero();
+            let ground_eye = gz(eye.x as f64, eye.y as f64);
+            let reach = if eye.z - ground_eye > 40.0 { 0.0 } else { 110.0f32 };
+            let mut gy = -reach;
+            while gy < reach {
+                let mut gx = -reach;
+                while gx < reach {
+                    let d = (gx * gx + gy * gy).sqrt();
+                    let step = if d < 30.0 { 0.42 } else if d < 60.0 { 0.7 } else { 1.1 };
+                    let (px, py) = (eye.x + gx, eye.y + gy);
+                    let jx = hash((px * 10.0) as i64, (py * 10.0) as i64, 211) - 0.5;
+                    let jy = hash((px * 10.0) as i64, (py * 10.0) as i64, 223) - 0.5;
+                    gx += step;
+                    if d > reach || (gx * fwd.x + gy * fwd.y) < -d * 0.35 - 4.0 {
+                        continue;
+                    }
+                    let (x, y) = ((px + jx * step) as f64, (py + jy * step) as f64);
+                    if occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) || land.water_level_near(x, y).map(|l| land.height(x, y) < l + 0.5).unwrap_or(false) {
+                        continue;
+                    }
+                    let mut w = ground.base_weights(x, y);
+                    ground.cover(x, y, &mut w);
+                    let grass = w[GRASS] + w[MEADOW] + w[SCRUB] * 0.6;
+                    let (kind, amount, tall) = if w[WHEAT] > 0.5 { (1, w[WHEAT], 1.05) } else if w[CROP] > 0.5 { (2, w[CROP], 0.5) } else if w[GOLDEN] > grass.max(0.3) { (4, w[GOLDEN], 0.55) } else if w[MEADOW] > 0.45 && hash(x as i64, y as i64, 229) < 0.35 { (3, w[MEADOW], 0.5) } else { (0, grass + w[LITTER] * 0.3, 0.45) };
+                    if hash((x * 7.0) as i64, (y * 7.0) as i64, 233) > amount * 1.15 {
+                        continue;
+                    }
+                    let sc = (0.75 + hash((x * 3.0) as i64, (y * 3.0) as i64, 239) * 0.6) * (1.0 + d / 110.0 * 0.6);
+                    let width = if kind == 1 { 0.55 } else { 0.6 } * sc;
+                    sets[kind].push(Mat4::from_scale_rotation_translation(Vec3::new(width, width, tall * sc), Quat::from_rotation_z(hash((x * 5.0) as i64, (y * 5.0) as i64, 241) * 6.28), Vec3::new(x as f32, y as f32, mz(x, y) - 0.05)));
+                }
+                gy += if gy.abs() < 30.0 { 0.42 } else if gy.abs() < 60.0 { 0.7 } else { 1.1 };
+            }
+            let total: usize = sets.iter().map(|s| s.len()).sum();
+            eprintln!("{} plants up close", total);
+            // drawn as one plain mesh per kind (each tuft moved into place), not as instanced copies
+            let tm = tuft_mesh();
+            for (k, places) in sets.iter().enumerate() {
+                if places.is_empty() {
+                    continue;
+                }
+                let mut m = MeshData::default();
+                for t in places {
+                    append(&mut m, &tm, *t);
+                }
+                let id = r.add_mesh(&m).unwrap();
+                scene_objs.push(Object { mesh: id, transform: Mat4::IDENTITY, material: plant_mats[k].clone() });
+            }
+        }
+        if v.name == "map" {
+            for i in inst.iter_mut() {
+                i.min_distance = 0.0;
+                i.max_distance = 0.0;
+            }
+        }
+        let far_plane = if v.name == "map" { 200_000.0 } else { 400_000.0 };
+        let scene = Scene {
+            camera: Camera { eye, target, up, fov, near: if v.name == "map" { 100.0 } else { 0.3 }, far: far_plane, ..Camera::default() },
+            sun: Some(lk.sun),
+            ambient: lk.ambient,
+            sky: Some(lk.sky),
+            fog: if v.name == "map" { None } else { Some(lk.fog) },
+            shadows: true,
+            ray_tracing: false,
+            exposure: 1.0,
+            objects: scene_objs,
+            instanced: inst,
+            water: waters.clone(),
+            post: Post { ink: 0.0, flat_tone: true, bloom: 0.08, bloom_threshold: 0.85, saturation: 1.06, contrast: 1.05, warmth: 0.05, vignette: if v.name == "map" { 0.0 } else { 0.08 }, ao: 0.6, smooth_edges: true, reflections: 0.0, bounce: 0.0, ..Post::default() },
+            ..Scene::default()
+        };
+        let mut last = usize::MAX;
+        let mut same = 0;
+        for _ in 0..4000 {
+            r.stream_virtual_texture(&scene.camera);
+            let now = r.virtual_texture_pages().unwrap_or(0);
+            same = if now == last && now > 1 { same + 1 } else { 0 };
+            last = now;
+            if same >= 20 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        let img = r.render(&scene).expect("a frame");
+        let f = out.join(format!("{}.png", v.name));
+        image::save_buffer(&f, &img, w, ht, image::ColorType::Rgba8).expect("saving");
+        println!("saved {} ({near} near trees, {} pages, {:.0} s)", f.display(), last, t0.elapsed().as_secs_f32());
+    }
+}

@@ -166,12 +166,20 @@ pub struct Building {
     pub parts: Vec<(Surface, MeshData)>,
 }
 
-struct Builder {
-    parts: Vec<(Surface, MeshData)>,
+/// Builds a `Building` from boxes, cylinders, cones and triangles, one mesh per surface (pictures laid on by the
+/// metre). Used by the town's houses and gate and by `landmarks` (castles, walls, mills, bridges).
+pub struct Builder {
+    pub parts: Vec<(Surface, MeshData)>,
 }
 
 impl Builder {
-    fn mesh(&mut self, s: Surface) -> &mut MeshData {
+    pub fn new() -> Builder {
+        Builder { parts: Vec::new() }
+    }
+    pub fn finish(self) -> Building {
+        Building { parts: self.parts }
+    }
+    pub fn mesh(&mut self, s: Surface) -> &mut MeshData {
         if let Some(i) = self.parts.iter().position(|(k, _)| *k == s) {
             return &mut self.parts[i].1;
         }
@@ -180,7 +188,7 @@ impl Builder {
     }
 
     /// A box: centre, full size, turned; its faces' picture coordinates in metres over the surface's repeat.
-    fn boxr(&mut self, s: Surface, c: Vec3, size: Vec3, rot: Quat) {
+    pub fn boxr(&mut self, s: Surface, c: Vec3, size: Vec3, rot: Quat) {
         let tile = s.tile();
         let h = size * 0.5;
         let m = self.mesh(s);
@@ -211,12 +219,12 @@ impl Builder {
         }
     }
 
-    fn boxa(&mut self, s: Surface, lo: Vec3, hi: Vec3) {
+    pub fn boxa(&mut self, s: Surface, lo: Vec3, hi: Vec3) {
         self.boxr(s, (lo + hi) * 0.5, hi - lo, Quat::IDENTITY);
     }
 
     /// A flat triangle (a gable end), its picture laid on by the metre along `u` and up.
-    fn tri(&mut self, s: Surface, a: Vec3, b: Vec3, c: Vec3, n: Vec3) {
+    pub fn tri(&mut self, s: Surface, a: Vec3, b: Vec3, c: Vec3, n: Vec3) {
         let tile = s.tile();
         let u = (b - a).normalize();
         let m = self.mesh(s);
@@ -228,7 +236,7 @@ impl Builder {
     }
 
     /// An upright round tower: bottom centre, radius, height, sides; its picture wrapped round by the metre.
-    fn cyl(&mut self, s: Surface, c: Vec3, r: f32, h: f32, segs: u32, cap: bool) {
+    pub fn cyl(&mut self, s: Surface, c: Vec3, r: f32, h: f32, segs: u32, cap: bool) {
         let tile = s.tile();
         let m = self.mesh(s);
         let base = m.vertices.len() as u32;
@@ -260,7 +268,7 @@ impl Builder {
     }
 
     /// A pointed round roof: base centre, radius, height; the tiles run down the slope.
-    fn cone(&mut self, s: Surface, c: Vec3, r: f32, h: f32, segs: u32) {
+    pub fn cone(&mut self, s: Surface, c: Vec3, r: f32, h: f32, segs: u32) {
         let tile = s.tile();
         let m = self.mesh(s);
         let slant = (r * r + h * h).sqrt();
@@ -282,7 +290,7 @@ impl Builder {
 }
 
 /// Battlements along a wall top: merlons from `a` to `b` (on the wall's top), `t` thick.
-fn battlements(b: &mut Builder, a: Vec3, bb: Vec3, t: f32) {
+pub fn battlements(b: &mut Builder, a: Vec3, bb: Vec3, t: f32) {
     let len = (bb - a).length();
     let dir = (bb - a) / len;
     let n = (len / 1.6).floor().max(1.0) as i32;
