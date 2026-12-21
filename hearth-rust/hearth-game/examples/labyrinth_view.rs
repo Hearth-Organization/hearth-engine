@@ -182,6 +182,22 @@ struct View {
     #[serde(default)]
     float: bool,
 }
+/// One camera move for a video: from one framing to another over `frames` frames (eased at both ends).
+#[derive(Deserialize)]
+struct Move {
+    name: String,
+    eye: [f32; 3],
+    look: [f32; 3],
+    to_eye: [f32; 3],
+    to_look: [f32; 3],
+    frames: usize,
+    #[serde(default)]
+    float: bool,
+    #[serde(default)]
+    carry: Option<String>,
+    #[serde(default)]
+    fov: Option<f32>,
+}
 #[derive(Deserialize)]
 struct Floor {
     name: String,
@@ -324,7 +340,16 @@ fn main() {
     let floor: Floor = serde_json::from_str(&std::fs::read_to_string(&args[1]).expect("the floor file")).expect("a floor");
     let out = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "labyrinth".into()));
     std::fs::create_dir_all(&out).expect("the pictures' folder");
-    let shots: Vec<String> = args.get(3).map(|s| s.split(',').map(String::from).collect()).unwrap_or_else(|| floor.views.keys().cloned().collect());
+    // `fly=<moves.json>` renders camera moves frame by frame (<out>/<move>/0000.png ...) instead of still views
+    let moves: Vec<Move> = match args.get(3).and_then(|a| a.strip_prefix("fly=")) {
+        Some(path) => serde_json::from_str(&std::fs::read_to_string(path).expect("the moves file")).expect("a list of moves"),
+        None => Vec::new(),
+    };
+    let shots: Vec<String> = if !moves.is_empty() {
+        Vec::new()
+    } else {
+        args.get(3).map(|s| s.split(',').map(String::from).collect()).unwrap_or_else(|| floor.views.keys().cloned().collect())
+    };
 
     // the rock: solid everywhere below the ground above (z 0), the halls and rooms dug out of it
     let mut cuts = GroundCuts::new(floor.cell);
@@ -435,7 +460,11 @@ fn main() {
         if carved && up > 0.8 { flags.extend_from_slice(t) } else if carved { walls.extend_from_slice(t) } else if up > 0.8 { loose.extend_from_slice(t) } else { natural.extend_from_slice(t) }
     }
 
-    let (w, h) = (1920u32, 1080u32);
+    // SIZE=1080x1920 for a vertical picture
+    let (w, h) = std::env::var("SIZE")
+        .ok()
+        .and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
+        .unwrap_or((1920u32, 1080u32));
     let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
     let toon = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], roughness: 0.9, kind: MaterialKind::Toon, ink: false, ..Material::default() };
     let wall_tex = r.add_texture(&ashlar(512), 512, 512).expect("carved stone");
@@ -1500,27 +1529,54 @@ fn main() {
         }
     }
     eprintln!("{} lamps", lights.len());
-    for shot in &shots {
-        let Some(v) = floor.views.get(shot) else { eprintln!("no view {shot}"); continue };
-        // the camera stands at a person's shoulder over the floor below where the view says (third person)
-        let mut eye = Vec3::from(v.eye);
+    // the camera stands at a person's shoulder over the floor below where it's put (third person), unless it floats
+    let stand = |e: [f32; 3], float: bool| -> Option<Vec3> {
+        let mut eye = Vec3::from(e);
         if cuts.field_at(&ground, eye) <= 0.0 {
-            eprintln!("view {shot}: its eye is inside the rock; put it inside a hall or room");
-            continue;
+            return None;
         }
-        if !v.float {
+        if !float {
             let mut z = eye.z;
             while cuts.field_at(&ground, Vec3::new(eye.x, eye.y, z)) > 0.0 && z > eye.z - 40.0 {
                 z -= 0.1;
             }
             eye.z = z + 2.3;
         }
+        Some(eye)
+    };
+    // every picture to make: (file, eye, look, carry, field of view)
+    let mut jobs: Vec<(std::path::PathBuf, Vec3, Vec3, Option<String>, f32)> = Vec::new();
+    for shot in &shots {
+        let Some(v) = floor.views.get(shot) else { eprintln!("no view {shot}"); continue };
+        let Some(eye) = stand(v.eye, v.float) else {
+            eprintln!("view {shot}: its eye is inside the rock; put it inside a hall or room");
+            continue;
+        };
+        jobs.push((out.join(format!("{shot}.png")), eye, Vec3::from(v.look), v.carry.clone(), 62.0));
+    }
+    for m in &moves {
+        let (Some(a), Some(b)) = (stand(m.eye, m.float), stand(m.to_eye, m.float)) else {
+            eprintln!("move {}: an eye is inside the rock", m.name);
+            continue;
+        };
+        let dir = out.join(&m.name);
+        std::fs::create_dir_all(&dir).expect("the move's folder");
+        for i in 0..m.frames {
+            let t = if m.frames > 1 { i as f32 / (m.frames - 1) as f32 } else { 0.0 };
+            // half linear, half smoothstep: keeps moving through the cut but settles at the ends
+            let e = 0.5 * t + 0.5 * t * t * (3.0 - 2.0 * t);
+            let look = Vec3::from(m.look).lerp(Vec3::from(m.to_look), e);
+            jobs.push((dir.join(format!("{i:04}.png")), a.lerp(b, e), look, m.carry.clone(), m.fov.unwrap_or(62.0)));
+        }
+    }
+    for (file, eye, look, carry, fov) in &jobs {
+        let (eye, look) = (*eye, *look);
         // the player's own light, where the camera's character would hold it
         let mut lights_here = lights.clone();
         let mut objs_here = objs.clone();
-        let fwd = (Vec3::from(v.look) - eye).normalize_or_zero();
+        let fwd = (look - eye).normalize_or_zero();
         let right = fwd.cross(Vec3::Z).normalize_or_zero();
-        match v.carry.as_deref() {
+        match carry.as_deref() {
             Some("torch") => {
                 let p = eye + right * 0.75 + fwd * 1.9 - Vec3::Z * 0.75;
                 lights_here.push(PointLight { position: p, color: [1.0, 0.6, 0.28], intensity: 16.0, range: 16.0, spot: None, shadows: false, size: 0.15, along: Vec3::ZERO, across: Vec3::ZERO });
@@ -1534,7 +1590,7 @@ fn main() {
             _ => {}
         }
         let scene = Scene {
-            camera: Camera { eye, target: Vec3::from(v.look), fov: 62.0, near: 0.1, far: 2000.0, ..Camera::default() },
+            camera: Camera { eye, target: look, fov: *fov, near: 0.1, far: 2000.0, ..Camera::default() },
             sun: None,
             ambient: floor.ambient.unwrap_or([0.05, 0.05, 0.09]),
             lights: lights_here,
@@ -1549,9 +1605,8 @@ fn main() {
             ..Scene::default()
         };
         let img = r.render(&scene).expect("a frame");
-        let f = out.join(format!("{shot}.png"));
-        image::save_buffer(&f, &img, w, h, image::ColorType::Rgba8).expect("saving");
-        println!("saved {}", f.display());
+        image::save_buffer(file, &img, w, h, image::ColorType::Rgba8).expect("saving");
+        println!("saved {}", file.display());
     }
 }
 
