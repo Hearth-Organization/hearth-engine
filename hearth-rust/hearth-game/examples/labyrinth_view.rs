@@ -9,6 +9,9 @@ use hearth_game::terrain_cuts::{noise3, CutEdit, GroundCuts};
 use hearth_render::{Camera, Fog, Material, MaterialKind, MeshData, Object, PointLight, Post, Renderer, Scene, Vertex};
 use serde::Deserialize;
 
+#[path = "labyrinth_parts/kit.rs"]
+mod kit;
+
 #[derive(Deserialize)]
 struct Hall {
     from: [f32; 3],
@@ -164,6 +167,15 @@ struct Stall {
     facing: [f32; 2],
     width: f32,
     color: [f32; 3],
+    /// What it sells (fruit, greens, bread, pots, cloth, fish); unset: one of them by its place in the list.
+    #[serde(default)]
+    goods: Option<String>,
+}
+/// Paved ground: the floor inside this box (x, y low and high) laid with cobbles.
+#[derive(Deserialize)]
+struct Paving {
+    min: [f32; 2],
+    max: [f32; 2],
 }
 /// A string of paper lanterns hung between two points, sagging, `count` lanterns along it.
 #[derive(Deserialize)]
@@ -205,6 +217,23 @@ struct Move {
 struct Floor {
     name: String,
     cell: f32,
+    /// Town houses built on the floor (plaster, timber, tiled roofs, lit windows).
+    #[serde(default)]
+    houses: Vec<kit::House>,
+    #[serde(default)]
+    paving: Vec<Paving>,
+    /// Carved halls dressed: tiled floors, trim, pilasters and niches, columns, a dais with an altar and statue.
+    #[serde(default)]
+    dress: Vec<kit::Dress>,
+    /// Great roots and trunks drawn as wood over their rock.
+    #[serde(default)]
+    trunks: Vec<kit::Trunk>,
+    /// Plants and pebbles over the floor.
+    #[serde(default)]
+    cover: Vec<kit::Cover>,
+    /// Wooden stairs winding round a trunk or up a shaft.
+    #[serde(default)]
+    helices: Vec<kit::Helix>,
     halls: Vec<Hall>,
     rooms: Vec<Room>,
     /// Carved boxes after the halls and rooms, in order: halls with flat walls, chasms, and rock put back.
@@ -425,7 +454,9 @@ fn main() {
         return;
     }
     let t0 = std::time::Instant::now();
-    let s = cuts.surface(&ground, 20.0).expect("the floor fits (fewer than 16 million voxels)");
+    // WITHIN=x0,y0,z0,x1,y1,z1 builds only that box of the floor (for a picture inside a cavern too big to build)
+    let within: Option<[f32; 6]> = std::env::var("WITHIN").ok().and_then(|v| { let p: Vec<f32> = v.split(',').filter_map(|t| t.parse().ok()).collect(); (p.len() == 6).then(|| [p[0], p[1], p[2], p[3], p[4], p[5]]) });
+    let (s, field) = cuts.surface_within(&ground, 20.0, within).expect("the floor fits (fewer than 16 million voxels)");
     eprintln!("{}: {} triangles in {:.1?}", floor.name, s.indices.len() / 3, t0.elapsed());
     if let Ok(map) = std::env::var("MAP") {
         // a plan from above: every floor you can stand on (surface facing up with rock under it), its height per
@@ -491,12 +522,16 @@ fn main() {
             nrm[k as usize] += f;
         }
     }
-    let verts: Vec<Vertex> = s.positions.iter().zip(&nrm).map(|(p, n)| {
+    // how open each point is (light from all round, baked), for the rock's shader in the first picture coordinate
+    let t_open = std::time::Instant::now();
+    let open = kit::openness(&field, &s.positions, &nrm);
+    eprintln!("openness baked in {:.1?}", t_open.elapsed());
+    let verts: Vec<Vertex> = s.positions.iter().zip(&nrm).zip(&open).map(|((p, n), o)| {
         let n = n.normalize_or_zero();
-        // the picture laid on by the way the surface faces (no stretching on walls)
-        let uv = if n.z.abs() > 0.7 { [p.x / 3.0, p.y / 3.0] } else if n.x.abs() > n.y.abs() { [p.y / 3.0, -p.z / 3.0] } else { [p.x / 3.0, -p.z / 3.0] };
-        Vertex { pos: p.to_array(), normal: n.to_array(), uv }
+        Vertex { pos: p.to_array(), normal: n.to_array(), uv: [*o, 0.0] }
     }).collect();
+    let paved = |m: Vec3| floor.paving.iter().any(|pv| m.x > pv.min[0] && m.x < pv.max[0] && m.y > pv.min[1] && m.y < pv.max[1]);
+    let mut paving_idx: Vec<u32> = Vec::new();
     let (mut walls, mut flags, mut natural, mut loose): (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for t in s.indices.chunks(3) {
         let m = (s.positions[t[0] as usize] + s.positions[t[1] as usize] + s.positions[t[2] as usize]) / 3.0;
@@ -518,7 +553,7 @@ fn main() {
                 on.distance(Vec2::new(m.x, m.y)) < st.width * 0.5 + 0.7 && m.z > a.z.min(c.z) - 1.0 && m.z < a.z.max(c.z) + st.height + 1.0
             });
         let up = (nrm[t[0] as usize] + nrm[t[1] as usize] + nrm[t[2] as usize]).normalize_or_zero().z;
-        if carved && up > 0.8 { flags.extend_from_slice(t) } else if carved { walls.extend_from_slice(t) } else if up > 0.8 { loose.extend_from_slice(t) } else { natural.extend_from_slice(t) }
+        if up > 0.8 && paved(m) { paving_idx.extend_from_slice(t) } else if carved && up > 0.8 { flags.extend_from_slice(t) } else if carved { walls.extend_from_slice(t) } else if up > 0.8 { loose.extend_from_slice(t) } else { natural.extend_from_slice(t) }
     }
 
     // SIZE=1080x1920 for a vertical picture
@@ -539,11 +574,32 @@ fn main() {
     let tint = floor.rock_tint.unwrap_or([1.0, 1.0, 1.0]);
     let stone = floor.stone_tint.unwrap_or([1.0, 1.0, 1.0]);
     let block_scale = floor.stone_scale.unwrap_or(1.0);
-    for (idx, tex, c) in [(walls, wall_tex, stone), (flags, flag_tex, stone), (natural, rock_tex, tint), (loose, gravel_tex, tint)] {
+    let _ = (rock_tex, gravel_tex);
+    for (idx, tex, c) in [(walls, wall_tex, stone), (flags, flag_tex, stone)] {
         if !idx.is_empty() {
-            let uv_scale = if tex == wall_tex || tex == flag_tex { 3.0 * block_scale } else { 3.0 };
-            objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: idx, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(tex), shade, uv_scale, ..toon(c) } });
+            let uv_scale = 3.0 * block_scale;
+            objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: idx, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(tex), shade, uv_scale, ink: false, ..toon(c) } });
         }
+    }
+    // natural rock, walls and floor: painted plates and cracks from three sides, light from all round baked in
+    let (rock_col, rock_nm, rock_mean) = kit::rock_paint(1024);
+    let rock_paint = r.add_texture(&rock_col, 1024, 1024).expect("painted rock");
+    let rock_bumps = r.add_data_texture(&rock_nm, 1024, 1024, hearth_render::DataKind::Normal).expect("rock's bumps");
+    let rock_shader = r.add_material_shader(&kit::rock_shader(rock_mean)).expect("the rock's shader");
+    let rock_mat = Material { emissive_map: Some(rock_paint), normal_map: Some(rock_bumps), normal_strength: 0.0, shader: Some(rock_shader), shade, ink: false, ..toon(tint) };
+    // OLD_ROCK=1: the plain striped rock from before (to compare the frame cost)
+    let old_rock = std::env::var("OLD_ROCK").is_ok();
+    for (idx, old_tex) in [(natural, rock_tex), (loose, gravel_tex)] {
+        if !idx.is_empty() {
+            let mat = if old_rock { Material { texture: Some(old_tex), shade, uv_scale: 3.0, ..toon(tint) } } else { rock_mat };
+            objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: idx, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: mat });
+        }
+    }
+    if !paving_idx.is_empty() {
+        let (cob, cob_nm) = kit::cobbles(512);
+        let cob_tex = r.add_texture(&cob, 512, 512).expect("cobbles");
+        let cob_bumps = r.add_data_texture(&cob_nm, 512, 512, hearth_render::DataKind::Normal).expect("cobbles' bumps");
+        objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: paving_idx, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(cob_tex), normal_map: Some(cob_bumps), normal_strength: 1.0, uv_scale: 3.4, shade, ink: false, ..toon(stone) } });
     }
     // rope bridges: planks on a sagging line, posts at each end, hand ropes
     let wood = toon([0.42, 0.28, 0.17]);
@@ -1029,9 +1085,13 @@ fn main() {
     if !col_m.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&col_m).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(wall_tex), uv_scale: 2.4 * floor.stone_scale.unwrap_or(1.0), shade, ..toon(floor.stone_tint.unwrap_or([1.0, 1.0, 1.0])) } });
     }
+    let timber_tex = r.add_texture(&kit::timber(512), 512, 512).expect("timber");
+    let stripes: Vec<u8> = (0..256 * 256).flat_map(|i| { let u = (i % 256) as f32 / 256.0; let w = if (u * 8.0).fract() < 0.5 { 255u8 } else { 150u8 }; [w, w, w, 255] }).collect();
+    let stripe_tex = r.add_texture(&stripes, 256, 256).expect("awning stripes");
     // market stalls: posts, a counter, goods, a cloth awning; crates and a barrel beside
-    let (mut stall_wood, mut stall_goods) = (MeshData::default(), MeshData::default());
+    let mut stall_wood = MeshData::default();
     let mut awnings: Vec<(MeshData, [f32; 3])> = Vec::new();
+    let mut goods_parts: Vec<(MeshData, [f32; 3])> = Vec::new();
     for (k, st) in floor.stalls.iter().enumerate() {
         let mut p = Vec3::from(st.at);
         while cuts.field_at(&ground, p) > 0.0 && p.z > st.at[2] - 20.0 {
@@ -1050,21 +1110,9 @@ fn main() {
         let front = p + fwd * depth * 0.5;
         add_box(&mut stall_wood, front + Vec3::Z * 0.9, side * hw, fwd * 0.35, Vec3::Z * 0.04);
         add_box(&mut stall_wood, front + fwd * 0.3 + Vec3::Z * 0.45, side * hw, fwd * 0.03, Vec3::Z * 0.45);
-        // goods on the counter: small crates, pots and bundles
-        let n = (st.width * 2.5) as i64;
-        for j in 0..n {
-            let at = front + side * ((j as f32 + 0.5) / n as f32 * 2.0 - 1.0) * hw * 0.9 + fwd * (h(10 + j as u64) - 0.5) * 0.3 + Vec3::Z * 0.94;
-            if h(30 + j as u64) < 0.5 {
-                let r = 0.09 + h(50 + j as u64) * 0.08;
-                let b = ball(r);
-                let base = stall_goods.vertices.len() as u32;
-                stall_goods.vertices.extend(b.vertices.iter().map(|v| Vertex { pos: (Vec3::from(v.pos) * Vec3::new(1.0, 1.0, 1.25) + at + Vec3::Z * r).to_array(), ..*v }));
-                stall_goods.indices.extend(b.indices.iter().map(|i| i + base));
-            } else {
-                let sz = 0.08 + h(70 + j as u64) * 0.08;
-                add_box(&mut stall_goods, at + Vec3::Z * sz, side * sz * 1.3, fwd * sz, Vec3::Z * sz);
-            }
-        }
+        // goods on the counter, laid out by what the stall sells
+        let kind = st.goods.clone().unwrap_or_else(|| kit::GOODS[k % kit::GOODS.len()].to_string());
+        goods_parts.extend(kit::goods(&kind, front, side, fwd, hw, k as i64, &|m, c, a, b, h| add_box(m, c, a, b, h), &ball));
         // the awning: a cloth sloping from the back posts' tops over the front posts', a little past them
         let mut aw = MeshData::default();
         let back = p + fwd * (-depth + depth * 0.5) + Vec3::Z * 2.85;
@@ -1096,13 +1144,149 @@ fn main() {
         add_box(&mut stall_wood, bp + Vec3::Z * 0.9, Vec3::X * 0.3, Vec3::Y * 0.3, Vec3::Z * 0.015);
     }
     if !stall_wood.indices.is_empty() {
-        objs.push(Object { mesh: r.add_mesh(&stall_wood).unwrap(), transform: Mat4::IDENTITY, material: toon([0.45, 0.30, 0.18]) });
-    }
-    if !stall_goods.indices.is_empty() {
-        objs.push(Object { mesh: r.add_mesh(&stall_goods).unwrap(), transform: Mat4::IDENTITY, material: toon([0.70, 0.52, 0.32]) });
+        objs.push(Object { mesh: r.add_mesh(&stall_wood).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(timber_tex), uv_scale: 1.4, ..toon([1.1, 1.0, 0.95]) } });
     }
     for (aw, col) in awnings {
-        objs.push(Object { mesh: r.add_mesh(&aw).unwrap(), transform: Mat4::IDENTITY, material: toon(col) });
+        objs.push(Object { mesh: r.add_mesh(&aw).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(stripe_tex), ..toon([col[0] * 1.25, col[1] * 1.25, col[2] * 1.25]) } });
+    }
+    for (m, col) in goods_parts {
+        if !m.indices.is_empty() {
+            objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: Material { roughness: 0.6, ..toon(col) } });
+        }
+    }
+    // great roots and trunks: furrowed bark over their rock
+    if !floor.trunks.is_empty() {
+        let (bark_c, bark_n) = kit::bark(512);
+        let bark_tex = r.add_texture(&bark_c, 512, 512).expect("bark");
+        let bark_nm = r.add_data_texture(&bark_n, 512, 512, hearth_render::DataKind::Normal).expect("bark's bumps");
+        for (k, t) in floor.trunks.iter().enumerate() {
+            let mut m = MeshData::default();
+            kit::build_trunk(t, &mut m, k as i64);
+            if !m.indices.is_empty() {
+                objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(bark_tex), normal_map: Some(bark_nm), normal_strength: 1.2, shade, ink: false, ..toon([t.bark[0] * 2.0, t.bark[1] * 2.0, t.bark[2] * 2.0]) } });
+            }
+        }
+    }
+    // wooden stairs winding round
+    if !floor.helices.is_empty() {
+        let (mut wood, mut rope_m, mut lamps) = (MeshData::default(), MeshData::default(), Vec::new());
+        for hx in &floor.helices {
+            kit::build_helix(hx, &mut wood, &mut rope_m, &mut lamps, &|m, c, a, b, h| add_box(m, c, a, b, h));
+        }
+        objs.push(Object { mesh: r.add_mesh(&wood).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(timber_tex), uv_scale: 1.4, ..toon([1.0, 0.95, 0.9]) } });
+        objs.push(Object { mesh: r.add_mesh(&rope_m).unwrap(), transform: Mat4::IDENTITY, material: toon([0.62, 0.52, 0.36]) });
+        for p in lamps {
+            objs.push(Object { mesh: flame, transform: Mat4::from_scale_rotation_translation(Vec3::splat(1.4), glam::Quat::IDENTITY, p), material: Material { emissive: [3.0, 1.8, 0.7], ..toon([1.0, 0.7, 0.4]) } });
+            lights.push(PointLight { position: p, color: [1.0, 0.68, 0.34], intensity: 9.0, range: 14.0, spot: None, shadows: false, size: 0.2, along: Vec3::ZERO, across: Vec3::ZERO });
+        }
+    }
+    // plants and pebbles over the floor
+    if !floor.cover.is_empty() {
+        let pools: Vec<([f32; 3], [f32; 2])> = floor.pools.iter().map(|p| (p.center, p.size)).collect();
+        let floor_at = |x: f32, y: f32, from: f32| -> Option<f32> {
+            let mut z = from;
+            if field.at(Vec3::new(x, y, z)) <= 0.0 {
+                return None;
+            }
+            while field.at(Vec3::new(x, y, z)) > 0.0 && z > from - 24.0 {
+                z -= 0.08;
+            }
+            if z <= from - 24.0 {
+                return None;
+            }
+            if pools.iter().any(|(c, sz)| (x - c[0]).abs() < sz[0] * 0.5 && (y - c[1]).abs() < sz[1] * 0.5 && c[2] > z + 0.05) {
+                return None;
+            }
+            Some(z)
+        };
+        let mut parts = kit::CoverParts::default();
+        for (k, c) in floor.cover.iter().enumerate() {
+            let from = c.center[2] + 6.0;
+            kit::build_cover(c, &|x, y| floor_at(x, y, from), &mut parts, &|m, cc, a, b, h| add_box(m, cc, a, b, h), &ball, k as i64 + 1);
+        }
+        for (m, col) in &parts.leaves {
+            objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: Material { double_sided: true, ink: false, ..toon(*col) } });
+        }
+        for (m, col) in &parts.glowing {
+            objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: Material { double_sided: true, ink: false, emissive: [col[0] * 0.9, col[1] * 0.9, col[2] * 0.9], ..toon(*col) } });
+        }
+        if !parts.stones.indices.is_empty() {
+            objs.push(Object { mesh: r.add_mesh(&parts.stones).unwrap(), transform: Mat4::IDENTITY, material: Material { ink: false, ..toon([tint[0] * 0.7, tint[1] * 0.7, tint[2] * 0.7]) } });
+        }
+    }
+    // dressed halls: marble, gold and cloth
+    if !floor.dress.is_empty() {
+        let mut parts = kit::DressParts::default();
+        for d in &floor.dress {
+            kit::build_dress(d, &mut parts, &|m, c, a, b, h| add_box(m, c, a, b, h), &ball);
+        }
+        let hall_style = floor.dress[0].style.as_str();
+        let (pale, pale_vein, dark, dark_vein) = if hall_style == "hall" { ([0.78, 0.7, 0.58], [0.5, 0.4, 0.3], [0.42, 0.33, 0.26], [0.7, 0.6, 0.5]) } else { ([0.86, 0.83, 0.78], [0.6, 0.56, 0.52], [0.6, 0.46, 0.38], [0.82, 0.7, 0.6]) };
+        let stone_tex = r.add_texture(&kit::marble(512, pale, pale_vein, 9101), 512, 512).expect("marble");
+        let light_tex = r.add_texture(&kit::marble(256, pale, pale_vein, 9103), 256, 256).expect("tiles");
+        let dark_tex = r.add_texture(&kit::marble(256, dark, dark_vein, 9105), 256, 256).expect("dark tiles");
+        let metal_c = if hall_style == "hall" { [0.62, 0.42, 0.24] } else { [0.95, 0.72, 0.3] };
+        let mut put = |m: &MeshData, mat: Material| {
+            if !m.indices.is_empty() {
+                objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: mat });
+            }
+        };
+        put(&parts.stone, Material { texture: Some(stone_tex), uv_scale: 2.0, ..toon([1.0, 1.0, 1.0]) });
+        put(&parts.light_tiles, Material { texture: Some(light_tex), roughness: 0.25, ink: false, ..toon([1.0, 1.0, 1.0]) });
+        put(&parts.dark_tiles, Material { texture: Some(dark_tex), roughness: 0.25, ink: false, ..toon([1.0, 1.0, 1.0]) });
+        put(&parts.metal, Material { roughness: 0.25, clear_coat: 0.0, ..toon(metal_c) });
+        let carpet_c = if hall_style == "hall" { [0.16, 0.24, 0.5] } else { [0.55, 0.08, 0.1] };
+        put(&parts.carpet, Material { texture: Some(timber_tex), uv_scale: 8.0, ..toon([carpet_c[0] * 2.4, carpet_c[1] * 2.4, carpet_c[2] * 2.4]) });
+        put(&parts.carpet_edge, toon(metal_c));
+        put(&parts.shadow, toon([0.04, 0.04, 0.05]));
+        for (m, c) in &parts.cloth {
+            put(m, toon(*c));
+        }
+        for (p, c, s) in &parts.flames {
+            objs.push(Object { mesh: tongues, transform: Mat4::from_scale_rotation_translation(Vec3::splat(0.8 * s.sqrt()), glam::Quat::IDENTITY, *p), material: Material { emissive: [c[0] * 2.2, c[1] * 2.2, c[2] * 2.2], ..toon(*c) } });
+            objs.push(Object { mesh: tongues, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.45, 0.45, 0.55) * s.sqrt(), glam::Quat::from_rotation_z(0.4), *p + Vec3::Z * 0.03), material: Material { emissive: [c[0] * 3.0 + 2.0, c[1] * 3.0 + 2.0, c[2] * 3.0 + 2.0], ..toon([1.0, 1.0, 1.0]) } });
+            lights.push(PointLight { position: *p + Vec3::Z * 0.4, color: *c, intensity: 10.0 * s, range: 11.0 + 4.0 * s, spot: None, shadows: false, size: 0.3, along: Vec3::ZERO, across: Vec3::ZERO });
+        }
+        for (p, c, s, reach) in &parts.glows {
+            lights.push(PointLight { position: *p, color: *c, intensity: *s, range: *reach, spot: None, shadows: false, size: 1.0, along: Vec3::ZERO, across: Vec3::ZERO });
+        }
+    }
+    // town houses: plaster in a timber frame, tiled roofs, shutters, lit windows, a lamp by each door
+    if !floor.houses.is_empty() {
+        let mut parts = kit::HouseParts::default();
+        for hs in &floor.houses {
+            let mut p = Vec3::from(hs.at) + Vec3::Z * 0.5;
+            while cuts.field_at(&ground, p) > 0.0 && p.z > hs.at[2] - 20.0 {
+                p.z -= 0.05;
+            }
+            kit::build_house(hs, p.z, &mut parts, &|m, c, a, b, h| add_box(m, c, a, b, h), &ball);
+        }
+        let plaster_tex = r.add_texture(&kit::plaster(512), 512, 512).expect("plaster");
+        let tile_tex = r.add_texture(&kit::tiles(512), 512, 512).expect("roof tiles");
+        let mut put = |m: &MeshData, mat: Material| {
+            if !m.indices.is_empty() {
+                objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: mat });
+            }
+        };
+        for (m, c) in &parts.plaster {
+            put(m, Material { texture: Some(plaster_tex), uv_scale: 2.5, painted_detail: 0.5, damp: 0.45, damp_height: 1.6, damp_softness: 0.3, ..toon(*c) });
+        }
+        put(&parts.timber, Material { texture: Some(timber_tex), uv_scale: 1.6, ..toon([0.55, 0.48, 0.45]) });
+        put(&parts.stone, Material { texture: Some(wall_tex), uv_scale: 1.6, ..toon([0.95, 0.92, 0.88]) });
+        for (m, c) in &parts.roofs {
+            put(m, Material { texture: Some(tile_tex), ..toon(*c) });
+        }
+        for (m, c) in &parts.painted {
+            put(m, Material { texture: Some(timber_tex), uv_scale: 1.2, ..toon([c[0] * 2.2, c[1] * 2.2, c[2] * 2.2]) });
+        }
+        put(&parts.windows, Material { emissive: [1.25, 0.72, 0.3], ..toon([0.9, 0.7, 0.45]) });
+        put(&parts.dark_windows, Material { roughness: 0.2, ..toon([0.08, 0.1, 0.14]) });
+        for (m, c) in parts.flowers.iter().chain(&parts.props) {
+            put(m, toon(*c));
+        }
+        for (at, c, i) in parts.lights {
+            lights.push(PointLight { position: at, color: c, intensity: i * 4.0, range: 9.0, spot: None, shadows: false, size: 0.4, along: Vec3::ZERO, across: Vec3::ZERO });
+        }
     }
     // strings of paper lanterns: a sagging cord, lanterns hanging from it, each a small warm light
     let (mut cord_m, mut lantern_m) = (MeshData::default(), MeshData::default());
@@ -1679,10 +1863,18 @@ fn main() {
             volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Medium, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: std::env::var("NO_FOG_LAMPS").is_err() },
             fog_volumes: floor.mist.iter().map(|m| hearth_render::FogVolume { center: m.center, half_size: m.half, density: m.density, color: m.color, ..Default::default() }).collect(),
             water: floor.pools.iter().map(|p| hearth_render::Water { center: Vec3::from(p.center), size: p.size, color: [0.01, 0.05, 0.07], ..Default::default() }).collect(),
-            post: Post { ink: 0.0, flat_tone: true, bloom: 0.35, bloom_threshold: 0.8, saturation: 1.05, contrast: 1.08, warmth: 0.08, vignette: 0.25, ao: 0.8, smooth_edges: true, reflections: 0.0, bounce: 0.0, ..Post::default() },
+            post: Post { ink: std::env::var("INK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0), flat_tone: true, bloom: 0.35, bloom_threshold: 0.8, saturation: 1.05, contrast: 1.08, warmth: 0.08, vignette: 0.25, ao: 0.8, smooth_edges: true, reflections: 0.0, bounce: 0.0, ..Post::default() },
             ..Scene::default()
         };
+        let t_frame = std::time::Instant::now();
         let img = r.render(&scene).expect("a frame");
+        // a second frame of the same view: its time is the drawing alone (the first also sets things up)
+        let t1 = t_frame.elapsed();
+        let t_again = std::time::Instant::now();
+        if std::env::var("TIME_FRAME").is_ok() {
+            let _ = r.render(&scene).expect("a frame");
+            eprintln!("frame: first {:.1?}, again {:.1?}", t1, t_again.elapsed());
+        }
         image::save_buffer(file, &img, w, h, image::ColorType::Rgba8).expect("saving");
         println!("saved {}", file.display());
     }

@@ -395,7 +395,22 @@ impl GroundCuts {
 
     /// The dug surface over the hole (None without cuts, or past about 16 million voxels).
     pub fn surface(&self, ground: &dyn Fn(f32, f32) -> f32, align: f32) -> Option<CutSurface> {
-        let hole = self.hole(align)?;
+        self.surface_and_field(ground, align).map(|(s, _)| s)
+    }
+
+    /// The dug surface, and the voxels it was made from: how far each is from the surface (air positive), to look up
+    /// how open a place is (light from all round, baked into the rock's corners and cracks).
+    pub fn surface_and_field(&self, ground: &dyn Fn(f32, f32) -> f32, align: f32) -> Option<(CutSurface, CutField)> {
+        self.surface_within(ground, align, None)
+    }
+
+    /// The same, only inside a box (x, y, z low; x, y, z high): a piece of a floor too big to build whole, for a
+    /// picture of one part of it.
+    pub fn surface_within(&self, ground: &dyn Fn(f32, f32) -> f32, align: f32, within: Option<[f32; 6]>) -> Option<(CutSurface, CutField)> {
+        let mut hole = self.hole(align)?;
+        if let Some(b) = within {
+            hole = [hole[0].max(b[0]), hole[1].max(b[1]), hole[2].min(b[3]), hole[3].min(b[4])];
+        }
         let cell = self.cell.max(0.05);
         // a voxel past the hole on every side, so the surface reaches all the way to its edge
         let (x0, y0, x1, y1) = (hole[0] - cell, hole[1] - cell, hole[2] + cell, hole[3] + cell);
@@ -412,6 +427,10 @@ impl GroundCuts {
         if zhi >= glo - cell * 3.0 {
             zlo = zlo.min(glo);
             zhi = zhi.max(ghi);
+        }
+        if let Some(b) = within {
+            zlo = zlo.max(b[2]);
+            zhi = zhi.min(b[5]);
         }
         let lo = Vec3::new(x0, y0, zlo - cell * 3.0);
         let nz = ((zhi + cell * 3.0 - lo.z) / cell).ceil() as usize + 1;
@@ -434,6 +453,30 @@ impl GroundCuts {
         let pad = cell * 0.5;
         let inside = |p: Vec3| p.x > hole[0] - pad && p.x < hole[2] + pad && p.y > hole[1] - pad && p.y < hole[3] + pad;
         let indices: Vec<u32> = all.chunks(3).filter(|t| inside((positions[t[0] as usize] + positions[t[1] as usize] + positions[t[2] as usize]) / 3.0)).flatten().copied().collect();
-        Some(CutSurface { positions, indices, hole, solid: all })
+        Some((CutSurface { positions, indices, hole, solid: all }, CutField { values: field, size: [nx, ny, nz], low: lo, cell }))
+    }
+}
+
+/// The voxels a dug surface was made from: the field at every corner of a grid (air positive, rock negative).
+pub struct CutField {
+    pub values: Vec<f32>,
+    pub size: [usize; 3],
+    pub low: Vec3,
+    pub cell: f32,
+}
+
+impl CutField {
+    /// The field at a point, smoothly between the voxels' corners; past the grid's edge, the nearest edge's value.
+    pub fn at(&self, p: Vec3) -> f32 {
+        let g = (p - self.low) / self.cell;
+        let [nx, ny, nz] = self.size;
+        let clampi = |v: f32, n: usize| (v.floor().max(0.0) as usize).min(n.saturating_sub(2));
+        let (x, y, z) = (clampi(g.x, nx), clampi(g.y, ny), clampi(g.z, nz));
+        let f = Vec3::new((g.x - x as f32).clamp(0.0, 1.0), (g.y - y as f32).clamp(0.0, 1.0), (g.z - z as f32).clamp(0.0, 1.0));
+        let v = |dx: usize, dy: usize, dz: usize| self.values[((z + dz) * ny + y + dy) * nx + x + dx];
+        let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let a = l(l(v(0, 0, 0), v(1, 0, 0), f.x), l(v(0, 1, 0), v(1, 1, 0), f.x), f.y);
+        let b = l(l(v(0, 0, 1), v(1, 0, 1), f.x), l(v(0, 1, 1), v(1, 1, 1), f.x), f.y);
+        l(a, b, f.z)
     }
 }
