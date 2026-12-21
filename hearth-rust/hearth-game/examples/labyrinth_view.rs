@@ -42,6 +42,9 @@ struct Bridge {
     from: [f32; 3],
     to: [f32; 3],
     width: f32,
+    /// A strand of silk instead of planks and ropes: a pale ribbon `width` wide that gives off a faint light.
+    #[serde(default)]
+    silk: bool,
 }
 /// A cluster of glowing crystals, growing up (or `down` from a roof).
 #[derive(Deserialize)]
@@ -552,6 +555,21 @@ fn main() {
         let len = a.distance(c);
         let sag = len * 0.06;
         let at = |t: f32| a + (c - a) * t - Vec3::Z * sag * (std::f32::consts::PI * t).sin();
+        if b.silk {
+            // a flat ribbon along the sag, thickest in the middle, a little twisted
+            let mut strand = MeshData::default();
+            let n = ((len / 0.5) as usize).max(4);
+            for k in 0..n {
+                let (t0, t1) = (k as f32 / n as f32, (k + 1) as f32 / n as f32);
+                let (p0, p1) = (at(t0), at(t1));
+                let tm = (t0 + t1) * 0.5;
+                let w = b.width * 0.5 * (0.6 + 0.4 * (std::f32::consts::PI * tm).sin());
+                let twist = (tm * 5.0 + a.x * 0.1).sin() * 0.35;
+                add_box(&mut strand, (p0 + p1) * 0.5, (p1 - p0) * 0.5, (side * twist.cos() + Vec3::Z * twist.sin()) * w, Vec3::Z * 0.04);
+            }
+            objs.push(Object { mesh: r.add_mesh(&strand).unwrap(), transform: Mat4::IDENTITY, material: Material { emissive: [0.32, 0.28, 0.42], ..toon([0.9, 0.88, 0.98]) } });
+            continue;
+        }
         let mut planks = MeshData::default();
         let steps = (len / 0.34) as usize;
         for k in 0..=steps {
