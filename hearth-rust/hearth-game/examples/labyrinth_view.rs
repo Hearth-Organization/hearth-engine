@@ -145,6 +145,14 @@ struct Falls {
     #[serde(default)]
     glow: Option<[f32; 3]>,
 }
+/// A rolling stone door (a great millstone that rolls across a tunnel to seal it), standing on the floor below `at`,
+/// its flat faces toward `facing` (the way along the tunnel).
+#[derive(Deserialize)]
+struct DoorStone {
+    at: [f32; 3],
+    facing: [f32; 2],
+    radius: f32,
+}
 #[derive(Deserialize)]
 struct View {
     eye: [f32; 3],
@@ -238,6 +246,8 @@ struct Floor {
     rune_glow: Option<[f32; 3]>,
     #[serde(default)]
     falls: Vec<Falls>,
+    #[serde(default)]
+    door_stones: Vec<DoorStone>,
     /// Carved stairs: from `from` (the top step's floor) down to `to` (the bottom step's floor), this wide and high.
     #[serde(default)]
     stairs: Vec<Stair>,
@@ -891,6 +901,42 @@ fn main() {
     }
     if !col_m.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&col_m).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(wall_tex), uv_scale: 2.4 * floor.stone_scale.unwrap_or(1.0), shade, ..toon(floor.stone_tint.unwrap_or([1.0, 1.0, 1.0])) } });
+    }
+    // rolling stone doors: a thick disc with a bevelled rim and a hole through its middle (for the bar that turns it)
+    let mut door_m = MeshData::default();
+    for ds in &floor.door_stones {
+        let mut p = Vec3::from(ds.at);
+        while cuts.field_at(&ground, p) > 0.0 && p.z > ds.at[2] - 30.0 {
+            p.z -= 0.05;
+        }
+        let axis = Vec3::new(ds.facing[0], ds.facing[1], 0.0).normalize_or(Vec3::X);
+        let side = axis.cross(Vec3::Z);
+        let c = p + Vec3::Z * ds.radius;
+        let th = ds.radius * 0.32;
+        let sides = 48usize;
+        // the profile across the disc's thickness: (offset along the axis, radius)
+        let prof = [(-0.5, 0.18), (-0.5, 0.9), (-0.42, 1.0), (0.42, 1.0), (0.5, 0.9), (0.5, 0.18)];
+        let rows: Vec<(Vec<Vec3>, Vec3)> = prof.iter().map(|&(t, rr)| {
+            let cc = c + axis * th * t;
+            ((0..sides).map(|j| {
+                let a = j as f32 / sides as f32 * std::f32::consts::TAU;
+                let wob = 1.0 + 0.015 * (a * 7.0).sin();
+                cc + (side * a.cos() + Vec3::Z * a.sin()) * ds.radius * rr * wob
+            }).collect(), cc)
+        }).collect();
+        lathe_grid(&mut door_m, &rows, false);
+        // the hole's lining
+        let hole: Vec<(Vec<Vec3>, Vec3)> = [-0.5f32, 0.5].iter().map(|&t| {
+            let cc = c + axis * th * t;
+            ((0..sides).map(|j| {
+                let a = j as f32 / sides as f32 * std::f32::consts::TAU;
+                cc + (side * a.cos() + Vec3::Z * a.sin()) * ds.radius * 0.18
+            }).collect(), cc)
+        }).collect();
+        lathe_grid(&mut door_m, &hole, true);
+    }
+    if !door_m.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&door_m).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(rock_tex), uv_scale: 2.0, shade, ..toon(floor.stone_tint.unwrap_or([1.0, 1.0, 1.0])) } });
     }
     // falling water: many thin streaks from the hole in the roof to the water, foam where it lands
     for (k, f) in floor.falls.iter().enumerate() {
