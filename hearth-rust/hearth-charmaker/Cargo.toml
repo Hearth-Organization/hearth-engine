@@ -13,3 +13,9 @@ hearth-render = { path = "../hearth-render" }
 
 [dev-dependencies]
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+[lints.clippy]
+# (grids, rows and points by number: plainer than chains of iterators here)
+needless_range_loop = "allow"
+type_complexity = "allow"
+too_many_arguments = "allow"

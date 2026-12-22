@@ -31,8 +31,8 @@ pub fn cloth_material(r: &mut Renderer, f: &Fabric, silky: f32, fuzz: [f32; 3], 
 /// The lights and backdrop, everything round `middle` (the engine's Z-up world; the camera looks from -Y).
 pub fn scene(r: &mut Renderer, middle: Vec3) -> Result<Scene, String> {
     let mut s = Scene {
-        sun: Some(Sun { direction: vec3(0.50, 0.72, -0.52).normalize(), color: [1.0, 0.94, 0.86], intensity: 2.3 }),
-        sky: Some(Sky { zenith: [0.13, 0.15, 0.20], horizon: [0.12, 0.12, 0.15], ground: [0.055, 0.045, 0.045], ..Sky::default() }),
+        sun: Some(Sun { direction: vec3(0.50, 0.72, -0.52).normalize(), color: [1.0, 0.94, 0.86], intensity: 2.0 }),
+        sky: Some(Sky { zenith: [0.13, 0.15, 0.20], horizon: [0.12, 0.12, 0.15], ground: [0.17, 0.145, 0.13], ..Sky::default() }),
         clear: [0.1, 0.1, 0.12, 1.0],
         post: Post { bloom: 0.035, ao: 1.0, ao_radius: 0.05, bounce: 0.6, bounce_reach: 0.3, reflections: 0.0, vignette: 0.15, smooth_edges: true, ..Post::default() },
         ray_tracing: false,
@@ -49,11 +49,9 @@ pub fn scene(r: &mut Renderer, middle: Vec3) -> Result<Scene, String> {
         // a small bright window beside the camera: the light seen in her eyes
         panel(middle + vec3(-0.40, -1.7, 0.28), 0.22, 0.28, [1.0, 0.98, 0.95], 0.45),
         panel(middle + vec3(-1.5, -1.6, 0.9), 0.45, 0.9, [1.0, 0.96, 0.92], 1.2),
-        panel(middle + vec3(2.4, 0.0, 0.3), 0.5, 1.2, [0.96, 0.95, 1.0], 0.6),
+        panel(middle + vec3(2.4, 0.0, 0.3), 1.0, 1.4, [0.98, 0.95, 0.96], 1.3),
         panel(middle + vec3(1.3, 1.6, 1.0), 0.35, 1.6, [0.75, 0.85, 1.0], 3.0),
         panel(middle + vec3(-1.5, 1.5, 0.8), 0.3, 1.6, [1.0, 0.82, 0.66], 3.2),
-        // a pale card held low in front: opens the shade under brow, nose and lip
-        panel(middle + vec3(0.15, -1.1, -0.75), 0.9, 0.5, [1.0, 0.95, 0.90], 0.42),
     ];
     let floor = r.add_mesh(&shapes::plane(24.0))?;
     s.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.07, 0.07, 0.085, 1.0], roughness: 0.75, ..Material::default() } });

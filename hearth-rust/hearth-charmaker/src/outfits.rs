@@ -271,33 +271,6 @@ pub fn transplant_with(base: &mut ModelFile, donor: &ModelFile, take: &dyn Fn(&s
     Ok(count)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pieces_are_known_by_name() {
-        assert_eq!(piece_of("N00_005_01_Tops_01_CLOTH (Instance)"), "top");
-        assert_eq!(piece_of("N00_000_00_Onepiece_00_CLOTH (Instance)"), "top");
-        assert_eq!(piece_of("N00_001_02_Bottoms_01_CLOTH (Instance)"), "bottom");
-        assert_eq!(piece_of("N00_008_01_Shoes_01_CLOTH_01 (Instance)"), "feet");
-        assert_eq!(piece_of("N00_000_00_Accessory_Tie_00_CLOTH (Instance)"), "neck");
-        assert_eq!(piece_of("N00_000_00_Accessory_CatEar_00_CLOTH (Instance)"), "head");
-        assert_eq!(piece_of("N00_000_00_Legwear_00_CLOTH (Instance)"), "legs");
-    }
-
-    #[test]
-    fn clothing_is_known_by_name() {
-        assert!(is_clothing("N00_010_01_Onepiece_00_CLOTH_01 (Instance)"));
-        assert!(is_clothing("N00_008_01_Shoes_01_CLOTH (Instance)"));
-        assert!(!is_clothing("N00_000_00_Body_00_SKIN (Instance)"));
-        assert!(is_clothing_bone("J_Sec_L_SkirtSide0_01"));
-        assert!(!is_clothing_bone("J_Sec_Hair1_01"));
-        assert!(!is_clothing_bone("J_Sec_L_Bust1"));
-        assert!(!is_clothing_bone("J_Bip_C_Hips"));
-    }
-}
-
 /// Hides the body's skin where clothes cover it (the way games do), so it can't poke through tight clothes when the
 /// body sliders or the physics move it: a skin triangle goes when all its corners have clothing just outside them.
 /// Gives how many triangles were hidden.
@@ -581,4 +554,31 @@ pub fn transplant_costume(base: &mut ModelFile, donor: &ModelFile, wanted: &dyn 
 /// Whether a model's outfit is a VRoid one (its clothing named "..._CLOTH").
 pub fn is_vroid_outfit(file: &ModelFile) -> bool {
     has_outfit(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pieces_are_known_by_name() {
+        assert_eq!(piece_of("N00_005_01_Tops_01_CLOTH (Instance)"), "top");
+        assert_eq!(piece_of("N00_000_00_Onepiece_00_CLOTH (Instance)"), "top");
+        assert_eq!(piece_of("N00_001_02_Bottoms_01_CLOTH (Instance)"), "bottom");
+        assert_eq!(piece_of("N00_008_01_Shoes_01_CLOTH_01 (Instance)"), "feet");
+        assert_eq!(piece_of("N00_000_00_Accessory_Tie_00_CLOTH (Instance)"), "neck");
+        assert_eq!(piece_of("N00_000_00_Accessory_CatEar_00_CLOTH (Instance)"), "head");
+        assert_eq!(piece_of("N00_000_00_Legwear_00_CLOTH (Instance)"), "legs");
+    }
+
+    #[test]
+    fn clothing_is_known_by_name() {
+        assert!(is_clothing("N00_010_01_Onepiece_00_CLOTH_01 (Instance)"));
+        assert!(is_clothing("N00_008_01_Shoes_01_CLOTH (Instance)"));
+        assert!(!is_clothing("N00_000_00_Body_00_SKIN (Instance)"));
+        assert!(is_clothing_bone("J_Sec_L_SkirtSide0_01"));
+        assert!(!is_clothing_bone("J_Sec_Hair1_01"));
+        assert!(!is_clothing_bone("J_Sec_L_Bust1"));
+        assert!(!is_clothing_bone("J_Bip_C_Hips"));
+    }
 }

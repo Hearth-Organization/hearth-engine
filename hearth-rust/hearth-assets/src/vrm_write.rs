@@ -200,12 +200,12 @@ pub fn to_vrm(m: &ModelFile, name: &str) -> Result<Vec<u8>, String> {
     root["textures"] = json!(w.textures);
     root["accessors"] = json!(w.accessors);
     root["bufferViews"] = json!(w.views);
-    while w.bin.len() % 4 != 0 {
+    while !w.bin.len().is_multiple_of(4) {
         w.bin.push(0);
     }
     root["buffers"] = json!([{"byteLength": w.bin.len()}]);
     let mut text = serde_json::to_vec(&root).map_err(|e| e.to_string())?;
-    while text.len() % 4 != 0 {
+    while !text.len().is_multiple_of(4) {
         text.push(b' ');
     }
     let total = 12 + 8 + text.len() + 8 + w.bin.len();
@@ -233,7 +233,7 @@ struct Writer {
 
 impl Writer {
     fn view(&mut self, bytes: &[u8], target: Option<u32>) -> usize {
-        while self.bin.len() % 4 != 0 {
+        while !self.bin.len().is_multiple_of(4) {
             self.bin.push(0);
         }
         let mut v = json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": bytes.len()});

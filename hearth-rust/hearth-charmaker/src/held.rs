@@ -137,6 +137,6 @@ pub fn fit(file: &ModelFile) -> (usize, usize, Vec<(&'static str, usize)>) {
             }
         }
     }
-    by.sort_by(|a, b| b.1.cmp(&a.1));
+    by.sort_by_key(|x| std::cmp::Reverse(x.1));
     (cloth.len(), inside, by)
 }

@@ -352,7 +352,7 @@ pub fn knit(n: usize, across: i32, ribs: i32, gauge: f32, yarn: Yarn) -> Fabric 
     let loop_at = |t: f32| -> Vec3 {
         let tau = std::f32::consts::TAU;
         let p = t * tau;
-        vec3(t + 0.185 * (2.0 * p).sin(), -row_h * 0.86 * p.cos() * 0.98, 0.19 * (2.0 * p).cos() * -1.0)
+        vec3(t + 0.185 * (2.0 * p).sin(), -row_h * 0.86 * p.cos() * 0.98, -(0.19 * (2.0 * p).cos()))
     };
     let samples: Vec<Vec3> = (0..=40).map(|k| loop_at(k as f32 / 40.0)).collect();
     Canvas::new(n, tile, |u, v| {
@@ -734,7 +734,7 @@ pub fn trim(n: usize, wide: f32, ground: Vec3, thread: Vec3, second: Vec3, metal
         // leaves off the outside of the bend
         for (da, len, bend) in [(-0.7f32, 0.24f32, 0.9f32), (0.0, 0.27, 0.0), (0.7, 0.24, -0.9)] {
             let at = vec2(u0 + da * 0.10, wave(u0 + da * 0.10));
-            let dir = up * std::f32::consts::FRAC_PI_2 * -1.0 + da * -up;
+            let dir = -(up * std::f32::consts::FRAC_PI_2) + da * -up;
             let mut p = Vec::new();
             let (mut q, mut a) = (at, -dir);
             for _ in 0..=12 {

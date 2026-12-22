@@ -40,7 +40,7 @@ const FACE: &[(&str, f32)] = &[
     ("mouth/mouth-lowerlip-volume-incr", 0.15),
     ("mouth/mouth-scale-horiz-decr", 0.10),
     ("mouth/mouth-angles-up", 0.15),
-    ("mouth/mouth-upperlip-volume-incr", 0.45),
+    ("mouth/mouth-upperlip-volume-incr", 0.15),
     ("mouth/mouth-upperlip-height-incr", 0.30),
     ("mouth/mouth-cupidsbow-incr", 0.45),
     ("*ears/ear-trans-up", 0.45),
@@ -62,7 +62,7 @@ fn dress(scene: &mut hearth_render::Scene, r: &mut Renderer, pieces: Vec<wardrob
     let mut made: std::collections::HashMap<Cloth, (Material, glam::Vec2)> = std::collections::HashMap::new();
     let black = [0.0; 3];
     for p in pieces {
-        let (mat, tile) = made
+        let (mat, tile) = *made
             .entry(p.cloth)
             .or_insert_with(|| {
                 let (f, silky, fuzz, through) = match p.cloth {
@@ -81,8 +81,7 @@ fn dress(scene: &mut hearth_render::Scene, r: &mut Renderer, pieces: Vec<wardrob
                     }
                 };
                 (studio::cloth_material(r, &f, silky, fuzz, through).unwrap(), f.tile)
-            })
-            .clone();
+            });
         let mut mesh = p.mesh;
         for v in &mut mesh.vertices {
             v.uv = [v.uv[0] / tile.x, v.uv[1] / tile.y];
@@ -224,10 +223,10 @@ fn main() {
         skin.faces.retain(|_| *k.next().unwrap());
         let mut k = keep.iter();
         skin.uvs.retain(|_| *k.next().unwrap());
-        m = a.marks.clone();
+        m = a.marks;
         lids = Default::default();
     }
-    let crown = strands::Crown { middle: vec3(0.0, m.eyes[0].y + 0.028, m.eyes[0].z - 0.082), eyes: m.eyes[0].y, part: 0.016 };
+    let crown = strands::Crown { middle: vec3(0.0, m.eyes[0].y + 0.028, m.eyes[0].z - 0.082), eyes: m.eyes[0].y, part: 0.010 };
     let paint = portrait::Paint { crown: Some(crown), ..portrait::Paint::default() };
     // everything the hair and clothes lie on
     let t0 = std::time::Instant::now();
@@ -270,7 +269,7 @@ fn main() {
     let style = strands::Style::default();
     let locks = strands::grow(&style, &crown, &solid, 5);
     let mut locks = locks;
-    locks.extend(strands::fringe(&style, &crown, &solid, 30, 21));
+    locks.extend(strands::curtain(&style, &crown, &solid, 34, 21));
     let clay = std::env::var("CLAY").is_ok();
     if clay {
         locks.truncate(3);
@@ -291,7 +290,7 @@ fn main() {
     let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
     let mut scene = studio::scene(&mut r, vec3(0.0, 0.0, 1.5)).unwrap();
     let grey = Material { color: [0.36, 0.35, 0.34, 1.0], roughness: 0.62, ..Material::default() };
-    let mat = if clay { grey.clone() } else { portrait::skin_material(&mut r, &painted).unwrap() };
+    let mat = if clay { grey } else { portrait::skin_material(&mut r, &painted).unwrap() };
     if let Ok(t) = std::env::var("TRY") {
         // (which light or effect a mark comes from)
         if t.contains("ao") { scene.post.ao = 0.0; }
@@ -333,7 +332,8 @@ fn main() {
             }
         }
     } else {
-        for dark in [&inner] {
+        {
+            let dark = &inner;
             put(&mut scene, &mut r, &dark.mesh(), Material { color: if clay { [0.02, 0.02, 0.02, 1.0] } else { [0.030, 0.006, 0.005, 1.0] }, roughness: 1.0, ..Material::default() });
         }
     }
@@ -346,16 +346,16 @@ fn main() {
     if anime.is_none() && !clay {
     put(&mut scene, &mut r, &portrait::lashes(&lids, &m, 7), hair([0.010, 0.006, 0.005], [0.006, 0.004, 0.004], 0.7));
         let (pink, water) = portrait::eye_corners(&lids, &m);
-        put(&mut scene, &mut r, &pink, Material { color: [0.62, 0.20, 0.17, 1.0], roughness: 0.25, scatter: [1.0, 0.3, 0.2], kind: MaterialKind::Skin, clear_coat: 0.6, ..Material::default() });
+        put(&mut scene, &mut r, &pink, Material { color: [0.56, 0.27, 0.22, 1.0], roughness: 0.42, scatter: [1.0, 0.3, 0.2], kind: MaterialKind::Skin, clear_coat: 0.6, ..Material::default() });
         put(&mut scene, &mut r, &water, Material { color: [0.0, 0.0, 0.0, 0.01], roughness: 0.12, kind: MaterialKind::Glass, clear_coat: 1.0, no_shadow: true, ..Material::default() });
     }
     if std::env::var("BALD").is_err() && !clay {
-        put(&mut scene, &mut r, &mane, hair([0.115, 0.038, 0.017], [0.245, 0.088, 0.036], 0.30));
+        put(&mut scene, &mut r, &mane, hair([0.072, 0.030, 0.017], [0.175, 0.074, 0.036], 0.34));
     }
     let tris = skin.triangles();
     let near = tailor::Near::new(&skin.points, &tris, 0.006);
     if anime.is_none() && !clay {
-    put(&mut scene, &mut r, &portrait::brows(&near, &m, 9), hair([0.10, 0.045, 0.028], [0.13, 0.06, 0.04], 0.45));
+    put(&mut scene, &mut r, &portrait::brows(&near, &m, 9), hair([0.085, 0.040, 0.026], [0.12, 0.058, 0.038], 0.6));
     }
     let face = vec3(head.head.x, -head.head.z, head.head.y + 0.07);
     for (name, eye, to, fov) in [
@@ -407,7 +407,7 @@ fn main() {
             }
             put(&mut scene, &mut r, &eye.ball, Material { color: [1.0; 4], texture: Some(iris), roughness: 0.45, kind: MaterialKind::Eye, ..Material::default() });
             put(&mut scene, &mut r, &eye.dome, Material { color: [0.0, 0.0, 0.0, 0.01], roughness: 0.13, kind: MaterialKind::Glass, clear_coat: 1.0, no_shadow: true, ..Material::default() });
-            put(&mut scene, &mut r, &eye.film, Material { color: [0.0, 0.0, 0.0, 0.01], roughness: 0.13, kind: MaterialKind::Glass, clear_coat: 0.35, no_shadow: true, ..Material::default() });
+            put(&mut scene, &mut r, &eye.film, Material { color: [0.0, 0.0, 0.0, 0.01], roughness: 0.13, kind: MaterialKind::Glass, clear_coat: 0.10, no_shadow: true, ..Material::default() });
         }
         let px = studio::shoot(&mut r, &scene, w, h, 2).unwrap();
         scene.objects.truncate(worn);

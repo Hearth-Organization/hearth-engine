@@ -130,7 +130,7 @@ pub fn comb(locks: &[Lock], share: f32, width: f32, steps: usize, head: &Field, 
             let own = vec2(d.both(), d.both());
             let id = d.roll();
             let reach = (b.1 * (0.80 + 0.22 * d.roll())).min(1.0) * (1.0 - 0.22 * d.roll() * d.roll());
-            let (wa, wb, wc) = (d.roll() * 6.28, d.roll() * 6.28, 0.6 + d.roll());
+            let (wa, wb, wc) = (d.roll() * std::f32::consts::TAU, d.roll() * std::f32::consts::TAU, 0.6 + d.roll());
             let wander = l.stray * (0.25 + if d.roll() > 0.94 { 3.0 * d.roll() } else { 0.0 });
             let layer = l.deep;
             let at = vec2(d.bell(), d.bell()) * 0.95;
@@ -209,7 +209,7 @@ pub struct Style {
 
 impl Default for Style {
     fn default() -> Style {
-        Style { long: [0.60, 0.44], body: 0.019, wave: [0.013, 0.17], locks: 300, hairs: 110 }
+        Style { long: [0.60, 0.44], body: 0.012, wave: [0.013, 0.17], locks: 300, hairs: 110 }
     }
 }
 
@@ -238,7 +238,7 @@ pub fn grow(s: &Style, crown: &Crown, solid: &Field, seed: u32) -> Vec<Lock> {
         let over = (q.x - crown.part * smooth(-0.06, 0.02, q.z)).signum();
         // rims and undersides lie close; the top layers stand further off
         let layer = d.roll();
-        let off = 0.003 + s.body * (0.25 + 0.75 * layer) * smooth(0.0, 0.03, high) * (0.35 + 0.65 * smooth(0.0, 0.05, (q.x - crown.part).abs()));
+        let off = 0.003 + s.body * (0.25 + 0.75 * layer) * smooth(0.0, 0.03, high) * (0.72 + 0.28 * smooth(0.0, 0.05, (q.x - crown.part).abs()));
         let long = s.long[0] + (s.long[1] - s.long[0]) * smooth(0.45, 0.8, front);
         let long = long * (0.86 + 0.22 * d.roll()) + 0.06 * smooth(0.02, 0.10, high);
         // away from the parting and back off the face
@@ -363,6 +363,50 @@ pub fn fringe(s: &Style, crown: &Crown, solid: &Field, count: u32, seed: u32) ->
             Lock { line, half: [wide * 0.9, wide * 1.15, wide * 0.10], thick: 0.0045, deep: (1.0 - layer) * 0.35, hairs: (s.hairs as f32 * 0.55) as u32, stray: 0.0012 }
         })
         .collect()
+}
+
+/// A curtain fringe: locks from the front of the parting, lifted a little, sweeping aside over the forehead and falling
+/// along the cheekbones; a few short wisps stay on the forehead.
+pub fn curtain(s: &Style, crown: &Crown, solid: &Field, count: u32, seed: u32) -> Vec<Lock> {
+    let mut d = Dice(seed.max(1));
+    let front = |x: f32, y: f32, off: f32| {
+        let w = vec3(x * 0.62, 0.0, 0.085).normalize();
+        solid.leave(vec3(x * 0.6, y, crown.middle.z), w, 0.16, off)
+    };
+    let mut out = Vec::new();
+    for i in 0..count {
+        let side = if i % 2 == 0 { 1.0f32 } else { -1.0 };
+        let u = (i / 2) as f32 / (count / 2).max(1) as f32;
+        let layer = 0.2 + 0.5 * d.roll();
+        let wisp = d.roll() > 0.80;
+        // the root: beside the parting, from the hairline back
+        let x0 = crown.part + side * (0.002 + 0.020 * u + 0.004 * d.roll());
+        let root = front(x0, crown.eyes + 0.050 + 0.026 * d.roll() * (1.0 - 0.4 * u), 0.0);
+        let lift = 0.006 + 0.007 * layer;
+        let own = d.both() * 0.004;
+        let far = |k: f32| (k + own) * side + crown.part * 0.35;
+        let mut line = vec![root - solid.out(root) * 0.001, root + solid.out(root) * lift * 0.7 + vec3(side * 0.009, 0.001, 0.0)];
+        if wisp {
+            let drop = 0.016 + 0.018 * d.roll();
+            line.push(front(x0 + side * 0.008, root.y - drop * 0.5, 0.006));
+            line.push(front(x0 + side * (0.016 + 0.01 * d.roll()), root.y - drop, 0.003));
+        } else {
+            line.push(front(far(0.030 + 0.012 * u), crown.eyes + 0.046 + own, lift + 0.004));
+            line.push(front(far(0.051 + 0.010 * u), crown.eyes + 0.025 + own, lift + 0.004));
+            // (they fan out: the later ones fall further back, over the temple)
+            let aside = |p: Vec3, k: f32| p + vec3(side * 0.004, 0.0, -0.034) * u * k;
+            line.push(aside(front(far(0.067 + 0.005 * u), crown.eyes - 0.006, lift + 0.002), 0.7));
+            let long = 0.045 + 0.055 * d.roll() + 0.03 * u;
+            let low = aside(front(far(0.071), crown.eyes - 0.040, 0.006 + lift * 0.5), 1.0);
+            line.push(low);
+            line.push(low + vec3(side * (0.001 + 0.006 * d.roll()), -long * 0.5, -0.006));
+            line.push(low + vec3(-side * 0.004 * d.roll(), -long, -0.004 - 0.006 * d.roll()));
+        }
+        let wide = if wisp { 0.0022 } else { 0.0070 + 0.004 * d.roll() };
+        let hairs = if wisp { 0.10 } else { 0.62 };
+        out.push(Lock { line, half: [wide * 0.8, wide * 1.2, wide * 0.10], thick: if wisp { 0.001 } else { 0.0045 }, deep: (1.0 - layer) * 0.35, hairs: (s.hairs as f32 * hairs) as u32, stray: 0.0016 });
+    }
+    out
 }
 
 /// Smooth repeatable noise along a line (0..1).

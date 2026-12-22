@@ -477,12 +477,12 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
     }
     put("bodice", Cloth::Wool, bodice.thick(0.0022).mesh(metre));
 
-    let bare_core;
+    
     // the trunk as dressed so far, without the arms
     let mut core = solid.cut(|p| p.x.abs() - gap(p.y));
     core.wear(&bodice.points, &bodice.tris, 0.002);
     solid.wear(&bodice.points, &bodice.tris, 0.002);
-    bare_core = core.clone();
+    let bare_core = core.clone();
     // sleeves
     for (name, side) in [("sleeve left", 1.0f32), ("sleeve right", -1.0)] {
         let path = [vec3(arm_x - 0.018, m.shoulder.y - 0.034, m.shoulder.z), vec3(arm_x + 0.018, m.shoulder.y - 0.052, m.shoulder.z), m.shoulder.lerp(m.elbow, 0.36), m.shoulder.lerp(m.elbow, 0.72), m.elbow, m.elbow.lerp(m.wrist, 0.35), m.elbow.lerp(m.wrist, 0.7), m.wrist + (m.elbow - m.wrist) * 0.02].map(|p| mirror(p, side));

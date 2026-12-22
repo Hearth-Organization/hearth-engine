@@ -769,7 +769,7 @@ fn shade_skin(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance: 
     let lr = dot(normalize(mix(n, round, 0.60)), from_lamp);
     let lg = dot(normalize(mix(n, round, 0.25)), from_lamp);
     let lb = dot(n, from_lamp);
-    let w = vec3<f32>(0.42, 0.17, 0.09);
+    let w = vec3<f32>(0.22, 0.12, 0.08);
     let soaked = clamp((vec3<f32>(lr, lg, lb) + w) / ((vec3<f32>(1.0) + w) * (vec3<f32>(1.0) + w)), vec3<f32>(0.0), vec3<f32>(1.0));
     let nl = max(dot(n, l), 0.0);
     let nv = clamp(dot(n, v), 0.0001, 1.0);

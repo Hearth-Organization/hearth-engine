@@ -618,8 +618,8 @@ impl PostChain {
         if bloom_on {
             let views: Vec<wgpu::TextureView> = self.bloom.iter().map(|t| t.create_view(&Default::default())).collect();
             self.pass(device, encoder, &self.down_first, finished, finished, &views[0], true);
-            for i in 1..self.bloom.len() {
-                self.pass(device, encoder, &self.down, &self.bloom[i - 1], &self.bloom[i - 1], &views[i], true);
+            for (i, view) in views.iter().enumerate().skip(1) {
+                self.pass(device, encoder, &self.down, &self.bloom[i - 1], &self.bloom[i - 1], view, true);
             }
             for i in (0..self.bloom.len() - 1).rev() {
                 self.pass(device, encoder, &self.up, &self.bloom[i + 1], &self.bloom[i + 1], &views[i], false);

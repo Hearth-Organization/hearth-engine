@@ -78,7 +78,7 @@ pub fn ideal(m: &Marks, amount: f32) -> Sculpt {
         // the jaw's corners in, so the face tapers from the cheekbones
         l.push(Pull { at: vec3(side * 0.052, m.mouth.y - 0.004, m.mouth.z - 0.060), reach: vec3(0.036, 0.046, 0.055), size: Vec3::ONE, shift: vec3(-side * 0.0015, 0.0, 0.0) * amount });
         // ... with a soft corner under the ear
-        l.push(Pull { at: vec3(side * 0.054, m.mouth.y - 0.010, m.mouth.z - 0.108), reach: vec3(0.030, 0.026, 0.032), size: Vec3::ONE, shift: vec3(side * 0.0030, -0.0030, 0.0) });
+        l.push(Pull { at: vec3(side * 0.054, m.mouth.y - 0.010, m.mouth.z - 0.108), reach: vec3(0.034, 0.034, 0.040), size: Vec3::ONE, shift: vec3(side * 0.0010, -0.0085, -0.0015) });
     }
     // the nose small and short, its bridge soft
     l.push(Pull { at: m.nose + vec3(0.0, 0.004, -0.012), reach: vec3(0.034, 0.036, 0.036), size: s(0.84, 0.84, 0.82), shift: vec3(0.0, 0.0014, -0.0026) * amount });
@@ -203,7 +203,7 @@ pub struct Paint {
 
 impl Default for Paint {
     fn default() -> Paint {
-        Paint { skin: vec3(0.78, 0.475, 0.360), flush: vec3(0.70, 0.24, 0.20), lips: vec3(0.56, 0.135, 0.13), shadow: vec3(0.33, 0.14, 0.12), liner: vec3(0.045, 0.022, 0.02), hair: vec3(0.085, 0.035, 0.022), brows: 1.0, crown: None, makeup: 1.0 }
+        Paint { skin: vec3(0.78, 0.475, 0.360), flush: vec3(0.70, 0.24, 0.20), lips: vec3(0.52, 0.185, 0.160), shadow: vec3(0.33, 0.14, 0.12), liner: vec3(0.045, 0.022, 0.02), hair: vec3(0.085, 0.035, 0.022), brows: 1.0, crown: None, makeup: 1.0 }
     }
 }
 
@@ -291,7 +291,7 @@ fn lid_way(p: Vec3, lid: &[Vec3]) -> (f32, f32) {
 
 /// The lips' outline above and below the line where they meet, corner to middle: a real bow with its two peaks.
 fn lip_edge(t: f32, upper: bool) -> f32 {
-    const UP: [(f32, f32); 7] = [(0.0, 0.80), (0.10, 0.88), (0.21, 1.0), (0.42, 0.88), (0.66, 0.63), (0.86, 0.31), (1.0, 0.0)];
+    const UP: [(f32, f32); 7] = [(0.0, 0.90), (0.10, 0.94), (0.21, 1.0), (0.42, 0.88), (0.66, 0.63), (0.86, 0.31), (1.0, 0.0)];
     const LOW: [(f32, f32); 7] = [(0.0, 1.0), (0.18, 1.0), (0.36, 0.93), (0.55, 0.76), (0.74, 0.49), (0.90, 0.20), (1.0, 0.0)];
     let l = if upper { &UP } else { &LOW };
     let p: Vec<Vec3> = l.iter().map(|q| vec3(q.0, q.1, 0.0)).collect();
@@ -376,10 +376,10 @@ pub fn carve(q: &mut Quads, rest: &[Vec3], before: &Marks, m: &Marks, lid: &[Vec
         if r.x.abs() < 0.034 && r.z > -0.04 && y.abs() < 0.022 {
             let front = smooth(-0.03, -0.018, r.z) * (1.0 - t * t);
             // the bow: two soft peaks, with a dip between, and a fuller middle below it
-            to.y += 0.000_55 * (-((r.x.abs() - 0.0046) / 0.0026).powi(2) - ((y - 0.0100) / 0.0026).powi(2)).exp();
-            to.y -= 0.000_30 * (-(r.x / 0.0028).powi(2) - ((y - 0.0098) / 0.0022).powi(2)).exp();
+            to.y += 0.000_25 * (-((r.x.abs() - 0.0046) / 0.0026).powi(2) - ((y - 0.0100) / 0.0026).powi(2)).exp();
+            to.y -= 0.000_15 * (-(r.x / 0.0028).powi(2) - ((y - 0.0098) / 0.0022).powi(2)).exp();
             to += n[i] * 0.000_35 * (-(r.x / 0.0040).powi(2) - ((y - 0.0036) / 0.0030).powi(2)).exp();
-            to += (n[i] * 0.000_55 + vec3(0.0, 0.000_35, 0.0)) * (-((r.x.abs() - 0.0115) / 0.0050).powi(2) - ((y - 0.0052) / 0.0034).powi(2)).exp();
+            to += (n[i] * 0.000_25 + vec3(0.0, 0.000_30, 0.0)) * (-((r.x.abs() - 0.0115) / 0.0050).powi(2) - ((y - 0.0052) / 0.0034).powi(2)).exp();
             // the lower lip: two pillows
             to += n[i] * 0.000_40 * (-((r.x.abs() - 0.0062) / 0.0048).powi(2) - ((y + 0.0055) / 0.0035).powi(2)).exp();
             // ... thinning toward the corners
@@ -685,7 +685,7 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
     let eye_mid = (m.eyes[0] + m.eyes[1]) * 0.5;
     // each finger's last bone and joints, and the way its nail faces
     struct Finger {
-        base: Vec3,
+
         tip: Vec3,
         along: Vec3,
         back: Vec3,
@@ -706,7 +706,7 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
                 if back.dot(bend) > 0.0 {
                     back = -back;
                 }
-                l.push(Finger { base: c.head, tip: c.tail, along, back, across: along.cross(back), joints: vec![a.head, b.head, c.head] });
+                l.push(Finger { tip: c.tail, along, back, across: along.cross(back), joints: vec![a.head, b.head, c.head] });
             }
         }
         l
@@ -782,7 +782,7 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
             // shadow over the lid, deeper toward the outer corner
             let sh = (1.0 - smooth(0.001, 0.0125 + 0.004 * outer, up)) * (0.35 + 0.65 * outer) * (0.10 + 0.90 * above) * look.makeup;
             c = c.lerp(look.shadow * 0.8 + c * 0.22, sh * 0.72);
-            rough = rough - sh * 0.10;
+            rough -= sh * 0.10;
             // a line along the lashes
             let li = 1.0 - smooth(0.000_5 + 0.000_6 * outer, 0.001_3 + 0.001_2 * outer, up);
             c = c.lerp(look.liner, li * 0.92 * look.makeup.max(0.4) * (0.25 + 0.75 * above));
@@ -852,8 +852,8 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
                 let t = (x + 0.80) / 2.18;
                 let line = 1.20 + 0.62 * t.clamp(0.0, 1.0) - 0.46 * t.clamp(0.0, 1.0).powi(3);
                 let half = 0.15 * (1.0 - smooth(0.45, 1.0, t) * 0.75);
-                let w = (1.0 - smooth(half * 0.4, half * 1.4, ((p.y - e.y) / r - line).abs())) * smooth(0.02, 0.34, t) * (1.0 - smooth(0.92, 1.03, t));
-                c = c.lerp(look.hair, w * 0.55 * look.brows);
+                let w = (1.0 - smooth(half * 0.4, half * 1.4, ((p.y - e.y) / r - line).abs())) * smooth(0.06, 0.48, t) * (1.0 - smooth(0.92, 1.03, t));
+                c = c.lerp(look.hair, w * 0.36 * look.brows);
             }
         }
         // the scalp shows dark between the hairs, fading out at the hairline
@@ -868,17 +868,26 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
             let d = q0 - before.mouth;
             let t = (d.x.abs() / 0.0238).min(1.0);
             let y = d.y - LIP_SEAM;
-            let soft = 0.001_25 + (noise(mm * 1.3, 51) - 0.5) * 0.000_6;
+            let soft = 0.002_0 + (noise(mm * 1.3, 51) - 0.5) * 0.000_6;
             let e = if y > 0.0 { 0.0112 * lip_edge(t, true) - y } else { 0.0108 * lip_edge(t, false) + y };
             let front = smooth(-0.035, -0.025, d.z);
             if t < 1.0 { smooth(-soft * 0.4, soft, e) * front } else { 0.0 }
         };
+        // the shade in the corners of the mouth, where the lips run out
+        {
+            let d = q0 - before.mouth;
+            let x = d.x.abs();
+            let w = smooth(0.0170, 0.0235, x) * smooth(0.0330, 0.0260, x) * smooth(-0.05, -0.035, d.z);
+            let w = w * (0.80 * (-((d.y - LIP_SEAM) / 0.0011).powi(2)).exp() + 0.22 * (-((d.y - LIP_SEAM) / 0.0042).powi(2)).exp());
+            c = c.lerp(c * vec3(0.30, 0.13, 0.11), w);
+            rough += (0.85 - rough) * w;
+        }
         if l > 0.0 {
             let seam = 1.0 - smooth(0.0, 0.002_6, (q0.y - before.mouth.y - LIP_SEAM).abs());
             let inner = look.lips * (0.86 + 0.22 * clouds(mm / 2.0, 53));
             // fuller colour inside, thinning toward the edge as real lips do
-            c = c.lerp(inner * (1.0 - 0.38 * seam), l * (0.70 + 0.22 * l));
-            rough = rough + (0.36 - rough) * l;
+            c = c.lerp(inner * (1.0 - 0.38 * seam), l * (0.52 + 0.24 * l));
+            rough = rough + (0.42 - rough) * l;
             // fine upright creases
             let crease = noise(vec3(mm.x * 1.9 + (noise(mm * 0.5, 55) - 0.5) * 2.0, mm.y * 0.28, 0.0), 57);
             height = height * (1.0 - l) - l * (1.0 - smooth(0.25, 0.6, crease)) * 0.000_130;
@@ -1049,9 +1058,9 @@ pub fn lashes(lines: &[[Vec<Vec3>; 2]; 2], m: &Marks, seed: u32) -> MeshData {
         for (k, l) in eyes.iter().enumerate() {
             let e = m.eyes[k];
             let s = if k == 0 { 1.0 } else { -1.0 };
-            let count = if row == 0 { 230 } else { 84 };
+            let count = if row == 0 { 210 } else { 60 };
             // they grow in little bunches whose tips lean together, each bunch its own length
-            let bunches: Vec<(f32, f32, f32)> = { let n = if row == 0 { 17 } else { 13 }; (0..n).map(|i| (((i as f32 + 0.5 + 0.38 * d.both()) / n as f32).clamp(0.0, 1.0), 0.78 + 0.34 * d.roll(), d.bell() * 0.12)).collect() };
+            let bunches: Vec<(f32, f32, f32)> = { let n = if row == 0 { 30 } else { 18 }; (0..n).map(|i| (((i as f32 + 0.5 + 0.38 * d.both()) / n as f32).clamp(0.0, 1.0), 0.78 + 0.34 * d.roll(), d.bell() * 0.12)).collect() };
             for i in 0..count {
                 let t = (i as f32 + d.roll()) / count as f32;
                 let up = if row == 0 { 1.0 } else { -1.0 };
@@ -1060,13 +1069,13 @@ pub fn lashes(lines: &[[Vec<Vec3>; 2]; 2], m: &Marks, seed: u32) -> MeshData {
                     let root = crate::strands::along(l, t);
                     let from = (root - e).normalize_or(Vec3::Z);
                     let root = root + if row == 0 { from * 0.001_2 + vec3(0.0, -0.000_5, 0.001_0) } else { from * 0.000_8 };
-                    let long = much * if row == 0 { 0.0048 + 0.0056 * smooth(0.05, 0.90, t) - 0.0014 * smooth(0.93, 1.0, t) } else { 0.0020 + 0.0016 * t };
+                    let long = much * if row == 0 { 0.0038 + 0.0040 * smooth(0.05, 0.88, t) - 0.0014 * smooth(0.92, 1.0, t) } else { 0.0014 + 0.0012 * t };
                     let fan = (t - 0.30) * 1.7 + turn;
-                    let dir = (from * 0.9 + vec3(s * fan, up * -0.35, 0.85)).normalize();
+                    let dir = (from * 0.8 + vec3(s * fan, up * -0.45, 1.0)).normalize();
                     let pts = (0..=8)
                         .map(|j| {
                             let q = j as f32 / 8.0;
-                            root + dir * long * q * (1.0 - 0.18 * q) + vec3(0.0, up * q * q * if row == 0 { 0.95 } else { 0.45 }, -0.16 * q * q) * long
+                            root + dir * long * q * (1.0 - 0.18 * q) + vec3(0.0, up * q * q * if row == 0 { 0.78 } else { 0.35 }, -0.10 * q * q) * long
                         })
                         .collect();
                     (root, from, pts)
@@ -1075,7 +1084,7 @@ pub fn lashes(lines: &[[Vec<Vec3>; 2]; 2], m: &Marks, seed: u32) -> MeshData {
                 let alone = d.roll() > 0.86;
                 let (_, from, own) = lash(t, (0.55 + 0.45 * d.roll()) * b.1, d.bell() * 0.10);
                 let (_, _, lead) = lash(b.0, b.1, b.2);
-                let pull = if alone { 0.15 } else { 0.72 + 0.2 * d.roll() };
+                let pull = if alone { 0.15 } else { 0.45 + 0.3 * d.roll() };
                 let pts: Vec<Vec3> = own.iter().zip(&lead).enumerate().map(|(j, (o, w))| { let q = j as f32 / 8.0; o.lerp(*w + (*o - own[0]) * 0.0, pull * q * q * (3.0 - 2.0 * q) * 0.9) }).collect();
                 if row == 0 && i == 0 {
                     // the dark line the lashes grow from, thicker toward the outer corner and drawn out past it
@@ -1088,9 +1097,9 @@ pub fn lashes(lines: &[[Vec<Vec3>; 2]; 2], m: &Marks, seed: u32) -> MeshData {
                             p + (p - e).normalize_or(Vec3::Z) * 0.001_1 + vec3(0.0, 0.000_35, 0.000_6)
                         })
                         .collect();
-                    strand(&mut out, &line, |t| 0.000_45 + 0.000_70 * smooth(0.15, 0.80, t) * (1.0 - smooth(0.88, 1.0, t)), |p| (p - e).normalize_or(Vec3::Z), 0.5, 0.0, None);
+                    strand(&mut out, &line, |t| 0.000_30 + 0.000_32 * smooth(0.10, 0.70, t) * (1.0 - smooth(0.85, 1.0, t)), |p| (p - e).normalize_or(Vec3::Z), 0.5, 0.0, None);
                 }
-                strand(&mut out, &pts, |t| 0.000_24 * (1.0 - t * 0.88), |_| vec3(from.x, 0.35 * up, 0.8).normalize(), d.roll(), 0.0, None);
+                strand(&mut out, &pts, |t| 0.000_17 * (1.0 - t * 0.90), |_| vec3(from.x, 0.35 * up, 0.8).normalize(), d.roll(), 0.0, None);
             }
         }
     }
@@ -1103,10 +1112,10 @@ pub fn eye_corners(lines: &[[Vec<Vec3>; 2]; 2], m: &Marks) -> (MeshData, MeshDat
     for k in 0..2 {
         let (up, low, e) = (&lines[0][k], &lines[1][k], m.eyes[k]);
         let s = if k == 0 { 1.0 } else { -1.0 };
-        let at = (up[0] + low[0]) * 0.5 + vec3(s * 0.0016, -0.0002, -0.0012);
-        crate::wardrobe::bead(&mut pink, at, vec3(s, 0.15, 0.35).normalize(), (at - e).normalize_or(Vec3::Z), vec3(0.0026, 0.0015, 0.0016));
-        let line: Vec<Vec3> = (1..=36).map(|i| { let p = crate::strands::along(low, i as f32 / 38.0); p - (p - e).normalize_or(Vec3::Z) * 0.000_2 + vec3(0.0, 0.000_55, -0.000_25) }).collect();
-        crate::wardrobe::merge(&mut water, crate::wardrobe::rod(&line, 0.000_30, false, Vec3::Y));
+        let at = (up[0] + low[0]) * 0.5 + vec3(-s * 0.0002, -0.0003, -0.0016);
+        crate::wardrobe::bead(&mut pink, at, vec3(s, 0.15, 0.35).normalize(), (at - e).normalize_or(Vec3::Z), vec3(0.0021, 0.0012, 0.0012));
+        let line: Vec<Vec3> = (3..=31).map(|i| { let p = crate::strands::along(low, i as f32 / 38.0); p - (p - e).normalize_or(Vec3::Z) * 0.000_2 + vec3(0.0, 0.000_55, -0.000_25) }).collect();
+        crate::wardrobe::merge(&mut water, crate::wardrobe::rod(&line, 0.000_18, false, Vec3::Y));
     }
     (pink, water)
 }
@@ -1120,9 +1129,9 @@ pub fn brows(skin: &Near, m: &Marks, seed: u32) -> MeshData {
         let r = m.eye_radius;
         // the arch in front of the face, inner end to tail
         let line = [vec3(-s * r * 0.80, r * 1.20, 0.0), vec3(-s * r * 0.25, r * 1.36, 0.0), vec3(s * r * 0.40, r * 1.50, 0.0), vec3(s * r * 0.95, r * 1.50, 0.0), vec3(s * r * 1.38, r * 1.34, 0.0)].map(|q| q + *e);
-        for _ in 0..1100 {
+        for _ in 0..900 {
             let t = d.roll().powf(0.80);
-            let half = 0.0027 * (1.0 - smooth(0.45, 1.0, t) * 0.78) * (0.50 + 0.50 * smooth(0.0, 0.24, t));
+            let half = 0.0025 * (1.0 - smooth(0.45, 1.0, t) * 0.78) * (0.50 + 0.50 * smooth(0.0, 0.24, t));
             let a = crate::strands::along(&line, t);
             let b = crate::strands::along(&line, (t + 0.03).min(1.0));
             let run = (b - a).normalize_or(Vec3::X * s);
@@ -1154,7 +1163,8 @@ pub fn brows(skin: &Near, m: &Marks, seed: u32) -> MeshData {
                     pts.push(at + n * (0.000_12 + 0.000_55 * (q * std::f32::consts::PI).sin()));
                 }
             }
-            strand(&mut out, &pts, |t| 0.000_20 * (1.0 - t * 0.85), |p| (p - *e).normalize_or(Vec3::Z), d.roll(), 0.0, None);
+            let fine = 0.35 + 0.65 * smooth(0.0, 0.30, t);
+            strand(&mut out, &pts, |t| 0.000_15 * fine * (1.0 - t * 0.85), |p| (p - *e).normalize_or(Vec3::Z), d.roll(), 0.0, None);
         }
     }
     out
@@ -1177,7 +1187,7 @@ pub fn eye(at: Vec3, radius: f32, gaze: Vec3, sculpt: &Sculpt) -> Eye {
     let up = f.cross(side);
     let (rings, spokes) = (44usize, 72usize);
     // the iris reaches this far round the ball (radians)
-    let iris = 0.56f32;
+    let iris = 0.485f32;
     let build = |dome: bool, from: usize, to: usize| {
         let mut m = MeshData::default();
         let mut pos: Vec<Vec3> = Vec::new();
@@ -1250,7 +1260,7 @@ pub fn iris_picture(n: usize, outer: Vec3, inner: Vec3) -> Vec<u8> {
             let pupil = 0.36 + 0.012 * (round(14.0, 0.0, 5) - 0.5);
             c *= smooth(pupil - 0.03, pupil + 0.05, r);
             let veins = smooth(0.62, 0.80, noise(vec3(a.cos() * 7.0, a.sin() * 7.0, r * 1.4), 6)) * smooth(1.5, 3.0, r) * noise(vec3(p.x * 160.0, p.y * 160.0, 0.0), 7);
-            let white = vec3(0.62, 0.575, 0.55).lerp(vec3(0.60, 0.20, 0.16), veins * 0.55 + smooth(1.9, 3.3, r) * 0.18);
+            let white = vec3(0.56, 0.505, 0.475).lerp(vec3(0.60, 0.20, 0.16), veins * 0.45 + smooth(1.9, 3.3, r) * 0.22);
             c = c.lerp(white, smooth(0.93, 1.09, r));
             // the upper lid's shadow, and the ball turning away at its sides
             let q = p / 0.2;
