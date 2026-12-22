@@ -298,10 +298,10 @@ fn rock_face(w: vec3<f32>, h: f32, px: f32) -> f32 {
     // a few joints: long cracks well apart, not in every layer
     let jx = h / (11.0 + 12.0 * wear_hash(vec3<f32>(li, 5.7, 1.3))) + wear_hash(vec3<f32>(li, 8.1, 2.9)) * 7.0 + (line_noise(w.z * 0.4, li) - 0.5) * 0.06;
     let jf = abs(fract(jx) - 0.5);
-    let joint = smoothstep(0.485 - aa * 2.0, 0.497, jf) * step(0.55, wear_hash(vec3<f32>(li, floor(jx), 4.4)));
+    let joint = smoothstep(0.485 - aa * 2.0, 0.497, jf) * step(0.78, wear_hash(vec3<f32>(li, floor(jx), 4.4)));
     // broad patches of lighter and darker rock over many layers
     let mottle = 0.93 + 0.14 * damp_noise(vec3<f32>(w.xy * 0.02, w.z * 0.02));
-    return mix(1.0, tone * (1.0 - 0.32 * under) * (1.0 + 0.1 * lip) * (1.0 - 0.35 * joint), fade) * mottle;
+    return mix(1.0, tone * (1.0 - 0.32 * under) * (1.0 + 0.1 * lip) * (1.0 - 0.25 * joint), fade) * mottle;
 }
 
 // What a probe saw in direction d, `lod` sizes down (the faces as probes.rs's cameras drew them).
@@ -1254,11 +1254,22 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
             // a steep face: its rock drawn from the side (layers, ledges, joints) in the colour the ground picture
             // gives it a few sizes down (sharp, it's only the stretched streaks of a picture laid on from above)
             let up = abs(normalize(i.normal).z);
-            let steep = 1.0 - smoothstep(0.42, 0.62, up);
+            let steep = 1.0 - smoothstep(0.5, 0.75, up);
             if (steep > 0.0) {
-                let coarse = vt_color(i.world.xy, lod + 5.0);
-                let base = select(g.rgb, coarse.rgb, coarse.a > 0.0);
                 let nn = normalize(i.normal.xy + vec2<f32>(1e-4, 0.0));
+                // the rock's own colour: the picture averaged along the wall (its streaks go), never across it (a
+                // blurrier size would pull in the fields or sand below and above, running their colour up the rock)
+                let along = vec2<f32>(-nn.y, nn.x);
+                var sum = vec3<f32>(0.0);
+                var cnt = 0.0;
+                for (var k = -2; k <= 2; k++) {
+                    let c = vt_color(i.world.xy + along * f32(k) * 2.2, lod + 1.0);
+                    if (c.a > 0.0) {
+                        sum += c.rgb;
+                        cnt += 1.0;
+                    }
+                }
+                let base = select(g.rgb, sum / max(cnt, 1.0), cnt > 0.0);
                 // along the cliff: across the way its face looks
                 let h = i.world.x * -nn.y + i.world.y * nn.x;
                 let px = max(length(dp1), length(dp2));

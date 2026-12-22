@@ -1590,6 +1590,13 @@ impl Ground {
             let d = ((x - c[0]).powi(2) + (y - c[1]).powi(2)).sqrt() + (fbm(x / 20.0, y / 20.0, 481, 3) as f64 - 0.5) * r * 0.9;
             green = green.max((1.0 - ((d - r * 1.05) / (r * 1.4)).clamp(0.0, 1.0)) as f32);
         }
+        if green > 0.0 {
+            // (none at the cliff's foot: a cliff's face takes its colour from the ground right under it, so grass
+            // there would run green all the way up the rock)
+            let h0 = l.height(x, y);
+            let rise = [(14.0, 0.0), (-14.0, 0.0), (0.0, 14.0), (0.0, -14.0), (10.0, 10.0), (-10.0, 10.0), (10.0, -10.0), (-10.0, -10.0)].iter().map(|(dx, dy)| l.height(x + dx, y + dy) - h0).fold(0.0f64, f64::max);
+            green *= (1.0 - ((rise - 4.0) / 6.0).clamp(0.0, 1.0)) as f32;
+        }
         let lush = ((fbm(x / 180.0, y / 180.0, 167, 3) - 0.55) * 4.0).clamp(0.0, 1.0) * (1.0 - dry);
         w[GRASS] = rest * (1.0 - dry) * (1.0 - scrub) * (1.0 - lush);
         w[MEADOW] = rest * (1.0 - scrub) * lush;
