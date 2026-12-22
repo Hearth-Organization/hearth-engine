@@ -25,13 +25,16 @@ fn main() {
     ];
     let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
     let size: usize = arg(4).and_then(|s| s.parse().ok()).unwrap_or(1024);
+    // (a big picture of one place: `VIEW=face`, and the head's own skin size, so it all fits in memory)
+    let view_only = std::env::var("VIEW").unwrap_or_default();
+    let head: usize = std::env::var("HEAD").ok().and_then(|x| x.parse().ok()).unwrap_or(size * 2);
     let only = arg(5).unwrap_or_default();
     let tiles = body.tiles();
     for (name, set, style, [root, tip], eyes, depth) in looks.into_iter().filter(|l| only.is_empty() || only.split(',').any(|o| o == l.0)) {
         let look = SkinLook { brows: Vec3::from(root), ..SkinLook::shade(depth) };
         let t = Instant::now();
         // (the head's tiles twice as fine)
-        let skins: Vec<Material> = tiles.iter().map(|(tile, tris)| Material { clear_coat: 0.14, ..portrait::skin_material(&mut r, &paint_skin(&body, *tile, tris, &look, if tile.0 == 0 && tile.1 % 2 == 0 { size * 2 } else { size })).unwrap() }).collect();
+        let skins: Vec<Material> = tiles.iter().map(|(tile, tris)| Material { clear_coat: 0.14, ..portrait::skin_material(&mut r, &paint_skin(&body, *tile, tris, &look, if tile.0 == 0 && tile.1 % 2 == 0 { head } else { size })).unwrap() }).collect();
         println!("skin painted on {} pictures in {:.1} s", tiles.len(), t.elapsed().as_secs_f32());
         let iris = r.add_texture(&portrait::iris_picture(1024, Vec3::from(eyes[0]), Vec3::from(eyes[1])), 1024, 1024).unwrap();
         let mut s = body.shape();
@@ -68,7 +71,7 @@ fn main() {
         let hair = |root: [f32; 3], tip: [f32; 3], rough: f32| Material { color: [root[0], root[1], root[2], 1.0], scatter: tip, roughness: rough, kind: MaterialKind::Strands, clear_coat: 1.0, through: 0.5, double_sided: true, ..Material::default() };
         let face = place.transform_point3(face) - Vec3::Z * 0.025;
         for (view, eye, to, fov) in [("body", vec3(1.5, -5.4, 1.15), vec3(0.0, 0.0, 0.86), 19.5), ("face", face + vec3(0.42, -1.45, 0.02), face, 13.5), ("skin", face + vec3(0.30, -1.0, 0.03), face + vec3(0.012, 0.0, 0.0), 5.0)] {
-            if view == "skin" && name != "maren" {
+            if !view_only.is_empty() && view != view_only || view_only.is_empty() && view == "skin" && name != "maren" {
                 continue;
             }
             scene.camera = studio::look(eye, to, fov);
