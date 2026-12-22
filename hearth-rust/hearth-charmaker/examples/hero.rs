@@ -189,7 +189,7 @@ fn main() {
         *t = (*t - glam::vec2(0.35, 0.83)) / glam::vec2(0.43, 0.17);
     }
     let mut lids = portrait::lid_lines(&her, &m);
-    let (nostrils, dark) = if std::env::var("NOCARVE").is_ok() { (vec![vec3(9.0, 9.0, 9.0); 2], vec![0.0; skin.points.len()]) } else { portrait::carve(&mut skin, &rest, &plain, &m, &lids[0]) };
+    let (_, dark) = if std::env::var("NOCARVE").is_ok() { (vec![vec3(9.0, 9.0, 9.0); 2], vec![0.0; skin.points.len()]) } else { portrait::carve(&mut skin, &rest, &plain, &m, &lids[0]) };
     // the outer corners of the lids run out softly
     let outer: Vec<_> = lids[0].iter().map(|l| (l[39], 0.0100, 0.9)).collect();
     portrait::ease(&mut skin, &outer, 60);
@@ -228,7 +228,7 @@ fn main() {
         lids = Default::default();
     }
     let crown = strands::Crown { middle: vec3(0.0, m.eyes[0].y + 0.028, m.eyes[0].z - 0.082), eyes: m.eyes[0].y, part: 0.016 };
-    let paint = portrait::Paint { crown: Some(crown), nostrils: [nostrils[0], nostrils[1]], ..portrait::Paint::default() };
+    let paint = portrait::Paint { crown: Some(crown), ..portrait::Paint::default() };
     // everything the hair and clothes lie on
     let t0 = std::time::Instant::now();
     let whole = her.quads(|g, _| g == "body").smooth();
@@ -279,8 +279,9 @@ fn main() {
     println!("hair: {} locks, {} triangles, {:.1} s", locks.len(), mane.indices.len() / 3, t0.elapsed().as_secs_f32());
     let t = std::time::Instant::now();
     let skin_size: usize = std::env::var("SKIN").ok().and_then(|x| x.parse().ok()).unwrap_or(if quick { 2048 } else { 4096 });
-    let painted = portrait::paint_skin(&her, &skin, &rest, &plain, &m, &lids[0], &paint, skin_size);
-    let painted_hands = portrait::paint_skin(&her, &hands, &hands_rest, &m0, &m, &lids[0], &paint, if quick { 1024 } else { 4096 });
+    let painted = portrait::paint_skin(&her, &skin, &rest, &plain, &m, &lids[0], &paint, if anime.is_none() { &open } else { &[] }, skin_size);
+    let hands_open = portrait::openness(&hands, 0.010);
+    let painted_hands = portrait::paint_skin(&her, &hands, &hands_rest, &m0, &m, &lids[0], &paint, &hands_open, if quick { 1024 } else { 4096 });
     println!("skin painted in {:.1} s; {:?}", t.elapsed().as_secs_f32(), m);
     if std::env::var("FLAT").is_ok() {
         for (k, px) in [("color", &painted.color), ("normal", &painted.normal), ("orm", &painted.orm)] {
@@ -320,7 +321,7 @@ fn main() {
                 // her lips drawn with the same outline, sized to this mouth
                 let rest: Vec<glam::Vec3> = s.points.iter().map(|p| { let d = *p - m.mouth; plain.mouth + vec3(d.x * 1.75, d.y * 2.1 - 0.0072, if d.length() < 0.03 { -0.004 } else { -0.05 }) }).collect();
                 let paint = portrait::Paint { brows: 0.0, lips: vec3(0.60, 0.20, 0.17), makeup: 0.7, ..paint };
-                let painted = portrait::paint_skin(&her, &q, &rest, &plain, &m, &lids[0], &paint, skin_size);
+                let painted = portrait::paint_skin(&her, &q, &rest, &plain, &m, &lids[0], &paint, &[], skin_size);
                 let mat = portrait::skin_material(&mut r, &painted).unwrap();
                 put(&mut scene, &mut r, &s.mesh(glam::Vec2::ONE), mat);
             } else {

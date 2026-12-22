@@ -197,15 +197,13 @@ pub struct Paint {
     pub hair: Vec3,
     /// How much powder lies under the brows (0 for a head that brings its own).
     pub brows: f32,
-    /// Where the nostrils are (as `carve` made them).
-    pub nostrils: [Vec3; 2],
     pub crown: Option<crate::strands::Crown>,
     pub makeup: f32,
 }
 
 impl Default for Paint {
     fn default() -> Paint {
-        Paint { skin: vec3(0.78, 0.475, 0.360), flush: vec3(0.70, 0.24, 0.20), lips: vec3(0.56, 0.135, 0.13), shadow: vec3(0.33, 0.14, 0.12), liner: vec3(0.045, 0.022, 0.02), hair: vec3(0.085, 0.035, 0.022), brows: 1.0, nostrils: [Vec3::splat(9.0); 2], crown: None, makeup: 1.0 }
+        Paint { skin: vec3(0.78, 0.475, 0.360), flush: vec3(0.70, 0.24, 0.20), lips: vec3(0.56, 0.135, 0.13), shadow: vec3(0.33, 0.14, 0.12), liner: vec3(0.045, 0.022, 0.02), hair: vec3(0.085, 0.035, 0.022), brows: 1.0, crown: None, makeup: 1.0 }
     }
 }
 
@@ -662,9 +660,10 @@ fn bulge(x: f32) -> f32 {
 }
 
 /// Paints skin over `body` (already smoothed; picture coordinates as MakeHuman's). `lip` for the base's own points.
+/// `air` is how open each point of `body` is (see `openness`), or empty.
 /// `rest` is where each point of `body` was on the face before it was reshaped (`before` its landmarks): the lips are
 /// drawn there.
-pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Marks, lid: &[Vec<Vec3>; 2], look: &Paint, n: usize) -> Skin {
+pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Marks, lid: &[Vec<Vec3>; 2], look: &Paint, air: &[f32], n: usize) -> Skin {
     // finger ends and knuckles, a little redder
     let red: Vec<Vec3> = h.bones.iter().filter(|b| b.name.starts_with("finger")).flat_map(|b| [b.head, b.tail]).collect();
     #[derive(Clone, Copy)]
@@ -845,11 +844,6 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
                 }
             }
         }
-        // deep inside the nostrils
-        for n in &look.nostrils {
-            let d = (p - *n - vec3(0.0, 0.0030, -0.0005)) / vec3(0.0029, 0.0040, 0.0044);
-            c = c.lerp(vec3(0.075, 0.018, 0.013), 0.95 * (1.0 - smooth(0.55, 1.25, d.length())));
-        }
         // powder under the brows
         for (e, s) in [(m.eyes[0], 1.0f32), (m.eyes[1], -1.0)] {
             let r = m.eye_radius;
@@ -931,7 +925,14 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
                                 continue;
                             }
                             let q0 = rest[f[0] as usize] * a + rest[f[1] as usize] * b + rest[f[2] as usize] * d;
-                            let (color, height, rough, open, grain) = shade(at, q0);
+                            let (mut color, height, mut rough, open, mut grain) = shade(at, q0);
+                            if let (Some(x), Some(y), Some(z)) = (air.get(f[0] as usize), air.get(f[1] as usize), air.get(f[2] as usize)) {
+                                // folds and hollows: darker, and redder, since what light gets in has been through skin
+                                let o = smooth(0.12, 0.86, x * a + y * b + z * d);
+                                color *= vec3(0.05 + 0.95 * o.powf(0.62), 0.02 + 0.98 * o, 0.018 + 0.982 * o.powf(1.08));
+                                rough += (0.92 - rough) * (1.0 - o);
+                                grain *= o;
+                            }
                             *e = Texel { color, height, rough, open, grain, size, set: inside, out };
                         }
                     }
