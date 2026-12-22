@@ -143,9 +143,13 @@ pub fn add_box(m: &mut MeshData, c: Vec3, a: Vec3, b: Vec3, h: Vec3) {
     for (n, u, v) in faces {
         let base = m.vertices.len() as u32;
         let nn = n.normalize_or_zero();
+        // picture coordinates in metres (one repeat every 1.3 m), the first along the face's longer side, so a wood
+        // picture's grain runs along a post, a leg or a plank as wood does
+        let long_u = u.length() >= v.length();
         for (su, sv) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
             let p = c + n + u * su + v * sv;
-            m.vertices.push(Vertex { pos: p.to_array(), normal: nn.to_array(), uv: [(su + 1.0) * 0.5, (sv + 1.0) * 0.5] });
+            let (pu, pv) = (su * u.length() / 1.3, sv * v.length() / 1.3);
+            m.vertices.push(Vertex { pos: p.to_array(), normal: nn.to_array(), uv: if long_u { [pu, pv] } else { [pv, pu] } });
         }
         let (p0, p1, p2) = (c + n - u - v, c + n + u - v, c + n + u + v);
         if (p1 - p0).cross(p2 - p0).dot(n) >= 0.0 {
@@ -364,6 +368,176 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
     let z0 = ground.floor + 0.12;
     let h0 = ground.height - 0.12;
 
+    // a cottage (one storey, or too narrow for the full layout): one room with a sleeping corner, and a loft above if
+    // it has an upper storey
+    'layout: {
+    if upper.is_none() || ia < 4.4 || id < 4.4 {
+        add_box(&mut p.floors, f.at(0.0, 0.0, z0 - 0.03), f.across * ia, f.front * id, Vec3::Z * 0.03);
+        let door_a = shell.door.at * shell.door.side.along().dot(f.across);
+        let left_w = windows_on(0, "left");
+        let right_w = windows_on(0, "right");
+        let front_w = windows_on(0, "front");
+        // a roomy cottage gets a wall across the back, a bedroom behind it; a small one a sleeping corner with a curtain
+        let roomy = ia > 4.0 && id > 4.5;
+        let part_d = -id + 3.4;
+        if roomy {
+            let bed_door_a = clear_of(ia * 0.35, &[], 0.6, -ia + 1.0, ia - 1.0);
+            partition(&mut p.inner_walls, f.at(0.0, part_d, z0), f.across, f.front, ia, h0, 0.14, &[(bed_door_a, 0.55, 0.0, 2.15)]);
+            for e in [-1.0f32, 1.0] {
+                add_box(&mut p.timber, f.at(bed_door_a + e * 0.58, part_d, z0 + 1.1), f.across * 0.05, f.front * 0.09, Vec3::Z * 1.1);
+            }
+            add_box(&mut p.timber, f.at(bed_door_a, part_d, z0 + 2.2), f.across * 0.63, f.front * 0.09, Vec3::Z * 0.06);
+            // the bedroom: a second bed, a wardrobe, a rug, a candle
+            bed_at(&mut p, &mut cloth, f.at(ia - 0.7, -id, z0), f.front, f.across, 0.48, false);
+            wardrobe(&mut p.furniture, &mut p.iron, f.at(-ia * 0.1, -id + 0.35, z0), f.front, f.across);
+            rounded_box(&mut cloth[2], f.at(0.0, (part_d - id) * 0.5, z0 + 0.012), f.across * (ia * 0.5), f.front * 1.0, Vec3::Z * 0.012, 0.01);
+            hanging_lantern(&mut p, f.at(0.0, (part_d - id) * 0.5, z0 + h0 - 0.05), 0.6, 4.0, 8.0);
+            p.rooms.push(Room { name: "bedroom", min: f.at(-ia, -id, z0).min(f.at(ia, part_d, z0 + h0)), max: f.at(-ia, -id, z0).max(f.at(ia, part_d, z0 + h0)) });
+            // a dresser against the new wall on the living side
+            dresser(&mut p.furniture, &mut glazed, &mut pots, f.at(-ia * 0.45, part_d + 0.07, z0), f.across, f.front);
+        }
+        // the sleeping corner at the back on the left: the bed's head to the back wall, a curtain on a rod beside it
+        let bed_hw = if ia > 2.6 { 0.62 } else { 0.48 };
+        let bed_a = -ia + bed_hw + 0.05;
+        bed_at(&mut p, &mut cloth, f.at(bed_a, -id, z0), f.front, f.across, bed_hw, ia > 2.6);
+        chest(&mut p.furniture, &mut p.iron, f.at(bed_a, -id + 2.35, z0), f.front, f.across);
+        let rod_a = bed_a + bed_hw + 0.3;
+        let rod_len = if roomy { 0.0 } else { (2.6f32).min(id * 2.0 - 1.5) };
+        if !roomy {
+        add_box(&mut p.timber, f.at(rod_a, -id + rod_len * 0.5, z0 + 2.05), f.across * 0.025, f.front * rod_len * 0.5, Vec3::Z * 0.025);
+        add_box(&mut p.timber, f.at(rod_a, -id + rod_len - 0.03, z0 + 1.02), f.across * 0.03, f.front * 0.03, Vec3::Z * 1.02);
+        }
+        // the curtain, drawn back towards the wall in soft folds
+        for q in 0..if roomy { 0 } else { 5 } {
+            let dq = -id + 0.12 + q as f32 * 0.17;
+            rounded_box(&mut cloth[1], f.at(rod_a + if q % 2 == 0 { 0.03 } else { -0.03 }, dq, z0 + 1.05), f.across * 0.05, f.front * 0.1, Vec3::Z * 0.98, 0.04);
+        }
+        picture(&mut p, &mut cloth, f.at(bed_a, -id + 0.08, z0 + 1.55), f.front, f.across, 0.3, 0.24, style.seed + 7);
+        // the hearth on the right wall, off its windows
+        let hearth_lo = if roomy { part_d + 1.3 } else { -id + 1.3 };
+        let hearth_d = clear_of(if roomy { (part_d + id) * 0.5 - 0.5 } else { -id * 0.15 }, &right_w, 1.25, hearth_lo, id - 1.4);
+        hearth(&mut p, f.at(ia, hearth_d, z0), -f.across, f.front, h0, &mut pots, &mut wax);
+        // the table in the room's middle, a bench and two chairs
+        let tab = f.at(-ia * 0.12, id * 0.3, z0);
+        let tab_half = (ia * 0.38).clamp(0.55, 0.9);
+        table_at(&mut p.furniture, tab, f.across, f.front, tab_half, 0.42);
+        bench(&mut p.furniture, tab - f.front * 0.7, f.across, f.front, tab_half - 0.05);
+        chair(&mut p.furniture, tab + f.front * 0.68, f.across, -f.front);
+        chair(&mut p.furniture, tab + f.across * (tab_half + 0.45), -f.front, -f.across);
+        for q in 0..2 {
+            lathe(&mut plates, tab + f.across * (q as f32 - 0.5) * 0.7 + f.front * 0.18 + Vec3::Z * 0.807, &[(0.15, 0.035), (0.14, 0.03), (0.11, 0.0), (0.0, 0.0)], 1.0);
+        }
+        lathe(&mut food, tab + Vec3::Z * 0.8, &[(0.0, 0.0), (0.12, 0.01), (0.15, 0.06), (0.08, 0.1), (0.0, 0.11)], 1.0);
+        candle(&mut p, &mut wax, tab + f.across * (tab_half - 0.2) - f.front * 0.15 + Vec3::Z * 0.8, 1.2);
+        rounded_box(&mut cloth[2], tab + Vec3::Z * 0.012, f.across * (tab_half + 0.5), f.front * 1.0, Vec3::Z * 0.012, 0.01);
+        // a shelf of jars and books on the back wall, a barrel and sacks in the corner past it
+        let back_wall = if roomy { part_d + 0.07 } else { -id + 0.08 };
+        wall_shelf(&mut p.furniture, &mut pots, &mut books, f.at(ia * 0.25 + if roomy { 0.6 } else { 0.0 }, back_wall, z0 + 1.5), f.front, f.across, style.seed + 9);
+        let barrel = f.at(ia - 0.45, back_wall + 0.4, z0);
+        if (hearth_d - (back_wall + 0.4)).abs() > 1.6 {
+            lathe(&mut p.furniture, barrel, &[(0.26, 0.0), (0.3, 0.35), (0.26, 0.72), (0.0, 0.72)], 1.0);
+            lathe(&mut cloth[3], barrel - f.across * 0.65 + f.front * 0.05, &[(0.0, 0.0), (0.2, 0.0), (0.24, 0.3), (0.18, 0.55), (0.06, 0.62), (0.0, 0.6)], 1.0);
+        }
+        // an armchair by the fire on a small rug, a bookcase on the left wall where there's room
+        if ia > 3.0 {
+            armchair(&mut p.furniture, &mut cloth, f.at(ia - 2.3, hearth_d + 0.95, z0), f.front, (f.across - f.front * 0.4).normalize());
+            rounded_box(&mut cloth[0], f.at(ia - 1.7, hearth_d, z0 + 0.012), f.across * 0.6, f.front * 1.0, Vec3::Z * 0.012, 0.01);
+            let bk_lo = if roomy { part_d + 0.8 } else { -id + 3.0 };
+            let bk_d = clear_of((bk_lo + id - 0.8) * 0.5, &left_w, 0.6, bk_lo, id - 0.8);
+            if bk_d > bk_lo && bk_d < id - 0.8 && !left_w.iter().any(|w| (w.0 - bk_d).abs() < w.1 + 0.6) {
+                bookcase(&mut p.furniture, &mut books, &mut pots, f.at(-ia + 0.2, bk_d, z0), f.across, f.front, style.seed + 11);
+            }
+        }
+        if roomy {
+            hanging_lantern(&mut p, f.at(ia * 0.45, hearth_d, z0 + h0 - 0.05), 0.6, 4.0, 8.0);
+        }
+        // herbs drying under the ceiling by the hearth
+        for q in 0..3 {
+            herb_bundle(&mut greens, f.at(ia - 1.3, hearth_d - 0.6 + q as f32 * 0.6, z0 + h0 - 0.35), 0.4, style.seed + 20 + q);
+        }
+        // pegs with cloaks by the door, off the front windows
+        let pegs_a = clear_of(door_a + if door_a > 0.0 { -1.35 } else { 1.35 }, &front_w, 0.45, -ia + 0.5, ia - 0.5);
+        peg_rail(&mut p, &mut cloth, f.at(pegs_a, id - 0.07, z0 + 1.72), f.across, -f.front, 2, 0.5);
+        // a plant on a stool under a left window, if there's one clear of the bed
+        if let Some(&(wa, _)) = left_w.iter().find(|w| w.0 > if roomy { part_d + 0.8 } else { -id + 3.0 }) {
+            add_box(&mut p.furniture, f.at(-ia + 0.3, wa, z0 + 0.25), f.across * 0.18, f.front * 0.18, Vec3::Z * 0.25);
+            lathe(&mut pots, f.at(-ia + 0.3, wa, z0 + 0.5), &[(0.0, 0.0), (0.1, 0.0), (0.13, 0.2), (0.14, 0.22)], 1.0);
+            leafy(&mut greens, f.at(-ia + 0.3, wa, z0 + 0.68), 0.35, style.seed + 30);
+        }
+        hanging_lantern(&mut p, f.at(0.0, 0.0, z0 + h0 - 0.05), 0.6, 5.0, 9.0);
+        let room_back = if roomy { part_d } else { -id };
+        p.rooms.push(Room { name: "cottage room", min: f.at(-ia, room_back, z0).min(f.at(ia, id, z0 + h0)), max: f.at(-ia, room_back, z0).max(f.at(ia, id, z0 + h0)) });
+        // the ceiling: joists, and a loft over them if the house has an upper storey
+        let joists = |p: &mut InteriorParts, z: f32, ha: f32, hd: f32| {
+            let n = ((2.0 * ha) / 0.9).floor().max(1.0) as i32;
+            for k in 0..=n {
+                let a = -ha + 0.15 + (2.0 * ha - 0.3) * k as f32 / n as f32;
+                add_box(&mut p.timber, f.at(a, 0.0, z - 0.11), f.across * 0.1, f.front * hd, Vec3::Z * 0.11);
+            }
+            add_box(&mut p.inner_walls, f.at(0.0, 0.0, z + 0.05), f.across * ha, f.front * hd, Vec3::Z * 0.05);
+        };
+        match upper {
+            None => joists(&mut p, ground.floor + ground.height, ia, id),
+            Some(up) => {
+                let (ua, ud) = halves(&up);
+                let z1 = up.floor + 0.12;
+                // the loft floor with a hatch at the back on the right, a ladder up to it
+                let hatch = (ia - 1.3, ia - 0.25, -id + 0.2, -id + 1.2);
+                for k in 0..=(((2.0 * ia) / 0.9).floor() as i32) {
+                    let a = -ia + 0.15 + (2.0 * ia - 0.3) * k as f32 / ((2.0 * ia) / 0.9).floor().max(1.0);
+                    if a > hatch.0 - 0.1 && a < hatch.1 + 0.1 {
+                        add_box(&mut p.timber, f.at(a, (hatch.3 + id) * 0.5, up.floor - 0.16), f.across * 0.1, f.front * (id - hatch.3) * 0.5, Vec3::Z * 0.11);
+                    } else {
+                        add_box(&mut p.timber, f.at(a, 0.0, up.floor - 0.16), f.across * 0.1, f.front * id, Vec3::Z * 0.11);
+                    }
+                }
+                let slab = |p: &mut InteriorParts, a0: f32, a1: f32, d0: f32, d1: f32| {
+                    if a1 - a0 > 0.01 && d1 - d0 > 0.01 {
+                        add_box(&mut p.floors, f.at((a0 + a1) * 0.5, (d0 + d1) * 0.5, z1 - 0.06), f.across * (a1 - a0) * 0.5, f.front * (d1 - d0) * 0.5, Vec3::Z * 0.06);
+                        add_box(&mut p.inner_walls, f.at((a0 + a1) * 0.5, (d0 + d1) * 0.5, z1 - 0.2), f.across * (a1 - a0) * 0.5, f.front * (d1 - d0) * 0.5, Vec3::Z * 0.06);
+                    }
+                };
+                slab(&mut p, -ua, ua, hatch.3, ud);
+                slab(&mut p, -ua, hatch.0, -ud, hatch.3);
+                slab(&mut p, hatch.1, ua, -ud, hatch.3);
+                slab(&mut p, hatch.0, hatch.1, -ud, hatch.2);
+                // the ladder: two rails leaning from the floor up through the hatch, rungs between
+                let foot = f.at((hatch.0 + hatch.1) * 0.5, hatch.3 + 0.55, z0);
+                let top = f.at((hatch.0 + hatch.1) * 0.5, (hatch.2 + hatch.3) * 0.5, z1 + 0.9);
+                let up_dir = (top - foot).normalize();
+                for e in [-1.0f32, 1.0] {
+                    let o = f.across * e * 0.24;
+                    add_box(&mut p.timber, (foot + top) * 0.5 + o, (top - foot) * 0.5, f.across * 0.03, up_dir.cross(f.across).normalize() * 0.035);
+                }
+                let rungs = ((top - foot).length() / 0.3) as i32;
+                for q in 1..rungs {
+                    add_box(&mut p.timber, foot + (top - foot) * (q as f32 / rungs as f32), f.across * 0.24, up_dir * 0.02, up_dir.cross(f.across).normalize() * 0.02);
+                }
+                // the loft: a bed under each end, a chest, a rug, a lantern, a wardrobe if there's room
+                let h1 = up.height - 0.12;
+                bed_at(&mut p, &mut cloth, f.at(-ua + 0.05, ud - 0.7, z1), f.across, -f.front, 0.48, false);
+                if ud > 2.6 {
+                    bed_at(&mut p, &mut cloth, f.at(-ua + 0.05, -ud + 0.7 + 0.1, z1), f.across, f.front, 0.48, false);
+                }
+                chest(&mut p.furniture, &mut p.iron, f.at(-ua + 2.35, ud - 0.7, z1), f.across, f.front);
+                rounded_box(&mut cloth[0], f.at(0.0, 0.0, z1 + 0.012), f.across * (ua * 0.3).min(1.4), f.front * (ud * 0.3).min(1.0), Vec3::Z * 0.012, 0.01);
+                // a small table and stool with a candle under the middle of the right wall, a shelf and a picture
+                let lt = f.at(ua - 0.45, 0.3, z1);
+                table_at(&mut p.furniture, lt, f.front, f.across, 0.4, 0.3);
+                add_box(&mut p.furniture, lt - f.across * 0.6 + Vec3::Z * 0.22, f.across * 0.17, f.front * 0.17, Vec3::Z * 0.22);
+                candle(&mut p, &mut wax, lt + Vec3::Z * 0.8, 1.0);
+                wall_shelf(&mut p.furniture, &mut pots, &mut books, f.at(0.6, -ud + 0.08, z1 + 1.5), f.front, f.across, style.seed + 13);
+                picture(&mut p, &mut cloth, f.at(-ua + 0.08, 0.0, z1 + 1.55), f.across, f.front, 0.3, 0.24, style.seed + 15);
+                if ua > 2.4 {
+                    wardrobe(&mut p.furniture, &mut p.iron, f.at(ua - 0.35, ud - 0.9, z1), -f.across, f.front);
+                }
+                hanging_lantern(&mut p, f.at(0.0, 0.0, z1 + h1 - 0.05), 0.6, 4.0, 8.0);
+                p.rooms.push(Room { name: "loft", min: f.at(-ua, -ud, z1).min(f.at(ua, ud, z1 + h1)), max: f.at(-ua, -ud, z1).max(f.at(ua, ud, z1 + h1)) });
+                joists(&mut p, up.floor + up.height, ua, ud);
+            }
+        }
+        break 'layout;
+    }
     // floors: boards over the whole ground storey
     add_box(&mut p.floors, f.at(0.0, 0.0, z0 - 0.03), f.across * ia, f.front * id, Vec3::Z * 0.03);
     // ground: the stair along the back wall, rising towards the right
@@ -549,6 +723,42 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
     }
     lathe(&mut water, barrel + Vec3::Z * 0.66, &[(0.0, 0.0), (0.255, 0.0), (0.255, 0.005)], 1.0);
     add_box(&mut p.furniture, barrel + Vec3::Z * 0.74 + f.across * 0.12, f.across * 0.2, f.front * 0.02, Vec3::Z * 0.015);
+    // along the partition's kitchen side, between its door and the cooking hearth: a sideboard with bowls and a loaf,
+    // a shelf of jugs over it, and past the hearth a pantry cupboard and a broom
+    let (gap0, gap1) = (kitchen_door_a + 0.75, cook_a - 1.3);
+    if gap1 - gap0 > 1.4 {
+        let sb_a = (gap0 + gap1) * 0.5;
+        let sb_half = ((gap1 - gap0) * 0.5 - 0.15).min(1.0);
+        let sb = f.at(sb_a, part_d - 0.38, z0);
+        table_at(&mut p.furniture, sb + Vec3::Z * 0.1, f.across, f.front, sb_half, 0.3);
+        add_box(&mut p.furniture, sb + Vec3::Z * 0.06, f.across * (sb_half - 0.05), f.front * 0.28, Vec3::Z * 0.06);
+        for q in 0..3 {
+            let at = sb + f.across * (-sb_half + 0.3 + q as f32 * (sb_half - 0.3)) + Vec3::Z * 0.91;
+            if q == 1 {
+                lathe(&mut food, at, &[(0.0, 0.0), (0.13, 0.02), (0.14, 0.07), (0.08, 0.11), (0.0, 0.12)], 1.0);
+            } else {
+                lathe(&mut pots, at, &[(0.0, 0.0), (0.1, 0.0), (0.16, 0.07), (0.18, 0.09)], 1.0);
+            }
+        }
+        wall_shelf(&mut p.furniture, &mut pots, &mut books, f.at(sb_a, part_d - 0.07, z0 + 1.6), -f.front, f.across, style.seed + 41);
+        for q in 0..2 {
+            herb_bundle(&mut greens, f.at(sb_a - 0.5 + q as f32 * 1.0, part_d - 0.25, z0 + h0 - 0.3), 0.35, style.seed + 43 + q);
+        }
+    }
+    if ia - 0.3 - (cook_a + 1.35 + 0.96) > 1.3 {
+        let pa = ia - 0.75;
+        wardrobe(&mut p.furniture, &mut p.iron, f.at(pa, part_d - 0.38, z0), -f.front, f.across);
+        // the broom leant against the wall beside it
+        let broom = f.at(pa - 0.85, part_d - 0.12, z0);
+        let lean = (Vec3::Z - f.front * 0.15).normalize();
+        add_box(&mut p.furniture, broom + lean * 0.75, f.across * 0.015, lean.cross(f.across).normalize() * 0.015, lean * 0.7);
+        lathe(&mut greens, broom - f.front * 0.04, &[(0.0, 0.0), (0.12, 0.0), (0.08, 0.3), (0.03, 0.4)], 1.0);
+    }
+    // under the stair's high end: sacks and a basket
+    for q in 0..2 {
+        lathe(&mut cloth[3], f.at(a_top - 0.8 - q as f32 * 0.55, back + 0.45, z0), &[(0.0, 0.0), (0.2, 0.0), (0.24, 0.3), (0.18, 0.55), (0.06, 0.62), (0.0, 0.6)], 1.0);
+    }
+    lathe(&mut p.furniture, f.at(a_top - 2.0, back + 0.4, z0), &[(0.0, 0.0), (0.18, 0.0), (0.22, 0.25), (0.23, 0.28)], 1.0);
 
     // ---- ceilings: joists over the ground storey, the upper floor on them with a well for the stair
     let ceiling = |p: &mut InteriorParts, z: f32, ia: f32, id: f32, well: Option<(f32, f32, f32, f32)>| {
@@ -646,9 +856,6 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
         wall_lamp(&mut p, f.at(-ua * 0.15 - 1.4, cor_d - 0.09, z1 + 1.9), -f.front, 3.0, 7.0);
         wall_lamp(&mut p, f.at(ua - 0.09, sit_mid - 0.6, z1 + 1.9), -f.across, 3.0, 7.0);
         hanging_lantern(&mut p, f.at(ua * 0.35, sit_mid, z1 + h1 - 0.05), 0.9, 4.5, 9.0);
-        // a long runner along the way from the stair to the bedroom doors
-        rounded_box(&mut cloth[3], f.at((door_l + door_r) * 0.5, cor_d - 0.75, z1 + 0.012), f.across * ((door_r - door_l) * 0.5 + 0.6), f.front * 0.45, Vec3::Z * 0.012, 0.01);
-        rounded_box(&mut cloth[1], f.at((door_l + door_r) * 0.5, cor_d - 0.75, z1 + 0.016), f.across * ((door_r - door_l) * 0.5 + 0.45), f.front * 0.32, Vec3::Z * 0.012, 0.01);
         // a window seat with cushions under a window on each side wall, where one looks into this room
         for (wall, inward) in [("left", f.across), ("right", -f.across)] {
             if let Some(&(wd, whw)) = windows_on(1, wall).iter().find(|w| w.0 > well.3 + 0.6 && w.0 < cor_d - 0.6) {
@@ -731,6 +938,7 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
         add_box(&mut p.inner_walls, f.at(0.0, 0.0, ground.floor + ground.height + 0.05), f.across * ia, f.front * id, Vec3::Z * 0.05);
     }
 
+    }
     // ---- the door, swung open into the room on its hinges
     let dd = shell.door;
     let dout = dd.side.out();

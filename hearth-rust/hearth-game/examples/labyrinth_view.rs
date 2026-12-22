@@ -1333,8 +1333,8 @@ fn main() {
             // plain lime-washed walls inside: no grain or specks on them
             put_room(&rooms.inner_walls, toon(*in_c));
             put_room(&rooms.floors, Material { texture: Some(timber_tex), uv_scale: 1.1, ..toon([0.72, 0.58, 0.46]) });
-            put_room(&rooms.timber, Material { texture: Some(timber_tex), uv_scale: 1.6, ..toon([0.5, 0.42, 0.38]) });
-            put_room(&rooms.furniture, Material { texture: Some(timber_tex), uv_scale: 1.3, ..toon([0.68, 0.52, 0.4]) });
+            put_room(&rooms.timber, Material { texture: Some(timber_tex), uv_scale: 0.0, ..toon([0.5, 0.42, 0.38]) });
+            put_room(&rooms.furniture, Material { texture: Some(timber_tex), uv_scale: 0.0, ..toon([0.68, 0.52, 0.4]) });
             put_room(&rooms.stone, Material { texture: Some(wall_tex), uv_scale: 1.2, ..toon([0.8, 0.76, 0.72]) });
             put_room(&rooms.iron, toon([0.12, 0.11, 0.11]));
             put_room(&rooms.flames, Material { emissive: [2.4, 1.3, 0.45], ..toon([1.0, 0.8, 0.4]) });
