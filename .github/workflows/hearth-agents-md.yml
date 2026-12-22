@@ -1,0 +1,18 @@
+# AGENTS.md (the rules for ChatGPT, Codex and Grok) must be CLAUDE.md word for word after its note
+# (hearth-rust/tools/agents-md.py; the owner, Dec 20, 2026: GPT does everything Claude does).
+name: AGENTS.md matches CLAUDE.md
+on:
+  pull_request:
+    paths: ['CLAUDE.md', 'AGENTS.md', 'hearth-rust/tools/agents-md.py', '.github/workflows/hearth-agents-md.yml']
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: false
+      - run: |
+          python3 hearth-rust/tools/agents-md.py --check || {
+            echo "::error title=AGENTS.md::differs from CLAUDE.md, run python3 hearth-rust/tools/agents-md.py"
+            exit 1
+          }

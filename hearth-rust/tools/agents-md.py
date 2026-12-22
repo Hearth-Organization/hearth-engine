@@ -4,15 +4,15 @@
 Codex reads AGENTS.md; Claude reads CLAUDE.md. CLAUDE.md is the one source: AGENTS.md is a short note for the other AIs
 followed by CLAUDE.md's full text, byte for byte, and a test fails when they differ.
 
-  python3 scripts/hearth/agents-md.py          write AGENTS.md beside every CLAUDE.md this repo keeps for its AIs
-  python3 scripts/hearth/agents-md.py --check  only say whether they match (exit 1 when not)
+  python3 hearth-rust/tools/agents-md.py          write AGENTS.md beside every CLAUDE.md this repo keeps for its AIs
+  python3 hearth-rust/tools/agents-md.py --check  only say whether they match (exit 1 when not)
 """
 import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 
-HEAD = """<!-- Made from CLAUDE.md by scripts/hearth/agents-md.py: change CLAUDE.md, then run python3 scripts/hearth/agents-md.py. -->
+HEAD = """<!-- Made from CLAUDE.md by hearth-rust/tools/agents-md.py: change CLAUDE.md, then run python3 hearth-rust/tools/agents-md.py. -->
 # Rules for every AI working here (ChatGPT, Codex, Grok, Claude)
 
 These are the owner's rules, the same for every AI. Where the text below says "Claude", it means you too. In
@@ -47,7 +47,7 @@ def main(argv):
             if not check:
                 agents.write_text(want, encoding='utf-8')
     if check and bad:
-        print('AGENTS.md differs from CLAUDE.md: run python3 scripts/hearth/agents-md.py', *bad, sep='\n')
+        print('AGENTS.md differs from CLAUDE.md: run python3 hearth-rust/tools/agents-md.py', *bad, sep='\n')
         return 1
     return 0
 

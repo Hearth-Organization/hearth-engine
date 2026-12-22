@@ -1,4 +1,4 @@
-<!-- Made from CLAUDE.md by scripts/hearth/agents-md.py: change CLAUDE.md, then run python3 scripts/hearth/agents-md.py. -->
+<!-- Made from CLAUDE.md by hearth-rust/tools/agents-md.py: change CLAUDE.md, then run python3 hearth-rust/tools/agents-md.py. -->
 # Rules for every AI working here (ChatGPT, Codex, Grok, Claude)
 
 These are the owner's rules, the same for every AI. Where the text below says "Claude", it means you too. In
@@ -30,5 +30,5 @@ Hearth Engine is the owner's own engine (forked from O3DE 26.10; see HEARTH.md).
 7. Write for the owner in plain language: what changed for him, not the plumbing.
 
 `AGENTS.md` is this file for ChatGPT, Codex and Grok (the owner, Dec 20, 2026: GPT does everything Claude does), made
-by `python3 scripts/hearth/agents-md.py`; run it after changing this file (the `AGENTS.md` check fails when they
+by `python3 hearth-rust/tools/agents-md.py`; run it after changing this file (the `AGENTS.md` check fails when they
 differ).
