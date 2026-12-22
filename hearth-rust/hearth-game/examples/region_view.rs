@@ -2730,6 +2730,7 @@ fn main() {
                 let (nx, ny) = ((i1 - i0) * sub, (j1 - j0) * sub);
                 let fstep = near_step / sub as f64;
                 let mut hs = vec![0f32; (nx + 1) * (ny + 1)];
+                let mut bent = vec![false; (nx + 1) * (ny + 1)];
                 for j in 0..=ny {
                     for i in 0..=nx {
                         let (x, y) = (-half + i0 as f64 * near_step + i as f64 * fstep, -half + j0 as f64 * near_step + j as f64 * fstep);
@@ -2740,8 +2741,9 @@ fn main() {
                             if let Some(l) = land.water_level_around(x, y, 60.0) {
                                 let exact = gz(x, y);
                                 let dz = (exact as f64 - (l - Land::drop(x, y))).abs();
-                                let wgt = 1.0 - ((dz - 8.0) / 8.0).clamp(0.0, 1.0) as f32;
+                                let wgt = 1.0 - ((dz - 3.0) / 3.0).clamp(0.0, 1.0) as f32;
                                 z = coarse + (exact - coarse) * wgt * edge;
+                                bent[j * (nx + 1) + i] = wgt * edge > 0.0;
                             }
                         }
                         hs[j * (nx + 1) + i] = z;
@@ -2758,13 +2760,31 @@ fn main() {
                         verts.push(Vertex { pos: [x as f32, y as f32, h(i, j)], normal: nrm.into(), uv: [((x + half) / (2.0 * half)) as f32, 1.0 - ((y + half) / (2.0 * half)) as f32] });
                     }
                 }
-                let mut idx = Vec::with_capacity(nx * ny * 6);
-                for j in 0..ny {
-                    for i in 0..nx {
-                        let a = (j * (nx + 1) + i) as u32;
-                        let (b, c) = (a + 1, a + (nx + 1) as u32);
-                        idx.extend([a, b, c, b, c + 1, c]);
+                // Only the 8 m squares where the ground was reshaped are cut finer; the rest keep their two
+                // triangles. (A square left whole has every point on its edges at its own height, so it meets a
+                // finer neighbour without a crack.)
+                let mut idx = Vec::new();
+                for cj in 0..(j1 - j0) {
+                    for ci in 0..(i1 - i0) {
+                        let any = (0..=sub).any(|dj| (0..=sub).any(|di| bent[(cj * sub + dj) * (nx + 1) + ci * sub + di]));
+                        if any {
+                            for j in cj * sub..(cj + 1) * sub {
+                                for i in ci * sub..(ci + 1) * sub {
+                                    let a = (j * (nx + 1) + i) as u32;
+                                    let (b, c) = (a + 1, a + (nx + 1) as u32);
+                                    idx.extend([a, b, c, b, c + 1, c]);
+                                }
+                            }
+                        } else {
+                            let a = (cj * sub * (nx + 1) + ci * sub) as u32;
+                            let b = a + sub as u32;
+                            let c = a + (sub * (nx + 1)) as u32;
+                            idx.extend([a, b, c, b, c + sub as u32, c]);
+                        }
                     }
+                }
+                if std::env::var("SHOW_COST").is_ok() {
+                    eprintln!("fine ground: {} triangles (all cut finer: {})", idx.len() / 3, nx * ny * 2);
                 }
                 let fine = r.add_mesh(&MeshData { vertices: verts, indices: idx, ..MeshData::default() }).unwrap();
                 scene_objs.insert(0, Object { mesh: fine, transform: Mat4::IDENTITY, material: near_mat.clone() });

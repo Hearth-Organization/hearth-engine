@@ -105,23 +105,26 @@ fn ripples(p: vec2<f32>, t: f32, fw: f32) -> vec2<f32> {
     var scales = array<f32, 7>(1.0, 0.77, 0.58, 0.43, 0.29, 0.21, 0.137);
     var phase = array<f32, 7>(0.0, 1.7, 4.1, 2.6, 5.3, 0.9, 3.4);
     // the whole field is warped by a slow noise a few ripples across, so no set of crests runs straight and evenly
-    // spaced for long; each ripple's heading also wanders from place to place
+    // spaced for long; each ripple's crests also sway from place to place
     let wl = max(w.sun_dir.w, 0.05);
     let warp = vec2<f32>(noise(p / (wl * 4.0) + vec2<f32>(3.1, 0.0)), noise(p / (wl * 4.0) + vec2<f32>(0.0, 8.7))) - 0.5;
     let pw = p + warp * wl * 2.2;
     let gusts = noise(p / (wl * 9.0) + vec2<f32>(t * 0.03, 1.3));
     for (var i = 0; i < 7; i = i + 1) {
-        let turn = (noise(p / (wl * 6.0) + vec2<f32>(f32(i) * 5.3, 2.0)) - 0.5) * 1.4;
-        let d0 = normalize(dirs[i]);
-        let d = vec2<f32>(d0.x * cos(turn) - d0.y * sin(turn), d0.x * sin(turn) + d0.y * cos(turn));
+        // (a heading that turned from place to place, dotted with the position far from the map's middle, made
+        // the phase race and drew fine rings near the eye: the crests wander by a warp of the phase instead)
+        let d = normalize(dirs[i]);
+        let side = vec2<f32>(-d.y, d.x);
+        let sway = (noise(p / (wl * 6.0) + vec2<f32>(f32(i) * 5.3, 2.0)) - 0.5) * 2.4 * (noise(vec2<f32>(dot(side, p) / (wl * 3.0), f32(i) * 1.7)) - 0.5) * 2.0;
         let kk = k / scales[i];
         let len = 6.2831853 / kk;
-        let keep = smoothstep(fw * 4.0, fw * 14.0, len);
+        // (the warp squeezes a ripple to about two thirds of its length in places, so it fades out sooner)
+        let keep = smoothstep(fw * 7.0, fw * 22.0, len);
         if (keep <= 0.0) { continue; }
         let speed = sqrt(9.81 / kk); // deep water: longer waves are faster
         // each ripple's crests bend a little (a slow warp), so they never line up into a regular grid
         let bend = (noise(p * (0.07 / scales[i]) + vec2<f32>(phase[i], 0.0)) - 0.5) * 2.5;
-        let ph = dot(d, pw - w.size_flow.zw * t) * kk - speed * kk * t + phase[i] + bend;
+        let ph = dot(d, pw - w.size_flow.zw * t) * kk - speed * kk * t + phase[i] + bend + sway * 3.0;
         // patches of rougher and calmer water (wind gusts), the long ripples most
         let gust = mix(0.35, 1.25, smoothstep(0.2, 0.8, gusts)) * (1.0 - 0.3 * scales[i]);
         slope = slope + d * cos(ph) * scales[i] * 0.08 * keep * gust;
@@ -274,16 +277,24 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
             }
         }
     }
-    // Planar: the mirror view (what's above the water, off screen too), bent by the waves.
-    if (w.mirror.x > 0.5) {
-        let q = vec3<f32>(i.world.xy + n.xy * (0.4 + w.absorb.w * 1.5), i.world.z);
-        let mc = w.mirror_view_proj * vec4<f32>(q, 1.0);
-        if (mc.w > 0.0) {
-            let ms = mc.xy / mc.w;
-            let muv = clamp(vec2<f32>(ms.x * 0.5 + 0.5, 0.5 - ms.y * 0.5), vec2<f32>(0.001), vec2<f32>(0.999));
-            let seen = textureSampleLevel(mirror_tex, samp, muv, 0.0).rgb;
-            reflected = mix(reflected, seen, clamp(w.screen.w, 0.0, 1.0));
-        }
+    // Planar: the mirror view (what's above the water, off screen too), bent by the waves. Where the waves bend it
+    // faster than a pixel or two from one pixel to the next, fine detail in it (a cliff's streaks) would shimmer into
+    // rings, so it's softened there by as much as it's bent.
+    let q = vec3<f32>(i.world.xy + n.xy * (0.4 + w.absorb.w * 1.5), i.world.z);
+    let mc = w.mirror_view_proj * vec4<f32>(q, 1.0);
+    let ms = mc.xy / max(abs(mc.w), 1e-4);
+    let muv0 = vec2<f32>(ms.x * 0.5 + 0.5, 0.5 - ms.y * 0.5);
+    let spread = min(length(fwidth(muv0)) * 0.9, 8.0 / max(w.screen.x, 1.0));
+    if (w.mirror.x > 0.5 && mc.w > 0.0) {
+        let muv = clamp(muv0, vec2<f32>(0.001), vec2<f32>(0.999));
+        var seen = textureSampleLevel(mirror_tex, samp, muv, 0.0).rgb * 0.36;
+        let o1 = vec2<f32>(spread, spread * 0.35);
+        let o2 = vec2<f32>(-spread * 0.35, spread);
+        seen += textureSampleLevel(mirror_tex, samp, clamp(muv + o1, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.16;
+        seen += textureSampleLevel(mirror_tex, samp, clamp(muv - o1, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.16;
+        seen += textureSampleLevel(mirror_tex, samp, clamp(muv + o2, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.16;
+        seen += textureSampleLevel(mirror_tex, samp, clamp(muv - o2, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.16;
+        reflected = mix(reflected, seen, clamp(w.screen.w, 0.0, 1.0));
     }
     let rough = clamp(w.absorb.w, 0.02, 1.0);
     let fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
@@ -315,15 +326,19 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     let calm2 = calm * (1.0 - smoothstep(0.35, 0.8, fwidth(bank) / bank));
     let wav = (noise(i.world.xy * 0.09 + vec2<f32>(3.0, 1.0)) - 0.5) * 2.0 + (noise(i.world.xy * 0.31 + vec2<f32>(t * 0.05, 0.0)) - 0.5) * 0.7;
     // the band's outer edge swells and narrows along the shore, so the ground's straight runs read as a curve
-    let reach = max(0.95 + 0.35 * lap + wav * 0.9, 0.2);
+    let reach = max(0.45 + 0.2 * lap + wav * 0.35, 0.12);
     let soft = max(fwidth(dist) * 1.5, 0.05);
     let edge = 1.0 - smoothstep(reach - soft, reach + soft, dist);
     // brightest at the very edge, a touch paler toward the shore: drawn foam, not a painted stripe
-    let line1 = edge * mix(0.8, 1.0, smoothstep(reach * 0.4, reach, dist)) * calm2;
+    // broken into dashes along the shore that drift with the water, and fading off into the distance (far off it
+    // would be thinner than a pixel, so it's let go rather than left as a thick painted stripe)
+    let breaks = smoothstep(0.32, 0.52, noise(flowp * 0.45 + vec2<f32>(t * 0.05, 7.0)) * 0.7 + noise(i.world.xy * 1.6) * 0.3);
+    let far_fade = 1.0 - smoothstep(90.0, 420.0, surface_dist);
+    let line1 = edge * mix(0.65, 0.95, smoothstep(reach * 0.3, reach, dist)) * mix(0.35, 1.0, breaks) * far_fade * calm2;
     // a soft wash of paler water past the band
-    let wash = (1.0 - smoothstep(reach, reach + 3.0, dist)) * 0.2 * calm2;
+    let wash = (1.0 - smoothstep(reach, reach + 3.0, dist)) * 0.16 * mix(0.4, 1.0, far_fade) * calm2;
     let at2 = reach + 1.6 + 0.8 * lap + wav;
-    let line2 = (1.0 - smoothstep(0.0, max(soft * 1.2, 0.08), abs(dist - at2))) * smoothstep(0.35, 0.6, noise(flowp * 0.5 + vec2<f32>(0.0, t * 0.2))) * calm2;
+    let line2 = (1.0 - smoothstep(0.0, max(soft * 1.2, 0.08), abs(dist - at2))) * smoothstep(0.35, 0.6, noise(flowp * 0.5 + vec2<f32>(0.0, t * 0.2))) * far_fade * calm2;
     var foam = max(max(line1, line2 * 0.7), wash);
     // white water where the flow is fast: broken patches drifting with it (still water has none)
     let pattern = smoothstep(0.45, 0.8, noise(flowp * 3.0 + vec2<f32>(t * 0.3, 0.0)) * 0.6 + noise(flowp * 9.0 - vec2<f32>(0.0, t * 0.5)) * 0.4);
