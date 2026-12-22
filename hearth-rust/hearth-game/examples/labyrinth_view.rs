@@ -1261,6 +1261,8 @@ fn main() {
             lights.push(PointLight { position: *p, color: *c, intensity: *s, range: *reach, spot: None, shadows: false, size: 1.0, along: Vec3::ZERO, across: Vec3::ZERO });
         }
     }
+    // the rooms of houses you can walk into: (middle, objects, lamps), added to a view near enough
+    let mut interior_sets: Vec<(Vec3, Vec<Object>, Vec<PointLight>)> = Vec::new();
     // town houses: plaster in a timber frame, tiled roofs, shutters, lit windows, a lamp by each door
     if !floor.houses.is_empty() {
         let mut parts = kit::HouseParts::default();
@@ -1299,27 +1301,43 @@ fn main() {
         }
         // houses you can walk into: glass in the windows, and their rooms
         put(&parts.glass, Material { color: [0.75, 0.82, 0.85, 0.22], roughness: 0.05, kind: MaterialKind::Glass, ..Material::default() });
+        // their rooms: kept apart, and drawn only for a view near enough to see into them (a game loads the rooms of
+        // the houses near the player)
         for (rooms, out_c, in_c) in &parts.interiors {
-            put(&rooms.outer_walls, Material { texture: Some(plaster_tex), uv_scale: 2.5, painted_detail: 0.5, damp: 0.45, damp_height: 1.6, damp_softness: 0.3, ..toon(*out_c) });
+            let mut set: Vec<Object> = Vec::new();
+            let mut set_lights: Vec<PointLight> = Vec::new();
+            // the outer walls always (they're the house's outside)
+            if !rooms.outer_walls.indices.is_empty() {
+                objs.push(Object { mesh: r.add_mesh(&rooms.outer_walls).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(plaster_tex), uv_scale: 2.5, painted_detail: 0.5, damp: 0.45, damp_height: 1.6, damp_softness: 0.3, ..toon(*out_c) } });
+            }
+            let mut put_room = |m: &MeshData, mat: Material| {
+                if !m.indices.is_empty() {
+                    set.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: mat });
+                }
+            };
             // plain lime-washed walls inside: no grain or specks on them
-            put(&rooms.inner_walls, toon(*in_c));
-            put(&rooms.floors, Material { texture: Some(timber_tex), uv_scale: 1.1, ..toon([0.72, 0.58, 0.46]) });
-            put(&rooms.timber, Material { texture: Some(timber_tex), uv_scale: 1.6, ..toon([0.5, 0.42, 0.38]) });
-            put(&rooms.furniture, Material { texture: Some(timber_tex), uv_scale: 1.3, ..toon([0.68, 0.52, 0.4]) });
-            put(&rooms.stone, Material { texture: Some(wall_tex), uv_scale: 1.2, ..toon([0.8, 0.76, 0.72]) });
-            put(&rooms.iron, toon([0.12, 0.11, 0.11]));
-            put(&rooms.flames, Material { emissive: [2.4, 1.3, 0.45], ..toon([1.0, 0.8, 0.4]) });
+            put_room(&rooms.inner_walls, toon(*in_c));
+            put_room(&rooms.floors, Material { texture: Some(timber_tex), uv_scale: 1.1, ..toon([0.72, 0.58, 0.46]) });
+            put_room(&rooms.timber, Material { texture: Some(timber_tex), uv_scale: 1.6, ..toon([0.5, 0.42, 0.38]) });
+            put_room(&rooms.furniture, Material { texture: Some(timber_tex), uv_scale: 1.3, ..toon([0.68, 0.52, 0.4]) });
+            put_room(&rooms.stone, Material { texture: Some(wall_tex), uv_scale: 1.2, ..toon([0.8, 0.76, 0.72]) });
+            put_room(&rooms.iron, toon([0.12, 0.11, 0.11]));
+            put_room(&rooms.flames, Material { emissive: [2.4, 1.3, 0.45], ..toon([1.0, 0.8, 0.4]) });
             for (m, c) in &rooms.things {
-                put(m, toon(*c));
+                put_room(m, toon(*c));
             }
             for &(at, c, i, reach) in &rooms.lights {
-                lights.push(PointLight { position: at, color: c, intensity: i, range: reach, spot: None, shadows: false, size: 0.3, along: Vec3::ZERO, across: Vec3::ZERO });
+                set_lights.push(PointLight { position: at, color: c, intensity: i, range: reach, spot: None, shadows: false, size: 0.3, along: Vec3::ZERO, across: Vec3::ZERO });
             }
             let tris: usize = [&rooms.outer_walls, &rooms.inner_walls, &rooms.floors, &rooms.timber, &rooms.furniture, &rooms.stone, &rooms.iron, &rooms.flames].iter().map(|m| m.indices.len() / 3).sum::<usize>() + rooms.things.iter().map(|(m, _)| m.indices.len() / 3).sum::<usize>();
-            eprintln!("rooms of an open house: {} triangles, {} lamps", tris, rooms.lights.len());
-            for room in &rooms.rooms {
-                eprintln!("room: {} from {:?} to {:?}", room.name, room.min.to_array(), room.max.to_array());
+            let centre = rooms.rooms.iter().fold(Vec3::ZERO, |a, rm| a + (rm.min + rm.max) * 0.5) / rooms.rooms.len().max(1) as f32;
+            if std::env::var("ROOMS").is_ok() {
+                eprintln!("rooms of an open house at {:?}: {} triangles, {} lamps", centre.to_array(), tris, rooms.lights.len());
+                for room in &rooms.rooms {
+                    eprintln!("room: {} from {:?} to {:?}", room.name, room.min.to_array(), room.max.to_array());
+                }
             }
+            interior_sets.push((centre, set, set_lights));
         }
     }
     // strings of paper lanterns: a sagging cord, lanterns hanging from it, each a small warm light
@@ -1884,6 +1902,18 @@ fn main() {
                 objs_here.push(Object { mesh: flame, transform: Mat4::from_scale_rotation_translation(Vec3::splat(1.0), glam::Quat::IDENTITY, p), material: Material { emissive: [3.0, 5.0, 8.0], ..toon([0.7, 0.85, 1.0]) } });
             }
             _ => {}
+        }
+        // the rooms of houses within about 30 m (100 ft)
+        let mut near_rooms = 0;
+        for (centre, set, set_lights) in &interior_sets {
+            if centre.distance(eye) < 30.0 {
+                objs_here.extend(set.iter().cloned());
+                lights_here.extend(set_lights.iter().cloned());
+                near_rooms += 1;
+            }
+        }
+        if !interior_sets.is_empty() {
+            eprintln!("houses with rooms: {} in all, {} near enough to load", interior_sets.len(), near_rooms);
         }
         // the lamps that reach the camera's surroundings first (the renderer lights every pixel with the first few
         // and lists the rest by where they reach): nearest by how far their reach falls short of the camera

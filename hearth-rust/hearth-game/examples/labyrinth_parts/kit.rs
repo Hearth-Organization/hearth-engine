@@ -357,6 +357,9 @@ pub struct House {
     /// Rooms inside that you can walk into (the door stands open, the windows are glass).
     #[serde(default)]
     pub open: bool,
+    /// Whether its front door stands open (by default some do).
+    #[serde(default)]
+    pub door_open: Option<bool>,
 }
 
 fn yes() -> bool {
@@ -681,7 +684,7 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
             let shell = interiors::Shell { center: [c.x, c.y], storeys: shell_storeys, wall: 0.25, door, windows: openings };
             let cloth = [PAINTS[pick(11, 6)], [0.62, 0.22, 0.2], [0.9, 0.88, 0.8], [0.85, 0.8, 0.66]];
             let inside = [0.93, 0.89, 0.8];
-            let style = interiors::Style { plaster_out: plaster_c, plaster_in: inside, cloth, seed: h.seed };
+            let style = interiors::Style { plaster_out: plaster_c, plaster_in: inside, cloth, seed: h.seed, mirror: (h.seed / 7) % 2 == 1, door_swing: if h.door_open.unwrap_or(r(77) < 0.45) { 1.2 } else { 0.0 } };
             parts.interiors.push((interiors::build(&shell, &style), plaster_c, inside));
         }
     }
