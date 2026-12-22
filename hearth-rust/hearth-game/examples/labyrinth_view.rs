@@ -92,6 +92,10 @@ struct Block {
     /// What it is ("a tomb", "the Old Mine: its floor"): rock put back under a cave's floor is natural ground.
     #[serde(default)]
     what: String,
+    /// Built stone whatever its size (a great mausoleum, a temple), or never (natural rock put back): unset, small
+    /// filled blocks count as built.
+    #[serde(default)]
+    built: Option<bool>,
 }
 /// A natural tunnel winding through points (a burrow, a side cave): rough balls dug along the way.
 #[derive(Deserialize)]
@@ -308,6 +312,10 @@ struct Floor {
     /// The natural rock's colour, multiplied into its picture (red, green, blue); unset keeps the grey-brown stone.
     #[serde(default)]
     rock_tint: Option<[f32; 3]>,
+    /// The natural rock's pattern: unset for the usual plates and cracks, "basalt" for flat dark plates split by deep
+    /// cracks (the fire floors).
+    #[serde(default)]
+    rock_style: Option<String>,
     /// Carved stone's colour (walls, floors, columns, arches), multiplied into its picture; unset keeps it as is.
     #[serde(default)]
     stone_tint: Option<[f32; 3]>,
@@ -443,14 +451,19 @@ fn main() {
         cuts.cut(CutEdit::Boulder { at: [r[0], r[1], r[2]], radius: r[3], rough: r.get(4).copied().unwrap_or(0.35) });
     }
     for sp in &floor.spires {
-        // balls getting smaller toward the tip, a little crooked
-        let n = (sp.height / (sp.radius * 0.7)).ceil().max(2.0) as usize;
-        for k in 0..n {
-            let t = k as f32 / n as f32;
-            let r = sp.radius * (1.0 - t * 0.85);
-            let wob = Vec3::new(hash(k as i64, 1, 3) - 0.5, hash(k as i64, 2, 3) - 0.5, 0.0) * sp.radius * 0.3;
-            let c = Vec3::from(sp.at) + Vec3::Z * (if sp.down { -1.0 } else { 1.0 }) * sp.height * t + wob;
+        // balls getting smaller toward the tip, close enough to merge into one tapering tooth (spaced by the
+        // base's size they showed as a string of beads near the tip), leaning a little as it goes
+        let lean = Vec3::new(hash(sp.at[0] as i64, sp.at[1] as i64, 3) - 0.5, hash(sp.at[1] as i64, sp.at[0] as i64, 5) - 0.5, 0.0) * sp.radius * 0.5;
+        let mut h = 0.0f32;
+        let mut k = 0i64;
+        while h <= sp.height {
+            let t = h / sp.height.max(0.01);
+            let r = sp.radius * (1.0 - t * 0.88);
+            let wob = Vec3::new(hash(k, 1, 3) - 0.5, hash(k, 2, 3) - 0.5, 0.0) * r * 0.25;
+            let c = Vec3::from(sp.at) + Vec3::Z * (if sp.down { -1.0 } else { 1.0 }) * h + lean * t * t + wob;
             cuts.cut(CutEdit::Boulder { at: c.to_array(), radius: r, rough: 0.2 });
+            h += (r * 0.45).max(0.25);
+            k += 1;
         }
     }
     let ground = |_x: f32, _y: f32| 0.0f32;
@@ -459,6 +472,15 @@ fn main() {
         let p: Vec<f32> = v.split(',').filter_map(|t| t.parse().ok()).collect();
         for z in (0..30).map(|k| p[2] - k as f32 * 4.0) {
             eprintln!("({}, {}, {z}): {:.1}", p[0], p[1], cuts.field_at(&ground, Vec3::new(p[0], p[1], z)));
+        }
+        return;
+    }
+    if let Ok(v) = std::env::var("NEEDLE_CHECK") {
+        // thin columns of rock standing in the open: NEEDLE_CHECK=z1,z2,... (heights), one line each "x y z"
+        for z in v.split(',').filter_map(|t| t.parse::<f32>().ok()) {
+            for [x, y] in cuts.needles(&ground, z, 1.0) {
+                println!("{x} {y} {z}");
+            }
         }
         return;
     }
@@ -558,7 +580,7 @@ fn main() {
         // carved stone inside the dug boxes (halls), natural rock everywhere else
         // (and the faces of small built blocks: tombs, plinths, walls, a guardian's body, in dressed stone, not the
         // natural rock's plates and cracks, which made them look like crumpled paper)
-        let built = |b: &&Block| b.fill && b.rough == 0.0 && !b.what.ends_with("its floor") && !b.what.ends_with("'s floor") && (b.max[0] - b.min[0]).max(b.max[1] - b.min[1]) < 30.0 && (0..3).all(|i| m[i] > b.min[i] - 0.3 && m[i] < b.max[i] + 0.3);
+        let built = |b: &&Block| b.fill && b.rough == 0.0 && b.built.unwrap_or(!b.what.ends_with("its floor") && !b.what.ends_with("'s floor") && (b.max[0] - b.min[0]).max(b.max[1] - b.min[1]) < 30.0) && (0..3).all(|i| m[i] > b.min[i] - 0.3 && m[i] < b.max[i] + 0.3);
         let carved = floor.blocks.iter().any(|b| (!b.fill && b.rough == 0.0 && (0..3).all(|i| m[i] > b.min[i] - 0.6 && m[i] < b.max[i] + 0.6)) || built(&b))
             || floor.halls.iter().any(|h| {
                 let (a, c) = (Vec3::from(h.from), Vec3::from(h.to));
@@ -602,7 +624,17 @@ fn main() {
         }
     }
     // natural rock, walls and floor: painted plates and cracks from three sides, light from all round baked in
-    let (rock_col, rock_nm, rock_mean) = kit::rock_paint(1024);
+    let (rock_col, rock_nm, rock_mean) = if floor.rock_style.as_deref() == Some("basalt") { kit::rock_paint_basalt(1024) } else { kit::rock_paint(1024) };
+    if let Ok(file) = std::env::var("ROCK_DUMP") {
+        // the rock's picture and its bumps side by side, to judge them without a render
+        let mut both = vec![0u8; 2048 * 1024 * 4];
+        for y in 0..1024 {
+            both[y * 2048 * 4..y * 2048 * 4 + 4096].copy_from_slice(&rock_col[y * 4096..y * 4096 + 4096]);
+            both[y * 2048 * 4 + 4096..(y + 1) * 2048 * 4].copy_from_slice(&rock_nm[y * 4096..y * 4096 + 4096]);
+        }
+        image::save_buffer(&file, &both, 2048, 1024, image::ColorType::Rgba8).expect("saving");
+        std::process::exit(0);
+    }
     let rock_paint = r.add_texture(&rock_col, 1024, 1024).expect("painted rock");
     let rock_bumps = r.add_data_texture(&rock_nm, 1024, 1024, hearth_render::DataKind::Normal).expect("rock's bumps");
     let rock_shader = r.add_material_shader(&kit::rock_shader(rock_mean)).expect("the rock's shader");
@@ -1191,13 +1223,16 @@ fn main() {
             std::process::exit(0);
         }
         let bark_tex = r.add_texture(&bark_c, 512, 512).expect("bark");
+        let (bone_c, bone_n) = kit::bone_paint(512);
+        let bone_tex = r.add_texture(&bone_c, 512, 512).expect("bone");
+        let bone_nm = r.add_data_texture(&bone_n, 512, 512, hearth_render::DataKind::Normal).expect("bone's pits");
         let bark_nm = r.add_data_texture(&bark_n, 512, 512, hearth_render::DataKind::Normal).expect("bark's bumps");
         for (k, t) in floor.trunks.iter().enumerate() {
             let mut m = MeshData::default();
             kit::build_trunk(t, &mut m, k as i64);
             if !m.indices.is_empty() {
                 let material = if t.smooth {
-                    Material { shade, ..toon(t.bark) }
+                    Material { texture: Some(bone_tex), normal_map: Some(bone_nm), normal_strength: 0.8, shade, ink: false, ..toon(t.bark) }
                 } else {
                     Material { texture: Some(bark_tex), normal_map: Some(bark_nm), normal_strength: 1.2, shade, ink: false, ..toon([t.bark[0] * 2.0, t.bark[1] * 2.0, t.bark[2] * 2.0]) }
                 };
@@ -1823,7 +1858,10 @@ fn main() {
         objs.push(Object { mesh: r.add_mesh(&iron).unwrap(), transform: Mat4::IDENTITY, material: Material { metallic: 0.6, ..toon([0.14, 0.13, 0.13]) } });
     }
     for g in &floor.glows {
+        // an optional 9th value 0: a light with no glowing ball drawn (light off molten rock, off a far fire)
+        if g.get(8).copied().unwrap_or(1.0) != 0.0 {
         objs.push(Object { mesh: glow_ball, transform: Mat4::from_translation(Vec3::new(g[0], g[1], g[2])), material: Material { emissive: { let k = 1.4 / g[3].max(g[4]).max(g[5]).max(0.05); [g[3] * k, g[4] * k, g[5] * k] }, ..toon([g[3], g[4], g[5]]) } });
+        }
         // optional 7th and 8th values: how bright and how far (a shaft of daylight lights a whole pit)
         let (intensity, range) = (g.get(6).copied().unwrap_or(400.0), g.get(7).copied().unwrap_or(120.0));
         lights.push(PointLight { position: Vec3::new(g[0], g[1], g[2]), color: [g[3], g[4], g[5]], intensity, range, spot: None, shadows: false, size: 2.0, along: Vec3::ZERO, across: Vec3::ZERO });
@@ -1983,7 +2021,7 @@ fn main() {
             shadows: false,
             fog: Some({ let h = floor.haze.unwrap_or([0.04, 0.03, 0.05, 0.005]); Fog { color: [h[0], h[1], h[2]], density: h[3], height_falloff: 0.0, base_height: 0.0, max: 0.85, sun_glow: 0.0 } }),
             volumetric: hearth_render::VolumetricFog { quality: if std::env::var("NO_VOL").is_ok() { hearth_render::FogQuality::Off } else { hearth_render::FogQuality::Medium }, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: std::env::var("NO_FOG_LAMPS").is_err() },
-            fog_volumes: floor.mist.iter().map(|m| hearth_render::FogVolume { center: m.center, half_size: m.half, density: m.density, color: m.color, ..Default::default() }).collect(),
+            fog_volumes: floor.mist.iter().map(|m| hearth_render::FogVolume { center: m.center, half_size: m.half, density: m.density, color: m.color, soft: m.half[0].min(m.half[1]).min(m.half[2]) * 0.7 }).collect(),
             // cave water: still and clear, a mirror for the roof and the lamps, soft ripples, foam only at the edges
             water: floor
                 .pools

@@ -418,6 +418,32 @@ impl GroundCuts {
         out
     }
 
+    /// Thin columns of rock left standing in the open (where dug balls didn't quite meet): points on a grid `step` apart
+    /// at height `z` that are rock while all four neighbours `step` away are open. Each is (x, y).
+    pub fn needles(&self, ground: &dyn Fn(f32, f32) -> f32, z: f32, step: f32) -> Vec<[f32; 2]> {
+        let Some(h) = self.hole(step) else { return Vec::new() };
+        let near: Vec<&CutEdit> = self.cuts.iter().filter(|c| { let (lo, hi) = c.reach(); lo.z <= z && hi.z >= z }).collect();
+        let at = |x: f32, y: f32| {
+            let p = Vec3::new(x, y, z);
+            near.iter().fold(p.z - ground(x, y), |f, c| {
+                let (lo, hi) = c.reach();
+                if p.x < lo.x || p.y < lo.y || p.x > hi.x || p.y > hi.y { f } else { c.apply(f, p) }
+            })
+        };
+        let (nx, ny) = (((h[2] - h[0]) / step) as usize + 1, ((h[3] - h[1]) / step) as usize + 1);
+        let grid: Vec<f32> = (0..ny).flat_map(|j| (0..nx).map(move |i| (i, j))).map(|(i, j)| at(h[0] + i as f32 * step, h[1] + j as f32 * step)).collect();
+        let mut out = Vec::new();
+        for j in 1..ny.saturating_sub(1) {
+            for i in 1..nx.saturating_sub(1) {
+                let g = |di: isize, dj: isize| grid[(j as isize + dj) as usize * nx + (i as isize + di) as usize];
+                if g(0, 0) < 0.0 && g(1, 0) > 0.0 && g(-1, 0) > 0.0 && g(0, 1) > 0.0 && g(0, -1) > 0.0 {
+                    out.push([h[0] + i as f32 * step, h[1] + j as f32 * step]);
+                }
+            }
+        }
+        out
+    }
+
     /// The dug surface over the hole (None without cuts, or past about 16 million voxels).
     pub fn surface(&self, ground: &dyn Fn(f32, f32) -> f32, align: f32) -> Option<CutSurface> {
         self.surface_and_field(ground, align).map(|(s, _)| s)

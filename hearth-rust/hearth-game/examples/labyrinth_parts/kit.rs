@@ -140,6 +140,83 @@ pub fn rock_paint(n: usize) -> (Vec<u8>, Vec<u8>, f32) {
     (col, nm, (lum_sum / (n * n) as f64) as f32)
 }
 
+/// Cracked basalt for the fire floors: flat dark plates with straight edges (lava that cooled and split), split by
+/// deep sunken cracks, a few smaller cracks across the plates; the plates' faces nearly flat, so the floor reads as
+/// cracked stone, not raised veins. Same outputs as `rock_paint`.
+pub fn rock_paint_basalt(n: usize) -> (Vec<u8>, Vec<u8>, f32) {
+    let mut col = vec![0u8; n * n * 4];
+    let mut height = vec![0.0f32; n * n];
+    let mut lum_sum = 0.0f64;
+    for j in 0..n {
+        for i in 0..n {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            // cooled lava: plates whose edges wander, split by cracks that widen, narrow and die out, the surface
+            // itself rough and pocked with gas holes; fine fractures here and there
+            let wu = u + (fbm(u, v, 3, 7, 3) - 0.5) * 0.11;
+            let wv = v + (fbm(u, v, 3, 9, 3) - 0.5) * 0.11;
+            let (a1, a2, id, at) = voronoi(wu, wv, 4, 211);
+            let (m1, m2, _, _) = voronoi(wu, wv, 9, 217);
+            let (b1, b2, _, _) = voronoi(wu, wv, 20, 223);
+            let edge = a2 - a1;
+            let edge2 = b2 - b1;
+            let width = 0.012 + 0.04 * fbm(u, v, 8, 241, 2);
+            let shows = smooth(0.28, 0.48, fbm(u, v, 4, 251, 2));
+            let mid = 1.0 - (1.0 - smooth(0.0, width * 0.7, m2 - m1)) * smooth(0.45, 0.6, fbm(u, v, 3, 271, 2));
+            let crack = (1.0 - (1.0 - smooth(0.0, width, edge)) * shows) * mid;
+            let shows2 = smooth(0.55, 0.75, fbm(u, v, 5, 229, 2));
+            let crack2 = 1.0 - (1.0 - smooth(0.0, 0.01, edge2)) * shows2;
+            let tilt = Vec2::new(hash((id * 999.0) as i64, 3, 11) - 0.5, hash((id * 999.0) as i64, 4, 11) - 0.5);
+            let face = (Vec2::new(wu, wv) * 4.0 - at).dot(tilt) * 0.3;
+            let rough = fbm(u, v, 22, 257, 4);
+            let holes = smooth(0.74, 0.8, fbm(u, v, 110, 263, 1));
+            let pits = fbm(u, v, 48, 233, 2);
+            let h = smooth(0.0, width * 2.5, edge) * 0.1 + mid * 0.05 + crack2 * 0.03 + face * 0.2 + rough * 0.3 - holes * 0.05 + pits * 0.04;
+            height[j * n + i] = h;
+            let tone = (0.7 + id * 0.18) * (0.5 + rough * 1.0) * (0.8 + fbm(u, v, 3, 239, 3) * 0.4);
+            let k = tone * (0.15 + 0.85 * crack) * (0.65 + 0.35 * crack2) * (1.0 - holes * 0.3) * (0.92 + pits * 0.16);
+            let c = [0.3 * k, 0.29 * k, 0.3 * k];
+            lum_sum += (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]) as f64;
+            let p = (j * n + i) * 4;
+            col[p] = srgb(c[0]);
+            col[p + 1] = srgb(c[1]);
+            col[p + 2] = srgb(c[2]);
+            col[p + 3] = 255;
+        }
+    }
+    let nm = normals_from(&height, n, n as f32 / 110.0);
+    (col, nm, (lum_sum / (n * n) as f64) as f32)
+}
+
+/// Old bone: ivory, stained brown where it lay, pitted with fine pores, hairline cracks along it (a trunk's picture
+/// runs round it in u and along it in v). Colour (white-ish, multiplied by the trunk's colour) and normals.
+pub fn bone_paint(n: usize) -> (Vec<u8>, Vec<u8>) {
+    let mut col = vec![0u8; n * n * 4];
+    let mut height = vec![0.0f32; n * n];
+    for j in 0..n {
+        for i in 0..n {
+            let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
+            let stain = smooth(0.45, 0.8, fbm(u, v, 3, 301, 3));
+            let pores = fbm(u, v, 40, 307, 2);
+            let pit = smooth(0.62, 0.72, pores);
+            // hairline cracks running along the bone (v), wandering a little
+            // (few, and broken off often, or rows of them read as the grain of wood)
+            let cu = u * 4.0 + (fbm(u, v, 2, 311, 2) - 0.5) * 2.4;
+            let line = (cu - cu.round()).abs();
+            let crack = 1.0 - (1.0 - smooth(0.0, 0.018, line)) * smooth(0.62, 0.72, fbm(u, v, 4, 313, 2)) * 0.8;
+            let chip = smooth(0.7, 0.74, fbm(u, v, 6, 317, 2));
+            height[j * n + i] = 1.0 - pit * 0.25 - (1.0 - crack) * 0.6 - chip * 0.35;
+            let k = (0.96 - stain * 0.32 - pit * 0.12) * (0.55 + 0.45 * crack) * (1.0 - chip * 0.1);
+            let c = [k, k * (0.96 - stain * 0.08), k * (0.9 - stain * 0.18)];
+            let p = (j * n + i) * 4;
+            col[p] = srgb(c[0]);
+            col[p + 1] = srgb(c[1]);
+            col[p + 2] = srgb(c[2]);
+            col[p + 3] = 255;
+        }
+    }
+    (col, normals_from(&height, n, n as f32 / 90.0))
+}
+
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -1151,7 +1228,7 @@ pub fn statue(m: &mut MeshData, halo: &mut MeshData, lines: &mut MeshData, at: V
         let elbow = foot + Vec3::Z * 0.76 * s + side * e * 0.235 * s + face * 0.05 * s;
         let wrist = book + side * e * 0.15 * s - face * 0.03 * s - Vec3::Z * 0.02 * s;
         // a wide sleeve, opening out like a bell at the wrist, the rest of it hanging in a long fold below the forearm
-        let sleeve = Trunk { points: vec![[sh.x, sh.y, sh.z, 0.055 * s], [elbow.x, elbow.y, elbow.z, 0.07 * s], [wrist.x, wrist.y, wrist.z, 0.11 * s]], bark: [0.0; 3], flare: 0.0, smooth: true };
+        let sleeve = Trunk { points: vec![[sh.x, sh.y, sh.z, 0.055 * s], [elbow.x, elbow.y, elbow.z, 0.07 * s], [wrist.x, wrist.y, wrist.z, 0.11 * s]], bark: [0.0; 3], flare: 0.0, smooth: true, flat: 0.0, flat_axis: None };
         build_trunk(&sleeve, m, 900 + e as i64);
         let hang = (elbow * 0.4 + wrist * 0.6) - Vec3::Z * 0.3 * s;
         interiors::lathe_flat(m, hang, &[(0.0, 0.0), (0.035, 0.03), (0.07, 0.12), (0.085, 0.22), (0.08, 0.28), (0.05, 0.31), (0.0, 0.32)].map(|(r, z)| (r * s, z * s)), side, 0.4);
@@ -1412,6 +1489,11 @@ pub struct Trunk {
     /// Smooth, not barked: bone, horn, polished stone (drawn in its colour with no furrows).
     #[serde(default)]
     pub smooth: bool,
+    /// Flattened across `flat_axis` by this share (0 round, 0.6 a blade like a rib or a horn's ridge).
+    #[serde(default)]
+    pub flat: f32,
+    #[serde(default)]
+    pub flat_axis: Option<[f32; 3]>,
 }
 
 fn bark_default() -> [f32; 3] {
@@ -1450,6 +1532,8 @@ pub fn build_trunk(t: &Trunk, m: &mut MeshData, seed: i64) {
     let rootish = mean_r < 9.0;
     let repeats = (std::f32::consts::TAU * mean_r / if rootish { 10.5 } else { 13.0 }).round().max(1.0);
     let v_len = if rootish { 21.0 } else { 14.0 };
+    // smooth bone and horn: their picture as wide as it is long, or its pores and stains draw out into a wood grain
+    let (repeats, v_len) = if t.smooth { let k = (std::f32::consts::TAU * mean_r / 7.0).round().max(1.0); (k, std::f32::consts::TAU * mean_r / k) } else { (repeats, v_len) };
     let mut along = 0.0f32;
     let mut prev_side = Vec3::ZERO;
     for (k, &(c, rad)) in ring_c.iter().enumerate() {
@@ -1471,7 +1555,13 @@ pub fn build_trunk(t: &Trunk, m: &mut MeshData, seed: i64) {
             let foot = if t.flare > 0.0 { (1.0 - (total - along) / (rad * 1.6)).clamp(0.0, 1.0).powf(2.0) } else { 0.0 };
             let lobes = (0..5).map(|q| { let ph = hash(seed, q, 75) * std::f32::consts::TAU; let w = 0.6 + hash(seed, q, 77) * 0.8; ((a * 1.0 - ph).cos().max(0.0)).powf(6.0) * w }).sum::<f32>();
             let d = side * a.cos() + up * a.sin();
-            let p = c + d * rad * lump * (1.0 + foot * t.flare * (0.35 + lobes));
+            let mut off = d * rad * lump * (1.0 + foot * t.flare * (0.35 + lobes));
+            if t.flat > 0.0 {
+                let ax = Vec3::from(t.flat_axis.unwrap_or([0.0, 0.0, 1.0]));
+                let ax = (ax - dir * ax.dot(dir)).normalize_or_zero();
+                off -= ax * off.dot(ax) * t.flat.min(0.95);
+            }
+            let p = c + off;
             m.vertices.push(Vertex { pos: p.to_array(), normal: d.to_array(), uv: [j as f32 / segs as f32 * repeats, along / v_len] });
         }
     }
