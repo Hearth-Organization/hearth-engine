@@ -660,7 +660,10 @@ pub fn build_house(h: &House, ground: f32, parts: &mut HouseParts, add_box: &dyn
     // the chimney: stone, up through one slope, a cap
     let chx = Vec3::new(c.x, c.y, 0.0) + along * (run * (0.25 + r(6) * 0.45) * if r(7) < 0.5 { -1.0 } else { 1.0 }) + across * span * 0.35;
     let ch_top = top_z + rise + 1.2;
-    add_box(&mut parts.stone, Vec3::new(chx.x, chx.y, (top_z + ch_top) * 0.5), Vec3::X * 0.5, Vec3::Y * 0.5, Vec3::Z * (ch_top - top_z) * 0.5);
+    // its foot just over the top storey's ceiling slab, not level with the ceiling (where it showed through as a grey
+    // patch in the room under it)
+    let ch_foot = top_z + 0.15;
+    add_box(&mut parts.stone, Vec3::new(chx.x, chx.y, (ch_foot + ch_top) * 0.5), Vec3::X * 0.5, Vec3::Y * 0.5, Vec3::Z * (ch_top - ch_foot) * 0.5);
     add_box(&mut parts.stone, Vec3::new(chx.x, chx.y, ch_top + 0.08), Vec3::X * 0.62, Vec3::Y * 0.62, Vec3::Z * 0.08);
     // now and then a hanging sign over the door
     if r(8) < 0.45 {
@@ -1148,7 +1151,7 @@ pub fn statue(m: &mut MeshData, halo: &mut MeshData, lines: &mut MeshData, at: V
         let elbow = foot + Vec3::Z * 0.76 * s + side * e * 0.235 * s + face * 0.05 * s;
         let wrist = book + side * e * 0.15 * s - face * 0.03 * s - Vec3::Z * 0.02 * s;
         // a wide sleeve, opening out like a bell at the wrist, the rest of it hanging in a long fold below the forearm
-        let sleeve = Trunk { points: vec![[sh.x, sh.y, sh.z, 0.055 * s], [elbow.x, elbow.y, elbow.z, 0.07 * s], [wrist.x, wrist.y, wrist.z, 0.11 * s]], bark: [0.0; 3], flare: 0.0 };
+        let sleeve = Trunk { points: vec![[sh.x, sh.y, sh.z, 0.055 * s], [elbow.x, elbow.y, elbow.z, 0.07 * s], [wrist.x, wrist.y, wrist.z, 0.11 * s]], bark: [0.0; 3], flare: 0.0, smooth: true };
         build_trunk(&sleeve, m, 900 + e as i64);
         let hang = (elbow * 0.4 + wrist * 0.6) - Vec3::Z * 0.3 * s;
         interiors::lathe_flat(m, hang, &[(0.0, 0.0), (0.035, 0.03), (0.07, 0.12), (0.085, 0.22), (0.08, 0.28), (0.05, 0.31), (0.0, 0.32)].map(|(r, z)| (r * s, z * s)), side, 0.4);
@@ -1406,6 +1409,9 @@ pub struct Trunk {
     /// Buttresses swelling out round its last point (a trunk's foot): how far, as a share of its radius.
     #[serde(default)]
     pub flare: f32,
+    /// Smooth, not barked: bone, horn, polished stone (drawn in its colour with no furrows).
+    #[serde(default)]
+    pub smooth: bool,
 }
 
 fn bark_default() -> [f32; 3] {

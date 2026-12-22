@@ -1190,7 +1190,12 @@ fn main() {
             let mut m = MeshData::default();
             kit::build_trunk(t, &mut m, k as i64);
             if !m.indices.is_empty() {
-                objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(bark_tex), normal_map: Some(bark_nm), normal_strength: 1.2, shade, ink: false, ..toon([t.bark[0] * 2.0, t.bark[1] * 2.0, t.bark[2] * 2.0]) } });
+                let material = if t.smooth {
+                    Material { shade, ..toon(t.bark) }
+                } else {
+                    Material { texture: Some(bark_tex), normal_map: Some(bark_nm), normal_strength: 1.2, shade, ink: false, ..toon([t.bark[0] * 2.0, t.bark[1] * 2.0, t.bark[2] * 2.0]) }
+                };
+                objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material });
             }
         }
     }
