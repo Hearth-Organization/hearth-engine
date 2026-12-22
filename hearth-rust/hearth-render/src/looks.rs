@@ -28,20 +28,28 @@ impl Default for Lava {
     }
 }
 
-/// Falling water. Its mesh's uv is in metres, uv.x running down the fall from its lip, uv.y across it.
+/// Falling water, drawn as strands. Its mesh's uv: x is metres down the fall from its lip (negative along the stream
+/// above it), y packs the strand and the place across it: y = f + 4 k, f from -1 to 1 across strand number k
+/// (`falls_uv`). Each strand is drawn solid with torn edges and holes cut out of it; build several, a few metres
+/// apart, for depth. Falls cast no shadow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Falls {
     /// How fast it falls (metres a second).
     pub speed: f32,
     /// How much white water (0 to 1).
     pub white: f32,
-    /// How solid the sheet is (0 see-through, 1 solid).
-    pub solid: f32,
+    /// How far it falls (metres): the white water thickens toward its foot.
+    pub height: f32,
+}
+
+/// The uv.y of a fall's or lavafall's strand: `f` from -1 to 1 across strand number `k`.
+pub fn falls_uv(f: f32, k: u32) -> f32 {
+    f.clamp(-1.0, 1.0) + 4.0 * k as f32
 }
 
 impl Default for Falls {
     fn default() -> Self {
-        Falls { speed: 6.0, white: 0.6, solid: 0.6 }
+        Falls { speed: 6.0, white: 0.6, height: 60.0 }
     }
 }
 
@@ -61,12 +69,19 @@ impl Renderer {
         self.shared_shader(HEAT_GLOW_WGSL)
     }
 
-    /// Molten rock pouring down a cliff (uv as `falls_material`'s: metres down the fall and across it): hot streaks
-    /// racing down with dark strands of crust among them, brightest where it tips over the lip. `flow` is how fast
-    /// it falls (metres a second), `heat` how much of it glows; `glow` its brightest colour.
-    pub fn lavafall_material(&mut self, lava: Lava) -> Result<Material, String> {
+    /// Molten rock pouring down a cliff in thick ropes (uv as `falls_material`'s, a strand a rope): lit hottest down
+    /// each rope's middle, dark crust plates riding down and cracking, white-hot over the lip. `flow` is how fast it
+    /// moves (metres a second), `heat` how much of it glows, `glow` its hottest orange; `height` how far it falls.
+    pub fn lavafall_material(&mut self, lava: Lava, height: f32) -> Result<Material, String> {
         let shader = self.shared_shader(LAVAFALL_WGSL)?;
-        Ok(Material { color: [lava.flow, lava.heat, 0.0, 1.0], emissive: lava.glow, roughness: 0.8, shader: Some(shader), double_sided: true, ..Material::default() })
+        Ok(Material { color: [lava.flow, lava.heat, height, 1.0], emissive: lava.glow, roughness: 0.8, shader: Some(shader), double_sided: true, no_shadow: true, ..Material::default() })
+    }
+
+    /// Where a fall lands: churning white water pushing outward (or, `lava`, a bright spreading pool), on a disc whose
+    /// uv is x metres out from its middle and y metres round; `radius` the disc's.
+    pub fn splash_material(&mut self, lava: Option<[f32; 3]>, radius: f32) -> Result<Material, String> {
+        let shader = self.shared_shader(SPLASH_WGSL)?;
+        Ok(Material { color: [if lava.is_some() { 1.0 } else { 0.0 }, radius, 0.0, 0.98], emissive: lava.unwrap_or([0.0; 3]), roughness: 1.0, shader: Some(shader), double_sided: true, ..Material::default() })
     }
 
     /// A material for molten rock: slow-drifting dark crust plates, bright cracks, banded anime heat.
@@ -75,15 +90,25 @@ impl Renderer {
         Ok(Material { color: [lava.flow, lava.plate, lava.heat, 1.0], emissive: lava.glow, roughness: 0.9, shader: Some(shader), ..Material::default() })
     }
 
+    /// Rock dark and wet with a waterfall's spray: for a thin layer laid just in front of the cliff beside and behind
+    /// the fall (uv x metres across from its middle, y metres down from its lip), darkening the rock in streaks down
+    /// the face, moss low down; `reach` how far out to either side (metres), `length` how far down.
+    pub fn wet_rock_material(&mut self, reach: f32, length: f32) -> Result<Material, String> {
+        let shader = self.shared_shader(WET_ROCK_WGSL)?;
+        Ok(Material { color: [reach, length, 0.0, 0.9], roughness: 1.0, kind: crate::MaterialKind::Toon, ink: false, shader: Some(shader), double_sided: true, no_shadow: true, ..Material::default() })
+    }
+
     /// A material for a waterfall's sheet: white streaks racing down a clear blue-green body (give it a see-through
     /// look by drawing it double-sided; it writes its own alpha).
     pub fn falls_material(&mut self, falls: Falls) -> Result<Material, String> {
         let shader = self.shared_shader(FALLS_WGSL)?;
-        Ok(Material { color: [falls.speed, falls.white, falls.solid, 1.0], roughness: 0.3, shader: Some(shader), double_sided: true, ..Material::default() })
+        Ok(Material { color: [falls.speed, falls.white, falls.height, 1.0], roughness: 1.0, shader: Some(shader), double_sided: true, no_shadow: true, ..Material::default() })
     }
 }
 
 const LAVAFALL_WGSL: &str = include_str!("lavafall.wgsl");
+const SPLASH_WGSL: &str = include_str!("splash.wgsl");
+const WET_ROCK_WGSL: &str = include_str!("wet_rock.wgsl");
 
 const HEAT_GLOW_WGSL: &str = r#"
 fn hearth_surface(s: Surface) -> Surface {

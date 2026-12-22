@@ -1,16 +1,16 @@
-// Molten rock pouring down a cliff (the shared lavafall look, `Renderer::lavafall_material`): drawn the anime way,
-// bright orange-to-yellow streaks racing down with dark strands of cooling crust among them, a white-hot band where
-// it tips over the lip, and a deep red glow where the sheet thins.
-// The mesh's uv is in metres with uv.x running down the fall from its lip (0) and uv.y across it.
-// The material's colour carries the settings: red = how fast it falls (metres a second), green = how much of it
-// glows (0 to 1); its emissive is its brightest colour.
+// Molten rock pouring down a cliff (the shared lavafall look, `Renderer::lavafall_material`): heavy, not water in
+// orange. A few thick ropes, each lit like a rope: a white-yellow core down its middle, orange to deep red toward its
+// sides, its edges sagging and bulging slowly; plates of dark crust riding down on it, breaking and showing the
+// glow in their cracks; a white-hot band where it tips over the vent's lip.
+// The mesh's uv is packed as the waterfall's (`falls.wgsl`): x metres down from the lip, y = f + 4 k (f across the
+// rope from -1 to 1, k the rope's number). The material's colour: red = how fast it moves (metres a second), green =
+// how much it glows (0 to 1), blue = how far it falls (metres); its emissive is its hottest orange.
 
 fn lf_hash(p: vec2<f32>) -> f32 {
     return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
 }
 
 fn lf_noise(p0: vec2<f32>) -> f32 {
-    // turned, so the grid of the noise never lines up down the fall
     let p = vec2<f32>(p0.x * 0.8 - p0.y * 0.6, p0.x * 0.6 + p0.y * 0.8) + vec2<f32>(17.3, 5.1);
     let i = floor(p);
     let f = fract(p);
@@ -18,35 +18,74 @@ fn lf_noise(p0: vec2<f32>) -> f32 {
     return mix(mix(lf_hash(i), lf_hash(i + vec2<f32>(1.0, 0.0)), u.x), mix(lf_hash(i + vec2<f32>(0.0, 1.0)), lf_hash(i + vec2<f32>(1.0, 1.0)), u.x), u.y);
 }
 
+// Crust plates: cells of a grid jittered per cell, their edges the cracks (0 in a crack, 1 in a plate's middle).
+fn lf_plates(p: vec2<f32>) -> vec2<f32> {
+    let i = floor(p);
+    var d1 = 9.0;
+    var d2 = 9.0;
+    var id = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let c = i + vec2<f32>(f32(x), f32(y));
+            let o = vec2<f32>(lf_hash(c), lf_hash(c + 7.7)) * 0.8 + 0.1;
+            let d = length(c + o - p);
+            if (d < d1) {
+                d2 = d1;
+                d1 = d;
+                id = lf_hash(c + 3.1);
+            } else if (d < d2) {
+                d2 = d;
+            }
+        }
+    }
+    return vec2<f32>(d2 - d1, id);
+}
+
 fn hearth_surface(s0: Surface) -> Surface {
     var s = s0;
-    let speed = max(s0.albedo.x, 0.5);
+    let speed = max(s0.albedo.x, 0.2);
     let heat = clamp(s0.albedo.y, 0.0, 1.0);
+    let height = max(s0.albedo.z, 1.0);
     let glow = s0.emissive;
     let t = s0.time;
     let down = s0.uv.x;
-    let across = s0.uv.y;
-    // it speeds up as it falls: the streaks stretch longer further down
-    let stretch = 1.0 / (1.0 + down * 0.03);
-    let a = lf_noise(vec2<f32>((down * 0.22 - t * speed * 0.22) * stretch, across * 1.3));
-    let b = lf_noise(vec2<f32>((down * 0.55 - t * speed * 0.55) * stretch, across * 3.4 + 7.0));
-    let c = lf_noise(vec2<f32>((down * 0.12 - t * speed * 0.1) * stretch, across * 0.6 + 2.0));
-    let v = a * 0.5 + b * 0.3 + c * 0.2;
-    // dark strands of crust, thin, riding down in the flow
-    let crust = smoothstep(0.53, 0.6, v) * smoothstep(1.0, 6.0, down);
-    // the hot body in clean anime bands: deep red, orange, a yellow-white core
-    let band = smoothstep(0.25, 0.32, 1.0 - v) * 0.5 + smoothstep(0.5, 0.56, 1.0 - v) * 0.5;
-    let deep = vec3<f32>(0.85, 0.12, 0.02);
-    let mid = glow;
-    let core = vec3<f32>(glow.x * 1.3, glow.y * 1.6 + 0.6, glow.z * 2.0 + 0.3);
-    var e = mix(deep, mid, band);
-    // white-hot where it tips over the lip, in a broken band
-    let lip = (1.0 - smoothstep(0.0, 3.5, down)) * smoothstep(0.3, 0.6, lf_noise(vec2<f32>(across * 1.8, t * 1.2)));
-    e = mix(e, core, clamp(lip + smoothstep(0.8, 0.95, 1.0 - v) * 0.6, 0.0, 1.0));
-    s.emissive = e * mix(0.5, 1.0, heat) * (1.0 - crust * 0.9);
-    s.albedo = mix(vec3<f32>(0.10, 0.05, 0.04), vec3<f32>(0.05, 0.04, 0.04), crust);
-    s.rough = mix(0.55, 0.95, crust);
-    s.metallic = 0.0;
+    let k = floor((s0.uv.y + 2.0) / 4.0);
+    let f = s0.uv.y - 4.0 * k;
+    let seed = k * 9.31;
+    let dn = max(down, 0.0);
+    let flow = down - t * speed;
+    // the rope's sides sag and bulge slowly: heavy, not torn
+    let bulge = lf_noise(vec2<f32>(flow * 0.05, seed)) * 0.7 + lf_noise(vec2<f32>(flow * 0.15, seed + 4.0)) * 0.3;
+    let edge = 0.78 + 0.22 * bulge;
+    let af = abs(f);
+    if (af > edge) {
+        discard;
+    }
     s.alpha = 1.0;
+    let across = af / edge;
+    // lit like a rope: hottest down its middle
+    let core = 1.0 - smoothstep(0.0, 0.85, across);
+    // dark crust plates riding down, fewer near the vent (it's freshly out), cracking open as they go
+    // (big, stretched along the flow as they're pulled down; most of the rope stays molten)
+    let pl = lf_plates(vec2<f32>(f * 1.5 + seed, flow * 0.03));
+    let plate_on = step(0.62 - 0.22 * smoothstep(5.0, height * 0.6, dn), pl.y);
+    let crack = smoothstep(0.05, 0.14, pl.x);
+    // finer cracks opening inside each plate as it's stretched, a dim glow in them
+    let fine = lf_plates(vec2<f32>(f * 5.0 + seed + 3.0, flow * 0.1));
+    let fine_crack = 1.0 - smoothstep(0.02, 0.06, fine.x);
+    let crust = plate_on * crack * smoothstep(1.5, 8.0, dn) * (0.6 + 0.4 * across) * (1.0 - fine_crack * 0.55);
+    // clean anime bands of heat: deep red, orange, a yellow-white core
+    let hv = clamp(core * 0.8 + lf_noise(vec2<f32>(flow * 0.2, f * 3.0 + seed)) * 0.35, 0.0, 1.0);
+    let deep = vec3<f32>(0.9, 0.14, 0.02);
+    let white = vec3<f32>(min(glow.x * 1.25, 12.0), glow.y * 1.8 + 0.9, glow.z * 2.0 + 0.4);
+    var e = mix(deep, glow, smoothstep(0.3, 0.38, hv));
+    e = mix(e, white, smoothstep(0.75, 0.82, hv) * 0.7);
+    // white-hot where it pours over the lip
+    let lip = 1.0 - smoothstep(0.0, 5.0, abs(down));
+    e = mix(e, white, lip * 0.8);
+    s.emissive = e * mix(0.55, 1.0, heat) * (1.0 - crust * 0.9);
+    s.albedo = mix(vec3<f32>(0.12, 0.05, 0.03), vec3<f32>(0.06, 0.045, 0.04), crust);
+    s.rough = mix(0.5, 0.95, crust);
+    s.metallic = 0.0;
     return s;
 }

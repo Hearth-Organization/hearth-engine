@@ -1386,13 +1386,17 @@ fn water_shows_the_bottom_fading_with_depth_reflects_and_foams_in_the_shallows()
     save_png(&dir.join("water-planar.png"), &planar, w, h).unwrap();
     assert!(hearth_render::mirror_height(&behind) == Some(0.0));
     assert!(sum(&planar, h / 2, h) > sum(&traced, h / 2, h) + 2000, "the wall behind shows in the water only with planar reflections: {} vs {}", sum(&planar, h / 2, h), sum(&traced, h / 2, h));
-    // Foam where it's shallow.
-    let mut beach = base(0.15);
+    // Foam along the shore: a line where a sloping beach comes up through the surface (drawn by how far it is to
+    // the water's edge, so a flat shallow floor with no edge in sight has none).
+    let mut beach = base(0.0);
+    beach.objects[0].transform = Mat4::from_rotation_x(0.12);
     beach.water = vec![Water { foam: 1.0, ..calm }];
-    let foamy = mid(&r.render(&beach).unwrap());
+    let foamy = r.render(&beach).unwrap();
+    save_png(&dir.join("water-foam.png"), &foamy, w, h).unwrap();
     beach.water = vec![calm];
-    let bare = mid(&r.render(&beach).unwrap());
-    assert!(foamy[1] + foamy[2] > bare[1] + bare[2] + 10, "foam in the shallows: {foamy:?} vs {bare:?}");
+    let bare = r.render(&beach).unwrap();
+    let whites = |img: &[u8]| -> u64 { (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| { let p = pixel(img, w, x, y); p[1] as u64 + p[2] as u64 }).sum() };
+    assert!(whites(&foamy) > whites(&bare) + 2000, "foam along the shore: {} vs {}", whites(&foamy), whites(&bare));
 }
 
 #[test]
@@ -1820,9 +1824,13 @@ fn a_huge_ground_picture_streams_in_pages_sharp_near_the_camera() {
     // Near the camera (the bottom of the picture): the sharp sizes (red or green), not the blurriest grey.
     let near = pixel(&img, w, w / 2, h - 6);
     assert!(near[0].max(near[1]) > 150 && near[2] < 120 && !(near[0].abs_diff(near[1]) < 20 && near[0] < 160), "sharp pages up close: {near:?}");
-    // Far off (just under the horizon) it's a blurrier size than up close.
-    let far = pixel(&img, w, w / 2, h / 2 + 3);
-    assert_ne!(far, near, "a different size far off: near {near:?} far {far:?}");
+    // Far off (toward the horizon) it's a blurrier size than up close somewhere. (The size is picked by a pixel's
+    // area, not its longest side, so ground seen at a low angle stays sharp further off: the change shows only
+    // close under the horizon.)
+    // (the camera looks a little down, so the horizon is well above the picture's middle: start from it)
+    let top = (0..h).find(|&y| { let p = pixel(&img, w, w / 2, y); p[0] as u32 + p[1] as u32 + p[2] as u32 > 30 }).unwrap_or(h / 2);
+    let far: Vec<[u8; 4]> = (top..top + 8).map(|y| pixel(&img, w, w / 2, y)).collect();
+    assert!(far.iter().any(|p| *p != near), "a different size far off: near {near:?} far {far:?}");
     // Without it, the plain colour.
     r.clear_virtual_texture();
     let plain = r.render(&scene).unwrap();

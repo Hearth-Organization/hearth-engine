@@ -265,6 +265,45 @@ fn vt_color(world_xy: vec2<f32>, lod: f32) -> vec4<f32> {
     return textureSampleLevel(vt_pages, probe_samp, cuv, 0.0);
 }
 
+// Smooth noise along a line (0 to 1).
+fn line_noise(x: f32, seed: f32) -> f32 {
+    let i = floor(x);
+    let f = fract(x);
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(wear_hash(vec3<f32>(i, seed, 1.7)), wear_hash(vec3<f32>(i + 1.0, seed, 1.7)), u);
+}
+
+// A cliff face as anime paints rock seen from the side (a ground picture laid on from above can only stretch down
+// a wall): layers stacked up the face, each its own shade, a dark line of shadow under each ledge and a light lip
+// along its top, the layers wandering up and down along the cliff; and joints cracking each layer at its own
+// spacing. `h` is how far along the cliff, `z` the height, `px` metres a pixel covers (fine lines fade out far
+// off rather than shimmer). Near 1 on the whole, to multiply the rock's colour.
+fn rock_face(w: vec3<f32>, h: f32, px: f32) -> f32 {
+    // (the layers wander by where the rock is, not by which way it faces: a face's turns made them jump in steps)
+    let zz = w.z + (damp_noise(vec3<f32>(w.xy * 0.004, 1.3)) - 0.5) * 30.0 + (damp_noise(vec3<f32>(w.xy * 0.03, 5.9)) - 0.5) * 4.0;
+    // uneven layers: some thin, some thick, grouped in beds
+    let unit = 2.2;
+    let k0 = floor(zz / unit);
+    let thick_here = 1.0 + floor(wear_hash(vec3<f32>(floor(k0 / 3.0), 6.6, 2.2)) * 3.0);
+    let layer = zz / (unit * thick_here);
+    let li = floor(layer) + thick_here * 31.0;
+    let lf = fract(layer);
+    let span = unit * thick_here;
+    let aa = clamp(px / span, 0.004, 0.5);
+    let fade = 1.0 - smoothstep(0.08, 0.35, aa);
+    let tone = 0.88 + 0.22 * wear_hash(vec3<f32>(li, 2.3, 9.1));
+    // a ledge: its top sticks out, lit; the shadow under it a dark band (cel-shaded: two crisp tones)
+    let under = 1.0 - smoothstep(0.0, 0.07 + aa, lf - 0.02 * line_noise(h * 0.3, li));
+    let lip = smoothstep(0.93 - aa, 0.97, lf);
+    // a few joints: long cracks well apart, not in every layer
+    let jx = h / (11.0 + 12.0 * wear_hash(vec3<f32>(li, 5.7, 1.3))) + wear_hash(vec3<f32>(li, 8.1, 2.9)) * 7.0 + (line_noise(w.z * 0.4, li) - 0.5) * 0.06;
+    let jf = abs(fract(jx) - 0.5);
+    let joint = smoothstep(0.485 - aa * 2.0, 0.497, jf) * step(0.55, wear_hash(vec3<f32>(li, floor(jx), 4.4)));
+    // broad patches of lighter and darker rock over many layers
+    let mottle = 0.93 + 0.14 * damp_noise(vec3<f32>(w.xy * 0.02, w.z * 0.02));
+    return mix(1.0, tone * (1.0 - 0.32 * under) * (1.0 + 0.1 * lip) * (1.0 - 0.35 * joint), fade) * mottle;
+}
+
 // What a probe saw in direction d, `lod` sizes down (the faces as probes.rs's cameras drew them).
 fn probe_sample(k: u32, d: vec3<f32>, lod: f32) -> vec3<f32> {
     let a = abs(d);
@@ -1209,8 +1248,22 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         // the texel rate by the pixel's area, not its longest side: ground seen at a low angle stretches a pixel far
         // along the view, and its longest side would blur everything past a few yards (anisotropic, like Iron Horizon)
         let rate = sqrt(length(dpdx(vuv)) * length(dpdy(vuv))) * texels;
-        let g = vt_color(i.world.xy, log2(max(rate, 1.0)));
+        let lod = log2(max(rate, 1.0));
+        var g = vt_color(i.world.xy, lod);
         if (g.a > 0.0) {
+            // a steep face: its rock drawn from the side (layers, ledges, joints) in the colour the ground picture
+            // gives it a few sizes down (sharp, it's only the stretched streaks of a picture laid on from above)
+            let up = abs(normalize(i.normal).z);
+            let steep = 1.0 - smoothstep(0.42, 0.62, up);
+            if (steep > 0.0) {
+                let coarse = vt_color(i.world.xy, lod + 5.0);
+                let base = select(g.rgb, coarse.rgb, coarse.a > 0.0);
+                let nn = normalize(i.normal.xy + vec2<f32>(1e-4, 0.0));
+                // along the cliff: across the way its face looks
+                let h = i.world.x * -nn.y + i.world.y * nn.x;
+                let px = max(length(dp1), length(dp2));
+                g = vec4<f32>(mix(g.rgb, base * rock_face(i.world, h, px), steep), g.a);
+            }
             albedo = object.color.rgb * g.rgb;
         }
     }
