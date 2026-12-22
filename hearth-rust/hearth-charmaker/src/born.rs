@@ -44,6 +44,8 @@ pub struct Paint {
     pub brow: f32,
     /// How open to the light it is: near 0 deep in a nostril.
     pub open: f32,
+    /// How near the upper lash line (1 on it, fading over the lid): eyeliner and eye shadow.
+    pub lid: f32,
 }
 
 /// Hairs of one sort, each a line of points from its root out.
@@ -104,7 +106,7 @@ fn fours<T: Copy>(v: &[T]) -> Vec<[T; 4]> {
 impl Body {
     pub fn read(bytes: &[u8]) -> Result<Body, String> {
         let mut r = Reader(bytes, 0);
-        if r.take(8)? != b"HBORN3\0\0" {
+        if r.take(8)? != b"HBORN4\0\0" {
             return Err("this isn't a Hearthborn body file".into());
         }
         let n = r.list(1, u32::from_le_bytes)?[0] as usize;
@@ -130,8 +132,8 @@ impl Body {
             parts.push(part);
         }
         let skin = parts.first().ok_or("the body file has no skin")?.rest.len();
-        let q = r.list(skin * 6, |b: [u8; 1]| f32::from(b[0]) / 255.0)?;
-        let paint = q.chunks_exact(6).map(|c| Paint { red: c[0], lip: c[1], face: c[2], thin: c[3], brow: c[4], open: c[5] }).collect();
+        let q = r.list(skin * 7, |b: [u8; 1]| f32::from(b[0]) / 255.0)?;
+        let paint = q.chunks_exact(7).map(|c| Paint { red: c[0], lip: c[1], face: c[2], thin: c[3], brow: c[4], open: c[5], lid: c[6] }).collect();
         for row in h["moves"].as_array().ok_or("the body file has no moves")? {
             for (k, part) in parts.iter_mut().enumerate() {
                 let n = row[k]["n"].as_u64().ok_or("a move has no size")? as usize;
@@ -362,6 +364,10 @@ pub struct SkinLook {
     pub lip_color: f32,
     pub freckles: f32,
     pub moles: f32,
+    /// Make-up, 0 to 1 each: colour on the cheeks, a line along the lashes, shade over the lids.
+    pub blush: f32,
+    pub liner: f32,
+    pub shadow: f32,
     /// The hair's colour, showing through under the brows.
     pub brows: Vec3,
 }
@@ -374,13 +380,13 @@ impl SkinLook {
         let k = (at as usize).min(3);
         let tone = steps[k].lerp(steps[k + 1], at - k as f32);
         let deep = smooth(0.45, 1.0, depth);
-        SkinLook { tone, warm: tone * Vec3::new(0.88, 0.80, 0.76), blood: tone * Vec3::new(0.84, 0.48, 0.48), lips: (tone * Vec3::new(0.70, 0.34, 0.38)).lerp(tone * Vec3::new(0.80, 0.52, 0.56), deep), freckles: 0.35 * (1.0 - deep), ..SkinLook::default() }
+        SkinLook { tone, warm: tone * Vec3::new(0.88, 0.80, 0.76), blood: tone * Vec3::new(0.84, 0.48, 0.48), lips: (tone * Vec3::new(0.74, 0.40, 0.43)).lerp(tone * Vec3::new(0.80, 0.52, 0.56), deep), freckles: 0.35 * (1.0 - deep), ..SkinLook::default() }
     }
 }
 
 impl Default for SkinLook {
     fn default() -> SkinLook {
-        SkinLook { tone: Vec3::new(0.66, 0.415, 0.31), warm: Vec3::new(0.58, 0.335, 0.24), blood: Vec3::new(0.54, 0.19, 0.15), lips: Vec3::new(0.42, 0.125, 0.11), lip_color: 0.65, freckles: 0.35, moles: 0.8, brows: Vec3::new(0.05, 0.028, 0.018) }
+        SkinLook { tone: Vec3::new(0.66, 0.415, 0.31), warm: Vec3::new(0.58, 0.335, 0.24), blood: Vec3::new(0.54, 0.19, 0.15), lips: Vec3::new(0.42, 0.125, 0.11), lip_color: 0.74, freckles: 0.35, moles: 0.35, blush: 0.5, liner: 0.85, shadow: 0.45, brows: Vec3::new(0.05, 0.028, 0.018) }
     }
 }
 
@@ -464,6 +470,8 @@ pub fn paint_skin(body: &Body, tile: (i32, i32), tris: &[[u32; 3]], look: &SkinL
     }
     let cover = (real / flat).sqrt();
     let step = cover / n as f32;
+    // the face's own places, on the resting body: the eyes' middle, how far out they are
+    let eye_x = body.parts.iter().filter(|p| p.eye).map(|p| (p.rest.iter().map(|q| q.x).sum::<f32>() / p.rest.len() as f32).abs()).fold(0.032, |_, x| x);
     let eyes = body.parts.iter().filter(|p| p.eye).map(|p| p.rest[0].y).fold(1.5, |_, y| y);
     let pixel = |(k, [u, v]): (u32, [f32; 2])| -> (Vec3, f32, f32, f32, f32) {
         let t = tris[k as usize];
@@ -473,7 +481,7 @@ pub fn paint_skin(body: &Body, tile: (i32, i32), tris: &[[u32; 3]], look: &SkinL
         for (i, w) in t.iter().zip(w) {
             let q = body.paint[*i as usize];
             at += p.rest[*i as usize] * w;
-            m = Paint { red: m.red + q.red * w, lip: m.lip + q.lip * w, face: m.face + q.face * w, thin: m.thin + q.thin * w, brow: m.brow + q.brow * w, open: m.open + q.open * w };
+            m = Paint { red: m.red + q.red * w, lip: m.lip + q.lip * w, face: m.face + q.face * w, thin: m.thin + q.thin * w, brow: m.brow + q.brow * w, open: m.open + q.open * w, lid: m.lid + q.lid * w };
         }
         let lip = smooth(0.25, 0.8, m.lip);
         let mut c = look.tone.lerp(look.warm, 0.22 + 0.45 * smooth(0.25, 0.75, clouds(at * 7.0, 11)));
@@ -487,9 +495,19 @@ pub fn paint_skin(body: &Body, tile: (i32, i32), tris: &[[u32; 3]], look: &SkinL
         c = c.lerp(Vec3::new(0.14, 0.055, 0.035), look.moles * smooth(0.72, 0.73, id) * (1.0 - smooth(0.012, 0.024, d)) * (1.0 - lip));
         // (up to a half: under the brows; above it: the scalp, darker for the hair it's full of)
         c = c.lerp(look.brows, smooth(0.0, 0.4, m.brow) * 0.20 + smooth(0.55, 1.0, m.brow) * 0.38);
+        // blood nearer the surface: cheeks, the tip of the nose, a breath of it on the chin
+        let side = Vec3::new(at.x.abs(), at.y - eyes, 0.0);
+        let glow = |x: f32, y: f32, w: f32, h: f32| (-((side.x - x) / w).powi(2) - ((side.y - y) / h).powi(2)).exp();
+        let flush = (glow(eye_x * 1.38, -0.036, 0.017, 0.012) + 0.55 * glow(0.0, -0.044, 0.013, 0.009) + 0.35 * glow(0.0, -0.112, 0.014, 0.010)) * m.face * (1.0 - lip);
+        c = c.lerp(look.tone * Vec3::new(0.98, 0.56, 0.54), look.blush * 0.62 * flush);
+        // the lids: shade over them, a dark line at the lashes
+        c = c.lerp(look.tone * Vec3::new(0.52, 0.33, 0.30), look.shadow * smooth(0.10, 0.62, m.lid) * 0.75);
+        c = c.lerp(Vec3::new(0.018, 0.011, 0.010), look.liner * smooth(0.70, 0.90, m.lid));
         // lips: finely lined up and down, and wetter
         let lines = cloud(at * Vec3::new(1500.0, 260.0, 500.0), 81);
-        c = c.lerp(look.lips * (0.86 + 0.28 * lines), lip * look.lip_color);
+        // (deeper toward the edge and the line where they meet, a little paler in the middle)
+        let full = smooth(0.55, 1.0, m.lip);
+        c = c.lerp(look.lips * (0.84 + 0.30 * lines) * (0.74 + 0.34 * full), lip * look.lip_color);
         c *= Vec3::new(0.16, 0.045, 0.035).lerp(Vec3::ONE, smooth(0.05, 0.55, m.open));
         let height = lip * 0.000_10 * lines + (1.0 - lip) * (0.000_035 * clouds(at * 420.0, 91) + 0.000_05 * clouds(at * 160.0, 95));
         let rough = (0.53 + 0.12 * smooth(0.35, 0.65, clouds(at * 22.0, 101)) + 0.06 * (cloud(at * 900.0, 111) - 0.5)) * (1.0 - 0.28 * lip) - 0.05 * m.face;
@@ -547,7 +565,7 @@ mod tests {
         while h.len() % 4 != 0 {
             h.push(b' ');
         }
-        let mut b = b"HBORN3\0\0".to_vec();
+        let mut b = b"HBORN4\0\0".to_vec();
         b.extend((h.len() as u32).to_le_bytes());
         b.extend(h);
         let f = |b: &mut Vec<u8>, v: &[f32]| v.iter().for_each(|x| b.extend(x.to_le_bytes()));
@@ -565,7 +583,7 @@ mod tests {
         for _ in 0..4 {
             [65535u16, 0, 0, 0].iter().for_each(|w| b.extend(w.to_le_bytes()));
         }
-        b.extend([0u8, 0, 0, 0, 0, 255].repeat(4));
+        b.extend([0u8, 0, 0, 0, 0, 255, 0].repeat(4));
         b.extend(1u32.to_le_bytes());
         [32767i16, 0, 0].iter().for_each(|x| b.extend(x.to_le_bytes()));
         b.extend([0u8; 2]);
