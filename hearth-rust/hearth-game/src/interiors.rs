@@ -156,6 +156,25 @@ pub fn add_box(m: &mut MeshData, c: Vec3, a: Vec3, b: Vec3, h: Vec3) {
     }
 }
 
+/// A box from its eight corners: the first four one face going round, the last four the opposite face in the same
+/// order. Faces turn outward whatever the order.
+pub fn corner_box(m: &mut MeshData, p: [Vec3; 8]) {
+    let mid = p.iter().copied().sum::<Vec3>() / 8.0;
+    for f in [[0usize, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]] {
+        let q = f.map(|i| p[i]);
+        let mut n = (q[1] - q[0]).cross(q[2] - q[0]).normalize_or_zero();
+        let flip = n.dot((q[0] + q[2]) * 0.5 - mid) < 0.0;
+        if flip {
+            n = -n;
+        }
+        let base = m.vertices.len() as u32;
+        for (k, v) in q.iter().enumerate() {
+            m.vertices.push(Vertex { pos: v.to_array(), normal: n.to_array(), uv: [if k == 1 || k == 2 { 1.0 } else { 0.0 }, if k >= 2 { 1.0 } else { 0.0 }] });
+        }
+        if flip { m.indices.extend([base, base + 2, base + 1, base, base + 3, base + 2]) } else { m.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]) }
+    }
+}
+
 /// A turned shape (a jar, a jug, a bowl, a barrel): a profile of (radius, height) round the upright at `at`.
 pub fn lathe(m: &mut MeshData, at: Vec3, prof: &[(f32, f32)], scale: f32) {
     let segs = 14u32;
@@ -213,10 +232,11 @@ fn holed_wall(out_m: &mut MeshData, in_m: &mut MeshData, mid: Vec3, along: Vec3,
             if holes.iter().any(|&(at, hw, bottom, top)| (am - at).abs() < hw && zm > bottom && zm < top) {
                 continue;
             }
-            let c = mid + along * am + Vec3::Z * zm;
-            let (ha, hz) = (along * (a1 - a0) * 0.5, Vec3::Z * (z1 - z0) * 0.5);
-            add_box(out_m, c + out * thick * 0.25, ha, out * thick * 0.25, hz);
-            add_box(in_m, c - out * thick * 0.25, ha, out * thick * 0.25, hz);
+            // every corner worked out from the cut values alone, so neighbouring pieces meet exactly (no pinholes)
+            let at = |a: f32, z: f32, t: f32| mid + along * a + Vec3::Z * z + out * t;
+            for (m, t0, t1) in [(&mut *out_m, 0.0, thick * 0.5), (&mut *in_m, -thick * 0.5, 0.0)] {
+                corner_box(m, [at(a0, z0, t0), at(a1, z0, t0), at(a1, z1, t0), at(a0, z1, t0), at(a0, z0, t1), at(a1, z0, t1), at(a1, z1, t1), at(a0, z1, t1)]);
+            }
         }
     }
 }
@@ -1034,7 +1054,7 @@ pub fn rounded_box(m: &mut MeshData, c: Vec3, a: Vec3, b: Vec3, h: Vec3, radius:
 
 /// A turned shape pressed flat against a wall: `face` is the way out from the wall; `flat` how much it keeps of its
 /// depth (1 round, 0.4 a cloak against a wall).
-fn lathe_flat(m: &mut MeshData, at: Vec3, prof: &[(f32, f32)], face: Vec3, flat: f32) {
+pub fn lathe_flat(m: &mut MeshData, at: Vec3, prof: &[(f32, f32)], face: Vec3, flat: f32) {
     let mut tmp = MeshData::default();
     lathe(&mut tmp, at, prof, 1.0);
     let base = m.vertices.len() as u32;

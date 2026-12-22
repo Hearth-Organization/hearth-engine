@@ -1272,6 +1272,9 @@ fn main() {
         for (p, c, s, reach) in &parts.glows {
             lights.push(PointLight { position: *p, color: *c, intensity: *s, range: *reach, spot: None, shadows: false, size: 1.0, along: Vec3::ZERO, across: Vec3::ZERO });
         }
+        for (p, dir, c, s, reach) in &parts.keys {
+            lights.push(PointLight { position: *p, color: *c, intensity: *s, range: *reach, spot: Some(hearth_render::Spot { direction: *dir, inner: 12.0, outer: 26.0 }), shadows: true, size: 0.6, along: Vec3::ZERO, across: Vec3::ZERO });
+        }
     }
     // the rooms of houses you can walk into: (middle, objects, lamps), added to a view near enough
     let mut interior_sets: Vec<(Vec3, Vec<Object>, Vec<PointLight>)> = Vec::new();
@@ -1930,6 +1933,14 @@ fn main() {
         // the lamps that reach the camera's surroundings first (the renderer lights every pixel with the first few
         // and lists the rest by where they reach): nearest by how far their reach falls short of the camera
         lights_here.sort_by(|a, b| (a.position.distance(eye) - a.range).total_cmp(&(b.position.distance(eye) - b.range)));
+        if std::env::var("DEBUG_ID").is_ok() {
+            // each object drawn flat in a colour that says which it is (index = r + 8 g + 64 b, each in eighths)
+            for (k, o) in objs_here.iter_mut().enumerate() {
+                let (r, g, b) = ((k % 8) as f32 / 7.0, ((k / 8) % 8) as f32 / 7.0, ((k / 64) % 8) as f32 / 7.0);
+                o.material = Material { emissive: [r * 4.0, g * 4.0, b * 4.0], ..toon([0.0, 0.0, 0.0]) };
+            }
+            eprintln!("objects: {}", objs_here.len());
+        }
         let scene = Scene {
             camera: Camera { eye, target: look, fov: *fov, near: 0.1, far: 2000.0, ..Camera::default() },
             sun: None,
@@ -1939,7 +1950,7 @@ fn main() {
             clear: [0.0, 0.0, 0.0, 1.0],
             shadows: false,
             fog: Some({ let h = floor.haze.unwrap_or([0.04, 0.03, 0.05, 0.005]); Fog { color: [h[0], h[1], h[2]], density: h[3], height_falloff: 0.0, base_height: 0.0, max: 0.85, sun_glow: 0.0 } }),
-            volumetric: hearth_render::VolumetricFog { quality: hearth_render::FogQuality::Medium, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: std::env::var("NO_FOG_LAMPS").is_err() },
+            volumetric: hearth_render::VolumetricFog { quality: if std::env::var("NO_VOL").is_ok() { hearth_render::FogQuality::Off } else { hearth_render::FogQuality::Medium }, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: std::env::var("NO_FOG_LAMPS").is_err() },
             fog_volumes: floor.mist.iter().map(|m| hearth_render::FogVolume { center: m.center, half_size: m.half, density: m.density, color: m.color, ..Default::default() }).collect(),
             // cave water: still and clear, a mirror for the roof and the lamps, soft ripples, foam only at the edges
             water: floor
@@ -1960,7 +1971,7 @@ fn main() {
                     ..Default::default()
                 })
                 .collect(),
-            post: Post { ink: std::env::var("INK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0), flat_tone: true, bloom: 0.35, bloom_threshold: 0.8, saturation: 1.05, contrast: 1.08, warmth: 0.08, vignette: 0.25, ao: 0.8, smooth_edges: true, reflections: 0.0, bounce: 0.0, ..Post::default() },
+            post: Post { ink: std::env::var("INK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0), flat_tone: true, bloom: 0.35, bloom_threshold: 0.8, saturation: 1.05, contrast: 1.08, warmth: 0.08, vignette: 0.25, ao: if std::env::var("NO_AO").is_ok() { 0.0 } else { 0.8 }, smooth_edges: std::env::var("NO_FXAA").is_err(), reflections: 0.0, bounce: 0.0, ..Post::default() },
             ..Scene::default()
         };
         let t_frame = std::time::Instant::now();
