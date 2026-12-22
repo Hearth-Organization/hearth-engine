@@ -61,7 +61,7 @@ struct Object {
     ground_z: vec4<f32>, // the ground's lowest and highest heights
     motion: vec4<f32>,   // sway in the wind (how far 1 m up bends at 1 m/s); cut out where the colour's alpha is under y (leaves)
     prev_model: mat4x4<f32>, // where it was last frame (motion blur)
-    kind: vec4<f32>,     // 0 standard, 1 enhanced, 2 skin, 3 eye, 4 hair, 5 glass, 6 toon; clear coat; has an occlusion picture
+    kind: vec4<f32>,     // 0 standard, 1 enhanced, 2 skin, 3 eye, 4 hair, 5 glass, 6 toon, 7 cloth, 8 strands; clear coat; has an occlusion picture
     scatter: vec4<f32>,  // skin: the colour light comes out as
 };
 
@@ -650,6 +650,73 @@ fn g_smith(nv: f32, nl: f32, r: f32) -> f32 {
     return (nv / (nv * (1.0 - k) + k)) * (nl / (nl * (1.0 - k) + k));
 }
 
+// Cloth and strands: the way the threads (or the hair) run at this pixel, worked out in fs_main from how the picture
+// coordinates lie on the surface (along them: v), and a strand's own shift of its shine.
+var<private> thread_dir: vec3<f32>;
+var<private> thread_shift: f32;
+
+// Cloth: threads. Silky cloth's shine is narrow along its threads and wide across them (GGX, stretched); fuzz (wool,
+// velvet, cotton's down) glows toward the edges (Charlie sheen); thin cloth lets some light through from behind.
+fn shade_cloth(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough: f32, spread: f32) -> vec3<f32> {
+    let nl_raw = dot(n, l);
+    let nl = max(nl_raw, 0.0);
+    let nv = max(dot(n, v), 0.02);
+    let nh = max(dot(n, h), 0.0);
+    let silky = object.kind.y;
+    let a = rough * rough;
+    let t = normalize(thread_dir - n * dot(thread_dir, n) + vec3<f32>(1.0e-5, 0.0, 0.0));
+    let b = cross(n, t);
+    let at = clamp(a * (1.0 - 0.75 * silky) + spread * 0.5, 0.01, 1.0);
+    let ab = clamp(a * (1.0 + 0.9 * silky) + spread * 0.5, 0.01, 1.0);
+    let th = dot(t, h);
+    let bh = dot(b, h);
+    let q = th * th / (at * at) + bh * bh / (ab * ab) + nh * nh;
+    let keep = (a * a * (1.0 - 0.75 * silky) * (1.0 + 0.9 * silky)) / max(at * ab, 1.0e-4);
+    let d = min(keep, 1.0) / (PI * at * ab * max(q * q, 1.0e-4));
+    // threads shine in their own colour a little (dyed fibre), metal thread wholly
+    let f0 = mix(mix(vec3<f32>(0.04), albedo * 0.35 + vec3<f32>(0.03), silky * 0.8), albedo, metallic);
+    let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+    let spec = d * g_smith(nv, max(nl, 0.0001), rough) * f / (4.0 * nv * max(nl, 0.0001));
+    // fuzz
+    let sr = 0.38;
+    let sin_h = sqrt(max(1.0 - nh * nh, 0.0));
+    let charlie = (2.0 + 1.0 / sr) * pow(sin_h, 1.0 / sr) / (2.0 * PI);
+    let fuzz = object.scatter.rgb * charlie / (4.0 * (nl + nv - nl * nv) + 0.0001);
+    // the light a thread field spreads: a soft turn into shadow, tinted by the cloth
+    let wrap = 0.18 * (1.0 - silky);
+    let soft = max((nl_raw + wrap) / ((1.0 + wrap) * (1.0 + wrap)), 0.0);
+    let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic);
+    let through = object.motion.z * max(-nl_raw, 0.0) * 0.8;
+    return (kd * albedo / PI * (soft + through) + (spec + fuzz) * nl) * radiance;
+}
+
+// Strands of hair (after Marschner): a white shine shifted toward the root, a second in the hair's own colour shifted
+// toward the tip and broken into glints, light glowing through thin hair from behind, and light that has bounced
+// among the strands. `n` is which way the head of hair faces here, thread_dir the way the strand runs.
+fn shade_strand(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, rough: f32, spread: f32) -> vec3<f32> {
+    let t = normalize(thread_dir);
+    let wide = spread * 0.35;
+    let t1 = normalize(t - n * (0.10 + thread_shift * 0.10));
+    let t2 = normalize(t + n * (0.16 + thread_shift * 0.22));
+    let s1 = dot(t1, h);
+    let s2 = dot(t2, h);
+    let r1 = rough * 0.55 + wide;
+    let r2 = rough * 1.05 + wide;
+    let m1 = exp(-s1 * s1 / (2.0 * r1 * r1)) / (r1 * 2.5066);
+    let m2 = exp(-s2 * s2 / (2.0 * r2 * r2)) / (r2 * 2.5066);
+    let tl = dot(t, l);
+    let sin_l = sqrt(max(1.0 - tl * tl, 0.0));
+    let ndl = dot(n, l);
+    // the hair in front of a strand shades it: only what faces the light shines
+    let face = smoothstep(-0.25, 0.45, ndl);
+    let fr = 0.045 + 0.95 * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+    let glint = 0.55 + 0.9 * thread_shift * thread_shift;
+    let tint = pow(max(albedo, vec3<f32>(0.001)), vec3<f32>(0.6));
+    let body = max((ndl + 0.45) / 2.1, 0.0) * sin_l;
+    let back = pow(max(dot(-v, l), 0.0), 6.0) * object.motion.z;
+    return (vec3<f32>(m1 * fr * 0.55) * face + tint * m2 * 0.075 * glint * face + albedo / PI * body * 1.15 + tint * albedo * back * 0.9) * radiance * mix(1.0, sin_l, 0.4);
+}
+
 fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough: f32) -> vec3<f32> {
     return shade_wide(n, v, l, radiance, albedo, metallic, rough, 0.0);
 }
@@ -678,6 +745,12 @@ fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, alb
         let through = pow(max(dot(-v, l), 0.0), 4.0) * 0.6;
         return (albedo / PI * diffuse * 0.7 + vec3<f32>(spec1 * 0.15) + albedo * spec2 * 0.25 + albedo * through) * radiance;
     }
+    if (kind == 7u) {
+        return shade_cloth(n, v, l, h, radiance, albedo, metallic, rough, spread);
+    }
+    if (kind == 8u) {
+        return shade_strand(n, v, l, h, radiance, albedo, rough, spread);
+    }
     let nl = max(dot(n, l), 0.0);
     let nv = max(dot(n, v), 0.0001);
     let nh = max(dot(n, h), 0.0);
@@ -694,6 +767,15 @@ fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, alb
         let wrap = 0.5;
         let soaked = max((dot(n, l) + wrap) / (1.0 + wrap), 0.0) - nl;
         lit += kd * albedo / PI * object.scatter.rgb * max(soaked, 0.0) * radiance;
+        if (object.kind.y > 0.0) {
+            // Skin's sheen (the clear coat's strength): a second, tighter shine from the oil on top of the wide one,
+            // and the pale down that catches light at the edge of a cheek.
+            let a2 = clamp(a * 0.30 + spread * 0.5, 0.01, 1.0);
+            let keep2 = (a * 0.30 / a2) * (a * 0.30 / a2);
+            let oil = d_ggx(nh, a2) * keep2 * g_smith(nv, max(nl, 0.0001), rough) * 0.028 / (4.0 * nv * max(nl, 0.0001));
+            let down = pow(1.0 - nv, 4.0) * 0.10;
+            lit += (vec3<f32>(oil * object.kind.y) + albedo * down * object.kind.y) * radiance * nl;
+        }
     }
     if ((kind == 1u || kind == 3u) && object.kind.y > 0.0) {
         // A clear coat (enhanced, the eye's cornea): a second glossy layer on top.
@@ -1120,6 +1202,27 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
     rough = clamp(surf.rough, 0.04, 1.0);
     metallic = clamp(surf.metallic, 0.0, 1.0);
     n = normalize(surf.normal);
+    if (object.kind.x > 6.5) {
+        // cloth and strands: which way the threads run here (v of the picture coordinates), laid flat on the surface
+        // (against the smooth facing, not each triangle's own, or silk's shine breaks up into facets)
+        let smooth_n = normalize(i.normal) * select(-1.0, 1.0, facing);
+        let q1 = cross(dp2, smooth_n);
+        let q2 = cross(smooth_n, dp1);
+        let along = q1 * duv1.y + q2 * duv2.y;
+        thread_dir = select(vec3<f32>(0.0, 0.0, -1.0), normalize(along), dot(along, along) > 1.0e-20);
+        if (object.kind.x > 7.5) {
+            var id = 0.5;
+            if (object.kind.y > 0.5) {
+                // single strands: uv.x holds the strand's own number (after the point) and how deep in the hair it
+                // lies (before it, 0 outside .. 15), uv.y how far along it is
+                id = fract(suv.x);
+                let deep = floor(suv.x) / 15.0;
+                albedo = mix(object.color.rgb, object.scatter.rgb, smoothstep(0.15, 1.0, suv.y)) * (0.80 + 0.40 * fract(id * 7.31));
+                albedo *= mix(1.0, 0.30, deep) * mix(0.62, 1.0, smoothstep(0.0, 0.22, suv.y));
+            }
+            thread_shift = fract(id * 13.7);
+        }
+    }
     var c = surf.emissive;
     // How open this point is to light from all round (ambient occlusion).
     var open = 1.0;
@@ -1245,7 +1348,25 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         let f0 = mix(vec3<f32>(0.04), albedo, metallic);
         let nv = max(dot(n, v), 0.0);
         let fres = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
-        c += ((vec3<f32>(1.0) - fres) * (1.0 - metallic) * albedo * irradiance + fres * reflected) * open;
+        if (object.kind.x > 7.5) {
+            // hair: soft light from all round, and a faint streaky mirror of what's round it
+            let tn = normalize(n - thread_dir * dot(n, thread_dir));
+            let r = reflect(-v, normalize(tn + v * 0.35));
+            c += (albedo * irradiance * 0.95 + (vec3<f32>(0.03) + pow(max(albedo, vec3<f32>(0.001)), vec3<f32>(0.6)) * 0.05) * mix(sky(r), irradiance, 0.45) * (0.6 + 0.8 * thread_shift)) * open;
+        } else if (object.kind.x > 6.5) {
+            // cloth: the mirror stretched across its threads (the facing bent toward the eye round them), and the
+            // fuzz's glow at the edges
+            let silky = object.kind.y;
+            let bent = cross(cross(thread_dir, v), thread_dir);
+            let rn = normalize(mix(n, normalize(bent + n * 0.001), silky * 0.55 * (1.0 - rough)));
+            let fc = mix(mix(vec3<f32>(0.04), albedo * 0.35 + vec3<f32>(0.03), silky * 0.8), albedo, metallic);
+            let fe = fc + (max(vec3<f32>(1.0 - rough), fc) - fc) * pow(1.0 - nv, 5.0);
+            let round_it = mix(sky(reflect(-v, rn)), irradiance, clamp(rough * rough * 1.4, 0.0, 1.0));
+            let mirror = select(reflected, round_it, frame.sky_zenith.w > 0.5 && frame.probe_count.x < 0.5);
+            c += ((vec3<f32>(1.0) - fe) * (1.0 - metallic) * albedo * irradiance + fe * mirror + object.scatter.rgb * irradiance * pow(1.0 - nv, 3.0) * 0.55) * open;
+        } else {
+            c += ((vec3<f32>(1.0) - fres) * (1.0 - metallic) * albedo * irradiance + fres * reflected) * open;
+        }
     } else {
         c += frame.ambient.rgb * albedo * open;
     }

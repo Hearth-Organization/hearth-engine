@@ -169,6 +169,8 @@ pub struct Material {
     /// Toon materials: the colour the shadow side is painted (times the colour picture), as VRM models (VRoid
     /// Studio) give it; none: the scene's own cool shadow tone.
     pub shade: Option<[f32; 3]>,
+    /// Cloth and strands: how much light comes through from behind (0 none, 1 thin linen, lace, fine hair).
+    pub through: f32,
 }
 
 /// A material shader (`Renderer::add_material_shader`).
@@ -210,10 +212,18 @@ pub enum MaterialKind {
     /// Anime cel shading: flat tones with a hard shadow edge, a rim of light and a sharp highlight (pair it with the
     /// scene's `Post::ink` and `Post::flat_tone` for the drawn look).
     Toon,
+    /// Cloth and leather goods: threads run along the picture coordinates' v. `clear_coat` is how silky it is (0
+    /// cotton and wool, 1 satin: the shine stretched across the threads), `scatter` its fuzz's colour (black: none),
+    /// `through` how much light comes through it from behind.
+    Cloth,
+    /// Strands of hair or fur, as thin ribbons (`clear_coat` 1: uv.x the strand's own number after the point and how
+    /// deep it lies before it, 0 to 15; uv.y along it; `color` at the root, `scatter` at the tip) or as cards with a
+    /// picture (`clear_coat` 0; v along the hair). The mesh's normals are the way the head of hair faces.
+    Strands,
 }
 
 impl MaterialKind {
-    pub const ALL: [MaterialKind; 7] = [MaterialKind::Standard, MaterialKind::Enhanced, MaterialKind::Skin, MaterialKind::Eye, MaterialKind::Hair, MaterialKind::Glass, MaterialKind::Toon];
+    pub const ALL: [MaterialKind; 9] = [MaterialKind::Standard, MaterialKind::Enhanced, MaterialKind::Skin, MaterialKind::Eye, MaterialKind::Hair, MaterialKind::Glass, MaterialKind::Toon, MaterialKind::Cloth, MaterialKind::Strands];
     pub fn name(self) -> &'static str {
         match self {
             MaterialKind::Standard => "standard",
@@ -223,6 +233,8 @@ impl MaterialKind {
             MaterialKind::Hair => "hair",
             MaterialKind::Glass => "glass",
             MaterialKind::Toon => "toon",
+            MaterialKind::Cloth => "cloth",
+            MaterialKind::Strands => "strands",
         }
     }
     pub fn from_name(n: &str) -> MaterialKind {
@@ -232,7 +244,7 @@ impl MaterialKind {
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, no_shadow: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false, ink: true, painted_detail: 0.0, shade: None }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, no_shadow: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false, ink: true, painted_detail: 0.0, shade: None, through: 0.0 }
     }
 }
 
@@ -2576,7 +2588,11 @@ impl Renderer {
             relief: [m.height_scale.max(0.0), if m.height_map.is_some() { 1.0 } else { 0.0 }, m.ground_blend.max(0.0), if self.ground_now.is_some() { 1.0 } else { 0.0 }],
             ground: self.ground_now.map(|g| [g.min[0], g.min[1], g.size[0].max(0.001), g.size[1].max(0.001)]).unwrap_or([0.0, 0.0, 1.0, 1.0]),
             // no height map: flat at the lowest (the white stand-in reads as 1)
-            motion: [m.sway.max(0.0), m.alpha_cutoff.clamp(0.0, 1.0), if m.kind == MaterialKind::Toon { m.clear_coat.clamp(0.0, 2.0) } else { 0.0 }, if m.kind == MaterialKind::Toon { m.painted_detail.clamp(0.0, 1.0) } else { 0.0 }],
+            motion: [m.sway.max(0.0), m.alpha_cutoff.clamp(0.0, 1.0), match m.kind {
+                MaterialKind::Toon => m.clear_coat.clamp(0.0, 2.0),
+                MaterialKind::Cloth | MaterialKind::Strands => m.through.clamp(0.0, 1.0),
+                _ => 0.0,
+            }, if m.kind == MaterialKind::Toon { m.painted_detail.clamp(0.0, 1.0) } else { 0.0 }],
             prev_model: prev.to_cols_array_2d(),
             kind: [m.kind as u32 as f32, if m.kind == MaterialKind::Toon { if m.ink { 1.0 } else { 0.0 } } else { m.clear_coat.clamp(0.0, 1.0) }, if m.occlusion_map.is_some() { 1.0 } else { 0.0 }, if m.virtual_texture { 1.0 } else { 0.0 }],
             scatter: match (m.kind, m.shade) {

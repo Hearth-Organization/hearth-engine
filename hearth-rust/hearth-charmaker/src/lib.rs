@@ -21,6 +21,10 @@ pub mod jiggle;
 pub mod extras;
 pub mod held;
 pub mod wear;
+pub mod fabric;
+pub mod human;
+pub mod tailor;
+pub mod studio;
 
 /// What the character looks like. All sizes in metres; the "factor" settings scale around 1.0.
 #[derive(Clone, Debug)]
