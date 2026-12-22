@@ -283,7 +283,7 @@ fn main() {
     let skin_size: usize = std::env::var("SKIN").ok().and_then(|x| x.parse().ok()).unwrap_or(if quick { 2048 } else { 4096 });
     let painted = portrait::paint_skin(&her, &skin, &rest, &plain, &m, &lids[0], &paint, if anime.is_none() { &open } else { &[] }, skin_size);
     let hands_open = portrait::openness(&hands, 0.010);
-    let painted_hands = portrait::paint_skin(&her, &hands, &hands_rest, &m0, &m, &lids[0], &paint, &hands_open, if quick { 1024 } else { 4096 });
+    let painted_hands = portrait::paint_skin(&her, &hands, &hands_rest, &m0, &m, &lids[0], &paint, &hands_open, if quick { 1024 } else { skin_size.max(4096) });
     println!("skin painted in {:.1} s; {:?}", t.elapsed().as_secs_f32(), m);
     if std::env::var("FLAT").is_ok() {
         for (k, px) in [("color", &painted.color), ("normal", &painted.normal), ("orm", &painted.orm)] {
@@ -371,7 +371,7 @@ fn main() {
         ("three", face + vec3(-0.75, -1.0, 0.02), face, 15.0),
         ("eye", vec3(m.eyes[1].x, -m.eyes[1].z, m.eyes[1].y) + vec3(-0.12, -0.55, 0.02), vec3(m.eyes[1].x, -m.eyes[1].z, m.eyes[1].y), 8.0),
         ("mouth", vec3(m.mouth.x, -m.mouth.z, m.mouth.y) + vec3(-0.10, -0.5, 0.01), vec3(m.mouth.x, -m.mouth.z, m.mouth.y - 0.004), if quick { 5.0 } else { 9.0 }),
-        ("whole", vec3(-0.7, -4.6, 1.15), vec3(0.0, 0.0, 0.86), 26.0),
+        ("whole", vec3(-0.7, -4.6, 1.15), vec3(0.0, 0.0, 0.87), 22.5),
         ("back", vec3(0.5, 2.2, 1.6), vec3(0.0, 0.0, 1.25), 21.0),
         ("behind", vec3(1.4, 4.0, 1.25), vec3(0.0, 0.0, 0.86), 26.0),
         ("chest", vec3(-0.35, -1.6, 1.42), vec3(0.0, 0.0, 1.27), 21.0),
@@ -379,7 +379,7 @@ fn main() {
         ("skin", vec3(-0.30, -0.95, m.mouth.y + 0.04), vec3(-0.006, -0.12, m.mouth.y + 0.026), 8.6),
         ("pores", vec3(m.eyes[1].x, -m.eyes[1].z, m.eyes[1].y) + vec3(-0.16, -0.42, -0.02), vec3(-0.026, -m.eyes[1].z - 0.01, m.eyes[1].y - 0.030), 8.0),
         ("hand", vec3(-0.75, -1.0, 1.0), vec3(-0.272, -0.225, 0.885), 9.0),
-        ("bust", vec3(-0.55, -1.9, 1.62), vec3(0.0, 0.0, 1.46), 21.0),
+        ("bust", vec3(-0.55, -1.9, 1.62), vec3(0.0, 0.0, 1.43), 19.5),
         ("lace", vec3(-0.15, -0.95, 1.50), vec3(0.0, -0.05, 1.38), 14.0),
         ("hem", vec3(-0.35, -1.5, 0.95), vec3(0.0, -0.1, 0.72), 17.0),
         ("satin", vec3(0.7, 1.4, 1.3), vec3(0.05, 0.15, 1.05), 20.0),

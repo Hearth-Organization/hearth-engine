@@ -806,10 +806,13 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
         // hands: the skin's fine diamond creases, lines over the knuckles, veins, nails
         if on_face <= 0.0 {
             let net = 1.0 - smooth(0.0, 0.30, pillows(mm / 1.25, 71));
-            height -= net * 0.000_045;
+            height -= net * 0.000_085;
+            c *= 1.0 - 0.05 * net;
             let vein = (noise(mm / 17.0, 73) - 0.5).abs() + (noise(mm / 8.0, 74) - 0.5).abs() * 0.25;
             c = c.lerp(c * vec3(0.86, 0.95, 1.04), (1.0 - smooth(0.02, 0.10, vein)) * 0.35);
-            for g in &fingers {
+            // (a nail belongs to the finger it's on, not to the one lying beside it)
+            let mine = fingers.iter().map(|g| { let a = g.joints[2]; let d = g.tip - a; let t = ((p - a).dot(d) / d.length_squared()).clamp(0.0, 1.0); p.distance(a + d * t) }).enumerate().min_by(|a, b| a.1.total_cmp(&b.1)).map(|x| x.0);
+            for (which, g) in fingers.iter().enumerate() {
                 if p.distance(g.tip) > 0.12 {
                     continue;
                 }
@@ -821,14 +824,14 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
                         let near = (-(run / wide).powi(2)).exp() * smooth(0.001, 0.005, out);
                         let way = run * 1000.0 + (noise(mm * 0.45, 81 + i as u32) - 0.5) * 2.2 + d.dot(g.across) * d.dot(g.across) * 9000.0;
                         let line = 1.0 - smooth(0.0, 0.34, ((way / if i == 0 { 2.1 } else { 1.35 }).fract().abs() - 0.5).abs() * 2.0);
-                        height -= line * near * if i == 0 { 0.000_10 } else { 0.000_20 };
-                        c = c.lerp(c * vec3(0.98, 0.80, 0.76), near * (0.35 + 0.35 * line));
+                        height -= line * near * if i == 0 { 0.000_20 } else { 0.000_38 };
+                        c = c.lerp(c * vec3(0.98, 0.80, 0.76), near * (0.35 + 0.55 * line));
                     }
                 }
                 // the nail
                 let d = p - (g.tip - g.along * 0.0075);
                 let (u, v, up) = (d.dot(g.across) / 0.0056, d.dot(g.along) / 0.0072, d.dot(g.back));
-                if up > 0.0015 && u.abs() < 1.5 && v.abs() < 1.5 {
+                if mine == Some(which) && up > 0.0015 && u.abs() < 1.5 && v.abs() < 1.5 {
                     let shape = (u.abs().powf(2.6) + if v < 0.0 { (-v).powf(2.2) } else { v.powf(3.4) }).powf(0.4);
                     let nail = 1.0 - smooth(0.93, 1.0, shape);
                     let rim = (-((shape - 1.03) / 0.07).powi(2)).exp();

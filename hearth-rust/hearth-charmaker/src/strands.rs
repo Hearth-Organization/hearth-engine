@@ -297,14 +297,14 @@ pub fn grow(s: &Style, crown: &Crown, solid: &Field, seed: u32) -> Vec<Lock> {
                 p.z += (to - f.z).clamp(-0.007, 0.007) * beside * if (to - f.z) * to.signum() > 0.0 { 1.0 } else { 0.35 };
             }
             if low > 0.0 {
-                p.x -= f.x.signum() * (f.x.abs() - 0.100 + 0.028 * smooth(1.2, 1.8, turn.abs())).clamp(0.0, 0.007);
+                p.x -= f.x.signum() * (f.x.abs() - 0.112 + 0.022 * smooth(1.2, 1.8, turn.abs())).clamp(0.0, 0.007);
             }
             let was = line[k - 1];
             // caught on a shoulder: it slides off to the front or the back, never piling up
             let gone = p - was;
             if low_down(p.y, crown) && gone.length() < step * 0.7 {
                 let n = solid.out(p);
-                let way = vec3(-f.x.signum() * 0.25, -0.3, if turn.abs() < 1.22 { 1.0 } else { -1.0 });
+                let way = vec3(-f.x.signum() * 0.06, -0.3, if turn.abs() < 1.22 { 1.0 } else { -1.0 });
                 p = was + (way - n * way.dot(n)).normalize_or(-Vec3::Y) * step;
                 let now = solid.at(p);
                 if now < off {
