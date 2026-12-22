@@ -40,6 +40,7 @@ pub struct Paint {
     pub lip: f32,
     pub face: f32,
     pub thin: f32,
+    /// Under the brows (up to 0.5) and the scalp (over it).
     pub brow: f32,
     /// How open to the light it is: near 0 deep in a nostril.
     pub open: f32,
@@ -484,7 +485,8 @@ pub fn paint_skin(body: &Body, tile: (i32, i32), tris: &[[u32; 3]], look: &SkinL
         c = c.lerp(look.tone * Vec3::new(0.60, 0.42, 0.34), look.freckles * m.face * (1.0 - lip) * smooth(0.55, 0.62, id) * (1.0 - smooth(0.05, 0.28, d)) * smooth(0.42, 0.62, clouds(at * 35.0, 61)) * smooth(-0.075, -0.045, at.y - eyes));
         let (d, id) = spots(at * 16.0, 71);
         c = c.lerp(Vec3::new(0.14, 0.055, 0.035), look.moles * smooth(0.72, 0.73, id) * (1.0 - smooth(0.012, 0.024, d)) * (1.0 - lip));
-        c = c.lerp(look.brows, smooth(0.0, 0.8, m.brow) * 0.20);
+        // (up to a half: under the brows; above it: the scalp, darker for the hair it's full of)
+        c = c.lerp(look.brows, smooth(0.0, 0.4, m.brow) * 0.20 + smooth(0.55, 1.0, m.brow) * 0.38);
         // lips: finely lined up and down, and wetter
         let lines = cloud(at * Vec3::new(1500.0, 260.0, 500.0), 81);
         c = c.lerp(look.lips * (0.86 + 0.28 * lines), lip * look.lip_color);
