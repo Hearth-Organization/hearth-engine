@@ -62,9 +62,11 @@ fn hearth_surface(s0: Surface) -> Surface {
     let keep = 1.0 - smoothstep(0.75 - 0.5 * fray, 0.8 - 0.5 * fray, thread);
     let thin = 0.5 - 0.32 * fray * smoothstep(0.3, 0.7, thread);
     alpha = alpha * select(1.0, keep * (1.0 - smoothstep(thin - 0.03, thin, tx)), fray > 0.0);
-    // its foot breaks up raggedly into the white water and mist (no strand ends in a straight cut)
-    let foot_n = wf_noise(vec2<f32>(flow * 0.3, f * 3.0 + seed + 4.0)) * 0.7 + wf_noise(vec2<f32>(flow * 0.9, f * 8.0 + seed)) * 0.3;
-    alpha = alpha * (1.0 - smoothstep(0.0, 0.02, fall_part - (0.8 + 0.22 * foot_n)));
+    // its foot: each thread ends raggedly a little above the water, at its own height, into the white water there
+    // (never a straight cut across)
+    let foot_n = wf_noise(vec2<f32>(floor(tw) * 2.3 + seed, flow * 0.05)) * 0.7 + wf_noise(vec2<f32>(f * 11.0 + seed, flow * 0.3)) * 0.3;
+    let foot_at = 1.0 - (0.025 + 0.07 * foot_n) * min(1.0, 60.0 / height);
+    alpha = alpha * (1.0 - step(foot_at, fall_part));
 
     // A tall fall is mostly white: the water breaks up and fills with air as it drops. Drawn in clean cel tones: a
     // near-white body, fine light-blue lines running down it, one side in blue shade (it's a column, not a ribbon),

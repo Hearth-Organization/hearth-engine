@@ -46,11 +46,18 @@ fn hearth_surface(s0: Surface) -> Surface {
     let spread = smoothstep(0.55, 0.66, sp_noise(vec2<f32>(out * 1.2, round * 0.12)) * 0.65 + sp_noise(vec2<f32>(out * 4.0 + 3.0, round * 0.5)) * 0.35);
     let foam = max(on, spread * (1.0 - smoothstep(0.55, 1.0, r)) * 0.9);
     let rip = ring * (1.0 - foam) * smoothstep(0.1, 0.25, r) * (1.0 - smoothstep(0.7, 1.0, r));
-    let col = mix(vec3<f32>(0.80, 0.94, 0.99), vec3<f32>(1.0), foam);
+    let core = 1.0 - smoothstep(0.0, 0.04, r - (0.24 + 0.1 * churn));
+    let col = mix(vec3<f32>(0.80, 0.94, 0.99), vec3<f32>(1.0), max(foam, core));
     s.albedo = col * 0.35;
     s.emissive = col * 0.62;
     s.rough = 1.0;
     s.metallic = 0.0;
-    s.alpha = clamp(max(max(foam, thick * 0.4), rip * 0.45) * (1.0 - smoothstep(0.85, 1.0, r)), 0.0, 1.0);
+    // (solid white where it plunges in, its edge ragged: nothing is mirrored in water that's all churned to foam)
+    // (drawn solid, cut out in crisp cel shapes: a see-through layer is drawn over by the pool's water)
+    let a = max(max(foam, rip), core) * (1.0 - smoothstep(0.85, 1.0, r));
+    if (a < 0.5) {
+        discard;
+    }
+    s.alpha = 1.0;
     return s;
 }

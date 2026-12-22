@@ -3399,7 +3399,7 @@ fn main() {
                 let age = (t / life + hh(i, 2)).fract() * life;
                 let lat = (hh(i, 3) * 2.0 - 1.0) * m.radius * 1.2 * (1.0 + age * 0.05);
                 let fwd = hh(i, 4) * m.radius * 0.6 + age * 1.4;
-                let rise = hh(i, 5).powi(3) * m.height * 0.18 + age * 1.2;
+                let rise = hh(i, 5).powi(3) * m.height * 0.1 + age * 1.0;
                 let size = m.radius * (0.3 + hh(i, 6) * 0.45) + age * 0.6;
                 let p = place(lat, fwd, rise, size);
                 let life_fade = (age / 1.5).min(1.0) * (1.0 - age / life);

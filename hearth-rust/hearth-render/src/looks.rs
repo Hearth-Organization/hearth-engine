@@ -81,7 +81,7 @@ impl Renderer {
     /// uv is x metres out from its middle and y metres round; `radius` the disc's.
     pub fn splash_material(&mut self, lava: Option<[f32; 3]>, radius: f32) -> Result<Material, String> {
         let shader = self.shared_shader(SPLASH_WGSL)?;
-        Ok(Material { color: [if lava.is_some() { 1.0 } else { 0.0 }, radius, 0.0, 0.98], emissive: lava.unwrap_or([0.0; 3]), roughness: 1.0, shader: Some(shader), double_sided: true, ..Material::default() })
+        Ok(Material { color: [if lava.is_some() { 1.0 } else { 0.0 }, radius, 0.0, if lava.is_some() { 0.98 } else { 1.0 }], emissive: lava.unwrap_or([0.0; 3]), roughness: 1.0, shader: Some(shader), double_sided: true, ..Material::default() })
     }
 
     /// A material for molten rock: slow-drifting dark crust plates, bright cracks, banded anime heat.
