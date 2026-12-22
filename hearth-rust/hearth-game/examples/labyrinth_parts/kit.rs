@@ -140,7 +140,9 @@ pub fn rock_paint(n: usize) -> (Vec<u8>, Vec<u8>, f32) {
     (col, nm, (lum_sum / (n * n) as f64) as f32)
 }
 
-/// Like `rock_paint`, but the big plates only shallow lines and the rock's own grain deeper: for walls seen close up.
+/// Broken rock for walls seen close up, as an anime background paints a crag: chiselled faces at three sizes, each a
+/// flat facet tilted its own way (lighter where it tips up to the light, darker where it tips under), wider than they
+/// are tall, meeting in crisp steps; no drawn outlines, so it never reads as quilted cloth. Outputs as `rock_paint`.
 pub fn rock_paint_fine(n: usize) -> (Vec<u8>, Vec<u8>, f32) {
     let mut col = vec![0u8; n * n * 4];
     let mut height = vec![0.0f32; n * n];
@@ -148,39 +150,35 @@ pub fn rock_paint_fine(n: usize) -> (Vec<u8>, Vec<u8>, f32) {
     for j in 0..n {
         for i in 0..n {
             let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
-            // warped plates: big ones, and smaller ones breaking them up
-            let wu = u + (fbm(u, v, 3, 3, 3) - 0.5) * 0.16;
-            let wv = v + (fbm(u, v, 3, 5, 3) - 0.5) * 0.16;
-            let (a1, a2, id, at) = voronoi(wu, wv, 3, 101);
-            let (b1, b2, id2, _) = voronoi(wu, wv, 7, 131);
-            // not every edge is a crack: some plates run into each other with only a change of tone
-            let shows = smooth(0.35, 0.6, fbm(u, v, 4, 151, 2));
-            let shows2 = smooth(0.45, 0.7, fbm(u, v, 6, 157, 2));
-            let edge = a2 - a1; // 0 on a big crack
-            let edge2 = b2 - b1;
-            // the plate rises from its cracks to a flat-ish face, tilted a little its own way
-            let tilt = Vec2::new(hash((id * 999.0) as i64, 1, 7) - 0.5, hash((id * 999.0) as i64, 2, 7) - 0.5);
-            let face = (Vec2::new(wu, wv) * 3.0 - at).dot(tilt) * 0.6;
+            // edges wander a little, and break up finely, so no facet is a neat polygon
+            let wu = u + (fbm(u, v, 3, 3, 3) - 0.5) * 0.14 + (fbm(u, v, 14, 7, 3) - 0.5) * 0.028;
+            let wv = v + (fbm(u, v, 3, 5, 3) - 0.5) * 0.14 + (fbm(u, v, 14, 9, 3) - 0.5) * 0.028;
+            let (mut h, mut tone) = (0.0f32, 1.0f32);
+            for (k, &(cells, amp, shade)) in [(3, 0.62f32, 0.30f32), (7, 0.30, 0.20), (15, 0.13, 0.12)].iter().enumerate() {
+                let seed = 211 + k as u64 * 37;
+                let (a1, a2, id, at) = voronoi(wu, wv * 2.0, cells, seed);
+                let q = Vec2::new(wu, wv * 2.0) * cells as f32 - at;
+                let key = (id * 9973.0) as i64;
+                let tilt = Vec2::new(hash(key, 1, 7) - 0.5, hash(key, 2, 7) - 0.5) * 2.0;
+                // each face's own slope and height come in from its edge, so neighbours meet in a worn bevel, not a cut
+                let inside = smooth(0.0, 0.42, a2 - a1);
+                h += (q.dot(tilt) * 0.6 + (id - 0.5) * 0.35) * amp * inside;
+                // the picture's rows run down a wall: a facet whose height falls down the picture faces the light above
+                tone *= 1.0 + (tilt.y * shade + (id - 0.5) * shade * 0.5) * (0.35 + 0.65 * smooth(0.0, 0.12, a2 - a1));
+                // a soft shadow where two of the big faces meet, only here and there
+                let gap = 1.0 - smooth(0.0, 0.16, a2 - a1);
+                let shows = smooth(0.52, 0.78, fbm(u, v, 5, 151 + k as u64, 2));
+                tone *= 1.0 - gap * shows * [0.3, 0.16, 0.0][k];
+            }
             let grain = fbm(u, v, 32, 17, 3);
-            // (the big plates' cracks shallow and narrow, the grain deep: close up, broad deep grooves made the rock look
-            // like quilted cloth or crumpled paper)
-            let rise = 1.0 - (1.0 - smooth(0.0, 0.09, edge)) * shows;
-            let rise2 = 1.0 - (1.0 - smooth(0.0, 0.07, edge2)) * shows2;
             let grain2 = fbm(u, v, 13, 19, 4);
-            let h = rise * 0.22 + rise2 * 0.12 + face * 0.18 + grain * 0.2 + grain2 * 0.3;
+            h += grain * 0.10 + grain2 * 0.16;
             height[j * n + i] = h;
-            // colour: the plate's tone, its catching edge (the upper side of each plate, light from above in a wall's
-            // picture), the dark crack lines, a soft mottle
-            let tone = 0.8 + id * 0.26 + (id2 - 0.5) * 0.08;
-            let crack = 1.0 - (1.0 - smooth(0.0, 0.018, edge)) * 0.28 * shows;
-            let crack2 = 1.0 - (1.0 - smooth(0.0, 0.02, edge2)) * 0.3 * shows2;
-            let catch = 1.0 + smooth(0.02, 0.09, edge) * (1.0 - smooth(0.09, 0.2, edge)) * shows * (if wv * 3.0 < at.y { 0.16 } else { -0.05 });
-            let mottle = 0.86 + fbm(u, v, 6, 41, 3) * 0.28;
-            let speck = 0.95 + hash(i as i64, j as i64, 23) * 0.1;
-            let _ = catch;
-            let k = tone * crack * crack2 * mottle * speck * (0.85 + grain2 * 0.3);
+            let mottle = 0.88 + fbm(u, v, 6, 41, 3) * 0.24;
+            let speck = 0.96 + hash(i as i64, j as i64, 23) * 0.08;
+            let k = tone.clamp(0.45, 1.6) * mottle * speck * (0.88 + grain2 * 0.24);
             let warm = (fbm(u, v, 3, 61, 2) - 0.5) * 0.06;
-            let c = [0.34 * k + warm, 0.315 * k + warm * 0.5, 0.29 * k - warm * 0.3];
+            let c = [(0.34 * k + warm).max(0.0), (0.315 * k + warm * 0.5).max(0.0), (0.29 * k - warm * 0.3).max(0.0)];
             lum_sum += (0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2]) as f64;
             let p = (j * n + i) * 4;
             col[p] = srgb(c[0]);
@@ -189,7 +187,7 @@ pub fn rock_paint_fine(n: usize) -> (Vec<u8>, Vec<u8>, f32) {
             col[p + 3] = 255;
         }
     }
-    let nm = normals_from(&height, n, n as f32 / 110.0);
+    let nm = normals_from(&height, n, n as f32 / 95.0);
     (col, nm, (lum_sum / (n * n) as f64) as f32)
 }
 

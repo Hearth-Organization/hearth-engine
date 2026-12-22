@@ -809,7 +809,7 @@ fn main() {
             }
         }
     }
-    let (mut holders, mut handles) = (MeshData::default(), MeshData::default());
+    let (mut holders, mut handles, mut post_stones) = (MeshData::default(), MeshData::default(), MeshData::default());
     for (k, t) in floor.torches.iter().enumerate() {
         // a torch hangs just off the wall: nudged out of the rock into the air if the file put it in the wall
         let mut p = Vec3::from(*t);
@@ -826,25 +826,66 @@ fn main() {
             );
             p += g.normalize_or_zero() * 0.1;
         }
-        objs.push(Object { mesh: flame, transform: Mat4::from_translation(p), material: Material { emissive: [6.0, 2.6, 0.7], ..toon([1.0, 0.6, 0.2]) } });
-        // its holder: an iron plate on the wall, an arm out, and the wooden torch it holds under the flame
-        let e = 0.05;
-        let out = Vec3::new(
-            cuts.field_at(&ground, p + Vec3::X * e) - cuts.field_at(&ground, p - Vec3::X * e),
-            cuts.field_at(&ground, p + Vec3::Y * e) - cuts.field_at(&ground, p - Vec3::Y * e),
-            0.0,
-        ).normalize_or_zero();
-        if out != Vec3::ZERO {
-            let side = out.cross(Vec3::Z);
-            add_box(&mut holders, p - out * 0.48 - Vec3::Z * 0.35, out * 0.03, side * 0.12, Vec3::Z * 0.2);
+        // the nearest wall, looked for level all round: a torch near one hangs on it, one out on an open floor stands
+        // on a post (never a flame floating in the air)
+        let mut wall: Option<(f32, Vec3)> = None;
+        for i in 0..24 {
+            let a = i as f32 / 24.0 * std::f32::consts::TAU;
+            let dir = Vec3::new(a.cos(), a.sin(), 0.0);
+            let mut d = 0.0;
+            while d < 3.6 && cuts.field_at(&ground, p + dir * d) > 0.0 {
+                d += 0.05;
+            }
+            if d < 3.6 && wall.is_none_or(|w| d < w.0) {
+                wall = Some((d, dir));
+            }
+        }
+        // out from the rock to where the light sits, clear of the iron plate so the plate isn't burnt white
+        let mut lit = p;
+        if let Some((d, dir)) = wall {
+            p += dir * (d - 0.5);
+            let (out, side) = (-dir, dir.cross(Vec3::Z));
+            add_box(&mut holders, p - out * 0.48 - Vec3::Z * 0.42, out * 0.03, side * 0.07, Vec3::Z * 0.17);
             add_box(&mut holders, p - out * 0.25 - Vec3::Z * 0.42, out * 0.23, side * 0.025, Vec3::Z * 0.025);
             add_box(&mut handles, p - Vec3::Z * 0.32 - out * 0.04, side * 0.035, out * 0.035 - Vec3::Z * 0.01, Vec3::Z * 0.26 + out * 0.04);
+            lit = p + out * 0.45 + Vec3::Z * 0.25;
+        } else {
+            let mut foot = p;
+            while cuts.field_at(&ground, foot) > 0.0 && foot.z > p.z - 30.0 {
+                foot.z -= 0.05;
+            }
+            if foot.z > p.z - 30.0 {
+                p.z = foot.z + 2.15;
+                bone(&mut handles, foot - Vec3::Z * 0.2, p - Vec3::Z * 0.1, 0.055, false);
+                // stones heaped round its foot, and an iron collar under the flame
+                for i in 0..9 {
+                    let (h1, h2) = (hash(k as i64, i, 61), hash(k as i64, i, 62));
+                    let a = i as f32 * 0.7 + h1 * 0.5;
+                    let c = foot + Vec3::new(a.cos(), a.sin(), 0.0) * (0.13 + h2 * 0.14) + Vec3::Z * (0.05 + 0.08 * (1.0 - h2));
+                    let turn = glam::Quat::from_euler(glam::EulerRot::XYZ, h1 * 3.0, h2 * 3.0, a);
+                    let sz = Vec3::new(0.13, 0.1, 0.075) * (0.7 + h1 * 0.6);
+                    let stone = ball(1.0);
+                    let from = post_stones.vertices.len() as u32;
+                    post_stones.vertices.extend(stone.vertices.iter().map(|v| Vertex { pos: (c + turn * (Vec3::from(v.pos) * sz)).to_array(), normal: (turn * (Vec3::from(v.normal) / sz)).normalize().to_array(), ..*v }));
+                    post_stones.indices.extend(stone.indices.iter().map(|i| i + from));
+                }
+                add_box(&mut holders, p - Vec3::Z * 0.14, Vec3::X * 0.09, Vec3::Y * 0.09, Vec3::Z * 0.05);
+                lit = p + Vec3::Z * 0.3;
+            }
         }
+        // the fire: warm tongues round a pale hot core
+        let turn = glam::Quat::from_rotation_z(k as f32 * 1.7);
+        let base = p - Vec3::Z * 0.1;
+        objs.push(Object { mesh: tongues, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.42, 0.42, 0.62), turn, base), material: Material { emissive: [2.4, 1.05, 0.28], ..toon([1.0, 0.6, 0.2]) } });
+        objs.push(Object { mesh: tongues, transform: Mat4::from_scale_rotation_translation(Vec3::new(0.22, 0.22, 0.38), turn, base + Vec3::Z * 0.01), material: Material { emissive: [4.0, 3.2, 1.9], ..toon([1.0, 0.95, 0.8]) } });
         let warm = 0.9 + hash(k as i64, 0, 5) * 0.2;
-        lights.push(PointLight { position: p, color: [1.0, 0.62 * warm, 0.30], intensity: 22.0, range: 26.0, spot: None, shadows: false, size: 0.2, along: Vec3::ZERO, across: Vec3::ZERO });
+        lights.push(PointLight { position: lit, color: [1.0, 0.62 * warm, 0.30], intensity: 22.0, range: 26.0, spot: None, shadows: false, size: 0.35, along: Vec3::ZERO, across: Vec3::ZERO });
     }
 
     let glow_ball = r.add_mesh(&ball(0.45)).unwrap();
+    if !post_stones.indices.is_empty() {
+        objs.push(Object { mesh: r.add_mesh(&post_stones).unwrap(), transform: Mat4::IDENTITY, material: toon([0.27, 0.25, 0.23]) });
+    }
     if !holders.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&holders).unwrap(), transform: Mat4::IDENTITY, material: Material { metallic: 0.15, roughness: 0.85, ..toon([0.13, 0.12, 0.12]) } });
         objs.push(Object { mesh: r.add_mesh(&handles).unwrap(), transform: Mat4::IDENTITY, material: toon([0.30, 0.20, 0.12]) });
