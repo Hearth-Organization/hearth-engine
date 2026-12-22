@@ -128,6 +128,8 @@ pub struct InteriorParts {
     pub stone: MeshData,
     /// Iron: the fire's dogs, hooks, a lantern's frame.
     pub iron: MeshData,
+    /// The front door's iron straps: iron too, but kept apart, since they swing with the door through its doorway.
+    pub door_iron: MeshData,
     /// Cloth and small things in their own colours.
     pub things: Vec<(MeshData, [f32; 3])>,
     /// What glows: flames, candle flames, the fire's embers.
@@ -135,6 +137,82 @@ pub struct InteriorParts {
     /// Lamps: place, colour, strength, reach.
     pub lights: Vec<(Vec3, [f32; 3], f32, f32)>,
     pub rooms: Vec<Room>,
+    /// Space that must stay empty, as (min, max) boxes: the way through every door, the room side of every window, the
+    /// ladder's climb. Nothing that stands or hangs in the rooms may reach into them (see `blocked`).
+    pub keep_clear: Vec<(Vec3, Vec3, &'static str)>,
+}
+
+impl InteriorParts {
+    /// What stands or hangs in the way of a door, a window or a ladder: one line for each box that something reaches
+    /// into, naming what. Empty when every way through is clear.
+    pub fn blocked(&self) -> Vec<String> {
+        const THINGS: [&str; 16] = ["cloth 0", "cloth 1", "cloth 2", "cloth 3", "pots", "plates", "glazed plates", "books", "food", "greens", "brass", "wax", "water", "paper", "a small thing", "a small thing"];
+        let mut meshes: Vec<(&str, &MeshData)> = vec![("furniture", &self.furniture), ("iron", &self.iron)];
+        meshes.extend(self.things.iter().enumerate().map(|(k, (m, _))| (THINGS[k.min(15)], m)));
+        let mut out = Vec::new();
+        for &(lo, hi, what) in &self.keep_clear {
+            for &(name, m) in &meshes {
+                let hit = m.indices.chunks(3).enumerate().find_map(|(ti, t)| {
+                    let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(m.vertices[i as usize].pos));
+                    let (tlo, thi) = (a.min(b).min(c), a.max(b).max(c));
+                    if tlo.cmpgt(hi).any() || thi.cmplt(lo).any() {
+                        return None;
+                    }
+                    // points spread over the triangle: a shelf can cross a doorway with all its corners outside it
+                    (0..=8).flat_map(|i| (0..=8 - i).map(move |j| (i, j))).map(|(i, j)| a + (b - a) * (i as f32 / 8.0) + (c - a) * (j as f32 / 8.0)).find(|p| p.cmpgt(lo).all() && p.cmplt(hi).all()).map(|p| (ti, p))
+                });
+                if let Some((ti, at)) = hit {
+                    let (mid, half) = ((lo + hi) * 0.5, (hi - lo) * 0.5);
+                    let rel = at - mid;
+                    let (olo, ohi) = piece_bounds(m, ti);
+                    let (oc, os) = ((olo + ohi) * 0.5 - mid, ohi - olo);
+                    out.push(format!(
+                        "{name} in {what}: {:+.2} {:+.2} {:+.2} from its middle (half size {:.2} {:.2} {:.2}); the piece is {:.2} x {:.2} x {:.2}, its middle at {:+.2} {:+.2} {:+.2} (at {:.2?})",
+                        rel.x, rel.y, rel.z, half.x, half.y, half.z, os.x, os.y, os.z, oc.x, oc.y, oc.z, ((olo + ohi) * 0.5).to_array()
+                    ));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The bounds of the piece a triangle belongs to: every triangle joined to it by a shared corner (for naming what's in
+/// the way).
+fn piece_bounds(m: &MeshData, tri: usize) -> (Vec3, Vec3) {
+    let key = |i: u32| {
+        let p = Vec3::from(m.vertices[i as usize].pos) * 500.0;
+        (p.x.round() as i64, p.y.round() as i64, p.z.round() as i64)
+    };
+    let mut by_corner: std::collections::HashMap<(i64, i64, i64), Vec<usize>> = std::collections::HashMap::new();
+    for (t, c) in m.indices.chunks(3).enumerate() {
+        for &i in c {
+            by_corner.entry(key(i)).or_default().push(t);
+        }
+    }
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    let mut seen = vec![false; m.indices.len() / 3];
+    let mut todo = vec![tri];
+    seen[tri] = true;
+    while let Some(t) = todo.pop() {
+        for &i in &m.indices[t * 3..t * 3 + 3] {
+            let p = Vec3::from(m.vertices[i as usize].pos);
+            lo = lo.min(p);
+            hi = hi.max(p);
+            for &u in &by_corner[&key(i)] {
+                if !seen[u] {
+                    seen[u] = true;
+                    todo.push(u);
+                }
+            }
+        }
+    }
+    (lo, hi)
+}
+
+/// A box of space to keep clear, from two opposite corners.
+fn keep(v: &mut Vec<(Vec3, Vec3, &'static str)>, a: Vec3, b: Vec3, what: &'static str) {
+    v.push((a.min(b), a.max(b), what));
 }
 
 /// A box: middle, and three half-axes.
@@ -310,6 +388,12 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
                 holes.push((d.at, d.half_width, d.bottom, d.top));
             }
             holed_wall(&mut p.outer_walls, &mut p.inner_walls, mid, along, out, len, st.height, t, &holes);
+            // in front of each hole, room side: a window's depth of sill, a door's swing and the step through it
+            for &(at, hw, bottom, top) in &holes {
+                let into = if bottom < 0.2 { 0.95 } else { 0.28 };
+                let face = mid - out * (t * 0.5) + along * at + Vec3::Z * st.floor;
+                keep(&mut p.keep_clear, face + along * (hw - 0.04) + Vec3::Z * if bottom < 0.2 { 0.2 } else { bottom + 0.22 }, face - along * (hw - 0.04) - out * into + Vec3::Z * (top - 0.04), if bottom < 0.2 { "the front door" } else { "a window" });
+            }
             // a skirting board along its foot inside, broken at the door
             let skirt_holes: Vec<(f32, f32, f32, f32)> = holes.iter().filter(|h| h.2 < 0.2).map(|h| (h.0, h.1, 0.0, 1.0)).collect();
             let inner_len = if out.y != 0.0 { len - t } else { len };
@@ -382,13 +466,15 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
         let part_d = -id + 3.4;
         if roomy {
             let bed_door_a = clear_of(ia * 0.35, &[], 0.6, -ia + 1.0, ia - 1.0);
-            partition(&mut p.inner_walls, f.at(0.0, part_d, z0), f.across, f.front, ia, h0, 0.14, &[(bed_door_a, 0.55, 0.0, 2.15)]);
+            partition(&mut p.inner_walls, &mut p.keep_clear, f.at(0.0, part_d, z0), f.across, f.front, ia, h0, 0.14, &[(bed_door_a, 0.55, 0.0, 2.15)]);
             for e in [-1.0f32, 1.0] {
                 add_box(&mut p.timber, f.at(bed_door_a + e * 0.58, part_d, z0 + 1.1), f.across * 0.05, f.front * 0.09, Vec3::Z * 1.1);
             }
             add_box(&mut p.timber, f.at(bed_door_a, part_d, z0 + 2.2), f.across * 0.63, f.front * 0.09, Vec3::Z * 0.06);
-            // the bedroom: a second bed, a wardrobe, a rug, a candle
-            bed_at(&mut p, &mut cloth, f.at(ia - 0.7, -id, z0), f.front, f.across, 0.48, false);
+            // the bedroom: a second bed (unless the loft's ladder comes down there), a wardrobe, a rug, a candle
+            if upper.is_none() {
+                bed_at(&mut p, &mut cloth, f.at(ia - 0.7, -id, z0), f.front, f.across, 0.48, false);
+            }
             wardrobe(&mut p.furniture, &mut p.iron, f.at(-ia * 0.1, -id + 0.35, z0), f.front, f.across);
             rounded_box(&mut cloth[2], f.at(0.0, (part_d - id) * 0.5, z0 + 0.012), f.across * (ia * 0.5), f.front * 1.0, Vec3::Z * 0.012, 0.01);
             hanging_lantern(&mut p, f.at(0.0, (part_d - id) * 0.5, z0 + h0 - 0.05), 0.6, 4.0, 8.0);
@@ -432,7 +518,17 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
         rounded_box(&mut cloth[2], tab + Vec3::Z * 0.012, f.across * (tab_half + 0.5), f.front * 1.0, Vec3::Z * 0.012, 0.01);
         // a shelf of jars and books on the back wall, a barrel and sacks in the corner past it
         let back_wall = if roomy { part_d + 0.07 } else { -id + 0.08 };
-        wall_shelf(&mut p.furniture, &mut pots, &mut books, f.at(ia * 0.25 + if roomy { 0.6 } else { 0.0 }, back_wall, z0 + 1.5), f.front, f.across, style.seed + 9);
+        // where the loft's hatch and ladder go (across): in a roomy cottage at the back of the bedroom on the right; in a
+        // small one at the back between the curtained bed and the hearth's side of the room, kept off the fire's corner
+        let hatch_mid = if roomy || upper.is_none() { ia - 0.775 } else { (ia * 0.3).clamp(rod_a + 1.0, (ia - 1.4).max(rod_a + 1.0)) };
+        let shelf_a = if roomy {
+            clear_of(ia * 0.25 + 0.6, &[(ia * 0.35, 0.55), (-ia * 0.45, 0.75)], 0.62, -ia + 0.7, ia - 0.7)
+        } else if upper.is_some() {
+            clear_of((rod_a + hatch_mid) * 0.5, &[(hatch_mid, 0.85), (rod_a, 0.1)], 0.62, -ia + 0.7, ia - 0.7)
+        } else {
+            ia * 0.25
+        };
+        wall_shelf(&mut p.furniture, &mut pots, &mut books, f.at(shelf_a, back_wall, z0 + 1.5), f.front, f.across, style.seed + 9);
         let barrel = f.at(ia - 0.45, back_wall + 0.4, z0);
         if (hearth_d - (back_wall + 0.4)).abs() > 1.6 {
             lathe(&mut p.furniture, barrel, &[(0.26, 0.0), (0.3, 0.35), (0.26, 0.72), (0.0, 0.72)], 1.0);
@@ -440,7 +536,12 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
         }
         // an armchair by the fire on a small rug, a bookcase on the left wall where there's room
         if ia > 3.0 {
-            armchair(&mut p.furniture, &mut cloth, f.at(ia - 2.3, hearth_d + 0.95, z0), f.front, (f.across - f.front * 0.4).normalize());
+            // the armchair in front of the fire, moved further out if the loft's ladder comes down there
+            let ladder_zone = |a: f32, d: f32| upper.is_some() && (a - hatch_mid).abs() < 1.1 && d < -id + 2.9;
+            let arm_d = if ladder_zone(ia - 2.3, hearth_d + 0.95) { hearth_d + 1.7 } else { hearth_d + 0.95 };
+            if arm_d < id - 0.8 && !ladder_zone(ia - 2.3, arm_d) {
+                armchair(&mut p.furniture, &mut cloth, f.at(ia - 2.3, arm_d, z0), f.front, (f.across - f.front * 0.4).normalize());
+            }
             rounded_box(&mut cloth[0], f.at(ia - 1.7, hearth_d, z0 + 0.012), f.across * 0.6, f.front * 1.0, Vec3::Z * 0.012, 0.01);
             let bk_lo = if roomy { part_d + 0.8 } else { -id + 3.0 };
             let bk_d = clear_of((bk_lo + id - 0.8) * 0.5, &left_w, 0.6, bk_lo, id - 0.8);
@@ -482,7 +583,7 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
                 let (ua, ud) = halves(&up);
                 let z1 = up.floor + 0.12;
                 // the loft floor with a hatch at the back on the right, a ladder up to it
-                let hatch = (ia - 1.3, ia - 0.25, -id + 0.2, -id + 1.2);
+                let hatch = (hatch_mid - 0.525, hatch_mid + 0.525, -id + 0.2, -id + 1.2);
                 for k in 0..=(((2.0 * ia) / 0.9).floor() as i32) {
                     let a = -ia + 0.15 + (2.0 * ia - 0.3) * k as f32 / ((2.0 * ia) / 0.9).floor().max(1.0);
                     if a > hatch.0 - 0.1 && a < hatch.1 + 0.1 {
@@ -509,6 +610,14 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
                     let o = f.across * e * 0.24;
                     add_box(&mut p.timber, (foot + top) * 0.5 + o, (top - foot) * 0.5, f.across * 0.03, up_dir.cross(f.across).normalize() * 0.035);
                 }
+                // the climb: in front of the ladder all the way up, and the hatch's opening into the loft
+                let climb = up_dir.cross(f.across).normalize();
+                let climb = if climb.dot(f.front) > 0.0 { climb } else { -climb };
+                for q in 0..5 {
+                    let pq = foot + (top - foot) * ((q as f32 + 0.5) / 5.0);
+                    keep(&mut p.keep_clear, pq - f.across * 0.3 + Vec3::Z * 0.15, pq + f.across * 0.3 + climb * 0.55 - Vec3::Z * 0.15, "the ladder");
+                }
+                keep(&mut p.keep_clear, f.at(hatch.0 + 0.05, hatch.2 + 0.05, z1 + 0.05), f.at(hatch.1 - 0.05, hatch.3 - 0.05, z1 + 1.8), "the hatch");
                 let rungs = ((top - foot).length() / 0.3) as i32;
                 for q in 1..rungs {
                     add_box(&mut p.timber, foot + (top - foot) * (q as f32 / rungs as f32), f.across * 0.24, up_dir * 0.02, up_dir.cross(f.across).normalize() * 0.02);
@@ -580,7 +689,7 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
     let side_w: Vec<(f32, f32)> = windows_on(0, "left").into_iter().chain(windows_on(0, "right")).collect();
     let part_d = clear_of(-id + 4.2, &side_w, 0.07, -id + 3.0, id - 3.0);
     let kitchen_door_a = -ia + 1.7;
-    partition(&mut p.inner_walls, f.at(0.0, part_d, z0), f.across, f.front, ia, h0, 0.14, &[(kitchen_door_a, 0.55, 0.0, 2.15)]);
+    partition(&mut p.inner_walls, &mut p.keep_clear, f.at(0.0, part_d, z0), f.across, f.front, ia, h0, 0.14, &[(kitchen_door_a, 0.55, 0.0, 2.15)]);
     for e in [-1.0f32, 1.0] {
         add_box(&mut p.timber, f.at(kitchen_door_a + e * 0.58, part_d, z0 + 1.1), f.across * 0.05, f.front * 0.09, Vec3::Z * 1.1);
     }
@@ -618,9 +727,10 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
     lathe(&mut food, table + Vec3::Z * 0.8, &[(0.0, 0.0), (0.16, 0.01), (0.2, 0.08), (0.1, 0.12), (0.0, 0.13)], 1.0);
     hanging_lantern(&mut p, table + Vec3::Z * (h0 - 0.05), 1.25, 5.5, 9.0);
     // the dresser against the partition, plates on its shelves
-    let dress_a = clear_of(ia * 0.45, &[(hearth_at.dot(f.across) - c.dot(f.across), 1.1)], 0.8, -ia + 0.9, ia - 0.9);
+    let dress_a = clear_of(ia * 0.45, &[(hearth_at.dot(f.across) - c.dot(f.across), 1.1), (kitchen_door_a, 0.55)], 0.8, -ia + 0.9, ia - 0.9);
     dresser(&mut p.furniture, &mut glazed, &mut pots, f.at(dress_a, part_d + 0.07, z0), f.across, f.front);
-    picture(&mut p, &mut cloth, f.at(dress_a - 2.0, part_d + 0.08, z0 + 1.7), f.front, f.across, 0.5, 0.38, style.seed + 4);
+    let pic_a = clear_of(dress_a - 2.0, &[(kitchen_door_a, 0.55), (dress_a, 0.75)], 0.55, -ia + 0.6, ia - 0.6);
+    picture(&mut p, &mut cloth, f.at(pic_a, part_d + 0.08, z0 + 1.7), f.front, f.across, 0.5, 0.38, style.seed + 4);
     // by the door: a bench, pegs with cloaks, a barrel
     let door_a = shell.door.at * shell.door.side.along().dot(f.across);
     let by_door = if door_a > 0.0 { door_a - 1.6 } else { door_a + 1.6 };
@@ -814,7 +924,7 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
         let split_a = clear_of(0.0, &front_u, 0.07, -ua + 2.5, ua - 2.5);
         let door_l = (-ua + split_a) * 0.5 + 0.8;
         let door_r = (split_a + ua) * 0.5 - 0.8;
-        partition(&mut p.inner_walls, f.at(0.0, cor_d, z1), f.across, f.front, ua, h1, 0.14, &[(door_l, 0.5, 0.0, 2.1), (door_r, 0.5, 0.0, 2.1)]);
+        partition(&mut p.inner_walls, &mut p.keep_clear, f.at(0.0, cor_d, z1), f.across, f.front, ua, h1, 0.14, &[(door_l, 0.5, 0.0, 2.1), (door_r, 0.5, 0.0, 2.1)]);
         for da in [door_l, door_r] {
             for e in [-1.0f32, 1.0] {
                 add_box(&mut p.timber, f.at(da + e * 0.53, cor_d, z1 + 1.05), f.across * 0.05, f.front * 0.09, Vec3::Z * 1.05);
@@ -822,7 +932,7 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
             add_box(&mut p.timber, f.at(da, cor_d, z1 + 2.15), f.across * 0.58, f.front * 0.09, Vec3::Z * 0.06);
         }
         let split_mid = f.at(split_a, (cor_d + ud) * 0.5, z1);
-        partition(&mut p.inner_walls, split_mid, f.front, f.across, (ud - cor_d) * 0.5, h1, 0.14, &[]);
+        partition(&mut p.inner_walls, &mut p.keep_clear, split_mid, f.front, f.across, (ud - cor_d) * 0.5, h1, 0.14, &[]);
         p.rooms.push(Room { name: "sitting room", min: f.at(-ua, -ud, z1).min(f.at(ua, cor_d, z1 + h1)), max: f.at(-ua, -ud, z1).max(f.at(ua, cor_d, z1 + h1)) });
         p.rooms.push(Room { name: "main bedroom", min: f.at(-ua, cor_d, z1).min(f.at(split_a, ud, z1 + h1)), max: f.at(-ua, cor_d, z1).max(f.at(split_a, ud, z1 + h1)) });
         p.rooms.push(Room { name: "second bedroom", min: f.at(split_a, cor_d, z1).min(f.at(ua, ud, z1 + h1)), max: f.at(split_a, cor_d, z1).max(f.at(ua, ud, z1 + h1)) });
@@ -830,8 +940,16 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
         // the sitting room: a settle against the bedrooms' wall facing a low table and an armchair on a big rug, a
         // bookcase, a sewing table by a window, a linen chest, a plant, pictures, two wall lamps
         let sit_mid = (well.3 + cor_d) * 0.5;
-        let settle_at = f.at(-ua * 0.15, cor_d - 0.32, z1);
-        settle(&mut p.furniture, &mut cloth, settle_at, f.across, -f.front);
+        // the settle between the two bedroom doors, as long as the wall between them allows
+        let (gap_lo, gap_hi) = (door_l + 0.62, door_r - 0.62);
+        let settle_a = (gap_lo + gap_hi) * 0.5;
+        let settle_hl = ((gap_hi - gap_lo) * 0.5 - 0.06).min(0.95);
+        let settle_at = f.at(settle_a, cor_d - 0.32, z1);
+        if settle_hl >= 0.5 {
+            settle(&mut p.furniture, &mut cloth, settle_at, f.across, -f.front, settle_hl);
+        } else {
+            chair(&mut p.furniture, settle_at, f.across, -f.front);
+        }
         let low = settle_at - f.front * 1.05;
         add_box(&mut p.furniture, low + Vec3::Z * 0.42, f.across * 0.55, f.front * 0.32, Vec3::Z * 0.03);
         for (ea, ed) in [(-1.0f32, -1.0f32), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
@@ -852,8 +970,12 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
         chest(&mut p.furniture, &mut p.iron, f.at(ua - 0.35, cor_d - 0.8, z1), f.across, f.front);
         lathe(&mut pots, f.at(-ua + 0.5, cor_d - 0.45, z1), &[(0.0, 0.0), (0.16, 0.0), (0.2, 0.3), (0.22, 0.34)], 1.0);
         leafy(&mut greens, f.at(-ua + 0.5, cor_d - 0.45, z1 + 0.32), 0.6, style.seed);
-        picture(&mut p, &mut cloth, f.at(-ua * 0.15, cor_d - 0.08, z1 + 1.75), -f.front, f.across, 0.55, 0.4, style.seed + 5);
-        wall_lamp(&mut p, f.at(-ua * 0.15 - 1.4, cor_d - 0.09, z1 + 1.9), -f.front, 3.0, 7.0);
+        picture(&mut p, &mut cloth, f.at(settle_a, cor_d - 0.08, z1 + 1.75), -f.front, f.across, settle_hl.clamp(0.3, 0.95) * 0.58, 0.4, style.seed + 5);
+        // a lamp beside the picture, on whichever side keeps it out of a doorway
+        let lamp_a = [settle_a - settle_hl - 0.3, settle_a + settle_hl + 0.3].into_iter().find(|a| (a - door_l).abs() > 0.75 && (a - door_r).abs() > 0.75);
+        if let Some(la) = lamp_a {
+            wall_lamp(&mut p, f.at(la, cor_d - 0.09, z1 + 1.9), -f.front, 3.0, 7.0);
+        }
         wall_lamp(&mut p, f.at(ua - 0.09, sit_mid - 0.6, z1 + 1.9), -f.across, 3.0, 7.0);
         hanging_lantern(&mut p, f.at(ua * 0.35, sit_mid, z1 + h1 - 0.05), 0.9, 4.5, 9.0);
         // a window seat with cushions under a window on each side wall, where one looks into this room
@@ -950,7 +1072,7 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
     let leaf_w = dd.half_width * 2.0 - 0.1;
     add_box(&mut p.timber, hinge + leaf_dir * leaf_w * 0.5 + Vec3::Z * (dd.bottom + (dd.top - dd.bottom - 0.08) * 0.5 + 0.06), leaf_dir * leaf_w * 0.5, leaf_dir.cross(Vec3::Z) * 0.04, Vec3::Z * (dd.top - dd.bottom - 0.08) * 0.5);
     for zz in [0.4f32, 1.7] {
-        add_box(&mut p.iron, hinge + leaf_dir * leaf_w * 0.35 + Vec3::Z * (dd.bottom + zz), leaf_dir * leaf_w * 0.33, leaf_dir.cross(Vec3::Z) * 0.05, Vec3::Z * 0.025);
+        add_box(&mut p.door_iron, hinge + leaf_dir * leaf_w * 0.35 + Vec3::Z * (dd.bottom + zz), leaf_dir * leaf_w * 0.33, leaf_dir.cross(Vec3::Z) * 0.05, Vec3::Z * 0.025);
     }
 
     for (k, m) in cloth.into_iter().enumerate() {
@@ -971,7 +1093,12 @@ pub fn build(shell: &Shell, style: &Style) -> InteriorParts {
 
 /// An inner wall: both its faces are room walls.
 #[allow(clippy::too_many_arguments)]
-fn partition(m: &mut MeshData, mid: Vec3, along: Vec3, out: Vec3, len: f32, height: f32, thick: f32, holes: &[(f32, f32, f32, f32)]) {
+fn partition(m: &mut MeshData, clear: &mut Vec<(Vec3, Vec3, &'static str)>, mid: Vec3, along: Vec3, out: Vec3, len: f32, height: f32, thick: f32, holes: &[(f32, f32, f32, f32)]) {
+    // the way through each door, a step each side
+    for &(at, hw, bottom, top) in holes {
+        let c = mid + along * at;
+        keep(clear, c + along * (hw - 0.04) + out * (thick * 0.5 + 0.6) + Vec3::Z * (bottom + 0.2), c - along * (hw - 0.04) - out * (thick * 0.5 + 0.6) + Vec3::Z * (top - 0.04), "a door between rooms");
+    }
     let mut other = MeshData::default();
     holed_wall(m, &mut other, mid, along, out, len, height, thick, holes);
     let base = m.vertices.len() as u32;
@@ -1411,16 +1538,16 @@ fn pan(m: &mut MeshData, at: Vec3, face: Vec3, size: f32) {
 }
 
 /// A high-backed wooden settle with cushions, `face` the way its seat looks.
-fn settle(m: &mut MeshData, cloth: &mut [MeshData], at: Vec3, along: Vec3, face: Vec3) {
-    add_box(m, at + Vec3::Z * 0.44, along * 0.95, face * 0.25, Vec3::Z * 0.04);
-    add_box(m, at - face * 0.23 + Vec3::Z * 0.75, along * 0.95, face * 0.03, Vec3::Z * 0.4);
+fn settle(m: &mut MeshData, cloth: &mut [MeshData], at: Vec3, along: Vec3, face: Vec3, half: f32) {
+    add_box(m, at + Vec3::Z * 0.44, along * half, face * 0.25, Vec3::Z * 0.04);
+    add_box(m, at - face * 0.23 + Vec3::Z * 0.75, along * half, face * 0.03, Vec3::Z * 0.4);
     for e in [-1.0f32, 1.0] {
-        add_box(m, at + along * e * 0.95 + Vec3::Z * 0.4, along * 0.04, face * 0.27, Vec3::Z * 0.4);
-        add_box(m, at + along * e * 0.95 + face * 0.05 + Vec3::Z * 0.68, along * 0.05, face * 0.2, Vec3::Z * 0.03);
+        add_box(m, at + along * e * half + Vec3::Z * 0.4, along * 0.04, face * 0.27, Vec3::Z * 0.4);
+        add_box(m, at + along * e * half + face * 0.05 + Vec3::Z * 0.68, along * 0.05, face * 0.2, Vec3::Z * 0.03);
     }
     for e in [-1.0f32, 1.0] {
-        rounded_box(&mut cloth[2], at + along * e * 0.46 + Vec3::Z * 0.53, along * 0.44, face * 0.22, Vec3::Z * 0.055, 0.05);
-        rounded_box(&mut cloth[1], at + along * e * 0.5 - face * 0.15 + Vec3::Z * 0.75, along * 0.2, face * 0.06, Vec3::Z * 0.17, 0.05);
+        rounded_box(&mut cloth[2], at + along * e * half * 0.485 + Vec3::Z * 0.53, along * half * 0.46, face * 0.22, Vec3::Z * 0.055, 0.05);
+        rounded_box(&mut cloth[1], at + along * e * half * 0.52 - face * 0.15 + Vec3::Z * 0.75, along * 0.2, face * 0.06, Vec3::Z * 0.17, 0.05);
     }
 }
 
@@ -1497,6 +1624,36 @@ mod tests {
         // every room lies inside the house
         for r in &p.rooms {
             assert!(r.min.x >= -6.5 && r.max.x <= 6.5 && r.min.y >= -6.5 && r.max.y <= 6.5, "{} spills out", r.name);
+        }
+    }
+
+    #[test]
+    fn nothing_stands_in_a_doorway_a_window_or_a_ladder() {
+        // the full house, and cottages of a few sizes with and without a loft, both ways round
+        let mut shells = vec![shell()];
+        for (hx, hy, two) in [(3.2f32, 4.0f32, false), (4.6, 5.2, false), (4.6, 5.2, true), (3.6, 3.9, true), (5.4, 4.2, true)] {
+            let mut s = shell();
+            s.storeys = vec![Storey { floor: 0.7, height: 3.0, half: [hx, hy] }];
+            if two {
+                s.storeys.push(Storey { floor: 3.7, height: 2.6, half: [hx + 0.3, hy + 0.3] });
+            }
+            s.windows.retain(|w| w.storey < s.storeys.len());
+            for w in &mut s.windows {
+                w.at = w.at.clamp(-hx + 1.0, hx - 1.0);
+                w.bottom = 0.9;
+                w.top = 2.1;
+            }
+            shells.push(s);
+        }
+        for s in &shells {
+            for mirror in [false, true] {
+                for seed in 0..6 {
+                    let p = build(s, &Style { plaster_out: [0.9; 3], plaster_in: [0.9; 3], cloth: [[0.5; 3]; 4], seed, mirror, door_swing: 1.2 });
+                    assert!(!p.keep_clear.is_empty());
+                    let bad = p.blocked();
+                    assert!(bad.is_empty(), "{:?}: {bad:?}", s.storeys);
+                }
+            }
         }
     }
 

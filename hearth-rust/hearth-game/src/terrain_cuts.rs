@@ -393,6 +393,31 @@ impl GroundCuts {
         self.cuts.iter().fold(f, |f, c| c.apply(f, p))
     }
 
+    /// Where the cuts open the rock just under the ground (`depth` below it), on a grid `step` apart: places where a
+    /// deep cave would break through to the sky. Each is (x, y).
+    pub fn breaks_through(&self, ground: &dyn Fn(f32, f32) -> f32, depth: f32, step: f32) -> Vec<[f32; 2]> {
+        let Some(h) = self.hole(step) else { return Vec::new() };
+        let mut out = Vec::new();
+        let mut y = h[1];
+        while y <= h[3] {
+            let mut x = h[0];
+            while x <= h[2] {
+                let z = ground(x, y) - depth;
+                let p = Vec3::new(x, y, z);
+                let f = self.cuts.iter().fold(-depth, |f, c| {
+                    let (lo, hi) = c.reach();
+                    if p.x < lo.x || p.y < lo.y || p.z < lo.z || p.x > hi.x || p.y > hi.y || p.z > hi.z { f } else { c.apply(f, p) }
+                });
+                if f > 0.0 {
+                    out.push([x, y]);
+                }
+                x += step;
+            }
+            y += step;
+        }
+        out
+    }
+
     /// The dug surface over the hole (None without cuts, or past about 16 million voxels).
     pub fn surface(&self, ground: &dyn Fn(f32, f32) -> f32, align: f32) -> Option<CutSurface> {
         self.surface_and_field(ground, align).map(|(s, _)| s)

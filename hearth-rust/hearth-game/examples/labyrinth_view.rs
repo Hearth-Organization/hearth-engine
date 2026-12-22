@@ -459,6 +459,14 @@ fn main() {
         }
         return;
     }
+    if let Ok(v) = std::env::var("ROOF_CHECK") {
+        // where the floor's caves break through to the sky: open places 1 m under the ground, as one line each "x y"
+        let step: f32 = v.parse().unwrap_or(4.0);
+        for [x, y] in cuts.breaks_through(&ground, 1.0, step) {
+            println!("{x} {y}");
+        }
+        return;
+    }
     let t0 = std::time::Instant::now();
     // WITHIN=x0,y0,z0,x1,y1,z1 builds only that box of the floor (for a picture inside a cavern too big to build)
     let within: Option<[f32; 6]> = std::env::var("WITHIN").ok().and_then(|v| { let p: Vec<f32> = v.split(',').filter_map(|t| t.parse().ok()).collect(); (p.len() == 6).then(|| [p[0], p[1], p[2], p[3], p[4], p[5]]) });
@@ -1288,6 +1296,18 @@ fn main() {
             }
             kit::build_house(hs, p.z, &mut parts, &|m, c, a, b, h| add_box(m, c, a, b, h), &ball);
         }
+        if std::env::var("CHECK_ROOMS").is_ok() {
+            // every house's rooms checked: nothing in front of a door, a window or a ladder
+            let mut bad = 0;
+            for (k, (rooms, _, _)) in parts.interiors.iter().enumerate() {
+                for line in rooms.blocked() {
+                    println!("house {k} ({}): {line}", rooms.rooms.first().map(|r| r.name).unwrap_or("?"));
+                    bad += 1;
+                }
+            }
+            println!("{} houses with rooms, {bad} things in the way", parts.interiors.len());
+            return;
+        }
         let plaster_tex = r.add_texture(&kit::plaster(512), 512, 512).expect("plaster");
         let tile_tex = r.add_texture(&kit::tiles(512), 512, 512).expect("roof tiles");
         let mut put = |m: &MeshData, mat: Material| {
@@ -1337,6 +1357,7 @@ fn main() {
             put_room(&rooms.furniture, Material { texture: Some(timber_tex), uv_scale: 0.0, ..toon([0.68, 0.52, 0.4]) });
             put_room(&rooms.stone, Material { texture: Some(wall_tex), uv_scale: 1.2, ..toon([0.8, 0.76, 0.72]) });
             put_room(&rooms.iron, toon([0.12, 0.11, 0.11]));
+            put_room(&rooms.door_iron, toon([0.12, 0.11, 0.11]));
             put_room(&rooms.flames, Material { emissive: [2.4, 1.3, 0.45], ..toon([1.0, 0.8, 0.4]) });
             for (m, c) in &rooms.things {
                 put_room(m, toon(*c));
@@ -1344,7 +1365,7 @@ fn main() {
             for &(at, c, i, reach) in &rooms.lights {
                 set_lights.push(PointLight { position: at, color: c, intensity: i, range: reach, spot: None, shadows: false, size: 0.3, along: Vec3::ZERO, across: Vec3::ZERO });
             }
-            let tris: usize = [&rooms.outer_walls, &rooms.inner_walls, &rooms.floors, &rooms.timber, &rooms.furniture, &rooms.stone, &rooms.iron, &rooms.flames].iter().map(|m| m.indices.len() / 3).sum::<usize>() + rooms.things.iter().map(|(m, _)| m.indices.len() / 3).sum::<usize>();
+            let tris: usize = [&rooms.outer_walls, &rooms.inner_walls, &rooms.floors, &rooms.timber, &rooms.furniture, &rooms.stone, &rooms.iron, &rooms.door_iron, &rooms.flames].iter().map(|m| m.indices.len() / 3).sum::<usize>() + rooms.things.iter().map(|(m, _)| m.indices.len() / 3).sum::<usize>();
             let centre = rooms.rooms.iter().fold(Vec3::ZERO, |a, rm| a + (rm.min + rm.max) * 0.5) / rooms.rooms.len().max(1) as f32;
             if std::env::var("ROOMS").is_ok() {
                 eprintln!("rooms of an open house at {:?}: {} triangles, {} lamps", centre.to_array(), tris, rooms.lights.len());
