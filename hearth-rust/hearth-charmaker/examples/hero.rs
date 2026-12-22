@@ -411,7 +411,7 @@ fn main() {
     println!("hair: {} triangles, {:.1} s", mane.indices.len() / 3, t0.elapsed().as_secs_f32());
     let t = std::time::Instant::now();
     let skin_size: usize = std::env::var("SKIN").ok().and_then(|x| x.parse().ok()).unwrap_or(if quick { 2048 } else { 4096 });
-    let painted = portrait::paint_skin(&her, &skin, &rest, &plain, &m, &lids[0], &paint, if anime.is_none() { &open } else { &[] }, skin_size);
+    let painted = portrait::paint_skin(&her, &skin, &rest, &plain, &m, &lids[0], &paint, if anime.is_none() { &open } else { &[] }, if anime.is_none() { skin_size } else { skin_size / 4 });
     let hands_open = portrait::openness(&hands, 0.010);
     let painted_hands = portrait::paint_skin(&her, &hands, &hands_rest, &m0, &m, &lids[0], &paint, &hands_open, if quick { 1024 } else { skin_size.max(4096) });
     println!("skin painted in {:.1} s; {:?}", t.elapsed().as_secs_f32(), m);
@@ -495,7 +495,7 @@ fn main() {
                     r.add_texture(&px, i.width, i.height).unwrap()
                 });
                 let wet = n.contains("_EYE");
-                let tint = if n.contains("EyeIris") { [0.22, 0.62, 0.62] } else if n.contains("EyeWhite") { [0.62, 0.61, 0.63] } else if n.contains("Brow") { [0.30, 0.27, 0.27] } else { [1.0; 3] };
+                let tint = if n.contains("EyeIris") { [0.22, 0.62, 0.62] } else if n.contains("EyeWhite") { [0.62, 0.61, 0.63] } else if n.contains("Brow") { [0.30, 0.27, 0.27] } else if n.contains("FaceMouth") { [0.30, 0.085, 0.075] } else { [1.0; 3] };
                 put(&mut scene, &mut r, &s.finer().mesh(glam::Vec2::ONE), Material { color: [tint[0], tint[1], tint[2], if n.contains("EyeWhite") || n.contains("Mouth") { 1.0 } else { 0.99 }], texture, roughness: if wet { 0.85 } else { 0.9 }, no_shadow: true, double_sided: true, ..Material::default() });
             }
         }
@@ -582,7 +582,7 @@ fn main() {
         let lamps = scene.lights.len();
         if ["whole", "behind", "hem", "boot"].contains(&name) {
             let side = vec3(-1.0, 0.45, 0.0).normalize();
-            scene.lights.push(hearth_render::PointLight { position: vec3(-1.1, -2.6, 0.9) * if name == "behind" { vec3(-1.0, -1.0, 1.0) } else { glam::Vec3::ONE }, color: [1.0, 0.97, 0.94], intensity: 3.2, range: 12.0, spot: None, shadows: false, size: 0.0, along: glam::Vec3::Z * 0.8, across: side * if name == "behind" { -0.5 } else { 0.5 } });
+            scene.lights.push(hearth_render::PointLight { position: vec3(-2.3, -2.2, 0.8) * if name == "behind" { vec3(-1.0, -1.0, 1.0) } else { glam::Vec3::ONE }, color: [1.0, 0.97, 0.94], intensity: 3.2, range: 12.0, spot: None, shadows: false, size: 0.0, along: glam::Vec3::Z * 0.8, across: side * if name == "behind" { -0.5 } else { 0.5 } });
         }
         for (e, s) in [(m0.eyes[0], 1.0f32), (m0.eyes[1], -1.0)].into_iter().filter(|_| anime.is_none()) {
             let at = (seen - e).normalize();
