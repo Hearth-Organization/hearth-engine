@@ -41,6 +41,8 @@ pub struct Paint {
     pub face: f32,
     pub thin: f32,
     pub brow: f32,
+    /// How open to the light it is: near 0 deep in a nostril.
+    pub open: f32,
 }
 
 /// Hairs of one sort, each a line of points from its root out.
@@ -101,7 +103,7 @@ fn fours<T: Copy>(v: &[T]) -> Vec<[T; 4]> {
 impl Body {
     pub fn read(bytes: &[u8]) -> Result<Body, String> {
         let mut r = Reader(bytes, 0);
-        if r.take(8)? != b"HBORN2\0\0" {
+        if r.take(8)? != b"HBORN3\0\0" {
             return Err("this isn't a Hearthborn body file".into());
         }
         let n = r.list(1, u32::from_le_bytes)?[0] as usize;
@@ -127,8 +129,8 @@ impl Body {
             parts.push(part);
         }
         let skin = parts.first().ok_or("the body file has no skin")?.rest.len();
-        let q = r.list(skin * 5, |b: [u8; 1]| f32::from(b[0]) / 255.0)?;
-        let paint = q.chunks_exact(5).map(|c| Paint { red: c[0], lip: c[1], face: c[2], thin: c[3], brow: c[4] }).collect();
+        let q = r.list(skin * 6, |b: [u8; 1]| f32::from(b[0]) / 255.0)?;
+        let paint = q.chunks_exact(6).map(|c| Paint { red: c[0], lip: c[1], face: c[2], thin: c[3], brow: c[4], open: c[5] }).collect();
         for row in h["moves"].as_array().ok_or("the body file has no moves")? {
             for (k, part) in parts.iter_mut().enumerate() {
                 let n = row[k]["n"].as_u64().ok_or("a move has no size")? as usize;
@@ -291,18 +293,44 @@ impl Body {
         let Some(h) = self.hairs.iter().find(|h| h.name == sort) else { return m };
         let shaped = self.points(0, s, &[]);
         let head = self.bones_at(s, turns)[self.head];
+        // (long hair is held off the shoulders and chest of this shape: its nearest skin, found by half-inch boxes)
+        let skin = if sort.starts_with("hair") { self.mesh(0, s, turns).vertices } else { Vec::new() };
+        let low = head.transform_point3(self.joints[self.head]).y + 0.02;
+        let cell = |p: Vec3| (p / 0.0127).floor().as_ivec3();
+        let mut near: std::collections::HashMap<glam::IVec3, Vec<u32>> = Default::default();
+        for (i, v) in skin.iter().enumerate().filter(|(_, v)| v.pos[1] < low) {
+            near.entry(cell(Vec3::from(v.pos))).or_default().push(i as u32);
+        }
+        let clear = |p: Vec3| -> Vec3 {
+            if p.y > low || near.is_empty() {
+                return p;
+            }
+            let c = cell(p);
+            let mut best = (0.03f32, None);
+            for k in 0..27 {
+                for i in near.get(&(c + glam::ivec3(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1))).into_iter().flatten() {
+                    let d = p.distance(Vec3::from(skin[*i as usize].pos));
+                    if d < best.0 {
+                        best = (d, Some(*i as usize));
+                    }
+                }
+            }
+            let Some(i) = best.1 else { return p };
+            let (q, n) = (Vec3::from(skin[i].pos), Vec3::from(skin[i].normal));
+            p + n * (0.005 - (p - q).dot(n)).max(0.0)
+        };
         let middle = {
             let eyes: Vec<Vec3> = self.parts.iter().filter(|p| p.eye).map(|p| p.rest.iter().sum::<Vec3>() / p.rest.len() as f32).collect();
             head.transform_point3(eyes.iter().sum::<Vec3>() / eyes.len().max(1) as f32 + Vec3::new(0.0, 0.0, -0.08))
         };
         for (k, line) in h.points.chunks_exact(h.steps).enumerate() {
-            let root = h.roots[k] as usize;
-            let shift = shaped[root] - self.parts[0].rest[root];
-            let pts: Vec<Vec3> = line.iter().map(|p| head.transform_point3(*p + shift)).collect();
             let id = (k as f32 * 0.618_034).fract();
-if id > share {
+            if id > share {
                 continue;
             }
+            let root = h.roots[k] as usize;
+            let shift = shaped[root] - self.parts[0].rest[root];
+            let pts: Vec<Vec3> = line.iter().map(|p| clear(head.transform_point3(*p + shift))).collect();
             let base = m.vertices.len() as u32;
             for (i, p) in pts.iter().enumerate() {
                 let t = i as f32 / (h.steps - 1) as f32;
@@ -335,6 +363,18 @@ pub struct SkinLook {
     pub moles: f32,
     /// The hair's colour, showing through under the brows.
     pub brows: Vec3,
+}
+
+impl SkinLook {
+    /// A skin from fairest (0) to deepest (1), its flush and lips to match.
+    pub fn shade(depth: f32) -> SkinLook {
+        let steps = [Vec3::new(0.74, 0.50, 0.40), Vec3::new(0.64, 0.40, 0.295), Vec3::new(0.50, 0.285, 0.185), Vec3::new(0.30, 0.150, 0.088), Vec3::new(0.135, 0.062, 0.036)];
+        let at = depth.clamp(0.0, 1.0) * 4.0;
+        let k = (at as usize).min(3);
+        let tone = steps[k].lerp(steps[k + 1], at - k as f32);
+        let deep = smooth(0.45, 1.0, depth);
+        SkinLook { tone, warm: tone * Vec3::new(0.88, 0.80, 0.76), blood: tone * Vec3::new(0.84, 0.48, 0.48), lips: (tone * Vec3::new(0.70, 0.34, 0.38)).lerp(tone * Vec3::new(0.80, 0.52, 0.56), deep), freckles: 0.35 * (1.0 - deep), ..SkinLook::default() }
+    }
 }
 
 impl Default for SkinLook {
@@ -432,7 +472,7 @@ pub fn paint_skin(body: &Body, tile: (i32, i32), tris: &[[u32; 3]], look: &SkinL
         for (i, w) in t.iter().zip(w) {
             let q = body.paint[*i as usize];
             at += p.rest[*i as usize] * w;
-            m = Paint { red: m.red + q.red * w, lip: m.lip + q.lip * w, face: m.face + q.face * w, thin: m.thin + q.thin * w, brow: m.brow + q.brow * w };
+            m = Paint { red: m.red + q.red * w, lip: m.lip + q.lip * w, face: m.face + q.face * w, thin: m.thin + q.thin * w, brow: m.brow + q.brow * w, open: m.open + q.open * w };
         }
         let lip = smooth(0.25, 0.8, m.lip);
         let mut c = look.tone.lerp(look.warm, 0.22 + 0.45 * smooth(0.25, 0.75, clouds(at * 7.0, 11)));
@@ -448,6 +488,7 @@ pub fn paint_skin(body: &Body, tile: (i32, i32), tris: &[[u32; 3]], look: &SkinL
         // lips: finely lined up and down, and wetter
         let lines = cloud(at * Vec3::new(1500.0, 260.0, 500.0), 81);
         c = c.lerp(look.lips * (0.86 + 0.28 * lines), lip * look.lip_color);
+        c *= Vec3::new(0.16, 0.045, 0.035).lerp(Vec3::ONE, smooth(0.05, 0.55, m.open));
         let height = lip * 0.000_10 * lines + (1.0 - lip) * (0.000_035 * clouds(at * 420.0, 91) + 0.000_05 * clouds(at * 160.0, 95));
         let rough = (0.53 + 0.12 * smooth(0.35, 0.65, clouds(at * 22.0, 101)) + 0.06 * (cloud(at * 900.0, 111) - 0.5)) * (1.0 - 0.28 * lip) - 0.05 * m.face;
         (c, height, rough, m.thin, 1.0 - lip * 0.85)
@@ -504,7 +545,7 @@ mod tests {
         while h.len() % 4 != 0 {
             h.push(b' ');
         }
-        let mut b = b"HBORN2\0\0".to_vec();
+        let mut b = b"HBORN3\0\0".to_vec();
         b.extend((h.len() as u32).to_le_bytes());
         b.extend(h);
         let f = |b: &mut Vec<u8>, v: &[f32]| v.iter().for_each(|x| b.extend(x.to_le_bytes()));
@@ -522,7 +563,7 @@ mod tests {
         for _ in 0..4 {
             [65535u16, 0, 0, 0].iter().for_each(|w| b.extend(w.to_le_bytes()));
         }
-        b.extend([0u8; 20]);
+        b.extend([0u8, 0, 0, 0, 0, 255].repeat(4));
         b.extend(1u32.to_le_bytes());
         [32767i16, 0, 0].iter().for_each(|x| b.extend(x.to_le_bytes()));
         b.extend([0u8; 2]);

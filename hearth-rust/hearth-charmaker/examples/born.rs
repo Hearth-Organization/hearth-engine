@@ -13,22 +13,27 @@ fn main() {
     let (w, h) = arg(3).and_then(|s| s.split_once('x').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((700u32, 1300u32));
     std::fs::create_dir_all(&out).unwrap();
     println!("sliders: {}", body.moves.join(", "));
-    let looks: Vec<(&str, Vec<(&str, f32)>)> = vec![
-        ("hero", vec![("body:waist", -0.2), ("body:belly", -0.25), ("body:hips", 0.2), ("body:glutes", 0.3), ("body:bust", 0.25), ("body:shoulders", 0.1), ("bone:legs", 0.06), ("start:Maren", 1.0)]),
-        ("slim", vec![("body:waist", -0.35), ("body:belly", -0.3), ("body:hips", -0.35), ("body:thighs", -0.35), ("body:arms", -0.1), ("body:glutes", -0.3), ("body:bust", -0.3), ("start:Isolde", 1.0)]),
-        ("curvy", vec![("body:waist", -0.1), ("body:hips", 0.55), ("body:thighs", 0.4), ("body:glutes", 0.5), ("body:bust", 0.5), ("body:arms", 0.1), ("start:Rook", 1.0)]),
-        ("fuller", vec![("body:waist", 1.0), ("body:belly", 1.1), ("body:hips", 0.8), ("body:thighs", 0.7), ("body:glutes", 0.6), ("body:bust", 0.6), ("body:ribs", 0.7), ("body:arms", 0.45), ("body:calves", 0.3), ("body:neck", 0.15), ("start:Sable", 1.0)]),
+    // name, sliders, hairstyle, hair (root, tip), eyes (outer, inner), skin depth
+    type Look = (&'static str, Vec<(&'static str, f32)>, &'static str, [[f32; 3]; 2], [[f32; 3]; 2], f32);
+    let looks: Vec<Look> = vec![
+        ("maren", vec![("body:waist", -0.2), ("body:belly", -0.25), ("body:hips", 0.2), ("body:glutes", 0.3), ("body:bust", 0.25), ("bone:legs", 0.06), ("start:Maren", 1.0)], "hair:long", [[0.040, 0.019, 0.011], [0.095, 0.044, 0.024]], [[0.10, 0.20, 0.23], [0.30, 0.20, 0.09]], 0.22),
+        ("isolde", vec![("body:waist", -0.35), ("body:belly", -0.3), ("body:hips", -0.35), ("body:thighs", -0.35), ("body:bust", -0.3), ("start:Isolde", 1.0)], "hair:bob", [[0.010, 0.009, 0.010], [0.022, 0.019, 0.020]], [[0.10, 0.055, 0.025], [0.17, 0.09, 0.035]], 0.32),
+        ("rook", vec![("body:shoulders", 0.35), ("body:arms", 0.15), ("body:waist", -0.1), ("body:thighs", 0.2), ("bone:legs", 0.04), ("start:Rook", 1.0)], "hair:short", [[0.30, 0.19, 0.095], [0.48, 0.34, 0.19]], [[0.17, 0.23, 0.27], [0.32, 0.36, 0.36]], 0.08),
+        ("sable", vec![("body:waist", -0.1), ("body:hips", 0.55), ("body:thighs", 0.4), ("body:glutes", 0.5), ("body:bust", 0.5), ("start:Sable", 1.0)], "hair:wavy", [[0.010, 0.007, 0.006], [0.030, 0.017, 0.012]], [[0.055, 0.028, 0.013], [0.10, 0.05, 0.02]], 0.82),
+        ("wren", vec![("body:waist", 1.0), ("body:belly", 1.1), ("body:hips", 0.8), ("body:thighs", 0.7), ("body:glutes", 0.6), ("body:bust", 0.6), ("body:ribs", 0.7), ("body:arms", 0.45), ("start:Wren", 1.0)], "hair:mid", [[0.16, 0.040, 0.012], [0.30, 0.095, 0.030]], [[0.09, 0.17, 0.06], [0.25, 0.19, 0.06]], 0.02),
+        ("tamsin", vec![("body:hips", 0.2), ("bone:legs", -0.05), ("body:waist", 0.1), ("start:Tamsin", 1.0)], "hair:wavy", [[0.028, 0.013, 0.008], [0.075, 0.034, 0.018]], [[0.12, 0.10, 0.04], [0.26, 0.16, 0.05]], 0.55),
     ];
     let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
     let size: usize = arg(4).and_then(|s| s.parse().ok()).unwrap_or(1024);
     let only = arg(5).unwrap_or_default();
-    let t = Instant::now();
     let tiles = body.tiles();
-    // (the head's tiles twice as fine)
-    let skins: Vec<Material> = tiles.iter().map(|(tile, tris)| Material { clear_coat: 0.14, ..portrait::skin_material(&mut r, &paint_skin(&body, *tile, tris, &SkinLook::default(), if tile.0 == 0 && tile.1 % 2 == 0 { size * 2 } else { size })).unwrap() }).collect();
-    println!("skin painted on {} pictures in {:.1} s", tiles.len(), t.elapsed().as_secs_f32());
-    let iris = r.add_texture(&portrait::iris_picture(1024, vec3(0.10, 0.20, 0.23), vec3(0.30, 0.20, 0.09)), 1024, 1024).unwrap();
-    for (name, set) in looks.into_iter().filter(|l| only.is_empty() || only.split(',').any(|o| o == l.0)) {
+    for (name, set, style, [root, tip], eyes, depth) in looks.into_iter().filter(|l| only.is_empty() || only.split(',').any(|o| o == l.0)) {
+        let look = SkinLook { brows: Vec3::from(root), ..SkinLook::shade(depth) };
+        let t = Instant::now();
+        // (the head's tiles twice as fine)
+        let skins: Vec<Material> = tiles.iter().map(|(tile, tris)| Material { clear_coat: 0.14, ..portrait::skin_material(&mut r, &paint_skin(&body, *tile, tris, &look, if tile.0 == 0 && tile.1 % 2 == 0 { size * 2 } else { size })).unwrap() }).collect();
+        println!("skin painted on {} pictures in {:.1} s", tiles.len(), t.elapsed().as_secs_f32());
+        let iris = r.add_texture(&portrait::iris_picture(1024, Vec3::from(eyes[0]), Vec3::from(eyes[1])), 1024, 1024).unwrap();
         let mut s = body.shape();
         for (k, v) in &set {
             assert!(body.set(&mut s, k, *v), "{k}");
@@ -63,7 +68,7 @@ fn main() {
         let hair = |root: [f32; 3], tip: [f32; 3], rough: f32| Material { color: [root[0], root[1], root[2], 1.0], scatter: tip, roughness: rough, kind: MaterialKind::Strands, clear_coat: 1.0, through: 0.5, double_sided: true, ..Material::default() };
         let face = place.transform_point3(face) - Vec3::Z * 0.025;
         for (view, eye, to, fov) in [("body", vec3(1.5, -5.4, 1.15), vec3(0.0, 0.0, 0.86), 19.5), ("face", face + vec3(0.42, -1.45, 0.02), face, 13.5), ("skin", face + vec3(0.30, -1.0, 0.03), face + vec3(0.012, 0.0, 0.0), 5.0)] {
-            if view == "skin" && name != "hero" {
+            if view == "skin" && name != "maren" {
                 continue;
             }
             scene.camera = studio::look(eye, to, fov);
@@ -71,7 +76,7 @@ fn main() {
             let seen = place.inverse().transform_point3(eye);
             // (how much of her one drawn pixel covers)
             let pixel = eye.distance(to) * (fov.to_radians() * 0.5).tan() / h as f32;
-            for (sort, wide, look) in [("hair", 0.000_16f32, hair([0.040, 0.019, 0.011], [0.095, 0.044, 0.024], 0.36)), ("lash", 0.000_11, hair([0.010, 0.006, 0.005], [0.006, 0.004, 0.004], 0.7)), ("brow", 0.000_12, hair([0.075, 0.038, 0.025], [0.11, 0.055, 0.036], 0.6))] {
+            for (sort, wide, look) in [(style, 0.000_16f32, hair(root, tip, 0.36)), ("lash", 0.000_11, hair([0.010, 0.006, 0.005], [0.006, 0.004, 0.004], 0.7)), ("brow", 0.000_12, hair(root.map(|x| x * 1.1), tip, 0.6))] {
                 let w = wide.max(pixel * 1.1);
                 let m = body.strands(sort, &s, &body.stand, w, (w * 0.16).max(pixel), (wide / w).sqrt(), seen);
                 scene.objects.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: place, material: look });
