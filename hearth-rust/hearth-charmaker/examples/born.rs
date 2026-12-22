@@ -16,23 +16,23 @@ fn main() {
     // name, sliders, hairstyle, hair (root, tip), eyes (outer, inner), skin depth
     type Look = (&'static str, Vec<(&'static str, f32)>, &'static str, [[f32; 3]; 2], [[f32; 3]; 2], f32);
     let looks: Vec<Look> = vec![
-        ("maren", vec![("body:waist", -0.2), ("body:belly", -0.25), ("body:hips", 0.2), ("body:glutes", 0.3), ("body:bust", 0.25), ("bone:legs", 0.06), ("start:Maren", 1.0), ("style:Beauty", 1.0)], "hair:long", [[0.040, 0.019, 0.011], [0.095, 0.044, 0.024]], [[0.10, 0.20, 0.23], [0.30, 0.20, 0.09]], 0.22),
-        ("isolde", vec![("body:waist", -0.35), ("body:belly", -0.3), ("body:hips", -0.35), ("body:thighs", -0.35), ("body:bust", -0.3), ("start:Isolde", 1.0), ("style:Beauty", 1.0)], "hair:bob", [[0.010, 0.009, 0.010], [0.022, 0.019, 0.020]], [[0.10, 0.055, 0.025], [0.17, 0.09, 0.035]], 0.32),
-        ("rook", vec![("body:shoulders", 0.35), ("body:arms", 0.15), ("body:waist", -0.1), ("body:thighs", 0.2), ("bone:legs", 0.04), ("start:Rook", 1.0), ("style:Beauty", 1.0)], "hair:short", [[0.30, 0.19, 0.095], [0.48, 0.34, 0.19]], [[0.17, 0.23, 0.27], [0.32, 0.36, 0.36]], 0.08),
-        ("sable", vec![("body:waist", -0.1), ("body:hips", 0.55), ("body:thighs", 0.4), ("body:glutes", 0.5), ("body:bust", 0.5), ("start:Sable", 1.0), ("style:Beauty", 1.0)], "hair:wavy", [[0.010, 0.007, 0.006], [0.030, 0.017, 0.012]], [[0.055, 0.028, 0.013], [0.10, 0.05, 0.02]], 0.82),
-        ("wren", vec![("body:waist", 1.0), ("body:belly", 1.1), ("body:hips", 0.8), ("body:thighs", 0.7), ("body:glutes", 0.6), ("body:bust", 0.6), ("body:ribs", 0.7), ("body:arms", 0.45), ("start:Wren", 1.0), ("style:Beauty", 1.0)], "hair:mid", [[0.16, 0.040, 0.012], [0.30, 0.095, 0.030]], [[0.09, 0.17, 0.06], [0.25, 0.19, 0.06]], 0.02),
-        ("tamsin", vec![("body:hips", 0.2), ("bone:legs", -0.05), ("body:waist", 0.1), ("start:Tamsin", 1.0), ("style:Beauty", 1.0)], "hair:wavy", [[0.028, 0.013, 0.008], [0.075, 0.034, 0.018]], [[0.12, 0.10, 0.04], [0.26, 0.16, 0.05]], 0.55),
+        ("maren", vec![("body:waist", -0.45), ("body:belly", -0.35), ("body:hips", 0.05), ("body:glutes", 0.35), ("body:bust", 0.15), ("body:thighs", -0.3), ("body:calves", -0.1), ("body:arms", -0.22), ("body:neck", -0.15), ("bone:legs", 0.13), ("start:Maren", 1.0), ("style:Model", 1.0)], "hair:long", [[0.040, 0.019, 0.011], [0.095, 0.044, 0.024]], [[0.10, 0.20, 0.23], [0.30, 0.20, 0.09]], 0.22),
+        ("isolde", vec![("body:waist", -0.45), ("body:belly", -0.35), ("body:hips", -0.25), ("body:thighs", -0.4), ("body:bust", -0.25), ("body:calves", -0.12), ("body:arms", -0.25), ("body:neck", -0.15), ("bone:legs", 0.17), ("start:Isolde", 1.0), ("style:Model", 1.0)], "hair:bob", [[0.010, 0.009, 0.010], [0.022, 0.019, 0.020]], [[0.10, 0.055, 0.025], [0.17, 0.09, 0.035]], 0.32),
+        ("rook", vec![("body:shoulders", 0.12), ("body:arms", -0.05), ("body:waist", -0.35), ("body:belly", -0.35), ("body:glutes", 0.3), ("body:thighs", -0.12), ("body:neck", -0.1), ("bone:legs", 0.14), ("start:Rook", 1.0), ("style:Model", 1.0)], "hair:short", [[0.30, 0.19, 0.095], [0.48, 0.34, 0.19]], [[0.17, 0.23, 0.27], [0.32, 0.36, 0.36]], 0.08),
+        ("sable", vec![("body:waist", -0.42), ("body:belly", -0.35), ("body:hips", 0.3), ("body:thighs", -0.05), ("body:glutes", 0.6), ("body:bust", 0.35), ("body:arms", -0.18), ("body:neck", -0.15), ("bone:legs", 0.13), ("start:Sable", 1.0), ("style:Model", 1.0)], "hair:wavy", [[0.010, 0.007, 0.006], [0.030, 0.017, 0.012]], [[0.055, 0.028, 0.013], [0.10, 0.05, 0.02]], 0.82),
+        ("wren", vec![("body:waist", 0.25), ("body:belly", 0.15), ("body:hips", 0.65), ("body:thighs", 0.35), ("body:glutes", 0.6), ("body:bust", 0.6), ("body:arms", 0.1), ("bone:legs", 0.11), ("start:Wren", 1.0), ("style:Model", 1.0)], "hair:mid", [[0.16, 0.040, 0.012], [0.30, 0.095, 0.030]], [[0.09, 0.17, 0.06], [0.25, 0.19, 0.06]], 0.02),
+        ("tamsin", vec![("body:waist", -0.4), ("body:belly", -0.32), ("body:hips", 0.1), ("body:thighs", -0.25), ("body:glutes", 0.35), ("body:bust", 0.05), ("body:arms", -0.2), ("body:neck", -0.15), ("bone:legs", 0.1), ("start:Tamsin", 1.0), ("style:Model", 1.0)], "hair:wavy", [[0.028, 0.013, 0.008], [0.075, 0.034, 0.018]], [[0.12, 0.10, 0.04], [0.26, 0.16, 0.05]], 0.55),
     ];
     let man = body.moves.iter().any(|m| m == "start:Corin");
     let looks: Vec<Look> = if !man { looks } else {
-        let fit = |start: &'static str, more: &[(&'static str, f32)]| [more, &[(start, 1.0), ("style:Beauty", 1.0)]].concat();
+        let fit = |start: &'static str, more: &[(&'static str, f32)]| [more, &[(start, 1.0), ("style:Model", 1.0)]].concat();
         vec![
-            ("corin", fit("start:Corin", &[("body:shoulders", 0.5), ("body:arms", 0.25), ("body:waist", -0.2), ("body:ribs", 0.2)]), "hair:short", [[0.030, 0.016, 0.010], [0.070, 0.035, 0.020]], [[0.10, 0.17, 0.20], [0.26, 0.19, 0.09]], 0.26),
-            ("dain", fit("start:Dain", &[("body:shoulders", 0.8), ("body:arms", 0.5), ("body:ribs", 0.5), ("body:neck", 0.2), ("bone:legs", 0.03)]), "hair:long", [[0.24, 0.145, 0.070], [0.42, 0.28, 0.15]], [[0.15, 0.21, 0.26], [0.30, 0.33, 0.33]], 0.12),
-            ("varek", fit("start:Varek", &[("body:shoulders", 0.4), ("body:waist", -0.3), ("body:belly", -0.3)]), "hair:crop", [[0.009, 0.007, 0.006], [0.018, 0.014, 0.012]], [[0.05, 0.026, 0.012], [0.095, 0.05, 0.02]], 0.86),
-            ("oskar", fit("start:Oskar", &[("body:waist", 0.9), ("body:belly", 1.2), ("body:ribs", 0.8), ("body:arms", 0.5), ("body:neck", 0.4), ("body:thighs", 0.4)]), "hair:side", [[0.13, 0.042, 0.016], [0.25, 0.09, 0.035]], [[0.09, 0.16, 0.07], [0.24, 0.19, 0.07]], 0.06),
-            ("teo", fit("start:Teo", &[("body:shoulders", 0.1), ("body:waist", -0.35), ("body:arms", -0.15)]), "hair:mid", [[0.011, 0.009, 0.009], [0.024, 0.020, 0.020]], [[0.09, 0.05, 0.022], [0.16, 0.085, 0.034]], 0.36),
-            ("bram", fit("start:Bram", &[("body:shoulders", 0.6), ("body:arms", 0.35), ("body:thighs", 0.3), ("bone:legs", -0.04)]), "hair:mid", [[0.045, 0.024, 0.014], [0.11, 0.058, 0.032]], [[0.12, 0.10, 0.04], [0.24, 0.15, 0.05]], 0.52),
+            ("corin", fit("start:Corin", &[("body:shoulders", 0.65), ("body:arms", 0.2), ("body:waist", -0.35), ("body:belly", -0.3), ("body:thighs", -0.05), ("bone:legs", 0.09)]), "hair:short", [[0.030, 0.016, 0.010], [0.070, 0.035, 0.020]], [[0.10, 0.17, 0.20], [0.26, 0.19, 0.09]], 0.26),
+            ("dain", fit("start:Dain", &[("body:shoulders", 0.85), ("body:arms", 0.4), ("body:ribs", 0.3), ("body:waist", -0.2), ("body:belly", -0.25), ("bone:legs", 0.1)]), "hair:long", [[0.24, 0.145, 0.070], [0.42, 0.28, 0.15]], [[0.15, 0.21, 0.26], [0.30, 0.33, 0.33]], 0.12),
+            ("varek", fit("start:Varek", &[("body:shoulders", 0.55), ("body:arms", 0.1), ("body:waist", -0.4), ("body:belly", -0.35), ("bone:legs", 0.11)]), "hair:crop", [[0.009, 0.007, 0.006], [0.018, 0.014, 0.012]], [[0.05, 0.026, 0.012], [0.095, 0.05, 0.02]], 0.86),
+            ("oskar", fit("start:Oskar", &[("body:shoulders", 0.8), ("body:arms", 0.5), ("body:ribs", 0.4), ("body:waist", 0.15), ("body:neck", 0.2), ("body:thighs", 0.2), ("bone:legs", 0.07)]), "hair:side", [[0.13, 0.042, 0.016], [0.25, 0.09, 0.035]], [[0.09, 0.16, 0.07], [0.24, 0.19, 0.07]], 0.06),
+            ("teo", fit("start:Teo", &[("body:shoulders", 0.45), ("body:waist", -0.4), ("body:belly", -0.35), ("body:arms", -0.05), ("bone:legs", 0.1)]), "hair:mid", [[0.011, 0.009, 0.009], [0.024, 0.020, 0.020]], [[0.09, 0.05, 0.022], [0.16, 0.085, 0.034]], 0.36),
+            ("bram", fit("start:Bram", &[("body:shoulders", 0.75), ("body:arms", 0.35), ("body:waist", -0.25), ("body:belly", -0.25), ("body:thighs", 0.1), ("bone:legs", 0.05)]), "hair:mid", [[0.045, 0.024, 0.014], [0.11, 0.058, 0.032]], [[0.12, 0.10, 0.04], [0.24, 0.15, 0.05]], 0.52),
         ]
     };
     let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
@@ -43,7 +43,19 @@ fn main() {
     let over: u32 = std::env::var("OVER").ok().and_then(|x| x.parse().ok()).unwrap_or(2);
     let only = arg(5).unwrap_or_default();
     let tiles = body.tiles();
-    for (name, set, style, [root, tip], eyes, depth) in looks.into_iter().filter(|l| only.is_empty() || only.split(',').any(|o| o == l.0)) {
+    for (name, mut set, mut style, [root, tip], eyes, depth) in looks.into_iter().filter(|l| only.is_empty() || only.split(',').any(|o| o == l.0)) {
+        // (to compare: `STYLE=style:Beauty` another face shape, `HAIR=hair:long` another hairstyle)
+        if let Ok(x) = std::env::var("STYLE") {
+            set.last_mut().unwrap().0 = Box::leak(x.into_boxed_str());
+        }
+        if let Ok(x) = std::env::var("HAIR") {
+            style = Box::leak(x.into_boxed_str());
+        }
+        // (and any slider: `SET="start:Maren=0,face:Jaw=-0.1"`)
+        for x in std::env::var("SET").unwrap_or_default().split(',').filter(|x| !x.is_empty()) {
+            let (k, v) = x.split_once('=').expect("SET=slider=amount");
+            set.push((Box::leak(k.to_string().into_boxed_str()), v.parse().expect("an amount")));
+        }
         let look = SkinLook { brows: Vec3::from(root), ..SkinLook::shade(depth) };
         let look = if man { SkinLook { blush: 0.16, liner: 0.0, shadow: 0.06, lip_color: 0.42, moles: 0.6, stubble: 1.0, ..look } } else { look };
         let t = Instant::now();
@@ -63,8 +75,8 @@ fn main() {
         println!("{name}: {:.0} ft {:.1} in, shaped and posed in {ms:.0} ms", feet.floor(), feet.fract() * 12.0);
         let mut scene = studio::scene(&mut r, vec3(0.0, 0.0, 1.0)).unwrap();
         // a beauty light: one key high to the side that casts the hair's shadow, soft fill, a clear rim, a darker room
-        scene.sun = Some(Sun { direction: vec3(0.52, 0.72, -0.46).normalize(), color: [1.0, 0.95, 0.89], intensity: 2.6 });
-        for (l, k) in scene.lights.iter_mut().zip([1.5f32, 0.55, 0.16, 1.25, 0.95]) {
+        scene.sun = Some(Sun { direction: vec3(0.30, 0.80, -0.52).normalize(), color: [1.0, 0.95, 0.89], intensity: 2.6 });
+        for (l, k) in scene.lights.iter_mut().zip([1.35f32, 0.85, 0.22, 0.9, 0.7]) {
             l.intensity *= k;
         }
         for o in &mut scene.objects {
@@ -87,8 +99,8 @@ fn main() {
         let lash = if man { 0.5 } else { 1.0 };
         let hair = |root: [f32; 3], tip: [f32; 3], rough: f32| Material { color: [root[0], root[1], root[2], 1.0], scatter: tip, roughness: rough, kind: MaterialKind::Strands, clear_coat: 1.0, through: 0.5, double_sided: true, ..Material::default() };
         let face = place.transform_point3(face) - Vec3::Z * 0.025;
-        for (view, eye, to, fov) in [("body", vec3(1.5, -5.4, 1.15), vec3(0.0, 0.0, 0.86), 19.5), ("face", face + vec3(0.36, -1.62, 0.03), face - Vec3::Z * 0.004, 12.6), ("skin", face + vec3(0.30, -1.0, 0.03), face + vec3(0.012, 0.0, 0.0), 5.0)] {
-            if !view_only.is_empty() && view != view_only || view_only.is_empty() && view == "skin" && name != "maren" && name != "corin" {
+        for (view, eye, to, fov) in [("body", vec3(1.5, -5.4, 1.15), vec3(0.0, 0.0, 0.86), 19.5), ("face", face + vec3(0.36, -1.62, 0.03), face - Vec3::Z * 0.004, 12.6), ("front", face + vec3(0.0, -1.75, 0.0), face - Vec3::Z * 0.004, 11.4), ("skin", face + vec3(0.30, -1.0, 0.03), face + vec3(0.012, 0.0, 0.0), 5.0)] {
+            if !view_only.is_empty() && !view_only.split(',').any(|x| x == view) || view_only.is_empty() && (view == "skin" || view == "front") && name != "maren" && name != "corin" {
                 continue;
             }
             scene.camera = studio::look(eye, to, fov);

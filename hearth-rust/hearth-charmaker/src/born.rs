@@ -410,7 +410,7 @@ impl SkinLook {
 
 impl Default for SkinLook {
     fn default() -> SkinLook {
-        SkinLook { tone: Vec3::new(0.66, 0.415, 0.31), warm: Vec3::new(0.58, 0.335, 0.24), blood: Vec3::new(0.54, 0.19, 0.15), lips: Vec3::new(0.42, 0.125, 0.11), lip_color: 0.74, freckles: 0.35, moles: 0.35, blush: 0.5, liner: 0.85, shadow: 0.45, stubble: 0.0, brows: Vec3::new(0.05, 0.028, 0.018) }
+        SkinLook { tone: Vec3::new(0.66, 0.415, 0.31), warm: Vec3::new(0.58, 0.335, 0.24), blood: Vec3::new(0.54, 0.19, 0.15), lips: Vec3::new(0.42, 0.125, 0.11), lip_color: 0.74, freckles: 0.35, moles: 0.35, blush: 0.32, liner: 0.85, shadow: 0.45, stubble: 0.0, brows: Vec3::new(0.05, 0.028, 0.018) }
     }
 }
 
@@ -544,7 +544,8 @@ pub fn paint_skin(body: &Body, tile: (i32, i32), tris: &[[u32; 3]], look: &SkinL
         c = c.lerp(look.lips * (0.84 + 0.30 * lines) * (0.74 + 0.34 * full), lip * look.lip_color);
         c *= Vec3::new(0.16, 0.045, 0.035).lerp(Vec3::ONE, smooth(0.05, 0.55, m.open));
         let height = lip * 0.000_10 * lines + (1.0 - lip) * (0.000_035 * clouds(at * 420.0, 91) + 0.000_05 * clouds(at * 160.0, 95));
-        let rough = (0.53 + 0.12 * smooth(0.35, 0.65, clouds(at * 22.0, 101)) + 0.06 * (cloud(at * 900.0, 111) - 0.5)) * (1.0 - 0.28 * lip) - 0.05 * m.face;
+        let rough = (0.53 + 0.12 * smooth(0.35, 0.65, clouds(at * 22.0, 101)) + 0.06 * (cloud(at * 900.0, 111) - 0.5)) * (1.0 - 0.28 * full) - 0.05 * m.face;
+        let rough = rough + (0.92 - rough) * (1.0 - smooth(0.30, 0.75, m.open));
         (c, height, rough, m.thin, 1.0 - lip * 0.85)
     };
     let (mut color, mut normal, mut orm) = (vec![255u8; n * n * 4], vec![128u8; n * n * 4], vec![255u8; n * n * 4]);
