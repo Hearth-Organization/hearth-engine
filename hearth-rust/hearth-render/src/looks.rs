@@ -54,6 +54,13 @@ impl Renderer {
         self.add_material_shader(code)
     }
 
+    /// A shader for ground lit by molten rock beside it: the material's emissive (its colour times its emissive
+    /// picture, the heat) lights the ground's own colour, as the lava's light would, instead of laying a flat wash
+    /// over it, so the rock's detail still shows in the glow.
+    pub fn heat_glow_shader(&mut self) -> Result<MaterialShaderId, String> {
+        self.shared_shader(HEAT_GLOW_WGSL)
+    }
+
     /// A material for molten rock: slow-drifting dark crust plates, bright cracks, banded anime heat.
     pub fn lava_material(&mut self, lava: Lava) -> Result<Material, String> {
         let shader = self.shared_shader(LAVA_WGSL)?;
@@ -67,3 +74,13 @@ impl Renderer {
         Ok(Material { color: [falls.speed, falls.white, falls.solid, 1.0], roughness: 0.3, shader: Some(shader), double_sided: true, ..Material::default() })
     }
 }
+
+const HEAT_GLOW_WGSL: &str = r#"
+fn hearth_surface(s: Surface) -> Surface {
+    var o = s;
+    let heat = o.emissive;
+    // lit by the heat: the ground's colour, a touch of the bare glow where it's hottest
+    o.emissive = heat * o.albedo * 2.4 + heat * heat * 0.25;
+    return o;
+}
+"#;

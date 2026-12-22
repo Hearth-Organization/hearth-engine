@@ -120,6 +120,9 @@ pub struct Material {
     pub damp_softness: f32,
     /// Under cover (indoors, under a roof): the scene's weather doesn't reach it.
     pub sheltered: bool,
+    /// Casts no shadow (grass, small ground cover): left out of the sun's and the lamps' shadow views. A field of
+    /// grass cards threw a ragged, saw-toothed shadow edge a long way in a low sun.
+    pub no_shadow: bool,
     /// Close-up depth (Iron Horizon's ballast, cobbles, rock): a height map (white high) the surface is traced into,
     /// so stones stand up and hide what's behind them as you move; `height_scale` metres deep. Fades out by 20 m.
     pub height_map: Option<TextureId>,
@@ -229,7 +232,7 @@ impl MaterialKind {
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false, ink: true, painted_detail: 0.0, shade: None }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, no_shadow: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false, ink: true, painted_detail: 0.0, shade: None }
     }
 }
 
@@ -759,6 +762,8 @@ struct Item {
     /// Copies' far, simple meshes (a forest past its near trees): left out of shadows, the depth pass, probes and
     /// reflections, where they cost the most and show the least.
     far_copies: bool,
+    /// Its material casts no shadow.
+    no_shadow: bool,
     /// Where its copies are (one, at its own place, for an ordinary thing), how many, and (instanced) the culled
     /// copies' draw counted on the card (every pass draws those).
     places: wgpu::Buffer,
@@ -2704,7 +2709,7 @@ impl Renderer {
             let prev = self.prev_places.get(&(o.mesh, *n)).copied().unwrap_or(o.transform);
             *n += 1;
             let (group, offset) = place(&mut pool, &o.transform, &prev, &o.material, None)?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, mesh.bounds) });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, mesh.bounds) });
         }
         for s in &scene.skinned {
             let o = &s.object;
@@ -2712,7 +2717,7 @@ impl Renderer {
             // skinned: a buffer of its own (its bones change every frame)
             let own = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skinned object"), contents: bytemuck::bytes_of(&self.object_data(&o.transform, &o.transform, &o.material, Some(&s.bones))), usage: wgpu::BufferUsages::UNIFORM });
             let group = self.object_group_with(&own, &o.material, Some(&s.bones), None)?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: None });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: None });
         }
         // Detail models: the pieces for this camera (full detail near, far fewer triangles far away), picked on the
         // graphics card (cut_details) or, as the fallback, here.
@@ -2725,7 +2730,7 @@ impl Renderer {
                 }
                 let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material, None)?;
                 let shadow = lists.shadow.as_ref().map(|(a, _)| (self.one_place.clone(), a.clone()));
-                items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib: lists.out.clone(), count: lists.triangles * 3, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: Some((self.one_place.clone(), lists.args.clone())), near_culled: shadow, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
+                items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib: lists.out.clone(), count: lists.triangles * 3, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: Some((self.one_place.clone(), lists.args.clone())), near_culled: shadow, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
                 continue;
             }
             let camera = o.transform.inverse().transform_point3(scene.camera.eye);
@@ -2735,7 +2740,7 @@ impl Renderer {
             }
             let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
             let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material, None)?;
-            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group, offset, two_sided: o.material.double_sided, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
+            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
         }
         // Many copies of a mesh: the ones in view, culled and counted on the card (cull_instanced).
         for (k, inst) in scene.instanced.iter().enumerate() {
@@ -2746,7 +2751,7 @@ impl Renderer {
                 continue;
             }
             let (group, offset) = place(&mut pool, &Mat4::IDENTITY, &Mat4::IDENTITY, &inst.material, inst.crowd)?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: inst.material.double_sided, far_copies: inst.min_distance > 0.0, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())), near_culled: self.near_culled.get(&k).map(|n| (n.dst.clone(), n.args.clone())), shader: inst.material.shader, ball: None });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: inst.material.double_sided, no_shadow: inst.material.no_shadow, far_copies: inst.min_distance > 0.0, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())), near_culled: self.near_culled.get(&k).map(|n| (n.dst.clone(), n.args.clone())), shader: inst.material.shader, ball: None });
         }
         if !pool.data.is_empty() {
             self.queue.write_buffer(&buffer, 0, &pool.data);
@@ -2961,7 +2966,7 @@ impl Renderer {
         pass.set_pipeline(&self.spot_pipeline);
         pass.set_bind_group(0, &self.spot_groups[slot], &[]);
         let planes = instancing::frustum_planes(m);
-        Renderer::draw_items_as(&mut pass, items.iter().filter(|i| item_in(i, &planes, 4)), true, slot == SUN_NEAR_SLOT);
+        Renderer::draw_items_as(&mut pass, items.iter().filter(|i| !i.no_shadow && item_in(i, &planes, 4)), true, slot == SUN_NEAR_SLOT);
     }
 
     /// Draws one view of a lamp's shadow into its atlas layer (`i`: which of the frame's buffers to use).
@@ -2981,7 +2986,7 @@ impl Renderer {
         pass.set_bind_group(0, group, &[]);
         let planes = instancing::frustum_planes(m);
         // copies' far meshes too: a lamp's view is short, so only the near copies are in it anyway
-        Renderer::draw_items_as(&mut pass, items.iter().filter(|it| item_in(it, &planes, 4)), true, false);
+        Renderer::draw_items_as(&mut pass, items.iter().filter(|it| !it.no_shadow && item_in(it, &planes, 4)), true, false);
     }
 
     /// Plans this frame's many-lamp shadows: the atlas made for the scene's setting, the lamps that get views,
@@ -3367,9 +3372,9 @@ impl Renderer {
                 match sun_m {
                     Some(m) => {
                         let planes = instancing::frustum_planes(m);
-                        Renderer::draw_items(&mut pass, items.iter().filter(|i| item_in(i, &planes, 4)), true);
+                        Renderer::draw_items(&mut pass, items.iter().filter(|i| !i.no_shadow && item_in(i, &planes, 4)), true);
                     }
-                    None => Renderer::draw_items(&mut pass, &items, true),
+                    None => Renderer::draw_items(&mut pass, items.iter().filter(|i| !i.no_shadow), true),
                 }
             }
         }

@@ -572,7 +572,12 @@ impl Land {
                     out
                 };
             } else if d < hw {
-                h = chan(d);
+                // a lava channel climbs to the foot of its gorge wall over its last few metres too: no step, so the
+                // lava's edge runs along the wall in a smooth curve, not in the ground's straight pieces
+                let c = chan(d);
+                let wall0 = level + 1.5 + (fbm(x / 18.0, y / 18.0, 69, 3) as f64 - 0.5) * 3.0;
+                let out0 = h.min(wall0).max(level + 0.8);
+                h = c + (out0 - c) * smooth(hw - (hw * 0.3).min(8.0), hw, d);
             } else if r.lava && d < hw + 950.0 {
                 // molten rock runs in a gorge: black rock walls rising steeply from the flow, opening into a
                 // wider valley where it cuts through high ground (no slot through the mountains)
@@ -678,6 +683,44 @@ impl Land {
 
     fn water_level_near(&self, x: f64, y: f64) -> Option<f64> {
         self.water_level_around(x, y, 0.0)
+    }
+
+    /// How much a spot is lit by the molten rock beside it (0 to 1): full at a lava river's or lava lake's edge,
+    /// dying away over a few dozen metres up its banks.
+    fn lava_heat(&self, x: f64, y: f64) -> f64 {
+        let mut best = f64::MAX;
+        let mut level = 0.0;
+        let mut lake = false;
+        for (l, r) in &self.rivers {
+            if !r.lava || !l.near_box(x, y, 300.0) {
+                continue;
+            }
+            let (d, s) = l.dist(x, y);
+            let t = s / l.len().max(1.0);
+            let hw = (r.width[0] + (r.width[1] - r.width[0]) * t) * FT / 2.0 * (0.9 + 0.2 * fbm(s / 300.0, 0.0, 61, 2) as f64);
+            if d - hw < best {
+                best = d - hw;
+                level = r.level * FT;
+            }
+        }
+        for (sh, lk) in &self.lakes {
+            if lk.lava && sh.line.near_box(x, y, 300.0) && -sh.sdist(x, y) < best {
+                best = -sh.sdist(x, y);
+                level = lk.level * FT;
+                lake = true;
+            }
+        }
+        if best == f64::MAX {
+            return 0.0;
+        }
+        let d = best.max(0.0);
+        // and less the higher the ground stands over the lava: the glow lights the foot of the bank most
+        let up = (self.height(x, y) - level).max(0.0);
+        if lake {
+            // a whole lake of it lights much further: up and over its rim
+            return (((-d / 22.0).exp() * 0.65 + (-d / 150.0).exp() * 0.4) * (-up / 90.0).exp()).min(1.0);
+        }
+        (((-d / 6.0).exp() * 0.85 + (-d / 28.0).exp() * 0.15) * (-up / 9.0).exp()).min(1.0)
     }
 
     /// The same, reaching `pad` metres further up the banks.
@@ -1889,7 +1932,23 @@ fn main() {
     eprintln!("ground pictures ({:.0} s)", t0.elapsed().as_secs_f32());
     r.set_virtual_texture(ground.clone(), hearth_render::vt::VtArea { min: glam::Vec2::splat(-half as f32), size: glam::Vec2::splat(2.0 * half as f32) });
     let shade = Some([0.62, 0.68, 0.86]);
-    let near_mat = Material { texture: Some(near_tex), virtual_texture: true, shade, ..toon([1.0, 1.0, 1.0]) };
+    let mut near_mat = Material { texture: Some(near_tex), virtual_texture: true, shade, ..toon([1.0, 1.0, 1.0]) };
+    // The banks of lava rivers and lakes glow with their heat (a picture of it over the near land, its light given
+    // off by the ground itself, so both banks glow evenly and none hangs on where a lamp happens to stand)
+    if land.rivers.iter().any(|(_, r)| r.lava) || land.lakes.iter().any(|(_, l)| l.lava) {
+        let n = 2048usize;
+        let mut px = Vec::with_capacity(n * n * 4);
+        for j in 0..n {
+            for i in 0..n {
+                let (x, y) = (-half + (i as f64 + 0.5) / n as f64 * 2.0 * half, half - (j as f64 + 0.5) / n as f64 * 2.0 * half);
+                let v = (land.lava_heat(x, y) * 255.0).round() as u8;
+                px.extend_from_slice(&[v, v, v, 255]);
+            }
+        }
+        near_mat.emissive_map = Some(r.add_texture(&px, n as u32, n as u32).expect("heat picture"));
+        near_mat.emissive = [1.4, 0.46, 0.11];
+        near_mat.shader = Some(r.heat_glow_shader().expect("the heat glow"));
+    }
     let mut objs: Vec<Object> = near_tiles.iter().map(|(_, m)| Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: near_mat.clone() }).collect();
     let n_near = objs.len() + 1;
     objs.push(Object { mesh: r.add_mesh(&skirt_mesh).unwrap(), transform: Mat4::IDENTITY, material: near_mat.clone() });
@@ -2627,7 +2686,6 @@ fn main() {
             let across = 8usize;
             let mut s = 0.0;
             let mut row = 0usize;
-            let mut lamp_s = 0.0;
             loop {
                 let t = (s / len.max(1.0)).min(1.0);
                 let hw = (river.width[0] + (river.width[1] - river.width[0]) * t) * FT / 2.0;
@@ -2644,14 +2702,6 @@ fn main() {
                     for k in 0..across as u32 {
                         rivers_m.indices.extend([prev + k, base + k, base + k + 1, prev + k, base + k + 1, prev + k + 1]);
                     }
-                }
-                if s >= lamp_s && std::env::var("NO_LAVA_LAMPS").is_err() {
-                    for side in [-1.0f64, 1.0] {
-                        let a = side * hw * (1.05 + 0.1 * side.max(0.0));
-                        let (x, y) = (p[0] + left[0] * a, p[1] + left[1] * a);
-                        lights.push(hearth_render::PointLight { position: Vec3::new(x as f32, y as f32, (level - Land::drop(x, y)) as f32 + 2.5), color: [1.0, 0.40, 0.12], intensity: 260.0, range: 85.0, spot: None, shadows: false, size: 10.0, along: Vec3::ZERO, across: Vec3::ZERO });
-                    }
-                    lamp_s += 70.0;
                 }
                 row += 1;
                 if s >= len {
@@ -2678,7 +2728,7 @@ fn main() {
     // the plants up close: one picture and material each
     let plant_mats: Vec<Material> = (0..5).map(|k| {
         let t = r.add_texture(&plants_picture(k, 256, lk.plants[k]), 256, 256).unwrap();
-        Material { texture: Some(t), alpha_cutoff: 0.45, double_sided: true, shade: Some([0.45, 0.55, 0.78]), ..toon([1.0, 1.0, 1.0]) }
+        Material { texture: Some(t), alpha_cutoff: 0.45, double_sided: true, no_shadow: true, shade: Some([0.45, 0.55, 0.78]), ..toon([1.0, 1.0, 1.0]) }
     }).collect();
 
     // ---------------------------------------------------------------- the views
@@ -2741,7 +2791,12 @@ fn main() {
                             if let Some(l) = land.water_level_around(x, y, 60.0) {
                                 let exact = gz(x, y);
                                 let dz = (exact as f64 - (l - Land::drop(x, y))).abs();
-                                let wgt = 1.0 - ((dz - 3.0) / 3.0).clamp(0.0, 1.0) as f32;
+                                let mut wgt = 1.0 - ((dz - 3.0) / 3.0).clamp(0.0, 1.0) as f32;
+                                // a lava gorge's walls all the way up: in the low sun of a lava land their outline
+                                // throws long shadows, and 8 m triangles drew them as a sawtooth across the flow
+                                if wgt < 1.0 && land.lava_heat(x, y) > 0.004 {
+                                    wgt = 1.0;
+                                }
                                 z = coarse + (exact - coarse) * wgt * edge;
                                 bent[j * (nx + 1) + i] = wgt * edge > 0.0;
                             }
@@ -2831,7 +2886,7 @@ fn main() {
                         continue;
                     }
                     let (x, y) = ((px + jx * step) as f64, (py + jy * step) as f64);
-                    if occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) || land.water_level_near(x, y).map(|l| land.height(x, y) < l + 1.2).unwrap_or(false) {
+                    if occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) || land.water_level_near(x, y).map(|l| land.height(x, y) < l + 1.2).unwrap_or(false) || land.lava_heat(x, y) > 0.12 {
                         // (a bare strip of bank: no blades standing up through the water or its foam)
                         continue;
                     }
