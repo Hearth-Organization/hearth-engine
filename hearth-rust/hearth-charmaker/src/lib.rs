@@ -27,6 +27,7 @@ pub mod wardrobe;
 pub mod tailor;
 pub mod studio;
 pub mod strands;
+pub mod born;
 pub mod portrait;
 
 /// What the character looks like. All sizes in metres; the "factor" settings scale around 1.0.
