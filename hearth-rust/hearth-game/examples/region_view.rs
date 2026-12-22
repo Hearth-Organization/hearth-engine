@@ -461,6 +461,9 @@ struct Land {
     cover: Option<Cover>,
     /// The town and castle pads' heights (metres), worked out before the pads flatten the ground.
     pads: Vec<([f64; 2], f64, f64, f64)>,
+    /// The pools at the feet of waterfalls that don't land in a river or lake: where, how wide (metres), the water's
+    /// height (metres).
+    pools: Vec<([f64; 2], f64, f64)>,
 }
 
 impl Land {
@@ -683,6 +686,16 @@ impl Land {
                 }
             }
         }
+        // waterfall pools: a bowl under the water, its rim climbing to the ground round it
+        for &(c, r, level) in &self.pools {
+            let d = ((x - c[0]).powi(2) + (y - c[1]).powi(2)).sqrt();
+            if d < r * 2.0 {
+                let wob = (fbm(x / 9.0, y / 9.0, 461, 2) as f64 - 0.5) * r * 0.25;
+                let dd = d + wob;
+                let bowl = if dd < r { level - 0.3 - 6.0 * (1.0 - (dd / r).powi(2)) } else { level - 0.3 + (dd - r) * 0.35 };
+                h = h.min(bowl);
+            }
+        }
         h
     }
 
@@ -762,6 +775,11 @@ impl Land {
 
     /// The same, reaching `pad` metres further up the banks.
     fn water_level_around(&self, x: f64, y: f64, pad: f64) -> Option<f64> {
+        for (c, r, level) in &self.pools {
+            if ((x - c[0]).powi(2) + (y - c[1]).powi(2)).sqrt() < r + pad {
+                return Some(*level);
+            }
+        }
         for (l, r) in &self.rivers {
             if l.near_box(x, y, 200.0 + pad) && l.dist(x, y).0 < r.width[0].max(r.width[1]) * FT + pad {
                 return Some(r.level * FT);
@@ -836,7 +854,7 @@ fn load(path: &std::path::Path) -> Land {
             }
         }
     }
-    let mut land = Land { f, ridges, rivers, lakes, coast, islands, roads: Vec::new(), towns, castles, woods, farms, dunes, marshes, cover: None, pads: Vec::new() };
+    let mut land = Land { f, ridges, rivers, lakes, coast, islands, roads: Vec::new(), towns, castles, woods, farms, dunes, marshes, cover: None, pads: Vec::new(), pools: Vec::new() };
     // pads: towns sit on their middle's ground; castles on theirs
     let mut pads = Vec::new();
     for t in &land.towns {
@@ -850,6 +868,15 @@ fn load(path: &std::path::Path) -> Land {
         pads.push((p, 95.0 * c.size.max(0.3), land.raw(p[0], p[1]), 0.0));
     }
     land.pads = pads;
+    // a waterfall that lands on dry ground digs itself a pool there
+    let mut pools = Vec::new();
+    for fall in land.f.falls.iter().filter(|f| !f.lava) {
+        let b = [fall.to[0] * FT, fall.to[1] * FT];
+        if land.water_level_near(b[0], b[1]).is_none() {
+            pools.push((b, fall.width * FT * 1.4, land.height(b[0], b[1]) - 0.4));
+        }
+    }
+    land.pools = pools;
     // the roads' even slopes: the ground every 20 m along, smoothed over 300 m
     let mut done = Vec::new();
     for (l, r, _) in &roads {
@@ -2679,6 +2706,9 @@ fn main() {
             s = s1;
         }
     }
+    for (c, r, level) in &land.pools {
+        waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (level - Land::drop(c[0], c[1])) as f32), size: [(*r * 2.6) as f32, (*r * 2.6) as f32], color: lk.water, absorb: lk.absorb, reflections: 0.8, ripples: 1.2, ripple_size: 0.5, foam: 0.9, ..Water::default() });
+    }
     for (sh, lake) in land.lakes.iter().filter(|(_, l)| !l.lava) {
         let (lo, hi) = (sh.line.lo, sh.line.hi);
         let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
@@ -2792,7 +2822,7 @@ fn main() {
             // over the ground as either mesh draws it (the fine patch near the eye, the 8 m squares)
             let ground = (gz(cx, cy) as f64).max(mz(cx, cy) as f64);
             let level = below - Land::drop(cx, cy);
-            let z = (ground + 1.0).max(level + 0.05);
+            let z = (ground + 4.5).max(level + 0.05);
             if let Some(p) = prev {
                 down += ((cx - p[0]).powi(2) + (cy - p[1]).powi(2) + (z - p[2]).powi(2)).sqrt();
             }
@@ -2802,7 +2832,7 @@ fn main() {
                 // a little narrower at the lip, spreading as it falls
                 let w = hw * (0.8 + 0.4 * (s / len).min(1.0));
                 let (x, y) = (cx + side[0] * f * w, cy + side[1] * f * w);
-                let zz = z.max((gz(x, y) as f64) + 0.6);
+                let zz = z.max((gz(x, y) as f64).max(mz(x, y) as f64) + 4.0);
                 m.vertices.push(Vertex { pos: [x as f32, y as f32, zz as f32], normal: [(-dir[0]) as f32, (-dir[1]) as f32, 0.3], uv: [down as f32, (f * w) as f32] });
             }
             if rows > 0 {
