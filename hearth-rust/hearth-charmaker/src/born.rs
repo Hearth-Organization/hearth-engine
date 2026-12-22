@@ -2,9 +2,12 @@
 //! skeleton to stand and bend it. Read from a `.born` file (baked by hearth-workspace's body generator from Blender
 //! Studio's CC0 bodies and Google's GNM Body, Apache 2.0). Metres, Y up, facing +Z.
 
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use hearth_render::{MeshData, Vertex};
 use serde_json::Value;
+
+use crate::portrait::Skin;
+use crate::strands::smooth;
 
 const INCH: f32 = 0.0254;
 
@@ -20,6 +23,11 @@ pub struct Part {
     pub name: String,
     pub rest: Vec<Vec3>,
     pub tris: Vec<[u32; 3]>,
+    /// Its place in the painted pictures: whole numbers are the tile, the rest the place in it (up is up).
+    pub uv: Vec<Vec2>,
+    /// The first point at the same place (the unwrap's seams split points; they shade as one).
+    same: Vec<u32>,
+    pub eye: bool,
     bones: Vec<[u8; 4]>,
     weights: Vec<[u16; 4]>,
     moves: Vec<Move>,
@@ -35,7 +43,17 @@ pub struct Paint {
     pub brow: f32,
 }
 
+/// Hairs of one sort, each a line of points from its root out.
+pub struct Hairs {
+    pub name: String,
+    pub steps: usize,
+    roots: Vec<u32>,
+    points: Vec<Vec3>,
+}
+
 pub struct Body {
+    pub hairs: Vec<Hairs>,
+    head: usize,
     pub parts: Vec<Part>,
     pub paint: Vec<Paint>,
     pub moves: Vec<String>,
@@ -83,7 +101,7 @@ fn fours<T: Copy>(v: &[T]) -> Vec<[T; 4]> {
 impl Body {
     pub fn read(bytes: &[u8]) -> Result<Body, String> {
         let mut r = Reader(bytes, 0);
-        if r.take(8)? != b"HBORN1\0\0" {
+        if r.take(8)? != b"HBORN2\0\0" {
             return Err("this isn't a Hearthborn body file".into());
         }
         let n = r.list(1, u32::from_le_bytes)?[0] as usize;
@@ -102,8 +120,8 @@ impl Body {
         for p in h["parts"].as_array().ok_or("the body file has no parts")? {
             let count = |k: &str| p[k].as_u64().map(|x| x as usize).ok_or(format!("a part of the body has no {k}"));
             let (np, nt) = (count("points")?, count("tris")?);
-            let part = Part { name: p["name"].as_str().unwrap_or("").into(), rest: r.points(np)?, tris: threes(&r.list(nt * 3, u32::from_le_bytes)?), bones: fours(&r.list(np * 4, |b: [u8; 1]| b[0])?), weights: fours(&r.list(np * 4, u16::from_le_bytes)?), moves: Vec::new() };
-            if part.tris.iter().flatten().any(|i| *i as usize >= np) || part.bones.iter().flatten().any(|b| *b as usize >= nb) {
+            let part = Part { name: p["name"].as_str().unwrap_or("").into(), rest: r.points(np)?, tris: threes(&r.list(nt * 3, u32::from_le_bytes)?), uv: r.list(np * 2, f32::from_le_bytes)?.chunks_exact(2).map(Vec2::from_slice).collect(), same: r.list(np, u32::from_le_bytes)?, eye: p["eye"].as_bool().unwrap_or(false), bones: fours(&r.list(np * 4, |b: [u8; 1]| b[0])?), weights: fours(&r.list(np * 4, u16::from_le_bytes)?), moves: Vec::new() };
+            if part.tris.iter().flatten().chain(&part.same).any(|i| *i as usize >= np) || part.bones.iter().flatten().any(|b| *b as usize >= nb) {
                 return Err("the body file points outside itself".into());
             }
             parts.push(part);
@@ -124,7 +142,21 @@ impl Body {
         if parts.iter().any(|p| p.moves.len() != moves.len()) {
             return Err("the body file is missing moves".into());
         }
-        Ok(Body { parts, paint, moves, bones, parents, joints, joint_moves, stand })
+        let mut hairs = Vec::new();
+        for k in h["hairs"].as_array().into_iter().flatten() {
+            let count = |x: &str| k[x].as_u64().map(|x| x as usize).ok_or(format!("the hairs have no {x}"));
+            let (n, steps) = (count("n")?, count("steps")?);
+            let at = Vec3::from_array([0, 1, 2].map(|i| k["at"][i].as_f64().unwrap_or(0.0) as f32));
+            let scale = k["scale"].as_f64().unwrap_or(0.0) as f32;
+            let roots = r.list(n, u32::from_le_bytes)?;
+            if steps < 2 || roots.iter().any(|i| *i as usize >= skin) {
+                return Err("a hair grows from outside the body".into());
+            }
+            let points = r.list(n.checked_mul(steps * 3).ok_or("too many hairs")?, i16::from_le_bytes)?.chunks_exact(3).map(|c| at + Vec3::new(f32::from(c[0]), f32::from(c[1]), f32::from(c[2])) * scale).collect();
+            hairs.push(Hairs { name: k["name"].as_str().unwrap_or("").into(), steps, roots, points });
+        }
+        let head = bones.iter().position(|b| b == "head").unwrap_or(0);
+        Ok(Body { hairs, head, parts, paint, moves, bones, parents, joints, joint_moves, stand })
     }
 
     pub fn shape(&self) -> Shape {
@@ -194,7 +226,7 @@ impl Body {
         (hi - lo) / INCH
     }
 
-    /// A part ready to draw; each point's picture coordinates are the resting body's own (x, y), so nothing slides.
+    /// A part ready to draw, whole.
     pub fn mesh(&self, part: usize, s: &Shape, turns: &[Quat]) -> MeshData {
         let v = self.points(part, s, turns);
         let p = &self.parts[part];
@@ -203,11 +235,263 @@ impl Body {
             let [a, b, c] = t.map(|i| v[i as usize]);
             let f = (b - a).cross(c - a);
             for i in t {
-                n[*i as usize] += f;
+                n[p.same[*i as usize] as usize] += f;
             }
         }
-        MeshData { vertices: v.iter().zip(&n).zip(&p.rest).map(|((v, n), r)| Vertex { pos: v.to_array(), normal: n.normalize_or(Vec3::Z).to_array(), uv: [r.x, r.y] }).collect(), indices: p.tris.iter().flatten().copied().collect(), ..MeshData::default() }
+        for k in 0..n.len() {
+            n[k] = n[p.same[k] as usize];
+        }
+        MeshData { vertices: v.iter().zip(&n).zip(&p.uv).map(|((v, n), t)| Vertex { pos: v.to_array(), normal: n.normalize_or(Vec3::Z).to_array(), uv: t.to_array() }).collect(), indices: p.tris.iter().flatten().copied().collect(), ..MeshData::default() }
     }
+}
+
+impl Body {
+    /// The pictures the skin's unwrap is spread over, and each one's triangles.
+    pub fn tiles(&self) -> Vec<((i32, i32), Vec<[u32; 3]>)> {
+        let p = &self.parts[0];
+        let mut out: std::collections::BTreeMap<(i32, i32), Vec<[u32; 3]>> = Default::default();
+        for t in &p.tris {
+            let c = t.iter().map(|i| p.uv[*i as usize]).sum::<Vec2>() / 3.0;
+            out.entry((c.x.floor() as i32, c.y.floor() as i32)).or_default().push(*t);
+        }
+        out.into_iter().collect()
+    }
+
+    /// One tile's piece of the whole skin (`mesh(0, ..)`), its picture coordinates from the picture's top left.
+    pub fn piece(whole: &MeshData, tile: (i32, i32), tris: &[[u32; 3]]) -> MeshData {
+        let mut new = std::collections::HashMap::new();
+        let mut m = MeshData::default();
+        for i in tris.iter().flatten() {
+            let k = *new.entry(*i).or_insert_with(|| {
+                let mut v = whole.vertices[*i as usize];
+                v.uv = [v.uv[0] - tile.0 as f32, 1.0 - (v.uv[1] - tile.1 as f32)];
+                m.vertices.push(v);
+                m.vertices.len() as u32 - 1
+            });
+            m.indices.push(k);
+        }
+        m
+    }
+
+    /// Where an eye sits in this shape and pose: its middle, its radius, and how the head turns.
+    pub fn eye(&self, part: usize, s: &Shape, turns: &[Quat]) -> (Vec3, f32, Quat) {
+        let v = self.points(part, s, turns);
+        let c = v.iter().sum::<Vec3>() / v.len() as f32;
+        let mut far: Vec<f32> = v.iter().map(|p| p.distance(c)).collect();
+        far.sort_by(f32::total_cmp);
+        let q = self.bones_at(s, turns)[self.head].to_scale_rotation_translation().1;
+        (c, far[far.len() / 2], q)
+    }
+
+    /// Hairs of one sort as ribbons, following the skin they grow from, turned to face `eye` (in the body's own
+    /// space) so none is ever seen edge on. `width` in metres at the root, `tip` at the end; `share` of them drawn (far off: fewer and
+    /// wider, so hairs thinner than a pixel don't sparkle).
+    pub fn strands(&self, sort: &str, s: &Shape, turns: &[Quat], width: f32, tip: f32, share: f32, eye: Vec3) -> MeshData {
+        let mut m = MeshData::default();
+        let Some(h) = self.hairs.iter().find(|h| h.name == sort) else { return m };
+        let shaped = self.points(0, s, &[]);
+        let head = self.bones_at(s, turns)[self.head];
+        let middle = {
+            let eyes: Vec<Vec3> = self.parts.iter().filter(|p| p.eye).map(|p| p.rest.iter().sum::<Vec3>() / p.rest.len() as f32).collect();
+            head.transform_point3(eyes.iter().sum::<Vec3>() / eyes.len().max(1) as f32 + Vec3::new(0.0, 0.0, -0.08))
+        };
+        for (k, line) in h.points.chunks_exact(h.steps).enumerate() {
+            let root = h.roots[k] as usize;
+            let shift = shaped[root] - self.parts[0].rest[root];
+            let pts: Vec<Vec3> = line.iter().map(|p| head.transform_point3(*p + shift)).collect();
+            let id = (k as f32 * 0.618_034).fract();
+if id > share {
+                continue;
+            }
+            let base = m.vertices.len() as u32;
+            for (i, p) in pts.iter().enumerate() {
+                let t = i as f32 / (h.steps - 1) as f32;
+                let run = (pts[(i + 1).min(h.steps - 1)] - pts[i.saturating_sub(1)]).normalize_or(Vec3::Y);
+                let out = (*p - middle).normalize_or(Vec3::Z);
+                let side = run.cross(eye - *p).normalize_or(Vec3::X) * (width + (tip - width) * t * t) * 0.5;
+                let face = (out - run * out.dot(run) * 0.6).normalize_or(out);
+                // (the engine's strand numbering: its own number, then how far along it)
+                m.vertices.extend([-1.0, 1.0].map(|w| Vertex { pos: (*p + side * w).to_array(), normal: face.to_array(), uv: [(k as f32 * 0.754_877).fract().clamp(0.002, 0.998), t] }));
+            }
+            for i in 0..h.steps as u32 - 1 {
+                let [a, b, c, d] = [0, 1, 2, 3].map(|q| base + i * 2 + q);
+                m.indices.extend([a, b, c, b, d, c]);
+            }
+        }
+        m
+    }
+}
+
+/// How the skin is coloured (linear colours).
+#[derive(Clone, Debug)]
+pub struct SkinLook {
+    pub tone: Vec3,
+    /// The second, warmer tone it drifts to in broad patches.
+    pub warm: Vec3,
+    pub blood: Vec3,
+    pub lips: Vec3,
+    pub lip_color: f32,
+    pub freckles: f32,
+    pub moles: f32,
+    /// The hair's colour, showing through under the brows.
+    pub brows: Vec3,
+}
+
+impl Default for SkinLook {
+    fn default() -> SkinLook {
+        SkinLook { tone: Vec3::new(0.66, 0.415, 0.31), warm: Vec3::new(0.58, 0.335, 0.24), blood: Vec3::new(0.54, 0.19, 0.15), lips: Vec3::new(0.42, 0.125, 0.11), lip_color: 0.65, freckles: 0.35, moles: 0.8, brows: Vec3::new(0.05, 0.028, 0.018) }
+    }
+}
+
+fn dice(x: i32, y: i32, z: i32, id: u32) -> u32 {
+    let mut h = (x as u32).wrapping_mul(0x8da6_b343) ^ (y as u32).wrapping_mul(0xd816_3841) ^ (z as u32).wrapping_mul(0xcb1a_b31f) ^ id.wrapping_mul(0x9e37_79b9);
+    h = (h ^ (h >> 15)).wrapping_mul(0x2c1b_3c6d);
+    h = (h ^ (h >> 12)).wrapping_mul(0x297a_2d39);
+    h ^ (h >> 15)
+}
+
+/// Smooth noise through space, 0 to 1.
+fn cloud(p: Vec3, id: u32) -> f32 {
+    let f = p.floor();
+    let t = p - f;
+    let t = t * t * (Vec3::splat(3.0) - 2.0 * t);
+    let [x, y, z] = f.to_array().map(|v| v as i32);
+    let at = |a: i32, b: i32, c: i32| dice(x + a, y + b, z + c, id) as f32 / u32::MAX as f32;
+    let row = |b: i32, c: i32| at(0, b, c) + (at(1, b, c) - at(0, b, c)) * t.x;
+    let flat = |c: i32| row(0, c) + (row(1, c) - row(0, c)) * t.y;
+    flat(0) + (flat(1) - flat(0)) * t.z
+}
+
+fn clouds(p: Vec3, id: u32) -> f32 {
+    (cloud(p, id) + cloud(p * 2.03, id + 1) * 0.55 + cloud(p * 4.1, id + 2) * 0.3) / 1.85
+}
+
+/// Spots strewn through space: how far the nearest is (in cells), and its own number 0 to 1.
+fn spots(p: Vec3, id: u32) -> (f32, f32) {
+    let f = p.floor();
+    let mut best = (9.0f32, 0.0);
+    for k in 0..27 {
+        let c = f + Vec3::new((k % 3) as f32 - 1.0, (k / 3 % 3) as f32 - 1.0, (k / 9) as f32 - 1.0);
+        let [x, y, z] = c.to_array().map(|v| v as i32);
+        let u = |q: u32| dice(x, y, z, id + q) as f32 / u32::MAX as f32;
+        let d = p.distance(c + Vec3::new(u(1), u(2), u(3)));
+        if d < best.0 {
+            best = (d, u(4));
+        }
+    }
+    best
+}
+
+/// Paints one tile of the skin, `n` pixels a side, by where each pixel is on the resting body: no seam between tiles,
+/// and as fine as `n` is large (4096 is about 260 pixels to the inch).
+pub fn paint_skin(body: &Body, tile: (i32, i32), tris: &[[u32; 3]], look: &SkinLook, n: usize) -> Skin {
+    let p = &body.parts[0];
+    let mut on: Vec<(u32, [f32; 2])> = vec![(u32::MAX, [0.0; 2]); n * n];
+    let (mut real, mut flat) = (0.0f32, 1e-12f32);
+    for (k, t) in tris.iter().enumerate() {
+        let [a, b, c] = t.map(|i| { let u = p.uv[i as usize]; Vec2::new(u.x - tile.0 as f32, 1.0 - (u.y - tile.1 as f32)) * n as f32 - 0.5 });
+        let area = (b - a).perp_dot(c - a);
+        let q = t.map(|i| p.rest[i as usize]);
+        real += (q[1] - q[0]).cross(q[2] - q[0]).length();
+        flat += area.abs() / (n * n) as f32;
+        if area.abs() < 1e-9 {
+            continue;
+        }
+        let (lo, hi) = (a.min(b).min(c).max(Vec2::ZERO), a.max(b).max(c).min(Vec2::splat(n as f32 - 1.0)));
+        for y in lo.y.floor() as usize..=hi.y.ceil() as usize {
+            for x in lo.x.floor() as usize..=hi.x.ceil() as usize {
+                let d = Vec2::new(x as f32, y as f32) - a;
+                let (u, v) = (d.perp_dot(c - a) / area, (b - a).perp_dot(d) / area);
+                if u >= -0.02 && v >= -0.02 && u + v <= 1.02 && x < n && y < n {
+                    on[y * n + x] = (k as u32, [u, v]);
+                }
+            }
+        }
+    }
+    // a margin round every piece, so a far-off, blurred look never picks up the empty paper
+    for _ in 0..(n / 256).max(3) {
+        let old = on.clone();
+        for y in 1..n - 1 {
+            for x in 1..n - 1 {
+                if old[y * n + x].0 == u32::MAX {
+                    if let Some(k) = [y * n + x - 1, y * n + x + 1, (y - 1) * n + x, (y + 1) * n + x].into_iter().find(|k| old[*k].0 != u32::MAX) {
+                        on[y * n + x] = old[k];
+                    }
+                }
+            }
+        }
+    }
+    let cover = (real / flat).sqrt();
+    let step = cover / n as f32;
+    let eyes = body.parts.iter().filter(|p| p.eye).map(|p| p.rest[0].y).fold(1.5, |_, y| y);
+    let pixel = |(k, [u, v]): (u32, [f32; 2])| -> (Vec3, f32, f32, f32, f32) {
+        let t = tris[k as usize];
+        let w = [1.0 - u - v, u, v];
+        let mut at = Vec3::ZERO;
+        let mut m = Paint::default();
+        for (i, w) in t.iter().zip(w) {
+            let q = body.paint[*i as usize];
+            at += p.rest[*i as usize] * w;
+            m = Paint { red: m.red + q.red * w, lip: m.lip + q.lip * w, face: m.face + q.face * w, thin: m.thin + q.thin * w, brow: m.brow + q.brow * w };
+        }
+        let lip = smooth(0.25, 0.8, m.lip);
+        let mut c = look.tone.lerp(look.warm, 0.22 + 0.45 * smooth(0.25, 0.75, clouds(at * 7.0, 11)));
+        c = c.lerp(look.blood.lerp(look.tone, 0.45), 0.24 * smooth(0.50, 0.72, clouds(at * 60.0, 21)));
+        c = c.lerp(look.tone * Vec3::new(1.05, 1.16, 1.24), 0.16 * smooth(0.48, 0.75, clouds(at * 30.0, 31)));
+        c = c.lerp(look.blood, m.red * (0.24 + 0.26 * smooth(0.3, 0.7, clouds(at * 40.0, 41))));
+        // freckles on the face, gathered where the sun falls, and a few moles anywhere
+        let (d, id) = spots(at * 330.0, 51);
+        c = c.lerp(look.tone * Vec3::new(0.60, 0.42, 0.34), look.freckles * m.face * (1.0 - lip) * smooth(0.55, 0.62, id) * (1.0 - smooth(0.05, 0.28, d)) * smooth(0.42, 0.62, clouds(at * 35.0, 61)) * smooth(-0.075, -0.045, at.y - eyes));
+        let (d, id) = spots(at * 16.0, 71);
+        c = c.lerp(Vec3::new(0.14, 0.055, 0.035), look.moles * smooth(0.72, 0.73, id) * (1.0 - smooth(0.012, 0.024, d)) * (1.0 - lip));
+        c = c.lerp(look.brows, smooth(0.0, 0.8, m.brow) * 0.20);
+        // lips: finely lined up and down, and wetter
+        let lines = cloud(at * Vec3::new(1500.0, 260.0, 500.0), 81);
+        c = c.lerp(look.lips * (0.86 + 0.28 * lines), lip * look.lip_color);
+        let height = lip * 0.000_10 * lines + (1.0 - lip) * (0.000_035 * clouds(at * 420.0, 91) + 0.000_05 * clouds(at * 160.0, 95));
+        let rough = (0.53 + 0.12 * smooth(0.35, 0.65, clouds(at * 22.0, 101)) + 0.06 * (cloud(at * 900.0, 111) - 0.5)) * (1.0 - 0.28 * lip) - 0.05 * m.face;
+        (c, height, rough, m.thin, 1.0 - lip * 0.85)
+    };
+    let (mut color, mut normal, mut orm) = (vec![255u8; n * n * 4], vec![128u8; n * n * 4], vec![255u8; n * n * 4]);
+    let srgb = |x: f32| (if x <= 0.003_130_8 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 } * 255.0 + 0.5) as u8;
+    let rows = n.div_ceil(std::thread::available_parallelism().map_or(2, |x| x.get()));
+    std::thread::scope(|go| {
+        for (job, ((color, normal), orm)) in color.chunks_mut(rows * n * 4).zip(normal.chunks_mut(rows * n * 4)).zip(orm.chunks_mut(rows * n * 4)).enumerate() {
+            let (on, pixel) = (&on, &pixel);
+            go.spawn(move || {
+                let row = |y: usize| -> Vec<Option<(Vec3, f32, f32, f32, f32)>> { on[y * n..(y + 1) * n].iter().map(|k| (k.0 != u32::MAX).then(|| pixel(*k))).collect() };
+                let first = job * rows;
+                let mut above = (first > 0).then(|| row(first - 1));
+                let mut here = row(first);
+                for y in first..(first + rows).min(n) {
+                    let below = (y + 1 < n).then(|| row(y + 1));
+                    for x in 0..n {
+                        let i = ((y - first) * n + x) * 4;
+                        let Some((c, h, rough, thin, grain)) = here[x] else {
+                            color[i..i + 3].copy_from_slice(&look.tone.to_array().map(srgb));
+                            normal[i + 2] = 255;
+                            orm[i..i + 3].copy_from_slice(&[0, 110, 255]);
+                            continue;
+                        };
+                        let side = |r: Option<&Vec<Option<(Vec3, f32, f32, f32, f32)>>>, x: Option<usize>| r.and_then(|r| r[x?]).map_or(h, |q| q.1);
+                        let dx = side(Some(&here), (x + 1 < n).then_some(x + 1)) - side(Some(&here), x.checked_sub(1));
+                        let dy = side(below.as_ref(), Some(x)) - side(above.as_ref(), Some(x));
+                        let nn = Vec3::new(-dx / (2.0 * step), dy / (2.0 * step), 1.0).normalize().to_array();
+                        let c = c.clamp(Vec3::ZERO, Vec3::ONE).to_array();
+                        for k in 0..3 {
+                            color[i + k] = srgb(c[k]);
+                            normal[i + k] = ((nn[k] * 0.5 + 0.5) * 255.0 + 0.5) as u8;
+                        }
+                        orm[i..i + 3].copy_from_slice(&[thin, rough, grain].map(|v| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
+                    }
+                    if let Some(b) = below {
+                        above = Some(std::mem::replace(&mut here, b));
+                    }
+                }
+            });
+        }
+    });
+    Skin { n, color, normal, orm, cover }
 }
 
 #[cfg(test)]
@@ -220,7 +504,7 @@ mod tests {
         while h.len() % 4 != 0 {
             h.push(b' ');
         }
-        let mut b = b"HBORN1\0\0".to_vec();
+        let mut b = b"HBORN2\0\0".to_vec();
         b.extend((h.len() as u32).to_le_bytes());
         b.extend(h);
         let f = |b: &mut Vec<u8>, v: &[f32]| v.iter().for_each(|x| b.extend(x.to_le_bytes()));
@@ -230,6 +514,8 @@ mod tests {
         f(&mut b, &[0.0; 6]); // at ease: straight
         f(&mut b, &[0.0, 0.0, 0.0, 0.1, 1.0, 0.0, 0.0, 1.2, 0.0, -0.1, 1.0, 0.0]);
         [0u32, 1, 2, 0, 2, 3].iter().for_each(|i| b.extend(i.to_le_bytes()));
+        f(&mut b, &[0.5, 0.1, 0.9, 0.5, 0.5, 0.9, 0.1, 0.5]); // the unwrap: a diamond in the first picture
+        [0u32, 1, 2, 3].iter().for_each(|i| b.extend(i.to_le_bytes()));
         for bone in [1u8, 0, 0, 0] {
             b.extend([bone, 0, 0, 0]);
         }
@@ -275,6 +561,22 @@ mod tests {
         for n in (0..b.len()).step_by(7) {
             assert!(Body::read(&b[..n]).is_err(), "{n}");
         }
+    }
+
+    #[test]
+    fn painted_skin_fills_its_tile_and_measures_itself() {
+        let body = Body::read(&tiny()).unwrap();
+        let tiles = body.tiles();
+        assert_eq!((tiles.len(), tiles[0].0, tiles[0].1.len()), (1, (0, 0), 2));
+        let s = paint_skin(&body, tiles[0].0, &tiles[0].1, &SkinLook::default(), 64);
+        // 0.12 square metres of body on 0.32 of the picture
+        assert!((s.cover - (0.12f32 / 0.32).sqrt()).abs() < 1e-3, "{}", s.cover);
+        let red = |x: usize, y: usize| i32::from(s.color[(y * 64 + x) * 4]) - i32::from(s.color[(y * 64 + x) * 4 + 2]);
+        assert!(red(32, 32) > 30 && red(32, 12) > 30);
+        assert!(s.normal.chunks(4).all(|c| c[2] > 128));
+        let m = Body::piece(&body.mesh(0, &body.shape(), &[]), tiles[0].0, &tiles[0].1);
+        assert_eq!((m.vertices.len(), m.indices.len()), (4, 6));
+        assert!((m.vertices[0].uv[1] - 0.9).abs() < 1e-6, "the picture's top is up");
     }
 
     /// The real file, when it's here (it isn't kept in this repo): `BORN=/path/woman.born cargo test`.
