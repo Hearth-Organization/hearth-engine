@@ -109,7 +109,7 @@ const CLOTHS: [wardrobe::Cloth; 11] = {
 
 fn put_away(pieces: &[wardrobe::Piece], solid: &tailor::Field) -> Vec<u8> {
     let mut b = Vec::new();
-    let mut n = |b: &mut Vec<u8>, x: u32| b.extend(x.to_le_bytes());
+    let n = |b: &mut Vec<u8>, x: u32| b.extend(x.to_le_bytes());
     n(&mut b, solid.d.len() as u32);
     solid.d.iter().for_each(|x| b.extend(x.to_le_bytes()));
     n(&mut b, pieces.len() as u32);
