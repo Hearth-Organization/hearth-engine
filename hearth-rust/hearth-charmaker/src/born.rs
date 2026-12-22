@@ -326,6 +326,22 @@ impl Body {
             let eyes: Vec<Vec3> = self.parts.iter().filter(|p| p.eye).map(|p| p.rest.iter().sum::<Vec3>() / p.rest.len() as f32).collect();
             head.transform_point3(eyes.iter().sum::<Vec3>() / eyes.len().max(1) as f32 + Vec3::new(0.0, 0.0, -0.08))
         };
+        // how deep each hair lies under the others: the outermost hair each way round the head, at each height
+        let place = |p: Vec3| {
+            let d = p - middle;
+            let (a, y) = ((d.x.atan2(d.z) / std::f32::consts::TAU + 0.5) * 72.0, (d.y + 0.6) / 0.022);
+            ((a as i32).rem_euclid(72), y as i32, Vec2::new(d.x, d.z).length().max(d.length() * (d.y > 0.04) as u32 as f32))
+        };
+        let mut outer: std::collections::HashMap<(i32, i32), f32> = Default::default();
+        if sort.starts_with("hair") {
+            for line in h.points.chunks_exact(h.steps).step_by(3) {
+                for p in line {
+                    let (a, y, r) = place(head.transform_point3(*p));
+                    let e = outer.entry((a, y)).or_insert(0.0);
+                    *e = e.max(r);
+                }
+            }
+        }
         for (k, line) in h.points.chunks_exact(h.steps).enumerate() {
             let id = (k as f32 * 0.618_034).fract();
             if id > share {
@@ -334,6 +350,12 @@ impl Body {
             let root = h.roots[k] as usize;
             let shift = shaped[root] - self.parts[0].rest[root];
             let pts: Vec<Vec3> = line.iter().map(|p| clear(head.transform_point3(*p + shift))).collect();
+            let deep = if outer.is_empty() {
+                0.0
+            } else {
+                let under: f32 = pts.iter().map(|p| { let (a, y, r) = place(*p); (outer.get(&(a, y)).map_or(0.0, |o| o - r - 0.004) / 0.022).clamp(0.0, 1.0) }).sum();
+                (under / pts.len() as f32 * 1.3).min(1.0)
+            };
             let base = m.vertices.len() as u32;
             for (i, p) in pts.iter().enumerate() {
                 let t = i as f32 / (h.steps - 1) as f32;
@@ -342,7 +364,7 @@ impl Body {
                 let side = run.cross(eye - *p).normalize_or(Vec3::X) * (width + (tip - width) * t * t) * 0.5;
                 let face = (out - run * out.dot(run) * 0.6).normalize_or(out);
                 // (the engine's strand numbering: its own number, then how far along it)
-                m.vertices.extend([-1.0, 1.0].map(|w| Vertex { pos: (*p + side * w).to_array(), normal: face.to_array(), uv: [(k as f32 * 0.754_877).fract().clamp(0.002, 0.998), t] }));
+                m.vertices.extend([-1.0, 1.0].map(|w| Vertex { pos: (*p + side * w).to_array(), normal: face.to_array(), uv: [(deep * 15.0).round() + (k as f32 * 0.754_877).fract().clamp(0.002, 0.998), t] }));
             }
             for i in 0..h.steps as u32 - 1 {
                 let [a, b, c, d] = [0, 1, 2, 3].map(|q| base + i * 2 + q);
@@ -368,6 +390,8 @@ pub struct SkinLook {
     pub blush: f32,
     pub liner: f32,
     pub shadow: f32,
+    /// A shaved beard's shade and dots, 0 to 1.
+    pub stubble: f32,
     /// The hair's colour, showing through under the brows.
     pub brows: Vec3,
 }
@@ -386,7 +410,7 @@ impl SkinLook {
 
 impl Default for SkinLook {
     fn default() -> SkinLook {
-        SkinLook { tone: Vec3::new(0.66, 0.415, 0.31), warm: Vec3::new(0.58, 0.335, 0.24), blood: Vec3::new(0.54, 0.19, 0.15), lips: Vec3::new(0.42, 0.125, 0.11), lip_color: 0.74, freckles: 0.35, moles: 0.35, blush: 0.5, liner: 0.85, shadow: 0.45, brows: Vec3::new(0.05, 0.028, 0.018) }
+        SkinLook { tone: Vec3::new(0.66, 0.415, 0.31), warm: Vec3::new(0.58, 0.335, 0.24), blood: Vec3::new(0.54, 0.19, 0.15), lips: Vec3::new(0.42, 0.125, 0.11), lip_color: 0.74, freckles: 0.35, moles: 0.35, blush: 0.5, liner: 0.85, shadow: 0.45, stubble: 0.0, brows: Vec3::new(0.05, 0.028, 0.018) }
     }
 }
 
@@ -472,6 +496,7 @@ pub fn paint_skin(body: &Body, tile: (i32, i32), tris: &[[u32; 3]], look: &SkinL
     let step = cover / n as f32;
     // the face's own places, on the resting body: the eyes' middle, how far out they are
     let eye_x = body.parts.iter().filter(|p| p.eye).map(|p| (p.rest.iter().map(|q| q.x).sum::<f32>() / p.rest.len() as f32).abs()).fold(0.032, |_, x| x);
+    let ear_z = body.parts.iter().filter(|p| p.eye).map(|p| p.rest.iter().map(|q| q.z).sum::<f32>() / p.rest.len() as f32).fold(0.11, |_, z| z) - 0.085;
     let eyes = body.parts.iter().filter(|p| p.eye).map(|p| p.rest[0].y).fold(1.5, |_, y| y);
     let pixel = |(k, [u, v]): (u32, [f32; 2])| -> (Vec3, f32, f32, f32, f32) {
         let t = tris[k as usize];
@@ -500,6 +525,15 @@ pub fn paint_skin(body: &Body, tile: (i32, i32), tris: &[[u32; 3]], look: &SkinL
         let glow = |x: f32, y: f32, w: f32, h: f32| (-((side.x - x) / w).powi(2) - ((side.y - y) / h).powi(2)).exp();
         let flush = (glow(eye_x * 1.38, -0.036, 0.017, 0.012) + 0.55 * glow(0.0, -0.044, 0.013, 0.009) + 0.35 * glow(0.0, -0.112, 0.014, 0.010)) * m.face * (1.0 - lip);
         c = c.lerp(look.tone * Vec3::new(0.98, 0.56, 0.54), look.blush * 0.62 * flush);
+        // stubble: jaw, chin and lip, up the side of the jaw to the ear, thin on the cheeks
+        if look.stubble > 0.0 {
+            let y = at.y - eyes;
+            let top = -0.052 + 0.030 * smooth(0.030, 0.062, side.x) - 0.014 * (glow(0.034, -0.055, 0.016, 0.02));
+            let grows = smooth(top + 0.010, top - 0.008, y) * smooth(-0.165, -0.125, y) * smooth(-0.002, 0.022, at.z - ear_z) * m.face * (1.0 - smooth(0.05, 0.4, m.lip)) * (1.0 - 0.6 * glow(0.0, -0.045, 0.008, 0.012));
+            let (d, _) = spots(at * 1150.0, 131);
+            let dot = 1.0 - smooth(0.12, 0.42, d);
+            c = c.lerp(look.brows.lerp(look.tone, 0.35), look.stubble * grows * (0.38 + 0.62 * dot) * (0.7 + 0.5 * clouds(at * 70.0, 141)));
+        }
         // the lids: shade over them, a dark line at the lashes
         c = c.lerp(look.tone * Vec3::new(0.52, 0.33, 0.30), look.shadow * smooth(0.10, 0.62, m.lid) * 0.75);
         c = c.lerp(Vec3::new(0.018, 0.011, 0.010), look.liner * smooth(0.70, 0.90, m.lid));
