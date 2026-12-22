@@ -286,6 +286,20 @@ impl Builder {
             let i = base + k * 2;
             m.indices.extend([i, i + 2, i + 1, i + 1, i + 2, i + 3]);
         }
+        // the boards under the eaves: without them the sky shows through between wall and roof, seen from the street
+        let tile = Surface::Timber.tile();
+        let m = self.mesh(Surface::Timber);
+        let mid = m.vertices.len() as u32;
+        let under = c + Vec3::Z * 0.02;
+        m.vertices.push(Vertex { pos: under.into(), normal: [0.0, 0.0, -1.0], uv: [c.x / tile, c.y / tile] });
+        for k in 0..=segs {
+            let a = k as f32 / segs as f32 * std::f32::consts::TAU;
+            let p = under + Vec3::new(a.cos(), a.sin(), 0.0) * (r * 0.995);
+            m.vertices.push(Vertex { pos: p.into(), normal: [0.0, 0.0, -1.0], uv: [p.x / tile, p.y / tile] });
+        }
+        for k in 0..segs {
+            m.indices.extend([mid, mid + 2 + k, mid + 1 + k]);
+        }
     }
 }
 
@@ -952,5 +966,15 @@ mod tests {
             let d: f32 = (0..3).map(|i| (a[i] - b[i]).abs()).sum();
             assert!(d < 0.08, "{s:?} seam {d}");
         }
+    }
+
+    /// From the street, looking up under a round roof's eaves, there's wood, not sky (the elves' houses, Dec 22 2026).
+    #[test]
+    fn a_round_roof_is_closed_underneath() {
+        let mut b = Builder::new();
+        b.cone(Surface::Slate, Vec3::new(1.0, 2.0, 5.0), 3.0, 6.0, 12);
+        let b = b.finish();
+        let down: f32 = b.parts.iter().flat_map(|(_, m)| m.indices.chunks(3).map(move |t| { let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(m.vertices[i as usize].pos)); -(b - a).cross(c - a).z / 2.0 })).filter(|a| *a > 0.0).sum();
+        assert!(down > 0.93 * std::f32::consts::PI * 9.0 * 0.95, "{down} of {}", std::f32::consts::PI * 9.0);
     }
 }

@@ -1431,6 +1431,16 @@ fn look(name: &str, time: &str) -> Look {
         }
         _ => {}
     }
+    // evening anywhere: the continent's own sky and haze warmed, a low gold sun, violet shade
+    if evening && name != "valdmere" {
+        let to = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t);
+        lk.sky.zenith = to(lk.sky.zenith, [0.10, 0.18, 0.46], 0.75);
+        lk.sky.horizon = to(lk.sky.horizon, [1.0, 0.70, 0.50], 0.85);
+        lk.fog.color = to(lk.fog.color, [0.94, 0.72, 0.62], 0.80);
+        lk.fog.sun_glow = lk.fog.sun_glow.max(0.5);
+        lk.sun = Sun { direction: Vec3::new(0.75, 0.45, -0.24).normalize(), color: [1.0, 0.76, 0.52], intensity: lk.sun.intensity };
+        lk.ambient = to(lk.ambient, [0.38, 0.33, 0.44], 0.75);
+    }
     // wet rock: the region's rock darker, a touch greener
     let (rb, rd, rl) = kinds[ROCK];
     let wet = |c: [f32; 3]| [c[0] * 0.5, c[1] * 0.52, c[2] * 0.5];
@@ -1612,7 +1622,18 @@ struct Ground {
     look: std::sync::Arc<Look>,
     half: f64,
     pages: u32,
-    pics: Vec<(Vec<u8>, usize, f32, [f32; 3])>,
+    /// Each kind's picture at every size (halved each time), its width, how many metres it covers, its middle colour.
+    pics: Vec<(Vec<Vec<[f32; 3]>>, usize, f32, [f32; 3])>,
+}
+
+/// A repeating picture between its texels, at (u, v) in repeats.
+fn between(pic: &[[f32; 3]], n: usize, u: f64, v: f64) -> [f32; 3] {
+    let (x, y) = (u.rem_euclid(1.0) * n as f64 - 0.5, v.rem_euclid(1.0) * n as f64 - 0.5);
+    let (xi, yi) = (x.floor(), y.floor());
+    let (fx, fy) = ((x - xi) as f32, (y - yi) as f32);
+    let at = |a: i64, b: i64| pic[((yi as i64 + b).rem_euclid(n as i64) as usize) * n + (xi as i64 + a).rem_euclid(n as i64) as usize];
+    let (a, b, c, d) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+    [0, 1, 2].map(|k| (a[k] * (1.0 - fx) + b[k] * fx) * (1.0 - fy) + (c[k] * (1.0 - fx) + d[k] * fx) * fy)
 }
 
 impl Ground {
@@ -1718,7 +1739,9 @@ impl Ground {
             w[k] += a;
         };
         if cov.wood[at] > 0 {
-            blend(w, LITTER, 0.82);
+            // (no leaves lie on a cliff: the rock shows)
+            let lies = 0.82 * (1.0 - w[ROCK]);
+            blend(w, LITTER, lies);
         }
         // inside a walled town: paving and packed earth; in a village's middle: worn earth
         let mut walled = false;
@@ -1853,16 +1876,29 @@ impl hearth_render::vt::PageSource for Ground {
                         continue;
                     }
                     let (pic, pn, metres, avg) = &self.pics[k];
-                    let p = if texel > metres / 4.0 {
+                    let p = if texel > metres / 5.0 {
                         *avg
                     } else {
                         // rows and ruts follow the field's or road's way; the rest lie as they are
                         let (ux, uy) = if matches!(k, WHEAT | CROP | PLOWED | TRACK | COBBLE) { (wx * ca + wy * sa, -wx * sa + wy * ca) } else { (wx, wy) };
-                        let u = (ux as f32 / metres).rem_euclid(1.0);
-                        let v = 1.0 - (uy as f32 / metres).rem_euclid(1.0);
-                        let (ix, iy) = (((u * *pn as f32) as usize).min(pn - 1), ((v * *pn as f32) as usize).min(pn - 1));
-                        let o = (iy * pn + ix) * 4;
-                        [pic[o] as f32, pic[o + 1] as f32, pic[o + 2] as f32]
+// the size of the picture whose texels are as big as the page's: a picture finer than that broke
+                        // up into a weave of dots
+                        let size = (texel * *pn as f32 / metres).max(1.0).log2();
+                        let level = (size.round() as usize).min(pic.len() - 1);
+                        let (m, mn) = (&pic[level], (pn >> level).max(1));
+                        let near = between(m, mn, ux / *metres as f64, -uy / *metres as f64);
+                        // the same picture turned and larger, one or the other in drifting patches: no repeat to see
+                        // (rows, ruts and cobbles keep their way)
+                        let mut p = near;
+                        if !matches!(k, WHEAT | CROP | PLOWED | TRACK | COBBLE) {
+                            let (tx, ty) = ((ux * 0.788 + uy * 0.616) * 0.618, (uy * 0.788 - ux * 0.616) * 0.618);
+                            let other = between(m, mn, tx / *metres as f64 + 0.37, -ty / *metres as f64 + 0.71);
+                            let t = ((fbm(ux / (*metres as f64 * 0.9), uy / (*metres as f64 * 0.9), 311 + k as u64, 2) - 0.5) * 6.0 + 0.5).clamp(0.0, 1.0) as f32;
+                            p = [0, 1, 2].map(|i| near[i] * (1.0 - t) + other[i] * t);
+                        }
+                        // far off only its middle colour is left, faded to so there's no line where it changes
+                        let gone = ((size - 3.0) / 3.5).clamp(0.0, 1.0);
+                        [0, 1, 2].map(|i| p[i] + (avg[i] - p[i]) * gone)
                     };
                     for ch in 0..3 {
                         c[ch] += p[ch] * w[k];
@@ -2168,7 +2204,7 @@ fn main() {
     };
     eprintln!("ground built ({:.0} s)", t0.elapsed().as_secs_f32());
 
-    let pics: Vec<(Vec<u8>, usize, f32, [f32; 3])> = (0..KINDS).map(|k| {
+    let pics: Vec<(Vec<Vec<[f32; 3]>>, usize, f32, [f32; 3])> = (0..KINDS).map(|k| {
         let n = 512;
         let p = painted(k, &lk, n);
         let metres = match k { ROCK => 10.0, SNOW => 8.0, COBBLE => 4.0, TRACK => 4.5, WHEAT | CROP => 9.0, PLOWED => 7.0, _ => 6.0 };
@@ -2178,7 +2214,15 @@ fn main() {
                 avg[ch] += c[ch] as f32;
             }
         }
-        (p, n, metres, avg.map(|v| v / (n * n) as f32))
+        let mut sizes = vec![p.chunks(4).map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect::<Vec<_>>()];
+        let mut m = n;
+        while m > 4 {
+            let big = sizes.last().unwrap();
+            let h = m / 2;
+            sizes.push((0..h * h).map(|i| { let (x, y) = (i % h * 2, i / h * 2); [0, 1, 2].map(|k| (big[y * m + x][k] + big[y * m + x + 1][k] + big[(y + 1) * m + x][k] + big[(y + 1) * m + x + 1][k]) * 0.25) }).collect());
+            m = h;
+        }
+        (sizes, n, metres, avg.map(|v| v / (n * n) as f32))
     }).collect();
     let ground = std::sync::Arc::new(Ground { land: land.clone(), look: lk.clone(), half, pages: 1024, pics });
     let picture = |half_m: f64, n: usize| -> Vec<u8> {
