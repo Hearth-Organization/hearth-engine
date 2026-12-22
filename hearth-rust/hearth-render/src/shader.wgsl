@@ -415,7 +415,7 @@ fn relief_uv(uv: vec2<f32>, v: vec3<f32>, n: vec3<f32>, dp1: vec3<f32>, dp2: vec
     let dp1perp = cross(n, dp1);
     let t = dp2perp * duv1.x + dp1perp * duv2.x;
     let b = -(dp2perp * duv1.y + dp1perp * duv2.y);
-    let scale = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-12));
+    let scale = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-34));
     // The view in the surface's own directions, and how far the picture moves for 1 m of depth.
     let tt = t * scale;
     let bb = b * scale;
@@ -450,7 +450,8 @@ fn bumped(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, dp1: vec3<f32>, dp2: vec3<f
     let t = dp2perp * duv1.x + dp1perp * duv2.x;
     // glTF's texture coordinates run downwards, so the second direction is flipped.
     let b = -(dp2perp * duv1.y + dp1perp * duv2.y);
-    let scale = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-12));
+    // (never cut off by a floor meant for zero: close up, a pixel's steps are millionths, and bumps used to vanish)
+    let scale = inverseSqrt(max(max(dot(t, t), dot(b, b)), 1e-34));
     return normalize(t * scale * tn.x + b * scale * tn.y + n * tn.z);
 }
 
@@ -654,6 +655,10 @@ fn g_smith(nv: f32, nl: f32, r: f32) -> f32 {
 // coordinates lie on the surface (along them: v), and a strand's own shift of its shine.
 var<private> thread_dir: vec3<f32>;
 var<private> thread_shift: f32;
+// (skin: its facing without pores and creases, and how thin it is here)
+var<private> skin_round: vec3<f32>;
+var<private> skin_thin: f32;
+var<private> skin_dark: f32;
 
 // Cloth: threads. Silky cloth's shine is narrow along its threads and wide across them (GGX, stretched); fuzz (wool,
 // velvet, cotton's down) glows toward the edges (Charlie sheen); thin cloth lets some light through from behind.
@@ -675,7 +680,7 @@ fn shade_cloth(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance:
     let d = min(keep, 1.0) / (PI * at * ab * max(q * q, 1.0e-4));
     // threads shine in their own colour a little (dyed fibre), metal thread wholly
     let f0 = mix(mix(vec3<f32>(0.04), albedo * 0.35 + vec3<f32>(0.03), silky * 0.8), albedo, metallic);
-    let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+    let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - clamp(dot(h, v), 0.0, 1.0), 5.0);
     let spec = d * g_smith(nv, max(nl, 0.0001), rough) * f / (4.0 * nv * max(nl, 0.0001));
     // fuzz
     let sr = 0.38;
@@ -709,12 +714,71 @@ fn shade_strand(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance
     let ndl = dot(n, l);
     // the hair in front of a strand shades it: only what faces the light shines
     let face = smoothstep(-0.25, 0.45, ndl);
-    let fr = 0.045 + 0.95 * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+    let fr = 0.045 + 0.95 * pow(1.0 - clamp(dot(h, v), 0.0, 1.0), 5.0);
     let glint = 0.55 + 0.9 * thread_shift * thread_shift;
     let tint = pow(max(albedo, vec3<f32>(0.001)), vec3<f32>(0.6));
     let body = max((ndl + 0.45) / 2.1, 0.0) * sin_l;
     let back = pow(max(dot(-v, l), 0.0), 6.0) * object.motion.z;
     return (vec3<f32>(m1 * fr * 0.20) * face + tint * m2 * 0.055 * glint * face + albedo / PI * body * 1.15 + tint * albedo * back * 0.9) * radiance * mix(1.0, sin_l, 0.4);
+}
+
+// Skin seen closer than any picture is sharp: the real grain of it, worked out where it's looked at. Pores and the fine
+// lines that run between them, as a height in millimetres, `q` in millimetres over the skin.
+fn skin_hash(p: vec2<f32>) -> vec3<f32> {
+    let q = vec3<f32>(dot(p, vec2<f32>(127.1, 311.7)), dot(p, vec2<f32>(269.5, 183.3)), dot(p, vec2<f32>(419.2, 371.9)));
+    return fract(sin(q) * 43758.5453);
+}
+fn skin_cells(q: vec2<f32>) -> vec2<f32> {
+    // the nearest two cell middles: how far the nearest is, and how near the line between them is
+    let c = floor(q);
+    var a = 9.0;
+    var b = 9.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let i = c + vec2<f32>(f32(x), f32(y));
+            let h = skin_hash(i);
+            let d = distance(q, i + 0.15 + 0.7 * h.xy) ;
+            if (d < a) {
+                b = a;
+                a = d;
+            } else if (d < b) {
+                b = d;
+            }
+        }
+    }
+    return vec2<f32>(a, b - a);
+}
+fn skin_grain(q: vec2<f32>) -> f32 {
+    let big = skin_cells(q / 0.62);
+    let small = skin_cells(vec2<f32>(q.x * 0.9 + q.y * 0.3, q.y - q.x * 0.2) / 0.27 + 7.3);
+    // soft little pillows with creases between them, a pit where the larger ones meet a hair
+    return 0.030 * smoothstep(0.0, 0.42, big.y) - 0.045 * (1.0 - smoothstep(0.04, 0.24, big.x)) + 0.013 * smoothstep(0.0, 0.40, small.y);
+}
+
+// Living skin. Light sinks in and comes out a little way off, red the furthest, so each colour is spread by its own
+// width and sees its own share of the pores (red almost none); two shines, a broad soft one and a tighter one from the
+// oil on top; thin places (ears, nostrils, fingers) glow red with a light behind them; pale down catches grazing light.
+fn shade_skin(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, rough: f32, spread: f32) -> vec3<f32> {
+    let round = skin_round;
+    let lr = dot(normalize(mix(n, round, 0.60)), l);
+    let lg = dot(normalize(mix(n, round, 0.25)), l);
+    let lb = dot(n, l);
+    let w = vec3<f32>(0.42, 0.17, 0.09);
+    let soaked = clamp((vec3<f32>(lr, lg, lb) + w) / ((vec3<f32>(1.0) + w) * (vec3<f32>(1.0) + w)), vec3<f32>(0.0), vec3<f32>(1.0));
+    let nl = max(lb, 0.0);
+    let nv = clamp(dot(n, v), 0.0001, 1.0);
+    let nh = max(dot(n, h), 0.0);
+    let f = 0.028 + 0.972 * pow(1.0 - clamp(dot(h, v), 0.0, 1.0), 5.0);
+    let a1 = clamp(rough * rough, 0.01, 1.0);
+    let a2 = clamp(rough * rough * 0.36, 0.01, 1.0);
+    let w1 = clamp(a1 + spread * 0.5, 0.0, 1.0);
+    let w2 = clamp(a2 + spread * 0.5, 0.0, 1.0);
+    let lobes = d_ggx(nh, w1) * (a1 / w1) * (a1 / w1) * 0.84 + d_ggx(nh, w2) * (a2 / w2) * (a2 / w2) * 0.16;
+    let shine = lobes * g_smith(nv, max(nl, 0.0001), rough) * f / (4.0 * nv * max(nl, 0.0001)) * (0.4 + 2.0 * object.kind.y);
+    let down = pow(1.0 - nv, 4.0) * 0.16 * object.kind.y;
+    let behind = pow(clamp(dot(v, -normalize(l + round * 0.4)), 0.0, 1.0), 3.0) + 0.35 * clamp(-dot(round, l), 0.0, 1.0);
+    let glow = object.scatter.rgb * behind * skin_thin * object.motion.z * 0.55;
+    return ((1.0 - f) * albedo / PI * soaked + vec3<f32>(shine * nl) + albedo * down * nl + glow * albedo / PI) * radiance;
 }
 
 fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough: f32) -> vec3<f32> {
@@ -751,11 +815,14 @@ fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, alb
     if (kind == 8u) {
         return shade_strand(n, v, l, h, radiance, albedo, rough, spread);
     }
+    if (kind == 2u && object.kind.y > 0.0) {
+        return shade_skin(n, v, l, h, radiance, albedo, rough, spread);
+    }
     let nl = max(dot(n, l), 0.0);
-    let nv = max(dot(n, v), 0.0001);
+    let nv = clamp(dot(n, v), 0.0001, 1.0);
     let nh = max(dot(n, h), 0.0);
     let f0 = mix(vec3<f32>(0.04), albedo, metallic);
-    let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+    let f = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - clamp(dot(h, v), 0.0, 1.0), 5.0);
     let a = rough * rough;
     let wide = clamp(a + spread * 0.5, 0.0, 1.0);
     let keep = (a / max(wide, 0.0001)) * (a / max(wide, 0.0001));
@@ -767,20 +834,11 @@ fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, alb
         let wrap = 0.5;
         let soaked = max((dot(n, l) + wrap) / (1.0 + wrap), 0.0) - nl;
         lit += kd * albedo / PI * object.scatter.rgb * max(soaked, 0.0) * radiance;
-        if (object.kind.y > 0.0) {
-            // Skin's sheen (the clear coat's strength): a second, tighter shine from the oil on top of the wide one,
-            // and the pale down that catches light at the edge of a cheek.
-            let a2 = clamp(a * 0.30 + spread * 0.5, 0.01, 1.0);
-            let keep2 = (a * 0.30 / a2) * (a * 0.30 / a2);
-            let oil = d_ggx(nh, a2) * keep2 * g_smith(nv, max(nl, 0.0001), rough) * 0.028 / (4.0 * nv * max(nl, 0.0001));
-            let down = pow(1.0 - nv, 4.0) * 0.10;
-            lit += (vec3<f32>(oil * object.kind.y) + albedo * down * object.kind.y) * radiance * nl;
-        }
     }
     if ((kind == 1u || kind == 3u) && object.kind.y > 0.0) {
         // A clear coat (enhanced, the eye's cornea): a second glossy layer on top.
         let cc_a = 0.05;
-        let fc = 0.04 + 0.96 * pow(1.0 - max(dot(h, v), 0.0), 5.0);
+        let fc = 0.04 + 0.96 * pow(1.0 - clamp(dot(h, v), 0.0, 1.0), 5.0);
         let cc = d_ggx(nh, max(cc_a, spread * 0.5)) * g_smith(nv, nl, 0.2) * fc / (4.0 * nv * max(nl, 0.0001));
         lit = lit * (1.0 - fc * object.kind.y) + vec3<f32>(cc * object.kind.y) * radiance * nl;
     }
@@ -1069,6 +1127,19 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
     // (toon cut-outs keep their mesh's facing on both sides: a painted crown shades as one mass)
     let keep_side = u32(object.kind.x + 0.5) == 6u && object.motion.y > 0.0;
     var n = normalize(i.normal) * select(-1.0, 1.0, facing || keep_side);
+    if (u32(object.kind.x + 0.5) == 2u && object.kind.y > 0.0 && object.relief.x > 0.0 && object.relief.y < 0.5) {
+        // (`height_scale` is how many metres of skin the picture covers, top to bottom)
+        let q = suv * object.relief.x * 1000.0;
+        let far = max(length(duv1), length(duv2)) * object.relief.x * 1000.0;
+        let near = 1.0 - smoothstep(0.05, 0.22, far);
+        if (near > 0.0) {
+            let e = max(far, 0.02);
+            let h = skin_grain(q);
+            let slope = vec2<f32>(skin_grain(q + vec2<f32>(e, 0.0)) - h, skin_grain(q + vec2<f32>(0.0, e)) - h) / e;
+            nm = vec3<f32>(nm.x - slope.x * near * nm.z * 0.75, nm.y + slope.y * near * nm.z * 0.75, nm.z);
+            skin_dark = near * clamp(0.02 - h, 0.0, 0.05) * 7.0;
+        }
+    }
     if (object.params.z > 0.5) {
         n = bumped(n, i.world, suv, dp1, dp2, duv1, duv2, nm);
     }
@@ -1202,6 +1273,10 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
     rough = clamp(surf.rough, 0.04, 1.0);
     metallic = clamp(surf.metallic, 0.0, 1.0);
     n = normalize(surf.normal);
+    skin_round = normalize(i.normal) * select(-1.0, 1.0, facing);
+    skin_thin = mr.r;
+    // (light is lost in the pores, the blue of it first)
+    albedo *= vec3<f32>(1.0) - skin_dark * vec3<f32>(0.7, 1.0, 1.1);
     if (object.kind.x > 6.5) {
         // cloth and strands: which way the threads run here (v of the picture coordinates), laid flat on the surface
         // (against the smooth facing, not each triangle's own, or silk's shine breaks up into facets)
@@ -1242,7 +1317,7 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
     if (u32(object.kind.x + 0.5) == 6u) {
         let l = normalize(-frame.sun_dir.xyz);
         let ndl = dot(n, l);
-        let nv = max(dot(n, v), 0.0);
+        let nv = clamp(dot(n, v), 0.0, 1.0);
         var lit = 0.0;
         if (frame.sun_color.a > 0.0) {
             let vis = smoothstep(0.35, 0.65, sun_visible(i.world, n, i.clip.xy));
@@ -1346,11 +1421,11 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
     }
     if (env) {
         let f0 = mix(vec3<f32>(0.04), albedo, metallic);
-        let nv = max(dot(n, v), 0.0);
+        let nv = clamp(dot(n, v), 0.0, 1.0);
         let fres = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) * pow(1.0 - nv, 5.0);
         if (object.kind.x > 7.5) {
             // hair: soft light from all round, and a faint streaky mirror of what's round it
-            let tn = normalize(n - thread_dir * dot(n, thread_dir));
+            let tn = normalize(n - thread_dir * dot(n, thread_dir) * 0.999);
             let r = reflect(-v, normalize(tn + v * 0.35));
             c += (albedo * irradiance * 0.95 + (vec3<f32>(0.03) + pow(max(albedo, vec3<f32>(0.001)), vec3<f32>(0.6)) * 0.05) * mix(sky(r), irradiance, 0.45) * (0.6 + 0.8 * thread_shift)) * open;
         } else if (object.kind.x > 6.5) {
@@ -1365,13 +1440,20 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
             let mirror = select(reflected, round_it, frame.sky_zenith.w > 0.5 && frame.probe_count.x < 0.5);
             c += ((vec3<f32>(1.0) - fe) * (1.0 - metallic) * albedo * irradiance + fe * mirror + object.scatter.rgb * irradiance * pow(1.0 - nv, 3.0) * 0.55) * open;
         } else {
-            c += ((vec3<f32>(1.0) - fres) * (1.0 - metallic) * albedo * irradiance + fres * reflected) * open;
+            let soft_skin = object.kind.x > 1.5 && object.kind.x < 2.5 && object.kind.y > 0.0;
+            c += ((vec3<f32>(1.0) - fres) * (1.0 - metallic) * albedo * irradiance + fres * reflected * select(1.0, 0.5, soft_skin)) * open;
         }
     } else {
         c += frame.ambient.rgb * albedo * open;
     }
     if (frame.sun_color.a > 0.0) {
-        c += shade(n, v, normalize(-frame.sun_dir.xyz), frame.sun_color.rgb, albedo, metallic, rough) * sun_visible(i.world, n, i.clip.xy);
+        let seen = sun_visible(i.world, n, i.clip.xy);
+        var lit_by = vec3<f32>(seen);
+        if (object.kind.x > 1.5 && object.kind.x < 2.5 && object.kind.y > 0.0) {
+            // a shadow's edge on skin is red: light soaks in under it (and through what's thin)
+            lit_by = max(vec3<f32>(pow(seen, 0.55), seen, pow(seen, 1.2)), vec3<f32>(skin_thin * object.motion.z * 0.5));
+        }
+        c += shade(n, v, normalize(-frame.sun_dir.xyz), frame.sun_color.rgb, albedo, metallic, rough) * lit_by;
     }
     let count = u32(frame.counts.x);
     // the nearest lamps' shadows, ray traced this frame (graphics cards with ray tracing): green, blue, alpha
@@ -1397,7 +1479,7 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
     var alpha = clamp(surf.alpha, 0.0, 1.0);
     if (u32(object.kind.x + 0.5) == 5u) {
         // Thin glass: see-through face on, a mirror at a glance (more of what it reflects, less of what's behind).
-        let fres = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+        let fres = 0.04 + 0.96 * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 5.0);
         alpha = clamp(mix(alpha, 1.0, fres), 0.0, 1.0);
         if (object.kind.y > 0.0) {
             // its shine shown in full however clear it is (the wet front of an eye)

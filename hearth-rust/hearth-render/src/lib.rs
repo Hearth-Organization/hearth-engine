@@ -140,7 +140,9 @@ pub struct Material {
     /// (Kajiya-Kay: the shine runs along strands; the mesh's normals are the strands' direction), glass (thin and
     /// clear: mostly reflection at a glance, see-through face on; give it some see-through alpha).
     pub kind: MaterialKind,
-    /// The clear coat's strength (enhanced and eye: 0 none, 1 a glossy varnish).
+    /// The clear coat's strength (enhanced and eye: 0 none, 1 a glossy varnish; skin: its oil's shine, and above 0 it's
+    /// drawn as living skin, the red of its rough-metal picture then being how thin it is: 1 an ear, 0 a forehead;
+    /// glass: its shine shown in full however clear it is).
     pub clear_coat: f32,
     /// Skin: the colour light comes out as after soaking in (linear), and an occlusion picture of its own (red
     /// channel: how open each point is to light from all round).
@@ -169,7 +171,7 @@ pub struct Material {
     /// Toon materials: the colour the shadow side is painted (times the colour picture), as VRM models (VRoid
     /// Studio) give it; none: the scene's own cool shadow tone.
     pub shade: Option<[f32; 3]>,
-    /// Cloth and strands: how much light comes through from behind (0 none, 1 thin linen, lace, fine hair).
+    /// Cloth, strands and skin: how much light comes through from behind (0 none, 1 thin linen, lace, fine hair).
     pub through: f32,
 }
 
@@ -2590,7 +2592,7 @@ impl Renderer {
             // no height map: flat at the lowest (the white stand-in reads as 1)
             motion: [m.sway.max(0.0), m.alpha_cutoff.clamp(0.0, 1.0), match m.kind {
                 MaterialKind::Toon => m.clear_coat.clamp(0.0, 2.0),
-                MaterialKind::Cloth | MaterialKind::Strands => m.through.clamp(0.0, 1.0),
+                MaterialKind::Cloth | MaterialKind::Strands | MaterialKind::Skin => m.through.clamp(0.0, 1.0),
                 _ => 0.0,
             }, if m.kind == MaterialKind::Toon { m.painted_detail.clamp(0.0, 1.0) } else { 0.0 }],
             prev_model: prev.to_cols_array_2d(),

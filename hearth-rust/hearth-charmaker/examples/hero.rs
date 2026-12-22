@@ -28,28 +28,34 @@ fn body(data: &Path) -> Result<Human, String> {
 }
 
 const FACE: &[(&str, f32)] = &[
-    ("*eyes/eye-scale-incr", 0.40),
+    ("*eyes/eye-scale-incr", 0.55),
+    ("forehead/forehead-scale-vert-decr", 0.5),
     ("*eyes/eye-height2-incr", 0.15),
     ("*eyes/eye-corner2-up", 0.35),
     ("nose/nose-scale-horiz-decr", 0.35),
     ("nose/nose-scale-vert-decr", 0.25),
     ("nose/nose-volume-decr", 0.45),
     ("nose/nose-nostrils-width-decr", 0.75),
-        ("mouth/mouth-angles-up", 0.55),
+        ("mouth/mouth-angles-up", 0.35),
     ("mouth/mouth-upperlip-volume-incr", 0.35),
     ("mouth/mouth-lowerlip-volume-incr", 0.25),
     ("nose/nose-point-up", 0.35),
+    ("nose/nose-point-width-decr", 0.45),
     ("chin/chin-jaw-drop-decr", 0.5),
-    ("chin/chin-width-decr", 0.45),
-    ("chin/chin-triangle", 0.35),
-    ("head/head-oval", 0.45),
+    ("chin/chin-width-decr", 0.10),
+    ("chin/chin-triangle", 0.10),
+    ("*cheek/cheek-volume-incr", 0.45),
+    ("*cheek/cheek-inner-incr", 0.35),
+    ("nose/nose-width1-decr", 0.4),
+    ("nose/nose-width2-decr", 0.4),
+    ("head/head-oval", 0.30),
     ("head/head-scale-horiz-decr", 0.50),
     ("head/head-age-decr", 0.35),
     ("*eyes/eye-bag-decr", 0.9),
     ("mouth/mouth-laugh-lines-out", 0.5),
-    ("expression/units/caucasian/eye-left-slit", 0.62),
-    ("expression/units/caucasian/eye-right-slit", 0.62),
-    ("expression/units/caucasian/mouth-corner-puller", 0.35),
+    ("expression/units/caucasian/eye-left-slit", 0.40),
+    ("expression/units/caucasian/eye-right-slit", 0.40),
+    ("expression/units/caucasian/mouth-corner-puller", 0.18),
     ("*cheek/cheek-bones-decr", 0.3),
 ];
 
@@ -64,8 +70,8 @@ fn dress(scene: &mut hearth_render::Scene, r: &mut Renderer, pieces: Vec<wardrob
             .or_insert_with(|| {
                 let (f, silky, fuzz, through) = match p.cloth {
                     Cloth::Linen => (fabric::linen(), 0.0, [0.05; 3], 0.30),
-                    Cloth::Wool => (fabric::wool(vec3(0.022, 0.085, 0.095), vec3(0.016, 0.055, 0.07)), 0.0, [0.02, 0.04, 0.04], 0.0),
-                    Cloth::Satin => (fabric::satin(512, vec3(0.115, 0.006, 0.014), vec3(0.07, 0.004, 0.012), 0.40), 0.9, black, 0.05),
+                    Cloth::Wool => (fabric::cloth(1024, fabric::Weave::Twill, 24, 0.000_95, fabric::Yarn { warp: vec3(0.022, 0.085, 0.095), weft: vec3(0.016, 0.055, 0.07), full: 1.0, uneven: 0.55, twist: 1.0, rough: 0.86 }), 0.0, [0.02, 0.04, 0.04], 0.0),
+                    Cloth::Satin => (fabric::satin(512, vec3(0.115, 0.006, 0.014), vec3(0.07, 0.004, 0.012), 0.50), 0.9, black, 0.05),
                     Cloth::Knit => (fabric::knit(512, 8, 0, 0.0032, fabric::Yarn { warp: vec3(0.10, 0.085, 0.075), weft: vec3(0.075, 0.062, 0.055), full: 1.0, uneven: 0.6, twist: 1.0, rough: 0.9 }), 0.0, [0.03; 3], 0.0),
                     Cloth::Leather => (fabric::leather(1024, 0.08, 0.0012, vec3(0.13, 0.052, 0.022), 0.6, 0.46), 0.0, black, 0.0),
                     Cloth::DarkLeather => (fabric::leather(1024, 0.08, 0.0011, vec3(0.060, 0.026, 0.014), 0.6, 0.42), 0.0, black, 0.0),
@@ -139,7 +145,9 @@ fn main() {
     };
     let plain = portrait::marks(&before);
     let spots: Vec<(glam::Vec3, f32, f32)> = m0.eyes.iter().flat_map(|e| { let s = e.x.signum(); [(*e + vec3(s * 0.004, -0.030, 0.012), 0.024, 0.55), (*e + vec3(-s * 0.012, -0.024, 0.012), 0.016, 0.5), (m0.mouth + vec3(s * 0.036, 0.010, -0.012), 0.020, 0.5), (m0.mouth + vec3(s * 0.034, -0.012, -0.014), 0.018, 0.5)] }).collect();
-    portrait::soften(&mut her, &spots, 6);
+    // ... and the hard lines round the sockets and beside the bridge of the nose
+    let spots: Vec<_> = spots.into_iter().chain(m0.eyes.iter().flat_map(|e| { let s = e.x.signum(); [(*e + vec3(-s * 0.020, 0.008, 0.014), 0.018, 0.6), (*e + vec3(s * 0.004, 0.024, 0.012), 0.020, 0.45), (*e + vec3(s * 0.030, 0.004, -0.004), 0.018, 0.45)] })).chain([(m0.nose, 0.011, 0.35)]).collect();
+    portrait::soften(&mut her, &spots, 8);
     println!("mouth before: {:?} {:?}", m0.mouth, plain.mouth);
     let sculpt = portrait::ideal(&m0, 1.0);
     for p in &mut her.points {
@@ -188,14 +196,17 @@ fn main() {
         std::fs::write(&file, pack(&s)).unwrap();
         s
     };
-    let pieces = wardrobe::adventurer(&her, &mut solid, &mut keep);
+    // (FACE: only head and hands, for quick looks at the face)
+    let pieces = if std::env::var("FACE").is_ok() { Vec::new() } else { wardrobe::adventurer(&her, &mut solid, &mut keep) };
     println!("dressed in {:.1} s, {} triangles", t0.elapsed().as_secs_f32(), pieces.iter().map(|p| p.mesh.indices.len() / 3).sum::<usize>());
     let style = strands::Style::default();
     let locks = strands::grow(&style, &crown, &solid, 5);
+    let mut locks = locks;
+    locks.extend(strands::fringe(&style, &crown, &solid, 30, 21));
     let mane = strands::comb(&locks, if quick { 0.4 } else { 1.0 }, if quick { 0.000_55 } else { 0.000_30 }, 26, &solid, crown.middle, 11);
     println!("hair: {} locks, {} triangles, {:.1} s", locks.len(), mane.indices.len() / 3, t0.elapsed().as_secs_f32());
     let t = std::time::Instant::now();
-    let painted = portrait::paint_skin(&her, &skin, &rest, &plain, &m, &lids[0], &paint, if quick { 2048 } else { 4096 });
+    let painted = portrait::paint_skin(&her, &skin, &rest, &plain, &m, &lids[0], &paint, std::env::var("SKIN").ok().and_then(|x| x.parse().ok()).unwrap_or(if quick { 2048 } else { 4096 }));
     let painted_hands = portrait::paint_skin(&her, &hands, &hands_rest, &m0, &m, &lids[0], &paint, if quick { 512 } else { 2048 });
     println!("skin painted in {:.1} s; {:?}", t.elapsed().as_secs_f32(), m);
     if std::env::var("FLAT").is_ok() {
@@ -217,11 +228,6 @@ fn main() {
     dress(&mut scene, &mut r, pieces);
     let iris = portrait::iris_picture(1024, vec3(0.05, 0.16, 0.20), vec3(0.30, 0.42, 0.30));
     let iris = r.add_texture(&iris, 1024, 1024).unwrap();
-    for (e, s) in [(m0.eyes[0], 1.0f32), (m0.eyes[1], -1.0)] {
-        let eye = portrait::eye(e, m0.eye_radius, vec3(s * 0.035, -0.02, 1.0), &sculpt);
-        put(&mut scene, &mut r, &eye.ball, Material { color: [1.0; 4], texture: Some(iris), roughness: 0.45, kind: MaterialKind::Eye, ..Material::default() });
-        put(&mut scene, &mut r, &eye.dome, Material { color: [0.0, 0.0, 0.0, 0.01], roughness: std::env::var("WET").ok().and_then(|x| x.parse().ok()).unwrap_or(0.13), kind: MaterialKind::Glass, clear_coat: 1.0, no_shadow: true, ..Material::default() });
-    }
     let hair = |root: [f32; 3], tip: [f32; 3], rough: f32| Material { color: [root[0], root[1], root[2], 1.0], scatter: tip, roughness: rough, kind: MaterialKind::Strands, clear_coat: 1.0, through: 0.5, double_sided: true, ..Material::default() };
     put(&mut scene, &mut r, &portrait::lashes(&lids, &m, 7), hair([0.010, 0.006, 0.005], [0.006, 0.004, 0.004], 0.7));
     if std::env::var("BALD").is_err() {
@@ -242,6 +248,8 @@ fn main() {
         ("behind", vec3(1.4, 4.0, 1.25), vec3(0.0, 0.0, 0.86), 26.0),
         ("chest", vec3(-0.35, -1.6, 1.42), vec3(0.0, 0.0, 1.27), 21.0),
         ("arm", vec3(-1.1, -1.4, 1.2), vec3(-0.22, -0.12, 1.08), 17.0),
+        ("pores", vec3(m.eyes[1].x, -m.eyes[1].z, m.eyes[1].y) + vec3(-0.16, -0.42, -0.02), vec3(-0.026, -m.eyes[1].z - 0.01, m.eyes[1].y - 0.030), 8.0),
+        ("hand", vec3(-0.75, -1.0, 1.0), vec3(-0.272, -0.225, 0.885), 9.0),
         ("bust", vec3(-0.55, -1.9, 1.62), vec3(0.0, 0.0, 1.46), 21.0),
         ("lace", vec3(-0.15, -0.95, 1.50), vec3(0.0, -0.05, 1.38), 14.0),
         ("hem", vec3(-0.35, -1.5, 0.95), vec3(0.0, -0.1, 0.72), 17.0),
@@ -253,7 +261,18 @@ fn main() {
             continue;
         }
         scene.camera = studio::look(eye, to, fov);
+        // she looks at whoever is looking, as far as eyes turn
+        let seen = vec3(eye.x, eye.z, -eye.y);
+        let worn = scene.objects.len();
+        for (e, s) in [(m0.eyes[0], 1.0f32), (m0.eyes[1], -1.0)] {
+            let at = (seen - e).normalize();
+            let gaze = if at.z > 0.2 { vec3(at.x.clamp(-0.42, 0.42) + s * 0.02, at.y.clamp(-0.2, 0.2), at.z.max(0.3)) } else { vec3(s * 0.035, -0.02, 1.0) };
+            let eye = portrait::eye(e, m0.eye_radius, gaze, &sculpt);
+            put(&mut scene, &mut r, &eye.ball, Material { color: [1.0; 4], texture: Some(iris), roughness: 0.45, kind: MaterialKind::Eye, ..Material::default() });
+            put(&mut scene, &mut r, &eye.dome, Material { color: [0.0, 0.0, 0.0, 0.01], roughness: 0.13, kind: MaterialKind::Glass, clear_coat: 1.0, no_shadow: true, ..Material::default() });
+        }
         let px = studio::shoot(&mut r, &scene, w, h, 2).unwrap();
+        scene.objects.truncate(worn);
         image::save_buffer(format!("{out}/{name}.png"), &px, w, h, image::ColorType::Rgba8).unwrap();
     }
 }

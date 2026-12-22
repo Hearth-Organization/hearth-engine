@@ -129,7 +129,7 @@ pub fn comb(locks: &[Lock], share: f32, width: f32, steps: usize, head: &Field, 
             let b = &bunches[(d.roll() * bunches.len() as f32) as usize % bunches.len()];
             let own = vec2(d.both(), d.both());
             let id = d.roll();
-            let reach = (b.1 * (0.88 + 0.16 * d.roll())).min(1.0);
+            let reach = (b.1 * (0.80 + 0.22 * d.roll())).min(1.0) * (1.0 - 0.22 * d.roll() * d.roll());
             let (wa, wb, wc) = (d.roll() * 6.28, d.roll() * 6.28, 0.6 + d.roll());
             let wander = l.stray * (0.25 + if d.roll() > 0.94 { 3.0 * d.roll() } else { 0.0 });
             let layer = l.deep;
@@ -145,7 +145,7 @@ pub fn comb(locks: &[Lock], share: f32, width: f32, steps: usize, head: &Field, 
                     let mid = along(&line, t);
                     let side = frames[j].0.lerp(frames[j + 1].0, f);
                     let up = frames[j].1.lerp(frames[j + 1].1, f);
-                    let together = smooth(0.15, 1.0, t) * 0.78;
+                    let together = smooth(0.15, 1.0, t) * 0.90;
                     let q = own.lerp(b.0, together);
                     let half = three(l.half, t).max(0.0004);
                     // rounded across: thickest in the middle, the edges tucked in
@@ -186,7 +186,7 @@ impl Crown {
         let q = p - self.middle;
         let a = q.x.abs().atan2(q.z).to_degrees();
         // the hairline's height round the head: forehead, temple, before the ear, over it, behind it, nape
-        const LINE: [(f32, f32); 9] = [(0.0, 0.060), (22.0, 0.063), (42.0, 0.052), (56.0, 0.030), (74.0, 0.004), (88.0, 0.016), (108.0, -0.004), (135.0, -0.038), (180.0, -0.056)];
+        const LINE: [(f32, f32); 9] = [(0.0, 0.047), (22.0, 0.049), (42.0, 0.041), (56.0, 0.024), (74.0, 0.004), (88.0, 0.016), (108.0, -0.004), (135.0, -0.038), (180.0, -0.056)];
         let k = LINE.iter().rposition(|l| l.0 <= a).unwrap_or(0).min(LINE.len() - 2);
         let t = (a - LINE[k].0) / (LINE[k + 1].0 - LINE[k].0);
         let high = LINE[k].1 + (LINE[k + 1].1 - LINE[k].1) * t * t * (3.0 - 2.0 * t);
@@ -209,7 +209,7 @@ pub struct Style {
 
 impl Default for Style {
     fn default() -> Style {
-        Style { long: [0.60, 0.44], body: 0.012, wave: [0.013, 0.17], locks: 300, hairs: 110 }
+        Style { long: [0.60, 0.44], body: 0.019, wave: [0.013, 0.17], locks: 300, hairs: 110 }
     }
 }
 
@@ -243,7 +243,8 @@ pub fn grow(s: &Style, crown: &Crown, solid: &Field, seed: u32) -> Vec<Lock> {
         let long = long * (0.86 + 0.22 * d.roll()) + 0.06 * smooth(0.02, 0.10, high);
         // away from the parting and back off the face
         let back = 0.55 + 1.1 * smooth(0.55, 0.9, front) * (1.0 - smooth(0.02, 0.07, high));
-        let mut dir = vec3(over * 1.0, 0.25 * smooth(0.04, 0.0, high) + 0.15, -back).normalize();
+        let behind = smooth(0.01, -0.05, q.z);
+        let mut dir = vec3(over * (1.0 - 0.80 * behind), 0.25 * smooth(0.04, 0.0, high) + 0.15 - 0.75 * behind, -back * (1.0 - 0.4 * behind)).normalize();
         let phase = noise1(turn * 2.2 + 3.0) * 9.0 + d.bell() * 0.35;
         let step = 0.012;
         let n = (long / step) as usize;
@@ -278,16 +279,24 @@ pub fn grow(s: &Style, crown: &Crown, solid: &Field, seed: u32) -> Vec<Lock> {
             let low = crown.eyes - 0.14 - p.y;
             let beside = smooth(crown.eyes - 0.02, crown.eyes - 0.10, p.y);
             if beside > 0.0 {
-                let to = if turn.abs() < 1.25 { 0.055 } else { -0.095 };
-                let off = to - f.z;
-                if off * to.signum() > 0.0 {
-                    p.z += off.clamp(-0.008, 0.008) * beside;
-                }
+                let to = 0.055 - 0.125 * smooth(1.05, 1.40, turn.abs());
+                p.z += (to - f.z).clamp(-0.007, 0.007) * beside * if (to - f.z) * to.signum() > 0.0 { 1.0 } else { 0.35 };
             }
             if low > 0.0 {
-                p.x -= f.x.signum() * (f.x.abs() - 0.100).clamp(0.0, 0.007);
+                p.x -= f.x.signum() * (f.x.abs() - 0.100 + 0.028 * smooth(1.2, 1.8, turn.abs())).clamp(0.0, 0.007);
             }
             let was = line[k - 1];
+            // caught on a shoulder: it slides off to the front or the back, never piling up
+            let gone = p - was;
+            if low_down(p.y, crown) && gone.length() < step * 0.7 {
+                let n = solid.out(p);
+                let way = vec3(-f.x.signum() * 0.25, -0.3, if turn.abs() < 1.22 { 1.0 } else { -1.0 });
+                p = was + (way - n * way.dot(n)).normalize_or(-Vec3::Y) * step;
+                let now = solid.at(p);
+                if now < off {
+                    p += solid.out(p) * (off - now);
+                }
+            }
             dir = (p - was).normalize_or(dir);
             if k == 1 || dir.cross(side).length() < 0.2 {
                 side = dir.cross(Vec3::Y).normalize_or(side);
@@ -307,9 +316,53 @@ pub fn grow(s: &Style, crown: &Crown, solid: &Field, seed: u32) -> Vec<Lock> {
             line[k] += across * t.sin() * w + o * (t * 1.0 + 1.3).cos() * w * 0.55;
         }
         let wide = 0.011 + 0.006 * d.roll();
-        out.push(Lock { line, half: [wide * 0.8, wide * 1.5, wide * 0.35], thick: 0.007 + 0.006 * layer, deep: (1.0 - layer) * 0.75, hairs: s.hairs, stray: 0.0022 });
+        out.push(Lock { line, half: [wide * 0.8, wide * 1.5, wide * 0.12], thick: 0.007 + 0.006 * layer, deep: (1.0 - layer) * 0.75, hairs: s.hairs, stray: 0.0022 });
     }
     out
+}
+
+fn low_down(y: f32, crown: &Crown) -> bool {
+    y < crown.eyes - 0.10
+}
+
+/// A fringe: wisps from above the forehead, falling to the brows and swept aside from the parting, the outer ones
+/// longer and running into the hair at the temples.
+pub fn fringe(s: &Style, crown: &Crown, solid: &Field, count: u32, seed: u32) -> Vec<Lock> {
+    let mut d = Dice(seed.max(1));
+    (0..count)
+        .map(|i| {
+            let u = ((i as f32 + 0.5 + 0.4 * d.both()) / count as f32 * 2.0 - 1.0).clamp(-1.0, 1.0);
+            let layer = d.roll();
+            let a = u * 0.92;
+            // the root, a little way behind the hairline
+            let way = vec3(a.sin(), 0.0, a.cos());
+            let edge = crown.middle + way * 0.09;
+            let high = crown.eyes + 0.047 + 0.016 + 0.020 * layer;
+            let root = solid.leave(vec3(crown.middle.x, high - 0.02, crown.middle.z), (edge - crown.middle + Vec3::Y * 0.045).normalize(), 0.2, 0.0);
+            let side = if root.x - crown.part >= 0.0 { 1.0 } else { -1.0 };
+            let out = (root.x - crown.part).abs() / 0.07;
+            // how far down it hangs: to the brows in the middle, past the cheekbone at the sides
+            let end = crown.eyes + 0.024 - 0.016 * d.roll() - 0.105 * smooth(0.55, 1.15, out) + 0.006 * d.both();
+            let sweep = side * (0.010 + 0.020 * smooth(0.0, 0.7, out) + 0.010 * d.roll());
+            let front = |x: f32, y: f32, off: f32| {
+                // on the face's front at this place, `off` metres out
+                let r = vec3(x, y, crown.middle.z);
+                let w = vec3(x * 0.55, 0.0, 0.085).normalize();
+                solid.leave(r - w * 0.01, w, 0.16, off)
+            };
+            let lift = 0.010 + 0.010 * layer;
+            let mut line = vec![root - solid.out(root) * 0.001, root + solid.out(root) * (lift * 0.8) + vec3(sweep * 0.12, 0.004, 0.004)];
+            let top = root.y - 0.008;
+            for k in 1..=5 {
+                let t = k as f32 / 5.0;
+                let y = top + (end - top) * t;
+                let x = root.x + sweep * (0.25 * t + 1.1 * t * t) * if out > 0.55 { 1.25 } else { 1.0 };
+                line.push(front(x, y, lift * (1.0 - 0.45 * t) + 0.004 + 0.004 * (std::f32::consts::PI * t).sin()));
+            }
+            let wide = 0.0075 + 0.004 * d.roll();
+            Lock { line, half: [wide * 0.9, wide * 1.15, wide * 0.10], thick: 0.0045, deep: (1.0 - layer) * 0.35, hairs: (s.hairs as f32 * 0.55) as u32, stray: 0.0012 }
+        })
+        .collect()
 }
 
 /// Smooth repeatable noise along a line (0..1).

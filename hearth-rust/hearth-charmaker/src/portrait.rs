@@ -70,23 +70,25 @@ pub fn ideal(m: &Marks, amount: f32) -> Sculpt {
     let mut l = Vec::new();
     let face = (m.eyes[0] + m.eyes[1]) * 0.5;
     // the lower face shorter and narrower, the jaw slim
-    l.push(Pull { at: m.chin + vec3(0.0, 0.004, -0.045), reach: vec3(0.115, 0.070, 0.115), size: s(0.84, 0.86, 0.96), shift: vec3(0.0, 0.0064, -0.001) * amount });
+    l.push(Pull { at: m.chin + vec3(0.0, 0.004, -0.045), reach: vec3(0.115, 0.070, 0.115), size: s(0.95, 0.88, 0.97), shift: vec3(0.0, 0.0060, -0.001) * amount });
     for side in [1.0f32, -1.0] {
         // the jaw's corners in, so the face tapers from the cheekbones
-        l.push(Pull { at: vec3(side * 0.052, m.mouth.y - 0.004, m.mouth.z - 0.060), reach: vec3(0.036, 0.046, 0.055), size: Vec3::ONE, shift: vec3(-side * 0.0030, 0.0, 0.0) * amount });
+        l.push(Pull { at: vec3(side * 0.052, m.mouth.y - 0.004, m.mouth.z - 0.060), reach: vec3(0.036, 0.046, 0.055), size: Vec3::ONE, shift: vec3(-side * 0.0015, 0.0, 0.0) * amount });
     }
     // the nose small and short, its bridge soft
-    l.push(Pull { at: m.nose + vec3(0.0, 0.004, -0.012), reach: vec3(0.034, 0.036, 0.036), size: s(0.88, 0.86, 0.78), shift: vec3(0.0, 0.0020, -0.0028) * amount });
+    l.push(Pull { at: m.nose + vec3(0.0, 0.004, -0.012), reach: vec3(0.034, 0.036, 0.036), size: s(0.80, 0.82, 0.76), shift: vec3(0.0, 0.0016, -0.0030) * amount });
     // the mouth a little narrower, the lips fuller
     l.push(Pull { at: m.mouth + vec3(0.0, 0.0, -0.008), reach: vec3(0.040, 0.022, 0.036), size: s(0.94, 1.02, 1.02), shift: vec3(0.0, 0.0020, 0.0) * amount });
     for (e, side) in [(m.eyes[0], 1.0), (m.eyes[1], -1.0)] {
         // the eyes large, a little tilted up at their outer corners
-        l.push(Pull { at: e + vec3(0.0, 0.0, 0.008), reach: vec3(0.036, 0.034, 0.045), size: s(1.22, 1.19, 1.05), shift: vec3(side * 0.0012, -0.0012, 0.0008) * amount });
+        l.push(Pull { at: e + vec3(0.0, 0.0, 0.008), reach: vec3(0.056, 0.050, 0.060), size: s(1.30, 1.28, 1.05), shift: vec3(side * 0.0016, -0.0030, 0.0010) * amount });
         l.push(Pull { at: e + vec3(side * 0.020, 0.001, 0.006), reach: vec3(0.018, 0.018, 0.03), size: Vec3::ONE, shift: vec3(side * 0.0010, 0.0022, 0.0) * amount });
         // soft cheeks
-        l.push(Pull { at: e + vec3(side * 0.012, -0.036, 0.010), reach: vec3(0.034, 0.030, 0.040), size: Vec3::ONE, shift: vec3(0.0, 0.0, 0.0022) * amount });
+        l.push(Pull { at: e + vec3(side * 0.012, -0.036, 0.010), reach: vec3(0.040, 0.034, 0.045), size: Vec3::ONE, shift: vec3(side * 0.0010, 0.0, 0.0044) * amount });
     }
-    // the forehead smooth and a little forward
+    // the forehead lower, smooth and a little forward
+    l.push(Pull { at: face + vec3(0.0, 0.030, -0.075), reach: vec3(0.170, 0.150, 0.200), size: s(1.0, 0.93, 1.0), shift: Vec3::ZERO });
+    // (smooth)
     l.push(Pull { at: face + vec3(0.0, 0.055, 0.010), reach: vec3(0.070, 0.050, 0.060), size: Vec3::ONE, shift: vec3(0.0, 0.0, 0.0025) * amount });
     Sculpt(l)
 }
@@ -137,7 +139,7 @@ pub struct Paint {
 
 impl Default for Paint {
     fn default() -> Paint {
-        Paint { skin: vec3(0.72, 0.475, 0.385), flush: vec3(0.70, 0.24, 0.20), lips: vec3(0.56, 0.135, 0.13), shadow: vec3(0.33, 0.14, 0.12), liner: vec3(0.045, 0.022, 0.02), hair: vec3(0.085, 0.035, 0.022), crown: None, makeup: 1.0 }
+        Paint { skin: vec3(0.74, 0.468, 0.365), flush: vec3(0.70, 0.24, 0.20), lips: vec3(0.56, 0.135, 0.13), shadow: vec3(0.33, 0.14, 0.12), liner: vec3(0.045, 0.022, 0.02), hair: vec3(0.085, 0.035, 0.022), crown: None, makeup: 1.0 }
     }
 }
 
@@ -292,6 +294,17 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
     let cores = std::thread::available_parallelism().map(|x| x.get()).unwrap_or(4);
     let per = n.div_ceil(cores * 4);
     let eye_mid = (m.eyes[0] + m.eyes[1]) * 0.5;
+    // the middle of each nostril: skin facing down, just under and behind the nose's tip
+    let nostrils: Vec<Vec3> = {
+        let n = body.normals();
+        [1.0f32, -1.0]
+            .into_iter()
+            .filter_map(|s| {
+                let l: Vec<Vec3> = body.points.iter().zip(&n).filter(|(p, n)| { let d = **p - m.nose; d.x * s > 0.0015 && d.x * s < 0.011 && d.y < 0.002 && d.y > -0.013 && d.z < -0.003 && d.z > -0.020 && n.y < -0.35 }).map(|(p, _)| *p).collect();
+                (!l.is_empty()).then(|| l.iter().sum::<Vec3>() / l.len() as f32)
+            })
+            .collect()
+    };
     let shade = |p: Vec3, q0: Vec3| -> (Vec3, f32, f32, f32) {
         let mm = p * 1000.0;
         let on_face = 1.0 - smooth(0.10, 0.16, p.distance(eye_mid + vec3(0.0, -0.03, -0.03)));
@@ -300,8 +313,8 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
         c = c.lerp(c * vec3(1.04, 0.90, 0.87), smooth(0.45, 0.75, clouds(mm / 5.5, 9)) * 0.55);
         let mut flush = 0.0f32;
         for (e, s) in [(m.eyes[0], 1.0f32), (m.eyes[1], -1.0)] {
-            let q = (p - (e + vec3(s * 0.017, -0.027, 0.010))) / vec3(0.026, 0.017, 0.04);
-            flush += 0.46 * look.makeup * (-q.length_squared() * 1.5).exp();
+            let q = (p - (e + vec3(s * 0.020, -0.037, 0.010))) / vec3(0.027, 0.018, 0.04);
+            flush += 0.30 * look.makeup * (-q.length_squared() * 1.5).exp();
         }
         flush += 0.30 * (-((p - m.nose) / vec3(0.012, 0.010, 0.014)).length_squared()).exp();
         flush += 0.16 * (-((p - m.chin) / vec3(0.016, 0.012, 0.02)).length_squared()).exp();
@@ -311,7 +324,11 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
             flush += 0.20 * (-(p.distance_squared(*j)) / (0.0085 * 0.0085)).exp();
         }
         c = c.lerp(look.flush * 0.55 + c * 0.55, flush.min(0.8));
-        let mut rough = 0.60 - 0.08 * on_face * (-((p - (eye_mid + vec3(0.0, 0.0, 0.02))) / vec3(0.022, 0.07, 0.05)).length_squared()).exp();
+        // colour in zones, as blood lies under a face: forehead paler and yellower, cheeks to nose redder, jaw cooler
+        let high = smooth(m.eyes[0].y + 0.008, m.eyes[0].y + 0.05, p.y) * on_face;
+        let low = smooth(m.mouth.y + 0.004, m.chin.y, p.y) * on_face;
+        c *= Vec3::ONE.lerp(vec3(1.02, 1.03, 0.97), high * 0.8).lerp(vec3(0.97, 0.985, 1.01), low * 0.7);
+        let mut rough = 0.70 - 0.08 * on_face * (-((p - (eye_mid + vec3(0.0, 0.0, 0.02))) / vec3(0.022, 0.07, 0.05)).length_squared()).exp();
         rough += (clouds(mm / 3.0, 21) - 0.5) * 0.10;
         // pores, strongest on nose and cheeks; the finest skin lines everywhere
         let nose_near = (-((p - m.nose) / vec3(0.030, 0.034, 0.03)).length_squared()).exp();
@@ -319,7 +336,22 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
         let lines = noise(vec3(mm.x * 2.6 + mm.y * 0.9, mm.y * 2.2 - mm.x * 0.7, mm.z * 2.4), 41) + 0.6 * noise(mm * 4.4, 43);
         let mut height = -pore * 0.000_190 + (lines - 0.8) * 0.000_110;
         // shade under and round the eyes
-        let open = 1.0f32;
+        // how thin it is: ears, the nose's wings, fingers
+        let mut open = 0.04 + 0.9 * smooth(0.062, 0.074, p.x.abs()) * smooth(0.10, 0.06, (p.y - eye_mid.y).abs()) * on_face;
+        open += 0.45 * (-((p - m.nose - vec3(0.0, -0.004, -0.006)) / vec3(0.013, 0.010, 0.012)).length_squared()).exp();
+        for j in &red {
+            open += 0.35 * (-(p.distance_squared(*j)) / (0.011 * 0.011)).exp();
+        }
+        let open = open.min(1.0);
+        // shine where skin is taut and oily: nose, cheekbones, brow bone, chin; the rest stays soft
+        for (at, wide, much) in [
+            (m.nose + vec3(0.0, 0.004, 0.0), vec3(0.008, 0.016, 0.014), 0.20f32),
+            (m.eyes[0] + vec3(0.022, -0.020, 0.0), vec3(0.018, 0.009, 0.03), 0.17),
+            (m.eyes[1] + vec3(-0.022, -0.020, 0.0), vec3(0.018, 0.009, 0.03), 0.17),
+            (m.chin + vec3(0.0, 0.006, 0.0), vec3(0.010, 0.008, 0.02), 0.08),
+        ] {
+            rough -= much * (-((p - at) / wide).length_squared()).exp();
+        }
         for (k, e) in m.eyes.iter().enumerate() {
             if p.distance(*e) > 0.045 {
                 continue;
@@ -330,17 +362,25 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
             let above = smooth(-0.004, 0.004, p.y - e.y);
             let outer = smooth(-0.012, 0.022, (p.x - e.x) * s);
             // shadow over the lid, deeper toward the outer corner
-            let sh = (1.0 - smooth(0.001, 0.0125 + 0.004 * outer, up)) * (0.35 + 0.65 * outer) * (0.35 + 0.65 * above) * look.makeup;
+            let sh = (1.0 - smooth(0.001, 0.0125 + 0.004 * outer, up)) * (0.35 + 0.65 * outer) * (0.10 + 0.90 * above) * look.makeup;
             c = c.lerp(look.shadow * 0.8 + c * 0.22, sh * 0.72);
             rough = rough - sh * 0.10;
             // a line along the lashes
             let li = 1.0 - smooth(0.000_5 + 0.000_6 * outer, 0.001_3 + 0.001_2 * outer, up);
             c = c.lerp(look.liner, li * 0.92 * look.makeup.max(0.4) * (0.25 + 0.75 * above));
+            // soft violet-brown in the hollow under the eye and at its inner corner
+            let hollow = (-((p - (*e + vec3(-s * 0.010, -0.018, 0.006))) / vec3(0.013, 0.0075, 0.02)).length_squared()).exp();
+            c = c.lerp(c * vec3(0.90, 0.78, 0.82), hollow * 0.25);
             // the wet pink rim and corner of the eye
             let ball = p.distance(*e);
             let rim = 1.0 - smooth(m.eye_radius * 1.02, m.eye_radius * 1.16, ball);
             c = c.lerp(vec3(0.46, 0.15, 0.13), rim * 0.55 * (1.0 - above * 0.6));
             rough = rough + (0.22 - rough) * rim;
+        }
+        // deep inside the nostrils
+        for n in &nostrils {
+            let d = (p - *n) / vec3(0.0036, 0.0030, 0.0050);
+            c = c.lerp(vec3(0.11, 0.030, 0.022), 0.9 * (-d.length_squared()).exp());
         }
         // powder under the brows
         for (e, s) in [(m.eyes[0], 1.0f32), (m.eyes[1], -1.0)] {
@@ -366,7 +406,7 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
             let d = q0 - before.mouth;
             let t = (d.x.abs() / 0.0238).min(1.0);
             let y = d.y - LIP_SEAM;
-            let bow = 1.0 - 0.13 * (-(t / 0.12).powi(2)).exp();
+            let bow = 1.0 - 0.09 * (-(t / 0.20).powi(2)).exp();
             let top = 0.0110 * (1.0 - t * t).max(0.0).powf(0.72) * bow;
             let low = 0.0106 * (1.0 - t.powf(2.2)).max(0.0).powf(0.80) * (1.0 - 0.10 * (1.0 - t).max(0.0));
             let soft = 0.000_8 + (noise(mm * 1.3, 51) - 0.5) * 0.000_5;
@@ -378,12 +418,12 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
             let seam = 1.0 - smooth(0.0, 0.002_6, (q0.y - before.mouth.y - LIP_SEAM).abs());
             let inner = look.lips * (0.86 + 0.22 * clouds(mm / 2.0, 53));
             c = c.lerp(inner * (1.0 - 0.30 * seam), l * 0.88);
-            rough = rough + (0.30 - rough) * l;
+            rough = rough + (0.36 - rough) * l;
             // fine upright creases
             let crease = noise(vec3(mm.x * 1.9 + (noise(mm * 0.5, 55) - 0.5) * 2.0, mm.y * 0.28, 0.0), 57);
-            height = height * (1.0 - l) - l * (1.0 - smooth(0.25, 0.6, crease)) * 0.000_075;
+            height = height * (1.0 - l) - l * (1.0 - smooth(0.25, 0.6, crease)) * 0.000_130;
         }
-        (c, height, rough.clamp(0.2, 0.9), open)
+        (c, height, rough.clamp(0.2, 0.9), open * (1.0 - l))
     };
     std::thread::scope(|s| {
         for (k, part) in px.chunks_mut(per * n).enumerate() {
@@ -480,9 +520,12 @@ pub fn skin_material(r: &mut Renderer, s: &Skin) -> Result<Material, String> {
         normal_map: Some(r.add_data_texture(&s.normal, n, n, DataKind::Normal)?),
         metal_rough_map: Some(r.add_data_texture(&s.orm, n, n, DataKind::Linear)?),
         kind: MaterialKind::Skin,
-        scatter: [0.95, 0.34, 0.22],
+        scatter: [1.0, 0.24, 0.12],
         clear_coat: 0.35,
-        normal_strength: std::env::var("BUMP").ok().and_then(|x| x.parse().ok()).unwrap_or(4.5),
+        through: 0.8,
+        // (how much skin the picture covers: the engine draws the finest grain itself, at any closeness)
+        height_scale: 0.40,
+        normal_strength: std::env::var("BUMP").ok().and_then(|x| x.parse().ok()).unwrap_or(0.55),
         ..Material::default()
     })
 }
@@ -532,25 +575,38 @@ pub fn lashes(lines: &[[Vec<Vec3>; 2]; 2], m: &Marks, seed: u32) -> MeshData {
         for (k, l) in eyes.iter().enumerate() {
             let e = m.eyes[k];
             let s = if k == 0 { 1.0 } else { -1.0 };
-            let count = if row == 0 { 190 } else { 60 };
+            let count = if row == 0 { 340 } else { 80 };
             for i in 0..count {
                 let t = (i as f32 + d.roll()) / count as f32;
                 let root = crate::strands::along(l, t);
                 let from = (root - e).normalize_or(Vec3::Z);
                 let root = root + if row == 0 { from * 0.001_2 + vec3(0.0, -0.000_5, 0.001_0) } else { from * 0.000_8 };
-                let long = if row == 0 { 0.0062 + 0.0044 * smooth(0.0, 0.85, t) } else { 0.0022 + 0.0014 * t } * (0.72 + 0.38 * d.roll());
+                let long = if row == 0 { (0.0036 + 0.0062 * smooth(0.10, 0.92, t)) * (0.55 + 0.5 * d.roll()) } else { (0.0016 + 0.0016 * t) * (0.7 + 0.4 * d.roll()) };
                 // fanned: toward the nose at the inner corner, out past the outer one
-                let fan = (t - 0.38) * 1.25 + d.bell() * 0.10;
+                let fan = (t - 0.30) * 1.75 + d.bell() * 0.16;
                 let up = if row == 0 { 1.0 } else { -1.0 };
                 let dir = (from * 0.9 + vec3(s * fan, up * -0.35, 0.85)).normalize();
-                let bunch = ((t * 15.0).fract() - 0.5) * 0.18 * if row == 0 { 1.0 } else { 0.6 };
+                let bunch = ((t * 11.0 + (t * 23.0).sin() * 0.35).fract() - 0.5) * 0.26 * if row == 0 { 1.0 } else { 0.6 };
                 let pts: Vec<Vec3> = (0..=7)
                     .map(|j| {
                         let q = j as f32 / 7.0;
-                        root + dir * long * q * (1.0 - 0.18 * q) + vec3(-s * bunch * q * q, up * q * q * if row == 0 { 1.05 } else { 0.60 }, -0.22 * q * q) * long
+                        root + dir * long * q * (1.0 - 0.18 * q) + vec3(-s * bunch * q * q, up * q * q * if row == 0 { 0.92 } else { 0.45 }, -0.16 * q * q) * long
                     })
                     .collect();
-                strand(&mut out, &pts, |t| 0.000_29 * (1.0 - t * 0.85), |_| vec3(from.x, 0.35 * up, 0.8).normalize(), d.roll(), 0.0, None);
+                if row == 0 && i == 0 {
+                    // the dark line the lashes grow from, thicker toward the outer corner and drawn out past it
+                    let last = crate::strands::along(l, 1.0);
+                    let run = (last - crate::strands::along(l, 0.9)).normalize_or(Vec3::X * s);
+                    let line: Vec<Vec3> = (0..=30)
+                        .map(|j| {
+                            let q = j as f32 / 26.0;
+                            let p = if q <= 1.0 { crate::strands::along(l, q) } else { last + (run * 0.6 + vec3(s * 0.4, 0.75, -0.15)) * (q - 1.0) * 0.020 };
+                            p + (p - e).normalize_or(Vec3::Z) * 0.001_1 + vec3(0.0, 0.000_35, 0.000_6)
+                        })
+                        .collect();
+                    strand(&mut out, &line, |t| 0.000_5 + 0.001_0 * smooth(0.15, 0.80, t) * (1.0 - smooth(0.88, 1.0, t)), |p| (p - e).normalize_or(Vec3::Z), 0.5, 0.0, None);
+                }
+                strand(&mut out, &pts, |t| 0.000_27 * (1.0 - t * 0.85), |_| vec3(from.x, 0.35 * up, 0.8).normalize(), d.roll(), 0.0, None);
             }
         }
     }
