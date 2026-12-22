@@ -1436,7 +1436,10 @@ pub fn build_trunk(t: &Trunk, m: &mut MeshData, seed: i64) {
     let total: f32 = ring_c.windows(2).map(|w| w[0].0.distance(w[1].0)).sum();
     // one count of bark repeats round the whole tube (a count that changed along it would show as rings)
     let mean_r = ring_c.iter().map(|r| r.1).sum::<f32>() / ring_c.len() as f32;
-    let repeats = (std::f32::consts::TAU * mean_r / 13.0).round().max(1.0);
+    // roots (thinner than a trunk) get their plates narrower and drawn out along them
+    let rootish = mean_r < 9.0;
+    let repeats = (std::f32::consts::TAU * mean_r / if rootish { 10.5 } else { 13.0 }).round().max(1.0);
+    let v_len = if rootish { 21.0 } else { 14.0 };
     let mut along = 0.0f32;
     let mut prev_side = Vec3::ZERO;
     for (k, &(c, rad)) in ring_c.iter().enumerate() {
@@ -1459,7 +1462,7 @@ pub fn build_trunk(t: &Trunk, m: &mut MeshData, seed: i64) {
             let lobes = (0..5).map(|q| { let ph = hash(seed, q, 75) * std::f32::consts::TAU; let w = 0.6 + hash(seed, q, 77) * 0.8; ((a * 1.0 - ph).cos().max(0.0)).powf(6.0) * w }).sum::<f32>();
             let d = side * a.cos() + up * a.sin();
             let p = c + d * rad * lump * (1.0 + foot * t.flare * (0.35 + lobes));
-            m.vertices.push(Vertex { pos: p.to_array(), normal: d.to_array(), uv: [j as f32 / segs as f32 * repeats, along / 14.0] });
+            m.vertices.push(Vertex { pos: p.to_array(), normal: d.to_array(), uv: [j as f32 / segs as f32 * repeats, along / v_len] });
         }
     }
     let row = (segs + 1) as u32;

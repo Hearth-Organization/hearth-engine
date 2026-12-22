@@ -1788,7 +1788,7 @@ fn main() {
         objs.push(Object { mesh: r.add_mesh(&iron).unwrap(), transform: Mat4::IDENTITY, material: Material { metallic: 0.6, ..toon([0.14, 0.13, 0.13]) } });
     }
     for g in &floor.glows {
-        objs.push(Object { mesh: glow_ball, transform: Mat4::from_translation(Vec3::new(g[0], g[1], g[2])), material: Material { emissive: [g[3] * 8.0, g[4] * 8.0, g[5] * 8.0], ..toon([g[3], g[4], g[5]]) } });
+        objs.push(Object { mesh: glow_ball, transform: Mat4::from_translation(Vec3::new(g[0], g[1], g[2])), material: Material { emissive: { let k = 1.4 / g[3].max(g[4]).max(g[5]).max(0.05); [g[3] * k, g[4] * k, g[5] * k] }, ..toon([g[3], g[4], g[5]]) } });
         // optional 7th and 8th values: how bright and how far (a shaft of daylight lights a whole pit)
         let (intensity, range) = (g.get(6).copied().unwrap_or(400.0), g.get(7).copied().unwrap_or(120.0));
         lights.push(PointLight { position: Vec3::new(g[0], g[1], g[2]), color: [g[3], g[4], g[5]], intensity, range, spot: None, shadows: false, size: 2.0, along: Vec3::ZERO, across: Vec3::ZERO });
@@ -1956,7 +1956,7 @@ fn main() {
                     roughness: 0.05,
                     caustics: 0.35,
                     planar: true,
-                    foam: 0.6,
+                    foam: 0.35,
                     ..Default::default()
                 })
                 .collect(),
