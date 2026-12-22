@@ -11,6 +11,8 @@ use serde::Deserialize;
 
 #[path = "labyrinth_parts/kit.rs"]
 mod kit;
+#[path = "labyrinth_parts/sculpt.rs"]
+mod sculpt;
 
 #[derive(Deserialize)]
 struct Hall {
@@ -241,6 +243,9 @@ struct Floor {
     /// Great roots and trunks drawn as wood over their rock.
     #[serde(default)]
     trunks: Vec<kit::Trunk>,
+    /// Sculpted things (a skull, a spine): tubes blended into one surface, hollows cut out, in bone.
+    #[serde(default)]
+    sculpts: Vec<sculpt::Sculpt>,
     /// Plants and pebbles over the floor.
     #[serde(default)]
     cover: Vec<kit::Cover>,
@@ -628,7 +633,7 @@ fn main() {
         }
     }
     // natural rock, walls and floor: painted plates and cracks from three sides, light from all round baked in
-    let (rock_col, rock_nm, rock_mean) = if floor.rock_style.as_deref() == Some("basalt") { kit::rock_paint_basalt(1024) } else { kit::rock_paint(1024) };
+    let (rock_col, rock_nm, rock_mean) = match floor.rock_style.as_deref() { Some("basalt") => kit::rock_paint_basalt(1024), Some("fine") => kit::rock_paint_fine(1024), _ => kit::rock_paint(1024) };
     if let Ok(file) = std::env::var("ROCK_DUMP") {
         // the rock's picture and its bumps side by side, to judge them without a render
         let mut both = vec![0u8; 2048 * 1024 * 4];
@@ -841,7 +846,7 @@ fn main() {
 
     let glow_ball = r.add_mesh(&ball(0.45)).unwrap();
     if !holders.indices.is_empty() {
-        objs.push(Object { mesh: r.add_mesh(&holders).unwrap(), transform: Mat4::IDENTITY, material: Material { metallic: 0.6, ..toon([0.16, 0.15, 0.15]) } });
+        objs.push(Object { mesh: r.add_mesh(&holders).unwrap(), transform: Mat4::IDENTITY, material: Material { metallic: 0.15, roughness: 0.85, ..toon([0.13, 0.12, 0.12]) } });
         objs.push(Object { mesh: r.add_mesh(&handles).unwrap(), transform: Mat4::IDENTITY, material: toon([0.30, 0.20, 0.12]) });
     }
     // doorways: pillars and an arch of carved blocks with a keystone
@@ -1024,7 +1029,7 @@ fn main() {
             while cuts.field_at(&ground, q) > 0.0 && q.z < pl.at[2] + 80.0 {
                 q.z += 0.1;
             }
-            full = q.z - p.z + 0.3;
+            full = q.z - p.z + 0.9; // its capital well into the roof: a capital ending at the roof left a dark seam
         }
         let r = pl.radius;
         let keep = if pl.broken > 0.0 { pl.broken.clamp(0.08, 1.0) } else { 1.0 };
@@ -1212,7 +1217,7 @@ fn main() {
         }
     }
     // great roots and trunks: furrowed bark over their rock
-    if !floor.trunks.is_empty() {
+    if !floor.trunks.is_empty() || !floor.sculpts.is_empty() {
         let (bark_c, bark_n) = kit::bark(512);
         if let Ok(file) = std::env::var("BARK_DUMP") {
             // the bark picture alone, twice over each way, to judge how it tiles
@@ -1240,6 +1245,16 @@ fn main() {
                 } else {
                     Material { texture: Some(bark_tex), normal_map: Some(bark_nm), normal_strength: 1.2, shade, ink: false, ..toon([t.bark[0] * 2.0, t.bark[1] * 2.0, t.bark[2] * 2.0]) }
                 };
+                objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material });
+            }
+        }
+        for sc in &floor.sculpts {
+            let t0 = std::time::Instant::now();
+            let m = sculpt::build(sc);
+            eprintln!("{}: sculpted, {} triangles in {:.1?}", sc.what, m.indices.len() / 3, t0.elapsed());
+            if !m.indices.is_empty() {
+                let plain = std::env::var("SCULPT_PLAIN").is_ok();
+                let material = if plain { Material { shade, ink: false, double_sided: true, ..toon(sc.color) } } else { Material { texture: Some(bone_tex), normal_map: Some(bone_nm), normal_strength: 0.12, shade, ink: false, double_sided: true, ..toon(sc.color) } };
                 objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material });
             }
         }
