@@ -151,8 +151,8 @@ fn stance(her: &Human) -> Vec<glam::Affine3A> {
         ("upperarm01.L", z(0.5) * x(4.0)), ("upperarm01.R", z(2.0) * x(9.0)),
         ("lowerarm01.L", x(6.0) * z(2.0)), ("lowerarm01.R", x(14.0) * z(-2.0)),
         ("wrist.L", x(8.0)), ("wrist.R", x(12.0)),
-        ("upperleg01.R", z(1.6) * y(-3.0)), ("upperleg01.L", z(5.4) * x(-10.0) * y(6.0)),
-        ("lowerleg01.L", x(14.0)), ("foot.L", x(-4.0) * y(7.0)),
+        ("upperleg01.R", z(1.6) * y(-3.0)), ("upperleg01.L", z(5.4) * x(-7.0) * y(6.0)),
+        ("lowerleg01.L", x(9.0)), ("foot.L", x(-2.0) * y(7.0)),
     ]
     .into_iter()
     .map(|(n, q)| (n.to_string(), q))
@@ -310,29 +310,27 @@ fn main() {
     open.iter_mut().zip(&dark).for_each(|(o, d)| *o *= 1.0 - 0.93 * d);
     println!("openness in {:.1} s, {} points, least {:.2}", t.elapsed().as_secs_f32(), open.len(), open.iter().copied().fold(1.0, f32::min));
     // the anime face: a head from an anime model, over the same neck and clothes
-    let anime = (std::env::var("STYLE").as_deref() == Ok("anime")).then(|| {
+    let mut anime = (std::env::var("STYLE").as_deref() == Ok("anime")).then(|| {
         let file = hearth_assets::load(Path::new(&std::env::var("ANIME").expect("ANIME: an anime model (.vrm)"))).unwrap();
         let top = skin.points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
-        let head = portrait::anime_head(&file, &m, top, 1.06).expect("a VRoid head");
-        println!("anime {:?}", head.marks);
+        let head = portrait::anime_head(&file, &m, top, 1.02).expect("a VRoid head");
+        println!("anime {:?} {:?}", head.marks, head.parts.iter().map(|p| p.0.as_str()).collect::<Vec<_>>());
         (file, head)
     });
     if let Some((_, a)) = &anime {
-        // only the neck is ours
-        let cut = m.chin.y + 0.030;
-        let keep: Vec<bool> = skin.faces.iter().map(|f| f.iter().all(|&v| skin.points[v as usize].y < cut)).collect();
-        // ... drawn in at the top, inside the head
+        // skull, ears and neck are ours; our own face sinks away behind the drawn one
+        let chin = m.chin.y;
         for p in &mut skin.points {
-            let t = strands::smooth(m.chin.y - 0.030, m.chin.y - 0.002, p.y);
-            let v = glam::vec2(p.x, p.z - 0.026);
+            let t = strands::smooth(0.030, 0.075, p.z) * strands::smooth(chin - 0.035, chin - 0.005, p.y) * strands::smooth(chin + 0.185, chin + 0.160, p.y);
+            let q = vec3(p.x * 0.80, p.y + 0.004, 0.030 + (p.z - 0.030) * 0.62);
+            *p = p.lerp(q, t);
+            // (and the jaw into the neck)
+            let j = strands::smooth(chin - 0.030, chin - 0.004, p.y) * strands::smooth(chin + 0.075, chin + 0.050, p.y) * strands::smooth(-0.020, 0.012, p.z);
+            let v = glam::vec2(p.x, p.z - 0.022);
             let r = v.length().max(1e-6);
-            let to = v * (1.0 + (r.min(0.047) / r - 1.0) * t);
-            (p.x, p.z) = (to.x, to.y + 0.026);
+            let to = v * (1.0 + (r.min(0.046) / r - 1.0) * j);
+            (p.x, p.z) = (to.x, to.y + 0.022);
         }
-        let mut k = keep.iter();
-        skin.faces.retain(|_| *k.next().unwrap());
-        let mut k = keep.iter();
-        skin.uvs.retain(|_| *k.next().unwrap());
         m = a.marks;
         lids = Default::default();
     }
@@ -369,20 +367,41 @@ fn main() {
         p
     };
     println!("dressed in {:.1} s, {} triangles", t0.elapsed().as_secs_f32(), pieces.iter().map(|p| p.mesh.indices.len() / 3).sum::<usize>());
+    if let Some((_, a)) = &mut anime {
+        // the drawn face runs into her own skull at its edges, under the hair
+        let eye = a.marks.eyes[0].y;
+        for (n, s, _) in &mut a.parts {
+            if n.contains("Face_00_SKIN") {
+                for p in &mut s.points {
+                    let t = strands::smooth(eye + 0.050, eye + 0.090, p.y).max(strands::smooth(0.070, 0.038, p.z));
+                    *p = p.lerp(solid.onto(*p, 0.0006), t);
+                }
+            }
+        }
+    }
     if let Some((_, a)) = &anime {
         // the hair lies on this head, not ours
         let cut = a.marks.chin.y + 0.004;
-        solid = solid.cut(|p| p.y - cut);
+        let brow = a.marks.eyes[0].y + 0.066;
+        solid = solid.cut(|p| (p.y - cut).min(p.z - 0.055).min(brow - p.y));
         for (n, s, _) in &a.parts {
             if n.contains("Face_00_SKIN") {
-                // (its eyes and mouth are holes: filled with a rounded block a little smaller than the skull)
-                let up: Vec<glam::Vec3> = s.points.iter().copied().filter(|p| p.y > a.marks.eyes[0].y && p.x.abs() < 0.08).collect();
-                let lo = up.iter().fold(glam::Vec3::MAX, |a, p| a.min(*p));
-                let hi = up.iter().fold(glam::Vec3::MIN, |a, p| a.max(*p));
-                let mid = vec3(0.0, lo.y + 0.01, (lo.z + hi.z) * 0.5);
-                let half = vec3((hi.x - lo.x) * 0.5, hi.y - mid.y, (hi.z - lo.z) * 0.5) - 0.007;
-                solid.fill(|p| { let mut q = (p - mid) / half; if q.y < 0.0 { q.y *= 0.9; } (q.length() - 1.0) * half.min_element() });
-                solid.wear(&s.points, &s.tris, 0.0005);
+                // (its eyes, mouth and neck are holes: what's inside is told by looking from the side, where there are none)
+                solid.add(&tailor::Field::new(&s.points, &s.tris, solid.cell, solid.band, 0.05).eased(1));
+            }
+        }
+    }
+    if anime.is_some() {
+        // two heads joined: one smooth skull for the hair to lie on
+        let round = solid.eased(8);
+        let (chin, eye) = (m.chin.y, m.eyes[0].y);
+        let [nx, ny, _] = solid.dims;
+        for i in 0..solid.d.len() {
+            let y = solid.low.y + (i / nx % ny) as f32 * solid.cell;
+            let t = strands::smooth(chin + 0.02, eye, y);
+            if t > 0.0 {
+                // (only ever filled, never cut)
+                solid.d[i] = solid.d[i].min(solid.d[i] + (round.d[i] - solid.d[i]) * t);
             }
         }
     }
@@ -454,17 +473,30 @@ fn main() {
                 let s = s.finer().finer();
                 let q = Quads::of_sheet(&s);
                 // her lips drawn with the same outline, sized to this mouth
-                let rest: Vec<glam::Vec3> = s.points.iter().map(|p| { let d = *p - m.mouth; plain.mouth + vec3(d.x * 1.75, d.y * 2.1 - 0.0072, if d.length() < 0.03 { -0.004 } else { -0.05 }) }).collect();
-                let paint = portrait::Paint { brows: 0.0, lips: vec3(0.60, 0.20, 0.17), makeup: 0.7, ..paint };
+                let rest: Vec<glam::Vec3> = s.points.iter().map(|p| { let d = *p - m.mouth; plain.mouth + vec3(d.x * 2.05, (d.y - 0.0030 * strands::smooth(0.002, 0.013, d.x.abs())) * 2.35 + 0.0020, if d.length() < 0.03 { -0.004 } else { -0.05 }) }).collect();
+                let paint = portrait::Paint { brows: 0.0, lips: vec3(0.66, 0.235, 0.205), makeup: 0.8, ..paint };
                 let painted = portrait::paint_skin(&her, &q, &rest, &plain, &m, &lids[0], &paint, &[], skin_size);
                 let mat = portrait::skin_material(&mut r, &painted).unwrap();
                 put(&mut scene, &mut r, &s.mesh(glam::Vec2::ONE), mat);
             } else {
                 let image = tex.map(|t| &file.images[t]);
-                let texture = image.map(|i| r.add_texture(&i.rgba, i.width, i.height).unwrap());
+                let texture = image.map(|i| {
+                    let mut px = i.rgba.to_vec();
+                    if n.contains("Eyeline") || n.contains("Eyelash") {
+                        // (its own colours taken out: dark brown lines and a warm shade on the lid)
+                        for c in px.chunks_exact_mut(4) {
+                            let l = (c[0] as f32 * 0.3 + c[1] as f32 * 0.6 + c[2] as f32 * 0.1) / 255.0;
+                            let pink = strands::smooth(0.35, 0.65, l);
+                            let to = [30.0 + 150.0 * pink, 18.0 + 90.0 * pink, 16.0 + 74.0 * pink];
+                            (0..3).for_each(|k| c[k] = to[k] as u8);
+                            c[3] = (c[3] as f32 * (1.0 - 0.55 * pink)) as u8;
+                        }
+                    }
+                    r.add_texture(&px, i.width, i.height).unwrap()
+                });
                 let wet = n.contains("_EYE");
-                let tint = if n.contains("EyeIris") { [0.22, 0.62, 0.62] } else if n.contains("Brow") { [0.8, 0.6, 0.5] } else { [1.0; 3] };
-                put(&mut scene, &mut r, &s.finer().mesh(glam::Vec2::ONE), Material { color: [tint[0], tint[1], tint[2], if n.contains("EyeWhite") || n.contains("Mouth") { 1.0 } else { 0.99 }], texture, roughness: if wet { 0.35 } else { 0.8 }, no_shadow: true, double_sided: true, ..Material::default() });
+                let tint = if n.contains("EyeIris") { [0.22, 0.62, 0.62] } else if n.contains("EyeWhite") { [0.62, 0.61, 0.63] } else if n.contains("Brow") { [0.30, 0.27, 0.27] } else { [1.0; 3] };
+                put(&mut scene, &mut r, &s.finer().mesh(glam::Vec2::ONE), Material { color: [tint[0], tint[1], tint[2], if n.contains("EyeWhite") || n.contains("Mouth") { 1.0 } else { 0.99 }], texture, roughness: if wet { 0.85 } else { 0.9 }, no_shadow: true, double_sided: true, ..Material::default() });
             }
         }
     } else {
@@ -483,9 +515,9 @@ fn main() {
     if anime.is_none() && !clay {
     put(&mut scene, &mut r, &portrait::lashes(&lids, &m, 7), hair([0.010, 0.006, 0.005], [0.006, 0.004, 0.004], 0.7));
         let (pink, water) = portrait::eye_corners(&lids, &m);
-        put(&mut scene, &mut r, &pink, Material { color: [0.60, 0.27, 0.23, 1.0], roughness: 0.34, scatter: [1.0, 0.3, 0.2], kind: MaterialKind::Skin, clear_coat: 0.6, ..Material::default() });
+        put(&mut scene, &mut r, &pink, Material { color: [0.62, 0.36, 0.31, 1.0], roughness: 0.30, scatter: [1.0, 0.3, 0.2], kind: MaterialKind::Skin, clear_coat: 0.6, ..Material::default() });
         // the upper lid's soft shade on the ball
-        let dim: Vec<u8> = (0..64).flat_map(|j| (0..32).flat_map(move |i| { let (u, v) = (i as f32 / 31.0, j as f32 / 63.0); let a = 0.62 * (1.0 - strands::smooth(0.0, 1.0, v)).powf(1.3) * strands::smooth(0.0, 0.08, u) * strands::smooth(1.0, 0.92, u); [26, 14, 14, (a * 255.0) as u8] })).collect();
+        let dim: Vec<u8> = (0..64).flat_map(|j| (0..32).flat_map(move |i| { let (u, v) = (i as f32 / 31.0, j as f32 / 63.0); let a = 0.62 * (1.0 - strands::smooth(0.0, 1.0, v)).powf(1.3) * strands::smooth(0.0, 0.08, u) * strands::smooth(1.0, 0.92, u) * if j == 0 { 0.0 } else { 1.0 }; [26, 14, 14, (a * 255.0) as u8] })).collect();
         let dim = r.add_texture(&dim, 32, 64).unwrap();
         put(&mut scene, &mut r, &water, Material { color: [1.0, 1.0, 1.0, 0.99], texture: Some(dim), roughness: 1.0, no_shadow: true, double_sided: true, ..Material::default() });
     }

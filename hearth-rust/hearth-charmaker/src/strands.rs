@@ -338,9 +338,9 @@ pub fn mane(s: &Style, crown: &Crown, solid: &Field, share: f32, seed: u32) -> M
                         let loose = if d.roll() > 0.965 { 0.75 } else { 0.0 };
                         let keep = s.draw * (0.55 + 0.45 * d.roll()) * (1.0 - loose);
                         let (wa, wb, wc) = (d.roll() * 6.3, d.roll() * 6.3, 0.7 + 0.8 * d.roll());
-                        let wander = 0.0006 + 0.0010 * d.roll() + 0.006 * loose * d.roll();
+                        let wander = 0.0004 + 0.0007 * d.roll() + 0.006 * loose * d.roll();
                         let (ga, gb) = (&heads[a], &small[b]);
-                        let phase = noise1(ga.root.x * 60.0 + ga.root.z * 41.0 + 5.0) * 1.5 + noise1(gb.root.x * 90.0 - gb.root.z * 70.0 + 9.0) * 0.35;
+                        let phase = noise1(ga.root.x * 15.0 + ga.root.z * 11.0 + 5.0) * 1.9 + noise1(gb.root.x * 90.0 - gb.root.z * 70.0 + 9.0) * 0.18;
                         let n = h.line.len();
                         let ease = |l: &Hair, k: usize| l.line[k.min(l.line.len() - 1)];
                         let base = h.line.clone();

@@ -289,6 +289,18 @@ impl Field {
         }
     }
 
+    /// Another solid added to this one.
+    pub fn add(&mut self, o: &Field) {
+        let [nx, ny, _] = self.dims;
+        for i in 0..self.d.len() {
+            let p = self.low + vec3((i % nx) as f32, (i / nx % ny) as f32, (i / nx / ny) as f32) * self.cell;
+            let q = (p - o.low) / o.cell;
+            if q.min_element() > 0.0 && q.x < o.dims[0] as f32 - 1.0 && q.y < o.dims[1] as f32 - 1.0 && q.z < o.dims[2] as f32 - 1.0 {
+                self.d[i] = self.d[i].min(o.at(p));
+            }
+        }
+    }
+
     /// Hollows filled and small bumps smoothed (cloth spans them): blurred `times` times.
     pub fn eased(&self, times: usize) -> Field {
         let mut f = self.clone();

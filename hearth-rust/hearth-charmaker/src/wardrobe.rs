@@ -108,8 +108,11 @@ pub fn rig(h: &Human, pieces: &[Piece]) -> Vec<Vec<Weights>> {
                         .zip(held)
                         .map(|(q, (j, w))| {
                             let t = smooth(m.neck.y - 0.12, m.hip - 0.25, q.y);
-                            let own = smooth(m.neck.y - 0.30, m.neck.y - 0.14, q.y);
-                            let mut l = vec![(chest, (1.0 - t) * (1.0 - own)), (root, t * (1.0 - own))];
+                            let own = smooth(m.neck.y - 0.44, m.neck.y - 0.24, q.y);
+                            // (over the skirt it goes with the skirt)
+                            let leg = 0.85 * smooth(m.hip + 0.07, m.hip - 0.24, q.y);
+                            let one = smooth(-0.085, 0.085, q.x);
+                            let mut l = vec![(chest, (1.0 - t) * (1.0 - own)), (root, t * (1.0 - own) * (1.0 - leg)), (left, t * leg * one), (right, t * leg * (1.0 - one))];
                             for k in 0..4 {
                                 match l.iter_mut().find(|a| a.0 == j[k]) {
                                     Some(a) => a.1 += w[k] * own,
@@ -954,18 +957,22 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
     };
     let mut cape = cape;
     // (over the shoulders it lies on wool, braid and seams, thicker than the solid knows)
-    let over = |p: Vec3| 0.0034 + 0.0042 * smooth(m.neck.y - 0.125, m.neck.y - 0.085, p.y) * smooth(-0.085, -0.055, p.z);
-    for k in 0..5 {
+    let over = |p: Vec3| 0.0050 + 0.0042 * smooth(m.neck.y - 0.125, m.neck.y - 0.085, p.y) * smooth(-0.085, -0.055, p.z);
+    for k in 0..4 {
+        // out past everything on her back and shoulders, seen from her middle (never caught between two layers)
         for p in &mut cape.points {
-            for _ in 0..3 {
-                let (d, gap) = (solid.at(*p), over(*p));
-                if d < gap {
-                    *p += solid.out(*p) * (gap - d);
+            if p.y > m.waist - 0.42 {
+                let c = vec3(p.x * 0.75, p.y - 0.05 * smooth(m.neck.y - 0.25, m.neck.y - 0.10, p.y), m.neck.z + 0.01);
+                let d = p.distance(c);
+                let q = solid.leave(c, (*p - c) / d.max(1e-6), 0.35, over(*p));
+                if q.distance(c) > d {
+                    *p = p.lerp(q, smooth(m.waist - 0.42, m.waist - 0.16, p.y));
                 }
             }
         }
-        if k < 4 {
-            cape.soften(0.5, 3);
+        cape.clear_soft(solid, 0.0034, 4);
+        if k < 3 {
+            cape.soften(0.5, 10);
         }
     }
     solid.wear(&cape.points, &cape.tris, 0.0010);
