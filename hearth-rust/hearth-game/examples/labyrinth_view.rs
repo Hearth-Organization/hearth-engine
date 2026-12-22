@@ -312,6 +312,10 @@ struct Floor {
     /// The natural rock's colour, multiplied into its picture (red, green, blue); unset keeps the grey-brown stone.
     #[serde(default)]
     rock_tint: Option<[f32; 3]>,
+    /// Lamps light the haze (unset: yes). Off for a floor lit mostly by broad glows (molten rock): the brightest
+    /// lamps are the ones that light the haze, and each broad glow hung in it as a pale ball.
+    #[serde(default)]
+    fog_lamps: Option<bool>,
     /// The natural rock's pattern: unset for the usual plates and cracks, "basalt" for flat dark plates split by deep
     /// cracks (the fire floors).
     #[serde(default)]
@@ -1232,7 +1236,7 @@ fn main() {
             kit::build_trunk(t, &mut m, k as i64);
             if !m.indices.is_empty() {
                 let material = if t.smooth {
-                    Material { texture: Some(bone_tex), normal_map: Some(bone_nm), normal_strength: 0.8, shade, ink: false, ..toon(t.bark) }
+                    Material { texture: Some(bone_tex), normal_map: Some(bone_nm), normal_strength: 0.35, shade, ink: false, ..toon(t.bark) }
                 } else {
                     Material { texture: Some(bark_tex), normal_map: Some(bark_nm), normal_strength: 1.2, shade, ink: false, ..toon([t.bark[0] * 2.0, t.bark[1] * 2.0, t.bark[2] * 2.0]) }
                 };
@@ -2020,7 +2024,7 @@ fn main() {
             clear: [0.0, 0.0, 0.0, 1.0],
             shadows: false,
             fog: Some({ let h = floor.haze.unwrap_or([0.04, 0.03, 0.05, 0.005]); Fog { color: [h[0], h[1], h[2]], density: h[3], height_falloff: 0.0, base_height: 0.0, max: 0.85, sun_glow: 0.0 } }),
-            volumetric: hearth_render::VolumetricFog { quality: if std::env::var("NO_VOL").is_ok() { hearth_render::FogQuality::Off } else { hearth_render::FogQuality::Medium }, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: std::env::var("NO_FOG_LAMPS").is_err() },
+            volumetric: hearth_render::VolumetricFog { quality: if std::env::var("NO_VOL").is_ok() { hearth_render::FogQuality::Off } else { hearth_render::FogQuality::Medium }, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: std::env::var("NO_FOG_LAMPS").is_err() && floor.fog_lamps.unwrap_or(true) },
             fog_volumes: floor.mist.iter().map(|m| hearth_render::FogVolume { center: m.center, half_size: m.half, density: m.density, color: m.color, soft: m.half[0].min(m.half[1]).min(m.half[2]) * 0.7 }).collect(),
             // cave water: still and clear, a mirror for the roof and the lamps, soft ripples, foam only at the edges
             water: floor
