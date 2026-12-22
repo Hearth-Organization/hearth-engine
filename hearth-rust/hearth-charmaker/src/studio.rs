@@ -31,10 +31,11 @@ pub fn cloth_material(r: &mut Renderer, f: &Fabric, silky: f32, fuzz: [f32; 3], 
 /// The lights and backdrop, everything round `middle` (the engine's Z-up world; the camera looks from -Y).
 pub fn scene(r: &mut Renderer, middle: Vec3) -> Result<Scene, String> {
     let mut s = Scene {
-        sun: Some(Sun { direction: vec3(0.72, 0.50, -0.58).normalize(), color: [1.0, 0.94, 0.86], intensity: 3.4 }),
+        sun: Some(Sun { direction: vec3(0.50, 0.72, -0.52).normalize(), color: [1.0, 0.94, 0.86], intensity: 2.6 }),
         sky: Some(Sky { zenith: [0.13, 0.15, 0.20], horizon: [0.12, 0.12, 0.15], ground: [0.055, 0.045, 0.045], ..Sky::default() }),
         clear: [0.1, 0.1, 0.12, 1.0],
         post: Post { bloom: 0.035, ao: 1.0, ao_radius: 0.05, bounce: 0.6, bounce_reach: 0.3, reflections: 0.0, vignette: 0.15, smooth_edges: true, ..Post::default() },
+        ray_tracing: false,
         ..Scene::default()
     };
     let panel = |at: Vec3, w: f32, h: f32, color: [f32; 3], power: f32| {
@@ -42,9 +43,11 @@ pub fn scene(r: &mut Renderer, middle: Vec3) -> Result<Scene, String> {
         let side = look.cross(Vec3::Z).normalize();
         let up = side.cross(look).normalize();
         // shines from the side `across` x `along` points to
-        PointLight { position: at, color, intensity: power, range: 12.0, spot: None, shadows: false, size: 0.0, along: up * h * 0.5, across: side * w * 0.5 }
+        PointLight { position: at, color, intensity: power, range: 12.0, spot: None, shadows: false, size: 0.0, along: up * h * 0.5, across: -side * w * 0.5 }
     };
     s.lights = vec![
+        // a small bright window beside the camera: the light seen in her eyes
+        panel(middle + vec3(-0.40, -1.7, 0.28), 0.36, 0.46, [1.0, 0.98, 0.95], 1.0),
         panel(middle + vec3(-1.5, -1.6, 0.9), 0.7, 1.5, [1.0, 0.96, 0.92], 1.5),
         panel(middle + vec3(1.9, -0.9, 0.3), 0.5, 1.7, [0.72, 0.82, 1.0], 0.8),
         panel(middle + vec3(1.3, 1.6, 1.0), 0.35, 1.6, [0.75, 0.85, 1.0], 4.5),

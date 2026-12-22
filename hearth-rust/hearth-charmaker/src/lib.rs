@@ -25,6 +25,8 @@ pub mod fabric;
 pub mod human;
 pub mod tailor;
 pub mod studio;
+pub mod strands;
+pub mod portrait;
 
 /// What the character looks like. All sizes in metres; the "factor" settings scale around 1.0.
 #[derive(Clone, Debug)]

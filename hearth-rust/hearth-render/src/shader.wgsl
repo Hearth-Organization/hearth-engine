@@ -714,7 +714,7 @@ fn shade_strand(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance
     let tint = pow(max(albedo, vec3<f32>(0.001)), vec3<f32>(0.6));
     let body = max((ndl + 0.45) / 2.1, 0.0) * sin_l;
     let back = pow(max(dot(-v, l), 0.0), 6.0) * object.motion.z;
-    return (vec3<f32>(m1 * fr * 0.55) * face + tint * m2 * 0.075 * glint * face + albedo / PI * body * 1.15 + tint * albedo * back * 0.9) * radiance * mix(1.0, sin_l, 0.4);
+    return (vec3<f32>(m1 * fr * 0.20) * face + tint * m2 * 0.055 * glint * face + albedo / PI * body * 1.15 + tint * albedo * back * 0.9) * radiance * mix(1.0, sin_l, 0.4);
 }
 
 fn shade(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough: f32) -> vec3<f32> {
@@ -1399,6 +1399,11 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         // Thin glass: see-through face on, a mirror at a glance (more of what it reflects, less of what's behind).
         let fres = 0.04 + 0.96 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
         alpha = clamp(mix(alpha, 1.0, fres), 0.0, 1.0);
+        if (object.kind.y > 0.0) {
+            // its shine shown in full however clear it is (the wet front of an eye)
+            alpha = max(alpha, 0.02);
+            c = c * mix(1.0, 1.0 / alpha, clamp(object.kind.y, 0.0, 1.0));
+        }
     }
     return vec4<f32>(c, alpha);
 }
