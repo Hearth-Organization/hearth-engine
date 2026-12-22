@@ -89,6 +89,9 @@ struct Block {
     /// A natural rift (a chasm, a sunken pool) with broken walls this many metres deep, in rock not carved stone.
     #[serde(default)]
     rough: f32,
+    /// What it is ("a tomb", "the Old Mine: its floor"): rock put back under a cave's floor is natural ground.
+    #[serde(default)]
+    what: String,
 }
 /// A natural tunnel winding through points (a burrow, a side cave): rough balls dug along the way.
 #[derive(Deserialize)]
@@ -553,7 +556,10 @@ fn main() {
             continue; // the ground above: not seen from down here
         }
         // carved stone inside the dug boxes (halls), natural rock everywhere else
-        let carved = floor.blocks.iter().any(|b| !b.fill && b.rough == 0.0 && (0..3).all(|i| m[i] > b.min[i] - 0.6 && m[i] < b.max[i] + 0.6))
+        // (and the faces of small built blocks: tombs, plinths, walls, a guardian's body, in dressed stone, not the
+        // natural rock's plates and cracks, which made them look like crumpled paper)
+        let built = |b: &&Block| b.fill && b.rough == 0.0 && !b.what.ends_with("its floor") && !b.what.ends_with("'s floor") && (b.max[0] - b.min[0]).max(b.max[1] - b.min[1]) < 30.0 && (0..3).all(|i| m[i] > b.min[i] - 0.3 && m[i] < b.max[i] + 0.3);
+        let carved = floor.blocks.iter().any(|b| (!b.fill && b.rough == 0.0 && (0..3).all(|i| m[i] > b.min[i] - 0.6 && m[i] < b.max[i] + 0.6)) || built(&b))
             || floor.halls.iter().any(|h| {
                 let (a, c) = (Vec3::from(h.from), Vec3::from(h.to));
                 let t = ((m - a).dot(c - a) / (c - a).length_squared().max(1e-4)).clamp(0.0, 1.0);
