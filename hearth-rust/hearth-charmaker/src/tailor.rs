@@ -641,6 +641,43 @@ impl Sheet {
         }
     }
 
+    /// Held `off(p)` metres from what's under it, where `hold(p)` (0..1) says so: a tight fit.
+    pub fn fit(&mut self, under: &Field, off: f32, hold: impl Fn(Vec3) -> f32) {
+        for p in &mut self.points {
+            let w = hold(*p);
+            if w > 0.0 {
+                for _ in 0..3 {
+                    *p += under.out(*p) * (off - under.at(*p)) * w;
+                }
+            }
+        }
+    }
+
+    /// Lifted clear of what's under it like stiff leather: a lump pushes out a wide soft swell, not its own shape.
+    pub fn clear_soft(&mut self, under: &Field, gap: f32, wide: usize) {
+        let near = self.neighbours();
+        for _ in 0..3 {
+            let mut need: Vec<f32> = self.points.iter().map(|p| (gap - under.at(*p)).max(0.0)).collect();
+            for _ in 0..wide {
+                let old = need.clone();
+                for (i, l) in near.iter().enumerate() {
+                    let most = l.iter().map(|&j| old[j as usize]).fold(old[i], f32::max);
+                    let mean = l.iter().map(|&j| old[j as usize]).sum::<f32>() / l.len().max(1) as f32;
+                    need[i] = (most * 0.55 + mean * 0.45).max(old[i] * 0.98);
+                }
+            }
+            for _ in 0..wide {
+                let old = need.clone();
+                for (i, l) in near.iter().enumerate() {
+                    need[i] = old[i] * 0.5 + 0.5 * l.iter().map(|&j| old[j as usize]).sum::<f32>() / l.len().max(1) as f32;
+                }
+            }
+            for (p, d) in self.points.iter_mut().zip(&need) {
+                *p += under.out(*p) * *d;
+            }
+        }
+    }
+
     /// Evens out which way the weave runs from triangle to triangle (silk shows the smallest kink in it).
     pub fn ease_weave(&mut self, times: usize) {
         let near = self.neighbours();
@@ -1203,6 +1240,47 @@ impl<'a> Near<'a> {
         }
         best
     }
+}
+
+/// Bone weights for a great many points: worked out on a grid `cell` metres wide round them and blended between, so
+/// they change evenly over cloth and cost little.
+pub fn weigh_evenly(points: &[Vec3], near: &Near, from: &[Weights], cell: f32) -> Vec<Weights> {
+    let key = |p: Vec3| (p / cell).floor().as_ivec3();
+    let mut index: HashMap<glam::IVec3, u32> = HashMap::new();
+    let mut corners: Vec<Vec3> = Vec::new();
+    for p in points {
+        let k = key(*p);
+        for i in 0..8 {
+            let c = k + glam::ivec3(i & 1, i >> 1 & 1, i >> 2);
+            index.entry(c).or_insert_with(|| {
+                corners.push(c.as_vec3() * cell);
+                corners.len() as u32 - 1
+            });
+        }
+    }
+    let w = weigh(&corners, near, from);
+    points
+        .iter()
+        .map(|p| {
+            let k = key(*p);
+            let f = *p / cell - k.as_vec3();
+            let mut l: Vec<(u8, f32)> = Vec::with_capacity(8);
+            for i in 0..8 {
+                let c = glam::ivec3(i & 1, i >> 1 & 1, i >> 2);
+                let share = (0..3).map(|a| if c[a] == 1 { f[a] } else { 1.0 - f[a] }).product::<f32>();
+                let (j, x) = w[index[&(k + c)] as usize];
+                for q in 0..4 {
+                    if x[q] > 0.0 {
+                        match l.iter_mut().find(|a| a.0 == j[q]) {
+                            Some(a) => a.1 += x[q] * share,
+                            None => l.push((j[q], x[q] * share)),
+                        }
+                    }
+                }
+            }
+            crate::human::best_four(l)
+        })
+        .collect()
 }
 
 /// Bone weights for `points`, taken from the nearest part of a weighted surface.

@@ -7,7 +7,7 @@ use hearth_render::{MeshData, Vertex};
 
 use crate::human::Human;
 use crate::strands::{along, smooth};
-use crate::tailor::{Drape, Field, Hang, Near, Sheet};
+use crate::tailor::{Drape, Field, Hang, Near, Sheet, Weights};
 
 /// What a piece is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -64,6 +64,71 @@ impl Measures {
             ankle: b("foot.L").head,
         }
     }
+}
+
+impl Measures {
+    /// The line between arm and trunk: how far out it lies at each height.
+    pub fn gap(&self, y: f32) -> f32 {
+        let (inner, low) = (self.shoulder.x - 0.036, self.wrist.x - 0.074);
+        let t = ((self.shoulder.y - 0.06 - y) / (self.shoulder.y - 0.06 - self.wrist.y)).clamp(0.0, 1.25);
+        if y > self.shoulder.y - 0.06 { self.shoulder.x + 0.016 } else { inner + 0.016 + (low - inner - 0.016) * t.powf(0.8) }
+    }
+}
+
+/// How each piece moves with the body: the skirt and cape swing from the hips and shoulders as one, everything else
+/// goes with the nearest part of the body, arms and trunk kept apart.
+pub fn rig(h: &Human, pieces: &[Piece]) -> Vec<Vec<Weights>> {
+    let m = Measures::of(h);
+    let body = h.quads(|g, _| g == "body");
+    let all = body.triangles();
+    let out = |t: &[u32; 3], more: f32| t.iter().all(|&i| { let p = body.points[i as usize]; (p.x.abs() - m.gap(p.y)) * more.signum() > -0.012 });
+    let arms: Vec<[u32; 3]> = all.iter().copied().filter(|t| out(t, 1.0)).collect();
+    let trunk: Vec<[u32; 3]> = all.iter().copied().filter(|t| out(t, -1.0)).collect();
+    let near = [Near::new(&body.points, &trunk, 0.02), Near::new(&body.points, &arms, 0.02)];
+    let bone = |n: &str| h.bone(n) as u8;
+    let (root, chest, left, right) = (bone("root"), bone("spine01"), bone("upperleg01.L"), bone("upperleg01.R"));
+    pieces
+        .iter()
+        .map(|p| {
+            let points: Vec<Vec3> = p.mesh.vertices.iter().map(|v| Vec3::from(v.pos)).collect();
+            match p.name {
+                "skirt" | "skirt trim" => points
+                    .iter()
+                    .map(|q| {
+                        let t = 0.95 * smooth(m.hip + 0.07, m.hip - 0.24, q.y);
+                        let l = smooth(-0.085, 0.085, q.x);
+                        ([root, left, right, 0], [1.0 - t, t * l, t * (1.0 - l), 0.0])
+                    })
+                    .collect(),
+                "cape" | "cape trim" => {
+                    // held to the shoulders at the top, hanging free of them below
+                    let held = crate::tailor::weigh_evenly(&points, &near[0], &body.weights, 0.012);
+                    points
+                        .iter()
+                        .zip(held)
+                        .map(|(q, (j, w))| {
+                            let t = smooth(m.neck.y - 0.12, m.hip - 0.25, q.y);
+                            let own = smooth(m.neck.y - 0.30, m.neck.y - 0.14, q.y);
+                            let mut l = vec![(chest, (1.0 - t) * (1.0 - own)), (root, t * (1.0 - own))];
+                            for k in 0..4 {
+                                match l.iter_mut().find(|a| a.0 == j[k]) {
+                                    Some(a) => a.1 += w[k] * own,
+                                    None => l.push((j[k], w[k] * own)),
+                                }
+                            }
+                            crate::human::best_four(l)
+                        })
+                        .collect()
+                }
+                _ => {
+                    let side: Vec<bool> = points.iter().map(|q| q.x.abs() > m.gap(q.y)).collect();
+                    let a = crate::tailor::weigh_evenly(&points, &near[0], &body.weights, 0.012);
+                    let b = crate::tailor::weigh_evenly(&points, &near[1], &body.weights, 0.012);
+                    side.iter().zip(a.into_iter().zip(b)).map(|(s, (a, b))| if *s && b.1[0] > 0.0 { b } else { a }).collect()
+                }
+            }
+        })
+        .collect()
 }
 
 fn mirror(p: Vec3, side: f32) -> Vec3 {
@@ -318,6 +383,58 @@ fn even(line: &[(Vec3, Vec3)], step: f32) -> Vec<(Vec3, Vec3)> {
     out
 }
 
+/// A braid sewn flat along a sheet's edge, following the cloth itself: each path runs over the sheet's points from the
+/// edge inward; the braid is `wide` metres across and lies `lift` above the cloth. u runs along the edge.
+fn band(s: &Sheet, n: &[Vec3], paths: &[Vec<usize>], wide: f32, lift: f32) -> Sheet {
+    const K: usize = 10;
+    let mut out = Sheet::default();
+    let mut long = 0.0;
+    let mut last: Option<Vec3> = None;
+    for path in paths {
+        let far: Vec<f32> = path.iter().scan((0.0, s.points[path[0]]), |a, &i| { a.0 += a.1.distance(s.points[i]); a.1 = s.points[i]; Some(a.0) }).collect();
+        let pts: Vec<Vec3> = path.iter().map(|&i| s.points[i]).collect();
+        let ns: Vec<Vec3> = path.iter().map(|&i| n[i]).collect();
+        let at = |d: f32| {
+            let k = far.iter().rposition(|f| *f <= d).unwrap_or(0).min(far.len() - 2);
+            let t = (k as f32 + ((d - far[k]) / (far[k + 1] - far[k]).max(1e-6)).clamp(0.0, 1.0)) / (far.len() - 1) as f32;
+            (along(&pts, t), along(&ns, t).normalize_or(ns[k]))
+        };
+        let mid = at(wide * 0.5).0;
+        if let Some(l) = last {
+            long += mid.distance(l);
+        }
+        last = Some(mid);
+        for j in 0..=K {
+            let v = j as f32 / K as f32;
+            let (p, n) = at(v * wide);
+            // (its own two edges are turned down onto the cloth)
+            out.points.push(p + n * lift * (1.0 - (2.0 * v - 1.0).powi(8) * 0.9));
+            out.flat.push(vec2(long, v * wide));
+        }
+    }
+    for i in 0..paths.len().saturating_sub(1) {
+        for j in 0..K {
+            let [a, b, c, d] = [i * (K + 1) + j, i * (K + 1) + j + 1, (i + 1) * (K + 1) + j + 1, (i + 1) * (K + 1) + j].map(|x| x as u32);
+            out.tris.extend([[a, d, c], [a, c, b]]);
+        }
+    }
+    // facing the same way as the cloth
+    if let Some(t) = out.tris.first() {
+        let [a, b, c] = t.map(|i| out.points[i as usize]);
+        if (b - a).cross(c - a).dot(n[paths[0][0]]) < 0.0 {
+            out = out.flip();
+        }
+    }
+    out
+}
+
+/// The picture along a closed edging stretched a hair, so it meets itself.
+fn closed_pattern(s: &mut Sheet, tile: f32) {
+    let long = s.flat.iter().map(|f| f.x).fold(0.0, f32::max);
+    let k = (long / tile).round().max(1.0) * tile / long.max(1e-6);
+    s.flat.iter_mut().for_each(|f| f.x *= k);
+}
+
 /// Keeps a finished sheet by name, so a slow one is only made once (the maker's cache; `|_, f| f()` for none).
 pub type Keep<'a> = &'a mut dyn FnMut(&str, &mut dyn FnMut() -> Sheet) -> Sheet;
 
@@ -330,14 +447,7 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
     let arm_x = m.shoulder.x - 0.004;
     let body = solid.clone();
     // the line between arm and trunk: how far out it lies at each height
-    let gap = {
-        let hip = m.wrist.y;
-        let (inner, low) = (m.shoulder.x - 0.036, m.wrist.x - 0.074);
-        move |y: f32| {
-            let t = ((m.shoulder.y - 0.06 - y) / (m.shoulder.y - 0.06 - hip)).clamp(0.0, 1.25);
-            if y > m.shoulder.y - 0.06 { m.shoulder.x + 0.016 } else { inner + 0.016 + (low - inner - 0.016) * t.powf(0.8) }
-        }
-    };
+    let gap = |y: f32| m.gap(y);
 
     // ---- knitted leggings, waist to ankle
     let easy = body.eased(1);
@@ -351,7 +461,11 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
         s.seamed(|p| p.z - mid(p), |p, front| vec2(p.x * if front { 1.0 } else { -1.0 }, -p.y), 60).finer()
     });
     solid.wear(&legs.points, &legs.tris, 0.0012);
-    put("leggings", Cloth::Knit, legs.mesh(metre));
+    // (what the skirt covers isn't made)
+    let mut seen = legs.clone();
+    let hem = m.waist - 0.38;
+    seen.tris.retain(|t| t.iter().any(|&i| legs.points[i as usize].y < hem + 0.012));
+    put("leggings", Cloth::Knit, seen.mesh(metre));
 
     // ---- tall leather boots
     let foot = body.eased(7);
@@ -406,10 +520,16 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
         });
         s.seamed(|p| p.z - 0.005 - 0.02 * smooth(1.38, 1.44, p.y), |p, front| vec2(p.x * if front { 1.0 } else { -1.0 }, -p.y), 60).finer()
     });
+    let mut shirt = shirt;
+    // everything under the leather is drawn in to a natural waist
+    let held = move |p: Vec3| smooth(m.waist - 0.07, m.waist - 0.03, p.y) * smooth(m.waist + 0.150, m.waist + 0.095, p.y);
+    let slim = trunk.eased(2);
+    shirt.fit(&slim, 0.0018, held);
+    shirt.soften(0.5, 2);
     solid.wear(&shirt.points, &shirt.tris, 0.0012);
     let throat: Vec<Vec<(Vec3, Vec3)>> = vec![(0..=300)
         .map(|i| {
-            let a = i as f32 / 300.0 * std::f32::consts::TAU;
+            let a = (i as f32 / 300.0 + 0.5) * std::f32::consts::TAU;
             let way = vec3(a.sin(), 0.0, a.cos());
             let y = high + 0.016 * smooth(0.04, -0.04, 0.045 * a.cos() + 0.005) - 0.004;
             (smooth_trunk.leave(vec3(0.0, y, 0.012), way, 0.12, 0.0062), way)
@@ -424,7 +544,7 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
         keep("vest", &mut || {
             let mut s = under.shell(0.0030, |p| {
                 let neck = vec2(p.x, (p.z - 0.005) * 1.05).length() - 0.060 - (p.z * 0.25).max(0.0);
-                (p.y - m.waist).min(m.neck.y + 0.03 - p.y).min(if p.y > m.neck.y - 0.075 { 0.078 - p.x.abs() } else { 1.0 }).min(arm_x - 0.016 - p.x.abs()).min(if p.y > m.neck.y - 0.09 { neck } else { 1.0 })
+                (p.y - m.waist).min(m.neck.y + 0.03 - 0.055 * smooth(0.02, 0.05, p.z) - p.y).min(if p.y > m.neck.y - 0.075 { 0.078 - p.x.abs() } else { 1.0 }).min(arm_x - 0.016 - p.x.abs()).min(if p.y > m.neck.y - 0.09 { neck } else { 1.0 })
             });
             for _ in 0..3 {
                 s.clear(solid, 0.0030);
@@ -433,11 +553,13 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
             s.seamed(|p| p.z - 0.005 - 0.02 * smooth(1.38, 1.44, p.y), |p, front| vec2(p.x * if front { 1.0 } else { -1.0 }, -p.y), 60).finer()
         })
     };
+    let mut vest = vest;
+    vest.fit(&solid.cut(|p| p.x.abs() - gap(p.y)).eased(1), 0.0015, held);
     solid.wear(&vest.points, &vest.tris, 0.0010);
     put("vest", Cloth::Satin, vest.thick(0.0012).mesh(metre));
 
     // the tunic's body: wool over the blouse, cut to a deep V, no sleeves
-    let over = solid.cut(|p| p.x.abs() - gap(p.y)).eased(18);
+    let over = solid.cut(|p| p.x.abs() - gap(p.y)).eased(26);
     let deep_v = m.neck.y - 0.195;
     let bodice = {
         let solid = &*solid;
@@ -449,34 +571,39 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
             let arm = arm_x + 0.012 - 0.012 * smooth(1.40, 1.30, p.y) - p.x.abs();
             (p.y - m.waist + 0.01).min(arm).min(v).min(if p.y > m.neck.y - 0.06 { neck } else { 1.0 })
         });
-        s.clear(solid, 0.0036);
-        s.soften(0.5, 24);
+        for _ in 0..3 {
+            s.clear_soft(solid, 0.0036, 6);
+            s.soften(0.5, 16);
+        }
         s.clear(solid, 0.0030);
-        // a touch more cloth than it needs, so it pulls into soft folds between its edges
-        let rim: Vec<u32> = s.rim_points();
-        let mut hang = Hang::new(s, Drape { stiff: 0.22, own_gap: 0.0, friction: 0.25, gap: 0.0030, ..Drape::default() }, |_, _, d| d * 1.03);
-        for i in rim {
-            hang.free[i as usize] = 0.0;
-        }
-        // (held flat under the leather waist)
-        for i in 0..hang.free.len() {
-            if hang.sheet.points[i].y < m.waist + 0.140 {
-                hang.free[i] = 0.0;
-            }
-        }
-        hang.run(solid, 0.5, 8, 0.12);
-        let mut s = hang.sheet;
-        s.soften(0.5, 4);
-        s.clear(solid, 0.0026);
         s.seamed(|p| p.z - 0.005 - 0.02 * smooth(1.38, 1.44, p.y), |p, front| vec2(p.x * if front { 1.0 } else { -1.0 }, -p.y), 60).finer()
         })
     };
     let mut bodice = bodice;
-    for _ in 0..2 {
-        bodice.clear(solid, 0.0040);
-        bodice.soften(0.5, 4);
+    let slim = solid.cut(|p| p.x.abs() - gap(p.y)).eased(1);
+    // the leather's top edge: higher in front
+    let rise = |p: Vec3| smooth(0.0, 1.0, (vec3(p.x, 0.0, p.z).normalize_or(Vec3::Z).z - 0.35) / 0.65);
+    let top_edge = |p: Vec3| m.waist + 0.085 + 0.028 * rise(p);
+    bodice.fit(&slim, 0.0026, |p| smooth(top_edge(p) + 0.075, top_edge(p) - 0.012, p.y));
+    bodice.soften(0.5, 30);
+    // the wool is gathered in by the leather: folds spring from its top edge and die away over the ribs
+    for p in &mut bodice.points {
+        let up = p.y - top_edge(*p);
+        if up > -0.01 && up < 0.16 {
+            let q = p.x.atan2(p.z);
+            let w = q * 17.0 + 1.7 * (q * 3.0 + 0.8).sin() + 0.9 * (q * 7.0).sin();
+            // each fold its own height
+            let tall = 0.055 + 0.050 * (0.5 + 0.5 * (q * 5.3 + 2.0 * (q * 2.0).cos()).sin());
+            let ridge = (0.5 + 0.5 * (w + up * 9.0 * (q * 4.0).sin()).sin()).powf(1.6);
+            let amp = 0.0062 * smooth(-0.004, 0.022, up) * smooth(tall, tall * 0.15, up) + 0.0028 * smooth(-0.004, 0.022, up) * smooth(0.11, 0.02, up);
+            *p += slim.out(*p) * amp * (0.25 + ridge);
+        }
     }
-    bodice.clear(solid, 0.0036);
+    for _ in 0..2 {
+        bodice.clear(solid, 0.0034);
+        bodice.soften(0.4, 1);
+    }
+    bodice.clear(solid, 0.0030);
     let bodice_edges = beside_rims(&bodice, 0.0095, 4);
     for l in &bodice_edges {
         put("trim", Cloth::Trim, ribbon(&even(l, 0.004), 0.017, 0.0014).mesh(metre));
@@ -486,8 +613,8 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
     
     // the trunk as dressed so far, without the arms
     let mut core = solid.cut(|p| p.x.abs() - gap(p.y));
-    core.wear(&bodice.points, &bodice.tris, 0.002);
-    solid.wear(&bodice.points, &bodice.tris, 0.002);
+    core.wear(&bodice.points, &bodice.tris, 0.0008);
+    solid.wear(&bodice.points, &bodice.tris, 0.0008);
     let bare_core = core.clone();
     // sleeves
     for (name, side) in [("sleeve left", 1.0f32), ("sleeve right", -1.0)] {
@@ -532,7 +659,9 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
                 (arm.leave(wrist - hand * 0.006, way, 0.09, 0.0040), way)
             })
             .collect();
-        put("cuff", Cloth::LaceEdge, ruffle(&cuff, |_| hand, 0.046, 11.0, 0.0050, side * 2.0).mesh(metre));
+        let mut lace = ruffle(&cuff, |_| hand, 0.046, 11.0, 0.0050, side * 2.0);
+        closed_pattern(&mut lace, EDGING * 1.5);
+        put("cuff", Cloth::LaceEdge, lace.mesh(metre));
 
         // a leather bracer over the sleeve's lower half
         let (from, to) = (mirror(m.elbow.lerp(m.wrist, 0.36), side), mirror(m.elbow.lerp(m.wrist, 0.92), side));
@@ -562,13 +691,15 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
     for l in &throat {
         let l = even(l, 0.0035);
         let c = vec3(0.0, m.neck.y, 0.01);
-        let lace = ruffle(&l, |i| {
+        let mut lace = ruffle(&l, |i| {
             let (p, n) = l[i];
             let run = l[(i + 1).min(l.len() - 1)].0 - l[i.saturating_sub(1)].0;
             let _ = (run, n);
             // stands up and leans out a little
             (Vec3::Y + vec3(p.x - c.x, 0.0, p.z - c.z).normalize_or(Vec3::Z) * 0.30).normalize()
         }, 0.021, 26.0, 0.0024, 1.0);
+        closed_pattern(&mut lace, EDGING * 1.5);
+        solid.wear(&lace.points, &lace.tris, 0.002);
         put("collar", Cloth::LaceEdge, lace.mesh(metre));
     }
 
@@ -576,15 +707,21 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
     {
         let under = core.eased(2);
         let (cols, rows) = (220, 90);
-        let (lo, hi) = (m.neck.y - 0.030, high - 0.004);
+        let (lo, hi) = (m.neck.y - 0.030, high - 0.015);
         let mut s = round(&under, &[vec3(0.0, hi, 0.014), vec3(0.0, (lo + hi) * 0.5, 0.010), vec3(0.0, lo, 0.006)], vec3(0.0, 0.0, -1.0), cols, rows, |t, a| {
             let q = a * std::f32::consts::TAU;
-            // folds slant as they go round, run together and part again, and draw in under the chin
-            let w = t * 5.2 + 0.55 * (q + 0.6).sin() + 0.30 * (q * 2.0 + 1.0).sin() + 0.16 * (q * 5.0).sin();
-            let f = (w * std::f32::consts::TAU).sin();
-            let fold = 0.5 + 0.5 * (f + 0.35 * (w * 2.0 * std::f32::consts::TAU + q).sin()).clamp(-1.0, 1.0);
-            let ends = smooth(0.0, 0.10, t) * smooth(1.0, 0.90, t);
-            0.0022 + (0.0010 + 0.0052 * fold.powf(0.8)) * (0.35 + 0.65 * ends)
+            // loose silk: a few soft folds that slant, sag in front, run into each other and die out
+            let sag = 0.5 + 0.5 * q.cos().mul_add(-1.0, 0.0);
+            let lean = 0.42 * (q + 0.6).sin() + 0.30 * (q * 2.0 + 1.1).sin() + 0.13 * (q * 5.0 + 0.4).sin();
+            let one = |rate: f32, shift: f32, by: f32| {
+                let w = t * rate + lean * by - sag * 0.55 * by + shift;
+                let f = (w - w.floor()) * 2.0 - 1.0;
+                (1.0 - f * f).powf(1.4)
+            };
+            let mix = 0.5 + 0.5 * (q * 1.5 + t * 4.0 + 0.7).sin();
+            let fold = one(2.7, 0.15, 1.0) * (0.35 + 0.65 * mix) + one(4.3, 0.5, -0.8) * (0.55 - 0.45 * mix);
+            let ends = smooth(0.0, 0.12, t) * smooth(1.0, 0.86, t);
+            0.0022 + 0.0068 * fold * (0.30 + 0.70 * ends)
         });
         // (it's wound round the neck: at the sides its lower folds go down inside the wool, not out over the shoulders)
         for p in &mut s.points {
@@ -603,7 +740,7 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
     // a fall of lace at the throat, three tiers in the tunic's V, each hanging out from under the one above
     {
         let front = core.eased(1);
-        for (k, (y, wide, deep)) in [(m.neck.y - 0.100, 0.022, 0.066), (m.neck.y - 0.064, 0.027, 0.060), (m.neck.y - 0.026, 0.030, 0.056)].into_iter().enumerate() {
+        for (k, (y, wide)) in [(m.neck.y - 0.128, 0.020), (m.neck.y - 0.098, 0.025), (m.neck.y - 0.066, 0.029), (m.neck.y - 0.032, 0.031)].into_iter().enumerate() {
             let l: Vec<(Vec3, Vec3)> = (0..=90)
                 .map(|i| {
                     let x = (i as f32 / 90.0 * 2.0 - 1.0) * wide;
@@ -612,7 +749,7 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
                     (p, vec3(n.x + x * 6.0, n.y * 0.3, n.z).normalize())
                 })
                 .collect();
-            let lace = ruffle(&l, |i| vec3((i as f32 / 90.0 - 0.5) * 0.42, -1.0, 0.10).normalize(), deep, 5.5, 0.0075, k as f32 * 1.7);
+            let lace = ruffle(&l, |i| vec3((i as f32 / 90.0 - 0.5) * 0.36, -1.0, 0.10).normalize(), EDGING, 3.6, 0.0070, k as f32 * 1.7);
             put("jabot", Cloth::LaceEdge, lace.mesh(metre));
         }
     }
@@ -627,7 +764,7 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
             let place = |i: usize, j: usize| {
                 let u = i as f32 / (cols - 1) as f32;
                 // from the left of the front opening, round the back, to its right
-                let a = -0.16 + (std::f32::consts::TAU + 0.32) * u;
+                let a = -0.24 + (std::f32::consts::TAU + 0.32) * u;
                 let lap = 0.007 * smooth(0.93, 0.955, u);
                 let way = vec3(a.sin(), 0.0, a.cos());
                 let t = j as f32 / (rows - 1) as f32;
@@ -636,7 +773,7 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
                 let hip = core.leave(vec3(0.0, m.hip, 0.0), way, 0.3, 0.012);
                 let r = vec2(waist.x, waist.z).length();
                 let q = vec2(hip.x, hip.z).length();
-                let wide = r + (q - r) * smooth(0.0, 0.42, t) + 0.085 * smooth(0.25, 1.0, t) + 0.032 * t * (u * 9.0 * std::f32::consts::TAU + 0.6).sin();
+                let wide = r + (q - r) * smooth(0.0, 0.42, t) + 0.105 * smooth(0.15, 1.0, t) + 0.040 * t.powf(0.8) * smooth(0.10, 0.30, t) * (u * 11.0 * std::f32::consts::TAU + 0.6 + 1.1 * (u * 17.0).sin()).sin();
                 let wide = wide + lap * smooth(0.04, 0.16, t);
                 vec3(way.x * wide, y, way.z * wide)
             };
@@ -651,9 +788,9 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
             let c = cols as u32;
             let mut hang = Hang::new(s, drape, |a, b, d| {
                 let t = ((a / c + b / c) as f32 * 0.5 / (rows - 1) as f32).powf(0.9);
-                if a / c == b / c { d * (1.0 + 0.26 * t) } else { d }
+                if a / c == b / c { d * (1.0 + 0.32 * t) } else { d }
             });
-            for i in 0..cols * 2 {
+            for i in 0..cols * 7 {
                 hang.free[i] = 0.0;
             }
             // sewn shut in front down to half its length
@@ -670,76 +807,75 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
     solid.wear(&skirt.points, &skirt.tris, 0.0018);
     core.wear(&skirt.points, &skirt.tris, 0.0018);
     {
-        // the braid down the front edge and round the hem, along the cloth's own rows (the first points of a sheet cut
+        // the braid round the hem and down the front edge, on the cloth's own rows (the first points of a sheet cut
         // finer are the ones it was cut from)
         let n = skirt.normals();
         let (cols, rows) = SKIRT;
-        let run = |l: Vec<usize>| -> Vec<(Vec3, Vec3)> {
-            let mut l: Vec<(Vec3, Vec3)> = l.into_iter().map(|i| (skirt.points[i], n[i])).collect();
-            for _ in 0..2 {
-                let old = l.clone();
-                for k in 1..l.len() - 1 {
-                    l[k] = ((old[k - 1].0 + old[k].0 * 2.0 + old[k + 1].0) * 0.25, (old[k - 1].1 + old[k].1 * 2.0 + old[k + 1].1).normalize_or(old[k].1));
+        let hem: Vec<Vec<usize>> = (0..cols).map(|i| (0..8).map(|k| (rows - 1 - k) * cols + i).collect()).collect();
+        put("skirt trim", Cloth::Trim, band(&skirt, &n, &hem, 0.022, 0.0016).mesh(metre));
+        // (over the seam in front: from one side of it to the other)
+        let down: Vec<Vec<usize>> = (1..rows).map(|j| (0..5).rev().map(|k| j * cols + cols - 1 - k).chain((1..6).map(|k| j * cols + 10 + k)).collect()).collect();
+        let mut mid: Vec<Vec3> = down.iter().map(|l| (skirt.points[l[4]] + skirt.points[l[5]]) * 0.5).collect();
+        for _ in 0..12 {
+            let old = mid.clone();
+            for k in 1..mid.len() - 1 {
+                mid[k] = (old[k - 1] + old[k] * 2.0 + old[k + 1]) * 0.25;
+            }
+        }
+        let mut braid = Sheet::default();
+        let mut face = Vec::new();
+        for c in &mid {
+            for k in 0..9 {
+                let x = c.x + (k as f32 / 8.0 - 0.5) * 0.0245;
+                braid.points.push(solid.leave(vec3(x, c.y, c.z - 0.05), Vec3::Z, 0.2, 0.0020));
+                braid.flat.push(Vec2::ZERO);
+                face.push(Vec3::Z);
+            }
+        }
+        for _ in 0..6 {
+            let old = braid.points.clone();
+            for j in 1..mid.len() - 1 {
+                for k in 0..9 {
+                    braid.points[j * 9 + k] = (old[(j - 1) * 9 + k] + old[j * 9 + k] * 2.0 + old[(j + 1) * 9 + k]) * 0.25;
                 }
             }
-            even(&l, 0.004)
-        };
-        // (over the seam: halfway between the edge and what it's sewn to)
-        let mut down: Vec<(Vec3, Vec3)> = (3..rows - 3).map(|j| { let (a, b) = (j * cols + cols - 1, j * cols + 10); ((skirt.points[a] + skirt.points[b]) * 0.5, (n[a] + n[b]).normalize_or(Vec3::Z)) }).collect();
-        for _ in 0..6 {
-            let old = down.clone();
-            for k in 1..down.len() - 1 {
-                down[k] = ((old[k - 1].0 + old[k].0 * 2.0 + old[k + 1].0) * 0.25, (old[k - 1].1 + old[k].1 * 2.0 + old[k + 1].1).normalize_or(old[k].1));
-            }
         }
-        let down = even(&down, 0.004);
-        let hem = run((0..cols - 1).map(|i| (rows - 3) * cols + i).collect());
-        for (l, times) in [(down, 3), (hem, 0)] {
-            let mut braid = ribbon(&l, 0.022, if times == 0 { 0.0034 } else { 0.0016 });
-            for _ in 0..times {
-                braid.clear(solid, 0.0022);
-                braid.soften(0.5, 3);
-            }
-            if times > 0 {
-                braid.clear(solid, 0.0012);
-            }
-            put("trim", Cloth::Trim, braid.mesh(metre));
-        }
+        let own: Vec<Vec<usize>> = (0..mid.len()).map(|j| (0..9).map(|k| j * 9 + k).collect()).collect();
+        let mut braid = band(&braid, &face, &own, 0.024, 0.0014);
+        braid.clear(solid, 0.0012);
+        put("skirt trim", Cloth::Trim, braid.mesh(metre));
     }
     put("skirt", Cloth::Wool, skirt.thick(0.0022).mesh(metre));
 
     // ---- a leather waist and a belt over it
-    let middle = bare_core.eased(5);
+    let middle = bare_core.eased(4);
     let corset = {
         let (cols, rows) = (260, 34);
-        let (lo, hi) = (m.waist - 0.030, m.waist + 0.085);
-        round(&middle, &[vec3(0.0, hi, 0.0), vec3(0.0, (lo + hi) * 0.5, 0.0), vec3(0.0, lo, 0.0)], vec3(0.0, 0.0, -1.0), cols, rows, |t, a| {
-            // the upper edge dips at the sides and rises to a point in front
-            // (out over the top of the skirt)
-            0.0082 + (0.0125 + 0.0110 * (-((a - 0.5) / 0.075).powi(2)).exp()) * smooth(0.64, 0.80, t)
-        })
-    };
-    let corset = {
-        let mut s = corset;
+        let (lo, hi) = (m.waist - 0.034, m.waist + 0.085);
+        let mut s = round(&middle, &[vec3(0.0, hi, 0.0), vec3(0.0, (lo + hi) * 0.5, 0.0), vec3(0.0, lo, 0.0)], vec3(0.0, 0.0, -1.0), cols, rows, |_, _| 0.0042);
         for p in &mut s.points {
-            let front = smooth(0.0, 1.0, (vec3(p.x, 0.0, p.z).normalize_or(Vec3::Z).z - 0.55) / 0.45);
-            let t = (p.y - (m.waist - 0.030)) / 0.115;
-            p.y += front * 0.030 * smooth(0.5, 1.0, t) - front * 0.012 * smooth(0.5, 0.0, t);
+            // one clean curve along the top, rising to a soft point in front; the lower edge answers it
+            let front = rise(*p);
+            let t = (p.y - lo) / (hi - lo);
+            p.y += front * 0.028 * smooth(0.45, 1.0, t) - front * 0.014 * smooth(0.45, 0.0, t);
         }
-        for p in &mut s.points {
-            let o = middle.out(*p);
-            let d = middle.at(*p);
-            if d < 0.0082 {
-                *p += o * (0.0082 - d);
-            }
-        }
-        s.soften(0.5, 5);
-        // (clear of the wool it holds in)
+        let taut = middle.eased(10);
         for _ in 0..3 {
-            s.clear(&bare_core, 0.0050);
-            s.soften(0.5, 4);
+            s.fit(&taut, 0.0040, |_| 0.7);
+            s.soften(0.5, 6);
         }
-        s.clear(&bare_core, 0.0042);
+        // (clear of the wool it holds in)
+        // ... and over the top of the skirt, its top edge standing a little open
+        for _ in 0..2 {
+            s.clear_soft(&core, 0.0046, 16);
+            s.soften(0.5, 6);
+        }
+        s.clear_soft(&core, 0.0040, 16);
+        for p in &mut s.points {
+            let lip = smooth(top_edge(*p) - 0.022, top_edge(*p), p.y) * 0.0035 + smooth(lo + 0.018, lo - 0.010, p.y) * 0.0020;
+            *p += middle.out(*p) * lip;
+        }
+        s.weld(0.003);
         s.finer()
     };
     for l in beside_rims(&corset, 0.0050, 2) {
@@ -750,7 +886,12 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
     let mut brass = MeshData::default();
     {
         let mut round_waist = bare_core.clone();
-        round_waist.wear(&corset.points, &corset.tris, 0.002);
+        // (solid behind the leather, where it stands off the wool)
+        let n = corset.shared_normals();
+        for k in (0..4).rev() {
+            let p: Vec<Vec3> = corset.points.iter().zip(&n).map(|(p, n)| *p - *n * 0.0065 * k as f32).collect();
+            round_waist.wear(&p, &corset.tris, 0.002);
+        }
         let round_waist = round_waist.eased(1);
         strap(&round_waist, vec3(0.0, m.waist + 0.020, 0.0), vec3(0.03, -1.0, 0.0).normalize(), vec3(0.10, 0.0, 1.0), 0.0060, 0.027, &mut |n, c, m| put(n, c, m), &mut brass, &mut sewing);
     }
@@ -844,7 +985,7 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
                 line[k] = ((old[k - 1].0 + old[k].0 * 2.0 + old[k + 1].0) * 0.25, (old[k - 1].1 + old[k].1 * 2.0 + old[k + 1].1).normalize());
             }
         }
-        put("trim", Cloth::Trim, ribbon(&line, 0.022, 0.0035).mesh(metre));
+        put("cape trim", Cloth::Trim, ribbon(&line, 0.022, 0.0035).mesh(metre));
     }
     put("cape", Cloth::Satin, cape.thick(0.0012).mesh(metre));
     // brooches where it's held

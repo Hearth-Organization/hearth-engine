@@ -23,7 +23,7 @@ pub fn cloth_material(r: &mut Renderer, f: &Fabric, silky: f32, fuzz: [f32; 3], 
         scatter: fuzz,
         through,
         double_sided: true,
-        alpha_cutoff: if holes { 0.4 } else { 0.0 },
+        alpha_cutoff: if holes { 0.24 } else { 0.0 },
         ..Material::default()
     })
 }

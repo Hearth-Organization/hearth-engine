@@ -186,6 +186,16 @@ impl Human {
     /// Bends the body: each named bone turned (in the world's axes) about its head, its children along with it. The
     /// posed body is the new resting shape.
     pub fn pose(&mut self, turns: &[(&str, Quat)]) {
+        let world = self.turned(turns);
+        bend(&world, &mut self.points, &self.weights);
+        for (b, w) in self.bones.iter_mut().zip(&world) {
+            b.head = w.transform_point3(b.head);
+            b.tail = w.transform_point3(b.tail);
+        }
+    }
+
+    /// How each bone moves from where it is now when the named ones are turned (in the world's axes) about their heads.
+    pub fn turned(&self, turns: &[(&str, Quat)]) -> Vec<Affine3A> {
         let mut world: Vec<Affine3A> = Vec::with_capacity(self.bones.len());
         for b in &self.bones {
             let own = turns.iter().find(|t| t.0 == b.name).map(|t| t.1).unwrap_or(Quat::IDENTITY);
@@ -195,23 +205,7 @@ impl Human {
                 None => turn,
             });
         }
-        for (p, (j, w)) in self.points.iter_mut().zip(&self.weights) {
-            let total: f32 = w.iter().sum();
-            if total <= 0.0 {
-                continue;
-            }
-            let mut q = Vec3::ZERO;
-            for k in 0..4 {
-                if w[k] > 0.0 {
-                    q += world[j[k] as usize].transform_point3(*p) * w[k];
-                }
-            }
-            *p = q / total;
-        }
-        for (b, w) in self.bones.iter_mut().zip(&world) {
-            b.head = w.transform_point3(b.head);
-            b.tail = w.transform_point3(b.tail);
-        }
+        world
     }
 
     /// Some of the mesh's quads (those `keep` says yes to) as a surface to smooth and draw.
@@ -234,6 +228,39 @@ impl Human {
             q.uvs.push(t.map(|t| self.uvs.get(t as usize).copied().unwrap_or(Vec2::ZERO)));
         }
         q
+    }
+}
+
+/// The one movement a point with these weights makes.
+pub fn moved(world: &[Affine3A], (j, w): &crate::tailor::Weights) -> Affine3A {
+    let total: f32 = w.iter().sum();
+    if total <= 0.0 {
+        return Affine3A::IDENTITY;
+    }
+    let mut m = Affine3A::ZERO;
+    for k in 0..4 {
+        if w[k] > 0.0 {
+            let (b, x) = (&world[j[k] as usize], w[k] / total);
+            m.matrix3 += b.matrix3 * x;
+            m.translation += b.translation * x;
+        }
+    }
+    m
+}
+
+/// Moves points with their bones.
+pub fn bend(world: &[Affine3A], points: &mut [Vec3], weights: &[crate::tailor::Weights]) {
+    for (p, w) in points.iter_mut().zip(weights) {
+        *p = moved(world, w).transform_point3(*p);
+    }
+}
+
+/// Moves a finished mesh with its bones, its facing too.
+pub fn bend_mesh(world: &[Affine3A], mesh: &mut MeshData, weights: &[crate::tailor::Weights]) {
+    for (v, w) in mesh.vertices.iter_mut().zip(weights) {
+        let m = moved(world, w);
+        v.pos = m.transform_point3(v.pos.into()).into();
+        v.normal = m.transform_vector3(v.normal.into()).normalize_or(v.normal.into()).into();
     }
 }
 

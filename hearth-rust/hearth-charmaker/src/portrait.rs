@@ -865,7 +865,11 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
         if let Some(k) = &look.crown {
             let up = k.above(p) + (noise(mm * 0.9, 61) - 0.5) * 0.006;
             if p.y > m.chin.y - 0.03 {
-                c = c.lerp(look.hair * 0.6, smooth(-0.002, 0.014, up) * 0.92);
+                // (but in the parting it's skin)
+                let q = p - k.middle;
+                let line = k.part * (1.0 - 0.6 * smooth(0.05, -0.09, q.z));
+                let part = smooth(0.0014, 0.0002, (q.x - line + (noise(mm * 0.12, 63) - 0.5) * 0.0014).abs()) * smooth(-0.075, -0.045, q.z) * smooth(0.0, 0.05, q.y);
+                c = c.lerp(look.hair * 0.6, smooth(-0.002, 0.014, up) * 0.92 * (1.0 - 0.45 * part));
             }
         }
         // lips: a drawn outline, with a cupid's bow, on the face as it was before it was reshaped

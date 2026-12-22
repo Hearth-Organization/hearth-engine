@@ -24,9 +24,17 @@ fn body(data: &Path) -> Result<Human, String> {
             h.shape(n, *w)?;
         }
     }
+    for (n, w) in BUILD {
+        h.shape(n, *w)?;
+    }
     h.stand();
     Ok(h)
 }
+
+/// Her build: shoulders a little broader than her hips, a natural waist.
+const BUILD: &[(&str, f32)] = &[
+    ("measure/measure-waist-circ-decr", 0.0),
+];
 
 const FACE: &[(&str, f32)] = &[
     ("*eyes/eye-scale-incr", 0.22),
@@ -58,17 +66,17 @@ const FACE: &[(&str, f32)] = &[
 ];
 
 /// The fabrics the outfit is made of, and each piece of it put in the scene.
-fn dress(scene: &mut hearth_render::Scene, r: &mut Renderer, pieces: Vec<wardrobe::Piece>) {
+fn dress(scene: &mut hearth_render::Scene, r: &mut Renderer, pieces: Vec<wardrobe::Piece>, world: &[glam::Affine3A], rig: &[Vec<tailor::Weights>]) {
     use wardrobe::Cloth;
     let mut made: std::collections::HashMap<Cloth, (Material, glam::Vec2)> = std::collections::HashMap::new();
     let black = [0.0; 3];
-    for p in pieces {
+    for (p, rig) in pieces.into_iter().zip(rig) {
         let (mat, tile) = *made
             .entry(p.cloth)
             .or_insert_with(|| {
                 let (f, silky, fuzz, through) = match p.cloth {
                     Cloth::Linen => (fabric::linen(), 0.0, [0.05; 3], 0.30),
-                    Cloth::Wool => (fabric::cloth(1024, fabric::Weave::Twill, 24, 0.000_95, fabric::Yarn { warp: vec3(0.022, 0.085, 0.095), weft: vec3(0.016, 0.055, 0.07), full: 1.0, uneven: 0.55, twist: 1.0, rough: 0.86 }), 0.0, [0.02, 0.04, 0.04], 0.0),
+                    Cloth::Wool => (fabric::cloth(1024, fabric::Weave::Twill, 48, 0.000_95, fabric::Yarn { warp: vec3(0.022, 0.085, 0.095), weft: vec3(0.016, 0.055, 0.07), full: 1.0, uneven: 0.25, twist: 1.0, rough: 0.86 }), 0.0, [0.02, 0.04, 0.04], 0.0),
                     Cloth::Satin => (fabric::satin(512, vec3(0.115, 0.006, 0.014), vec3(0.07, 0.004, 0.012), 0.50), 0.9, black, 0.05),
                     Cloth::Knit => (fabric::knit(512, 8, 0, 0.0032, fabric::Yarn { warp: vec3(0.10, 0.085, 0.075), weft: vec3(0.075, 0.062, 0.055), full: 1.0, uneven: 0.6, twist: 1.0, rough: 0.9 }), 0.0, [0.03; 3], 0.0),
                     Cloth::Leather => (fabric::leather(1024, 0.08, 0.0012, vec3(0.13, 0.052, 0.022), 0.6, 0.46), 0.0, black, 0.0),
@@ -84,12 +92,105 @@ fn dress(scene: &mut hearth_render::Scene, r: &mut Renderer, pieces: Vec<wardrob
                 (studio::cloth_material(r, &f, silky, fuzz, through).unwrap(), f.tile)
             });
         let mut mesh = p.mesh;
+        bend_mesh(world, &mut mesh, rig);
         for v in &mut mesh.vertices {
             v.uv = [v.uv[0] / tile.x, v.uv[1] / tile.y];
         }
         let mesh = r.add_mesh(&mesh).unwrap();
         scene.objects.push(Object { mesh, transform: to_world(), material: mat });
     }
+}
+
+const NAMES: [&str; 24] = ["leggings", "boots", "soles", "shirt", "trim", "bodice", "vest", "sleeve", "cuff", "bracer", "buckles", "collar", "cravat", "jabot", "skirt", "skirt trim", "waist", "cape", "cape trim", "stitches", "strap", "", "", ""];
+const CLOTHS: [wardrobe::Cloth; 11] = {
+    use wardrobe::Cloth::*;
+    [Linen, Wool, Satin, Knit, Leather, DarkLeather, Sole, LaceEdge, Trim, Brass, Thread]
+};
+
+fn put_away(pieces: &[wardrobe::Piece], solid: &tailor::Field) -> Vec<u8> {
+    let mut b = Vec::new();
+    let mut n = |b: &mut Vec<u8>, x: u32| b.extend(x.to_le_bytes());
+    n(&mut b, solid.d.len() as u32);
+    solid.d.iter().for_each(|x| b.extend(x.to_le_bytes()));
+    n(&mut b, pieces.len() as u32);
+    for p in pieces {
+        n(&mut b, NAMES.iter().position(|x| *x == p.name).expect(p.name) as u32);
+        n(&mut b, CLOTHS.iter().position(|x| *x == p.cloth).unwrap() as u32);
+        n(&mut b, p.mesh.vertices.len() as u32);
+        n(&mut b, p.mesh.indices.len() as u32);
+        p.mesh.vertices.iter().for_each(|v| v.pos.iter().chain(&v.normal).chain(&v.uv).for_each(|x| b.extend(x.to_le_bytes())));
+        p.mesh.indices.iter().for_each(|x| b.extend(x.to_le_bytes()));
+    }
+    b
+}
+
+fn take_out(b: &[u8], solid: &mut tailor::Field) -> Vec<wardrobe::Piece> {
+    let mut at = b.chunks_exact(4).map(|c| <[u8; 4]>::try_from(c).unwrap());
+    let mut next = || at.next().unwrap();
+    let n = u32::from_le_bytes(next()) as usize;
+    assert_eq!(n, solid.d.len(), "made for another body");
+    solid.d.iter_mut().for_each(|x| *x = f32::from_le_bytes(next()));
+    (0..u32::from_le_bytes(next()))
+        .map(|_| {
+            let [name, cloth, v, i] = std::array::from_fn(|_| u32::from_le_bytes(next()) as usize);
+            let vertices = (0..v).map(|_| { let a: [f32; 8] = std::array::from_fn(|_| f32::from_le_bytes(next())); hearth_render::Vertex { pos: [a[0], a[1], a[2]], normal: [a[3], a[4], a[5]], uv: [a[6], a[7]] } }).collect();
+            let indices = (0..i).map(|_| u32::from_le_bytes(next())).collect();
+            wardrobe::Piece { name: NAMES[name], cloth: CLOTHS[cloth], mesh: hearth_render::MeshData { vertices, indices, ..Default::default() } }
+        })
+        .collect()
+}
+
+/// How she stands: her weight on her right leg, the other knee loose, arms hanging, her head turned a little our way.
+fn stance(her: &Human) -> Vec<glam::Affine3A> {
+    let (x, y, z) = (|d: f32| Quat::from_rotation_x(d.to_radians()), |d: f32| Quat::from_rotation_y(d.to_radians()), |d: f32| Quat::from_rotation_z(d.to_radians()));
+    let mut t: Vec<(String, Quat)> = [
+        ("root", z(-3.6) * y(3.0)),
+        ("spine04", z(2.2)), ("spine03", z(2.4)), ("spine02", z(1.4) * y(-3.0)), ("spine01", z(0.8)),
+        ("neck01", z(-1.2) * y(-2.5)), ("neck02", y(-2.5)), ("head", z(-2.2) * y(-4.0) * x(1.0)),
+        ("clavicle.L", z(-1.5)), ("clavicle.R", z(-1.0)),
+        ("upperarm01.L", z(0.5) * x(4.0)), ("upperarm01.R", z(2.0) * x(9.0)),
+        ("lowerarm01.L", x(6.0) * z(2.0)), ("lowerarm01.R", x(14.0) * z(-2.0)),
+        ("wrist.L", x(8.0)), ("wrist.R", x(12.0)),
+        ("upperleg01.R", z(1.6) * y(-3.0)), ("upperleg01.L", z(5.4) * x(-10.0) * y(6.0)),
+        ("lowerleg01.L", x(14.0)), ("foot.L", x(-4.0) * y(7.0)),
+    ]
+    .into_iter()
+    .map(|(n, q)| (n.to_string(), q))
+    .collect();
+    // fingers: curled softly, the little one most, and drawn together
+    for (s, side) in [("L", 1.0f32), ("R", -1.0)] {
+        let way = |f: usize, k: usize| { let b = &her.bones[her.bone(&format!("finger{f}-{k}.{s}"))]; (b.tail - b.head).normalize_or(-glam::Vec3::Y) };
+        let across = her.bones[her.bone(&format!("finger5-1.{s}"))].head - her.bones[her.bone(&format!("finger2-1.{s}"))].head;
+        let mut palm = across.cross(way(3, 1)).normalize();
+        if palm.x * side > 0.0 {
+            palm = -palm;
+        }
+        for (f, curl) in [(2usize, [9.0f32, 15.0, 8.0]), (3, [15.0, 20.0, 10.0]), (4, [20.0, 24.0, 12.0]), (5, [24.0, 24.0, 14.0])] {
+            for (k, c) in curl.into_iter().enumerate() {
+                let d = way(f, k + 1);
+                let mut q = Quat::from_axis_angle(d.cross(palm).normalize(), c.to_radians());
+                if k == 0 {
+                    q *= Quat::from_rotation_arc(d, d.lerp(way(3, 1), 0.45).normalize());
+                }
+                t.push((format!("finger{f}-{}.{s}", k + 1), q));
+            }
+        }
+        for (k, c) in [6.0f32, 10.0, 12.0].into_iter().enumerate() {
+            let d = way(1, k + 1);
+            t.push((format!("finger1-{}.{s}", k + 1), Quat::from_rotation_arc(d, d.lerp(way(2, 1), c / 57.0).normalize())));
+        }
+    }
+    let turns: Vec<(&str, Quat)> = t.iter().map(|(n, q)| (n.as_str(), *q)).collect();
+    let mut world = her.turned(&turns);
+    // over the foot she stands on, both soles on the ground
+    let sole = |w: &[glam::Affine3A], s: &str| { let i = her.bone(&format!("toe1-1.{s}")); w[i].transform_point3(her.bones[i].head) - her.bones[i].head };
+    let (r, l) = (sole(&world, "R"), sole(&world, "L"));
+    println!("soles moved: right {r:.3}, left {l:.3}");
+    let foot = her.bone("foot.R");
+    let stand = world[foot].transform_point3(her.bones[foot].head);
+    let shift = glam::Vec3A::from(vec3(-0.045 - stand.x, -r.y, 0.0));
+    world.iter_mut().for_each(|w| w.translation += shift);
+    world
 }
 
 fn pack(s: &tailor::Sheet) -> Vec<u8> {
@@ -128,6 +229,14 @@ fn main() {
     if std::env::var("BONES").is_ok() {
         for b in &her.bones {
             println!("{} {:.3} -> {:.3}", b.name, b.head, b.tail);
+        }
+        let arm: Vec<bool> = her.bones.iter().map(|b| ["upperarm", "lowerarm", "wrist", "finger", "metacarpal", "shoulder"].iter().any(|k| b.name.starts_with(k))).collect();
+        let body = her.quads(|g, _| g == "body");
+        for k in 0..42 {
+            let y = 0.80 + k as f32 * 0.02;
+            let l: Vec<_> = body.points.iter().zip(&body.weights).filter(|(p, (j, w))| (p.y - y).abs() < 0.012 && (0..4).all(|k| w[k] < 0.2 || !arm[j[k] as usize])).map(|x| *x.0).collect();
+            let (x, a, b) = l.iter().fold((0.0f32, 9.0f32, -9.0f32), |m, p| (m.0.max(p.x), m.1.min(p.z), m.2.max(p.z)));
+            println!("GIRTH {y:.2}: wide {:.0} mm deep {:.0} mm", x * 2000.0, (b - a) * 1000.0);
         }
         return;
     }
@@ -248,7 +357,17 @@ fn main() {
         s
     };
     // (FACE: only head and hands, for quick looks at the face)
-    let pieces = if std::env::var("FACE").is_ok() { Vec::new() } else { wardrobe::adventurer(&her, &mut solid, &mut keep) };
+    // (WORN: the outfit as it was last made, when nothing about it changed)
+    let worn = store.join("worn.bin");
+    let pieces = if std::env::var("FACE").is_ok() {
+        Vec::new()
+    } else if std::env::var("WORN").is_ok() {
+        take_out(&std::fs::read(&worn).unwrap(), &mut solid)
+    } else {
+        let p = wardrobe::adventurer(&her, &mut solid, &mut keep);
+        std::fs::write(&worn, put_away(&p, &solid)).unwrap();
+        p
+    };
     println!("dressed in {:.1} s, {} triangles", t0.elapsed().as_secs_f32(), pieces.iter().map(|p| p.mesh.indices.len() / 3).sum::<usize>());
     if let Some((_, a)) = &anime {
         // the hair lies on this head, not ours
@@ -268,17 +387,9 @@ fn main() {
         }
     }
     let style = strands::Style::default();
-    let locks = strands::grow(&style, &crown, &solid, 5);
-    let mut locks = locks;
-    // (the fringe takes the place of what would grow along the front)
-    locks.retain(|l| { let q = l.line[0] - crown.middle; !(q.x.atan2(q.z).abs() < 0.40 && crown.above(l.line[0]) < 0.010) });
-    locks.extend(strands::curtain(&style, &crown, &solid, 54, 21));
     let clay = std::env::var("CLAY").is_ok();
-    if clay {
-        locks.truncate(3);
-    }
-    let mane = strands::comb(&locks, if quick { 0.4 } else { 1.0 }, if quick { 0.000_55 } else { 0.000_30 }, 40, &solid, &crown, 11);
-    println!("hair: {} locks, {} triangles, {:.1} s", locks.len(), mane.indices.len() / 3, t0.elapsed().as_secs_f32());
+    let mane = strands::mane(&style, &crown, &solid, if clay { 0.002 } else if quick { 0.35 } else { 1.0 }, 5);
+    println!("hair: {} triangles, {:.1} s", mane.indices.len() / 3, t0.elapsed().as_secs_f32());
     let t = std::time::Instant::now();
     let skin_size: usize = std::env::var("SKIN").ok().and_then(|x| x.parse().ok()).unwrap_or(if quick { 2048 } else { 4096 });
     let painted = portrait::paint_skin(&her, &skin, &rest, &plain, &m, &lids[0], &paint, if anime.is_none() { &open } else { &[] }, skin_size);
@@ -289,6 +400,23 @@ fn main() {
         for (k, px) in [("color", &painted.color), ("normal", &painted.normal), ("orm", &painted.orm)] {
             image::save_buffer(format!("{out}/skin-{k}.png"), px, painted.n as u32, painted.n as u32, image::ColorType::Rgba8).unwrap();
         }
+    }
+    // she's dressed standing straight; now she takes her pose
+    let world = if std::env::var("STRAIGHT").is_ok() || clay { vec![glam::Affine3A::IDENTITY; her.bones.len()] } else { stance(&her) };
+    let head_by = glam::Mat4::from(world[her.bone("head")]);
+    let hand_by = glam::Mat4::from(world[her.bone("wrist.R")]);
+    let by_head = to_world() * head_by * to_world().inverse();
+    let by_hand = to_world() * hand_by * to_world().inverse();
+    let bare = skin.clone();
+    bend(&world, &mut skin.points, &skin.weights);
+    bend(&world, &mut hands.points, &hands.weights);
+    let mut mane = mane;
+    {
+        // hair goes with the head, its ends with the chest they lie on
+        let (a, b) = (her.bone("head") as u8, her.bone("spine01") as u8);
+        let neck = her.bones[her.bone("neck01")].head.y;
+        let w: Vec<tailor::Weights> = mane.vertices.iter().map(|v| { let t = strands::smooth(m.chin.y + 0.03, neck - 0.07, v.pos[1]); ([a, b, 0, 0], [1.0 - t, t, 0.0, 0.0]) }).collect();
+        bend_mesh(&world, &mut mane, &w);
     }
     let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
     let mut scene = studio::scene(&mut r, vec3(0.0, 0.0, 1.5)).unwrap();
@@ -301,9 +429,14 @@ fn main() {
         if t.contains("sun") { scene.sun = None; }
         if t.contains("panels") { scene.lights.clear(); }
     }
-    let put = |scene: &mut hearth_render::Scene, r: &mut Renderer, mesh: &hearth_render::MeshData, material: Material| {
+    // (what moves with its own bones is already in place; the rest goes with the head)
+    let place = |scene: &mut hearth_render::Scene, r: &mut Renderer, mesh: &hearth_render::MeshData, material: Material| {
         let mesh = r.add_mesh(mesh).unwrap();
         scene.objects.push(Object { mesh, transform: to_world(), material });
+    };
+    let put = |scene: &mut hearth_render::Scene, r: &mut Renderer, mesh: &hearth_render::MeshData, material: Material| {
+        let mesh = r.add_mesh(mesh).unwrap();
+        scene.objects.push(Object { mesh, transform: to_world() * head_by, material });
     };
     if clay {
         // (how open each place is, as a shade of grey)
@@ -311,9 +444,9 @@ fn main() {
         let ramp = r.add_texture(&ramp, 256, 1).unwrap();
         let mut q = Quads { points: skin.points.clone(), weights: skin.weights.clone(), from: skin.from.clone(), faces: skin.faces.clone(), uvs: Vec::new() };
         q.uvs = q.faces.iter().map(|f| f.map(|v| glam::vec2(0.02 + 0.96 * open[v as usize], 0.5))).collect();
-        put(&mut scene, &mut r, &q.mesh(), Material { texture: Some(ramp), ..mat });
+        place(&mut scene, &mut r, &q.mesh(), Material { texture: Some(ramp), ..mat });
     } else {
-        put(&mut scene, &mut r, &skin.mesh(), mat);
+        place(&mut scene, &mut r, &skin.mesh(), mat);
     }
     if let Some((file, a)) = &anime {
         for (n, s, tex) in &a.parts {
@@ -341,8 +474,9 @@ fn main() {
         }
     }
     let mat = portrait::skin_material(&mut r, &painted_hands).unwrap();
-    put(&mut scene, &mut r, &hands.mesh(), mat);
-    dress(&mut scene, &mut r, pieces);
+    place(&mut scene, &mut r, &hands.mesh(), mat);
+    let rig = wardrobe::rig(&her, &pieces);
+    dress(&mut scene, &mut r, pieces, &world, &rig);
     let iris = portrait::iris_picture(1024, vec3(0.05, 0.16, 0.20), vec3(0.30, 0.42, 0.30));
     let iris = r.add_texture(&iris, 1024, 1024).unwrap();
     let hair = |root: [f32; 3], tip: [f32; 3], rough: f32| Material { color: [root[0], root[1], root[2], 1.0], scatter: tip, roughness: rough, kind: MaterialKind::Strands, clear_coat: 1.0, through: 0.5, double_sided: true, ..Material::default() };
@@ -357,10 +491,10 @@ fn main() {
     }
     if std::env::var("BALD").is_err() && !clay {
         put(&mut scene, &mut r, &strands::downy(&crown, &solid, 900, 5), hair([0.11, 0.050, 0.030], [0.20, 0.095, 0.055], 0.5));
-        put(&mut scene, &mut r, &mane, hair([0.088, 0.034, 0.018], [0.22, 0.088, 0.040], 0.32));
+        place(&mut scene, &mut r, &mane, hair([0.088, 0.034, 0.018], [0.22, 0.088, 0.040], 0.32));
     }
-    let tris = skin.triangles();
-    let near = tailor::Near::new(&skin.points, &tris, 0.006);
+    let tris = bare.triangles();
+    let near = tailor::Near::new(&bare.points, &tris, 0.006);
     if anime.is_none() && !clay {
     put(&mut scene, &mut r, &portrait::brows(&near, &m, 9), hair([0.085, 0.040, 0.026], [0.12, 0.058, 0.038], 0.6));
     }
@@ -400,10 +534,24 @@ fn main() {
         if !want.is_empty() && !want.iter().any(|x| x == name) {
             continue;
         }
+        // close views go with the head (or the hand)
+        let by = match name {
+            "whole" | "back" | "behind" | "chest" | "arm" | "bust" | "lace" | "hem" | "satin" | "boot" | "sh1" => glam::Mat4::IDENTITY,
+            "hand" => by_hand,
+            _ => by_head,
+        };
+        let (eye, to) = (by.transform_point3(eye), by.transform_point3(to));
         scene.camera = studio::look(eye, to, fov);
         // she looks at whoever is looking, as far as eyes turn
         let seen = vec3(eye.x, eye.z, -eye.y);
+        let seen = head_by.inverse().transform_point3(seen);
         let worn = scene.objects.len();
+        // (seen whole, she's lit from head to foot)
+        let lamps = scene.lights.len();
+        if ["whole", "behind", "hem", "boot"].contains(&name) {
+            let side = vec3(-1.0, 0.45, 0.0).normalize();
+            scene.lights.push(hearth_render::PointLight { position: vec3(-1.1, -2.6, 0.9) * if name == "behind" { vec3(-1.0, -1.0, 1.0) } else { glam::Vec3::ONE }, color: [1.0, 0.97, 0.94], intensity: 3.2, range: 12.0, spot: None, shadows: false, size: 0.0, along: glam::Vec3::Z * 0.8, across: side * if name == "behind" { -0.5 } else { 0.5 } });
+        }
         for (e, s) in [(m0.eyes[0], 1.0f32), (m0.eyes[1], -1.0)].into_iter().filter(|_| anime.is_none()) {
             let at = (seen - e).normalize();
             let gaze = if at.z > 0.2 { vec3(at.x.clamp(-0.42, 0.42) + s * 0.02, at.y.clamp(-0.2, 0.2), at.z.max(0.3)) } else { vec3(s * 0.035, -0.02, 1.0) };
@@ -420,6 +568,7 @@ fn main() {
         }
         let px = studio::shoot(&mut r, &scene, w, h, 2).unwrap();
         scene.objects.truncate(worn);
+        scene.lights.truncate(lamps);
         image::save_buffer(format!("{out}/{name}.png"), &px, w, h, image::ColorType::Rgba8).unwrap();
     }
 }

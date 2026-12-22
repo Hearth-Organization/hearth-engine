@@ -763,7 +763,7 @@ fn shade_strand(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance
     let tint = pow(max(albedo, vec3<f32>(0.001)), vec3<f32>(0.6));
     let body = max((ndl + 0.45) / 2.1, 0.0) * sin_l;
     let back = pow(max(dot(-v, l), 0.0), 6.0) * object.motion.z;
-    return (vec3<f32>(m1 * fr * 0.20) * face + tint * m2 * 0.055 * glint * face + albedo / PI * body * 1.15 + tint * albedo * back * 0.9) * radiance * mix(1.0, sin_l, 0.4);
+    return (vec3<f32>(m1 * fr * 0.24) * face + tint * m2 * 0.115 * glint * face + albedo / PI * body * 1.15 + tint * albedo * back * 0.9) * radiance * mix(1.0, sin_l, 0.4);
 }
 
 // Skin seen closer than any picture is sharp: the real grain of it, worked out where it's looked at. Pores and the fine
