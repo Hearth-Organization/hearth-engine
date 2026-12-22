@@ -471,6 +471,12 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
         s.seamed(|p| p.z - 0.005 - 0.02 * smooth(1.38, 1.44, p.y), |p, front| vec2(p.x * if front { 1.0 } else { -1.0 }, -p.y), 60).finer()
         })
     };
+    let mut bodice = bodice;
+    for _ in 0..2 {
+        bodice.clear(solid, 0.0040);
+        bodice.soften(0.5, 4);
+    }
+    bodice.clear(solid, 0.0036);
     let bodice_edges = beside_rims(&bodice, 0.0095, 4);
     for l in &bodice_edges {
         put("trim", Cloth::Trim, ribbon(&even(l, 0.004), 0.017, 0.0014).mesh(metre));
@@ -580,6 +586,12 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
             let ends = smooth(0.0, 0.10, t) * smooth(1.0, 0.90, t);
             0.0022 + (0.0010 + 0.0052 * fold.powf(0.8)) * (0.35 + 0.65 * ends)
         });
+        // (it's wound round the neck: at the sides its lower folds go down inside the wool, not out over the shoulders)
+        for p in &mut s.points {
+            let out = (p.x.abs() - 0.070).max(0.0);
+            p.x -= p.x.signum() * out * 0.92;
+            p.y -= out * 0.35;
+        }
         s.soften(0.5, 6);
         s.weld(0.003);
         let s = s.finer();
@@ -722,6 +734,12 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
             }
         }
         s.soften(0.5, 5);
+        // (clear of the wool it holds in)
+        for _ in 0..3 {
+            s.clear(&bare_core, 0.0050);
+            s.soften(0.5, 4);
+        }
+        s.clear(&bare_core, 0.0042);
         s.finer()
     };
     for l in beside_rims(&corset, 0.0050, 2) {
@@ -793,6 +811,22 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
             s.finer().flip()
         })
     };
+    let mut cape = cape;
+    // (over the shoulders it lies on wool, braid and seams, thicker than the solid knows)
+    let over = |p: Vec3| 0.0034 + 0.0042 * smooth(m.neck.y - 0.125, m.neck.y - 0.085, p.y) * smooth(-0.085, -0.055, p.z);
+    for k in 0..5 {
+        for p in &mut cape.points {
+            for _ in 0..3 {
+                let (d, gap) = (solid.at(*p), over(*p));
+                if d < gap {
+                    *p += solid.out(*p) * (gap - d);
+                }
+            }
+        }
+        if k < 4 {
+            cape.soften(0.5, 3);
+        }
+    }
     solid.wear(&cape.points, &cape.tris, 0.0010);
     {
         // its top edge gathered into a braid from shoulder to shoulder

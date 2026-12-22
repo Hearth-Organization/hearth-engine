@@ -251,7 +251,8 @@ pub fn grow(s: &Style, crown: &Crown, solid: &Field, seed: u32) -> Vec<Lock> {
         let over = (q.x - crown.part * smooth(-0.06, 0.02, q.z)).signum();
         // rims and undersides lie close; the top layers stand further off
         let layer = d.roll();
-        let off = 0.003 + s.body * (0.25 + 0.75 * layer) * smooth(0.0, 0.03, high) * (0.22 + 0.78 * smooth(0.0, 0.045, (q.x - crown.part).abs()));
+        let ahead = smooth(0.055, 0.02, high) * smooth(0.6, 0.85, front);
+        let off = 0.003 + s.body * (1.0 - 0.75 * ahead) * (0.25 + 0.75 * layer) * smooth(0.0, 0.03, high) * (0.22 + 0.78 * smooth(0.0, 0.045, (q.x - crown.part).abs()));
         let long = s.long[0] + (s.long[1] - s.long[0]) * smooth(0.45, 0.8, front);
         let long = long * (0.86 + 0.22 * d.roll()) + 0.06 * smooth(0.02, 0.10, high);
         // away from the parting and back off the face
@@ -394,7 +395,7 @@ pub fn curtain(s: &Style, crown: &Crown, solid: &Field, count: u32, seed: u32) -
         let wisp = d.roll() > 0.80;
         // the root: beside the parting, from the hairline back
         let x0 = crown.part + side * (0.002 + 0.020 * u + 0.004 * d.roll());
-        let root = front(x0, crown.eyes + 0.050 + 0.026 * d.roll() * (1.0 - 0.4 * u), 0.0);
+        let root = front(x0, crown.eyes + 0.050 + 0.052 * d.roll() * d.roll().max(0.3), 0.0);
         let lift = 0.003 + 0.006 * layer;
         let own = d.both() * 0.004;
         let far = |k: f32| (k + own) * side + crown.part * 0.35;

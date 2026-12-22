@@ -390,6 +390,7 @@ fn main() {
         ("p3", face + vec3(-2.0, 0.0, 0.0), face + vec3(0.0, -0.012, -0.026), 8.8),
         ("p5", vec3(m.eyes[1].x, -m.eyes[1].z, m.eyes[1].y) + vec3(-0.25, -1.95, 0.0), vec3(m.eyes[1].x, -m.eyes[1].z, m.eyes[1].y), 1.7),
         ("top", face + vec3(-0.75, -1.5, 0.75), face + vec3(0.02, -0.02, 0.10), 5.5),
+        ("sh1", vec3(-0.45, -1.5, 1.75), vec3(-0.10, -0.03, m.chin.y - 0.075), 8.0),
         ("e2", vec3(m.eyes[0].x + 0.25, -1.9, m.eyes[0].y), vec3(m.eyes[0].x + 0.004, -m.eyes[0].z, m.eyes[0].y), 1.5),
         ("m1", vec3(-0.35, -1.9, m.mouth.y), vec3(0.0, -m.mouth.z, m.mouth.y - 0.004), 1.9),
         ("n1", vec3(-0.12, -0.6, m.nose.y - 0.25), vec3(0.0, -m.nose.z + 0.014, m.nose.y - 0.006), 4.0),
