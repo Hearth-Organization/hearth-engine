@@ -38,11 +38,19 @@ fn hearth_surface(s0: Surface) -> Surface {
         s.rough = 0.7;
         return s;
     }
-    let col = mix(vec3<f32>(0.62, 0.86, 0.96), vec3<f32>(1.0), on);
+    // churning white where it lands, foam spreading out over the pool in drifting patches and lines, and ripples
+    // running outward from the foot: thin rings, broken, fading as they spread
+    let metres = s0.uv.x;
+    let ring_p = metres * 0.32 - t * 1.4;
+    let ring = (1.0 - smoothstep(0.0, 0.09, abs(fract(ring_p) - 0.5) - 0.38)) * smoothstep(0.35, 0.55, sp_noise(vec2<f32>(round * 0.35, floor(ring_p) * 3.1)));
+    let spread = smoothstep(0.55, 0.66, sp_noise(vec2<f32>(out * 1.2, round * 0.12)) * 0.65 + sp_noise(vec2<f32>(out * 4.0 + 3.0, round * 0.5)) * 0.35);
+    let foam = max(on, spread * (1.0 - smoothstep(0.55, 1.0, r)) * 0.9);
+    let rip = ring * (1.0 - foam) * smoothstep(0.1, 0.25, r) * (1.0 - smoothstep(0.7, 1.0, r));
+    let col = mix(vec3<f32>(0.80, 0.94, 0.99), vec3<f32>(1.0), foam);
     s.albedo = col * 0.35;
     s.emissive = col * 0.62;
     s.rough = 1.0;
     s.metallic = 0.0;
-    s.alpha = clamp(max(on, thick * 0.35) * (1.0 - smoothstep(0.8, 1.0, r)), 0.0, 1.0);
+    s.alpha = clamp(max(max(foam, thick * 0.4), rip * 0.45) * (1.0 - smoothstep(0.85, 1.0, r)), 0.0, 1.0);
     return s;
 }

@@ -52,6 +52,16 @@ fn hearth_surface(s0: Surface) -> Surface {
     let lx = abs(fract(lw) - 0.5);
     let open = clamp((wf_noise(vec2<f32>(flow * 0.025 + lane * 3.7, lane * 7.1 + seed)) - (0.6 - 0.25 * fall_part)) * (1.4 + fall_part), 0.0, 0.7) * smoothstep(0.06, 0.3, fall_part);
     alpha = alpha * smoothstep(open * 0.5 - 0.02, open * 0.5, lx);
+    // the lower part of a tall fall frays into fine threads and veils with sky and rock between them: drawn as many
+    // thin lines running down the strand, more of them gone the further it has fallen, each line breaking into
+    // dashes near the foot
+    let fray = smoothstep(0.3, 0.95, fall_part);
+    let tw = f * 4.5 + seed * 3.0 + (wf_noise(vec2<f32>(flow * 0.03, f * 3.0 + seed)) - 0.5) * 1.6;
+    let thread = wf_noise(vec2<f32>(floor(tw) * 1.7 + seed, flow * (0.006 + 0.03 * fray)));
+    let tx = abs(fract(tw) - 0.5);
+    let keep = 1.0 - smoothstep(0.75 - 0.5 * fray, 0.8 - 0.5 * fray, thread);
+    let thin = 0.5 - 0.32 * fray * smoothstep(0.3, 0.7, thread);
+    alpha = alpha * select(1.0, keep * (1.0 - smoothstep(thin - 0.03, thin, tx)), fray > 0.0);
     // its foot breaks up raggedly into the white water and mist (no strand ends in a straight cut)
     let foot_n = wf_noise(vec2<f32>(flow * 0.3, f * 3.0 + seed + 4.0)) * 0.7 + wf_noise(vec2<f32>(flow * 0.9, f * 8.0 + seed)) * 0.3;
     alpha = alpha * (1.0 - smoothstep(0.0, 0.02, fall_part - (0.8 + 0.22 * foot_n)));

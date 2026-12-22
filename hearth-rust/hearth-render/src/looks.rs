@@ -90,6 +90,13 @@ impl Renderer {
         Ok(Material { color: [lava.flow, lava.plate, lava.heat, 1.0], emissive: lava.glow, roughness: 0.9, shader: Some(shader), ..Material::default() })
     }
 
+    /// A small stream running downhill, in the lake's clean tones with white flow lines and foam, for a ribbon whose uv
+    /// is x metres along it (downstream) and y metres across from its middle; `deep` its deep water colour.
+    pub fn stream_material(&mut self, deep: [f32; 3]) -> Result<Material, String> {
+        let shader = self.shared_shader(STREAM_WGSL)?;
+        Ok(Material { color: [deep[0], deep[1], deep[2], 0.9], roughness: 0.4, shader: Some(shader), double_sided: true, no_shadow: true, ..Material::default() })
+    }
+
     /// Rock dark and wet with a waterfall's spray: for a thin layer laid just in front of the cliff beside and behind
     /// the fall (uv x metres across from its middle, y metres down from its lip), darkening the rock in streaks down
     /// the face, moss low down; `reach` how far out to either side (metres), `length` how far down.
@@ -109,6 +116,7 @@ impl Renderer {
 const LAVAFALL_WGSL: &str = include_str!("lavafall.wgsl");
 const SPLASH_WGSL: &str = include_str!("splash.wgsl");
 const WET_ROCK_WGSL: &str = include_str!("wet_rock.wgsl");
+const STREAM_WGSL: &str = include_str!("stream.wgsl");
 
 const HEAT_GLOW_WGSL: &str = r#"
 fn hearth_surface(s: Surface) -> Surface {

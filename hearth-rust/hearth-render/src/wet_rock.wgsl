@@ -25,9 +25,11 @@ fn hearth_surface(s0: Surface) -> Surface {
     // streaks running down the face: long in the fall's direction, narrow across it
     let streak = wr_noise(vec2<f32>(across * 0.35, down * 0.012)) * 0.6 + wr_noise(vec2<f32>(across * 1.1, down * 0.03 + 3.0)) * 0.4;
     // wider the further down (the spray spreads), ragged at its edge
-    let edge = reach * (0.75 + 0.2 * part) * (0.8 + 0.25 * streak);
+    let edge = reach * (0.55 + 0.25 * part) * (0.75 + 0.3 * streak);
     let side = 1.0 - smoothstep(edge * 0.7, edge, abs(across));
-    let wet = side * smoothstep(0.25, 0.55, streak + 0.25 * (1.0 - abs(across) / reach)) * smoothstep(0.0, 0.04, part);
+    // (fading out unevenly at its top and bottom too, in tongues running down the face, never in a straight line)
+    let tongue = wr_noise(vec2<f32>(across * 0.18 + 2.0, 1.0));
+    let wet = side * smoothstep(0.25, 0.55, streak + 0.25 * (1.0 - abs(across) / reach)) * smoothstep(0.0, 0.04 + 0.08 * tongue, part) * (1.0 - smoothstep(0.78 + 0.12 * tongue, 0.95, part));
     // moss low down, in patches
     let moss = smoothstep(0.82, 0.97, part) * smoothstep(0.5, 0.7, wr_noise(vec2<f32>(across * 0.25 + 9.0, down * 0.08)));
     // (lit as the toon ground is: about half the sandstone's brightness)

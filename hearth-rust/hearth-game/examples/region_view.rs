@@ -482,6 +482,9 @@ struct Land {
     /// The pools at the feet of waterfalls that don't land in a river or lake: where, how wide (metres), the water's
     /// height (metres).
     pools: Vec<([f64; 2], f64, f64)>,
+    /// Streams running out of those pools, downhill to other water: points along the bed (x, y, the bed's height,
+    /// metres), with the whole stream's box for a quick test.
+    streams: Vec<(Vec<[f64; 3]>, [f64; 4])>,
     /// The notches the falls' streams cut through their cliffs' rims.
     notches: Vec<Notch>,
 }
@@ -713,8 +716,29 @@ impl Land {
                 let wob = (fbm(x / 9.0, y / 9.0, 461, 2) as f64 - 0.5) * r * 0.25;
                 let dd = d + wob;
                 // (its rim climbs steeply: a gentle one cut the cliff behind it back)
-                let bowl = if dd < r { level - 0.3 - 6.0 * (1.0 - (dd / r).powi(2)) } else { level - 0.3 + (dd - r) * 1.5 };
+                let bowl = if dd < r { level - 0.3 - 9.0 * (1.0 - (dd / r).powi(2)) } else { level - 0.3 + (dd - r) * 1.5 };
                 h = h.min(bowl);
+            }
+        }
+        // the streams out of them: a channel a few metres wide, its banks climbing gently
+        for (pts, bx) in &self.streams {
+            if x < bx[0] - 12.0 || x > bx[2] + 12.0 || y < bx[1] - 12.0 || y > bx[3] + 12.0 {
+                continue;
+            }
+            for w in pts.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                if (x - a[0]).abs() > 16.0 && (x - b[0]).abs() > 16.0 && (x - a[0]).signum() == (x - b[0]).signum() {
+                    continue;
+                }
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let l2 = (dx * dx + dy * dy).max(1e-6);
+                let t = (((x - a[0]) * dx + (y - a[1]) * dy) / l2).clamp(0.0, 1.0);
+                let d = ((x - a[0] - dx * t).powi(2) + (y - a[1] - dy * t).powi(2)).sqrt();
+                if d < 12.0 {
+                    let bed = a[2] + (b[2] - a[2]) * t;
+                    let hw = 2.6 + (fbm(x / 20.0, y / 20.0, 497, 2) as f64 - 0.5) * 1.2;
+                    h = h.min(if d < hw { bed - 0.5 * (1.0 - (d / hw).powi(2)) } else { bed + (d - hw) * 0.8 });
+                }
             }
         }
         // falls' notches: a channel through the rim, its bed under the stream, its banks climbing to the rim
@@ -875,7 +899,7 @@ fn load(path: &std::path::Path) -> Land {
             }
         }
     }
-    let mut land = Land { f, ridges, rivers, lakes, coast, islands, roads: Vec::new(), towns, castles, woods, farms, dunes, marshes, cover: None, pads: Vec::new(), pools: Vec::new(), notches: Vec::new() };
+    let mut land = Land { f, ridges, rivers, lakes, coast, islands, roads: Vec::new(), towns, castles, woods, farms, dunes, marshes, cover: None, pads: Vec::new(), pools: Vec::new(), streams: Vec::new(), notches: Vec::new() };
     // pads: towns sit on their middle's ground; castles on theirs
     let mut pads = Vec::new();
     for t in &land.towns {
@@ -927,13 +951,56 @@ fn load(path: &std::path::Path) -> Land {
     for n in land.notches.iter().filter(|n| !n.lava) {
         let b = n.landing;
         if land.water_level_near(b[0], b[1]).is_none() {
-            // (most of it out in front of where it lands: it lands near the rock, the water spreads out from there)
-            let r = (n.hw * 2.8).max(22.0);
-            let c = [b[0] - n.back[0] * r * 0.45, b[1] - n.back[1] * r * 0.45];
-            pools.push((c, r, land.height(b[0], b[1]).min(land.height(c[0], c[1])) - 0.6));
+            // a plunge pool dug right at the cliff's foot, where it lands (cut back into the rock's foot), its water
+            // as high as the lowest ground round its open side
+            let r = (n.hw * 3.6).max(28.0);
+            let out = [-n.back[0], -n.back[1]];
+            let c = [b[0] + out[0] * r * 0.2, b[1] + out[1] * r * 0.2];
+            let mut level = f64::MAX;
+            for k in 0..9 {
+                let a = (k as f64 / 8.0 - 0.5) * 2.2;
+                let (ca, sa) = (a.cos(), a.sin());
+                let d = [out[0] * ca - out[1] * sa, out[0] * sa + out[1] * ca];
+                level = level.min(land.height(c[0] + d[0] * r * 1.05, c[1] + d[1] * r * 1.05));
+            }
+            pools.push((c, r, level - 0.7));
         }
     }
+    // and a stream running out of each, downhill to other water (or a good way out across the plain)
+    let mut streams = Vec::new();
+    for &(c, r, level) in &pools {
+        let n = land.notches.iter().find(|n| ((n.landing[0] - c[0]).powi(2) + (n.landing[1] - c[1]).powi(2)).sqrt() < r).unwrap();
+        let mut dir = [-n.back[0], -n.back[1]];
+        let mut p = [c[0] + dir[0] * r * 0.9, c[1] + dir[1] * r * 0.9];
+        let mut z = level - 0.6;
+        let mut pts = vec![[c[0] + dir[0] * r * 0.6, c[1] + dir[1] * r * 0.6, z]];
+        for step in 0..260 {
+            // the lowest way within a turn either side of the way it's going, meandering a little
+            let mut best = (f64::MAX, dir);
+            for k in 0..9 {
+                let a = (k as f64 / 8.0 - 0.5) * 1.4 + (fbm(p[0] / 60.0, p[1] / 60.0, 491, 2) as f64 - 0.5) * 0.6;
+                let (ca, sa) = (a.cos(), a.sin());
+                let d = [dir[0] * ca - dir[1] * sa, dir[0] * sa + dir[1] * ca];
+                let h = land.height(p[0] + d[0] * 6.0, p[1] + d[1] * 6.0) + (k as f64 - 4.0).abs() * 0.05;
+                if h < best.0 {
+                    best = (h, d);
+                }
+            }
+            dir = [dir[0] * 0.6 + best.1[0] * 0.4, dir[1] * 0.6 + best.1[1] * 0.4];
+            let l = (dir[0] * dir[0] + dir[1] * dir[1]).sqrt();
+            dir = [dir[0] / l, dir[1] / l];
+            p = [p[0] + dir[0] * 4.0, p[1] + dir[1] * 4.0];
+            z = z.min(land.height(p[0], p[1]) - 0.7);
+            pts.push([p[0], p[1], z]);
+            if step > 3 && land.water_level_near(p[0], p[1]).map(|w| w > z - 1.5).unwrap_or(false) {
+                break;
+            }
+        }
+        let bx = pts.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, q| [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])]);
+        streams.push((pts, bx));
+    }
     land.pools = pools;
+    land.streams = streams;
     // the roads' even slopes: the ground every 20 m along, smoothed over 300 m
     let mut done = Vec::new();
     for (l, r, _) in &roads {
@@ -1586,9 +1653,11 @@ impl Ground {
         let scrub = ((fbm(x / 260.0, y / 260.0, 163, 4) - 0.62) * 4.0).clamp(0.0, 1.0) * 0.7;
         // green round a waterfall's pool, even in the desert: the spray keeps it watered
         let mut green = 0.0f32;
-        for &(c, r, _) in &l.pools {
+        for &(c, r, level) in &l.pools {
             let d = ((x - c[0]).powi(2) + (y - c[1]).powi(2)).sqrt() + (fbm(x / 20.0, y / 20.0, 481, 3) as f64 - 0.5) * r * 0.9;
-            green = green.max((1.0 - ((d - r * 1.05) / (r * 1.4)).clamp(0.0, 1.0)) as f32);
+            // (only on the ground round the pool, not up on the cliff top above it)
+            let low = 1.0 - ((l.height(x, y) - level - 6.0) / 6.0).clamp(0.0, 1.0);
+            green = green.max(((1.0 - ((d - r * 1.05) / (r * 1.4)).clamp(0.0, 1.0)) * low) as f32);
         }
         if green > 0.0 {
             // (none at the cliff's foot: a cliff's face takes its colour from the ground right under it, so grass
@@ -1767,7 +1836,7 @@ impl hearth_render::vt::PageSource for Ground {
                     let (i0, j0) = ((sx as usize).min(SN - 2), (sy as usize).min(SN - 2));
                     let (ax, ay) = (sx - i0 as f64, sy - j0 as f64);
                     let sl = (slopes[j0 * SN + i0] * (1.0 - ax) + slopes[j0 * SN + i0 + 1] * ax) * (1.0 - ay) + (slopes[(j0 + 1) * SN + i0] * (1.0 - ax) + slopes[(j0 + 1) * SN + i0 + 1] * ax) * ay;
-                    let k = self.wet(wx, wy, sl);
+                    let k = if std::env::var("VT_WET").is_ok() { self.wet(wx, wy, sl) } else { 0.0 };
                     if k > 0.0 {
                         for v in w.iter_mut() {
                             *v *= 1.0 - k;
@@ -2868,6 +2937,34 @@ fn main() {
             s = s1;
         }
     }
+    for (pts, _) in &land.streams {
+        // the streams: a ribbon just over each one's bed, following it down
+        let mut m = MeshData::default();
+        let mut along = 0.0f64;
+        for (i, q) in pts.iter().enumerate() {
+            let nx = pts[(i + 1).min(pts.len() - 1)];
+            let pv = pts[i.saturating_sub(1)];
+            let (dx, dy) = (nx[0] - pv[0], nx[1] - pv[1]);
+            let l = (dx * dx + dy * dy).sqrt().max(1e-6);
+            let side = [-dy / l, dx / l];
+            if i > 0 {
+                along += ((q[0] - pv[0]).powi(2) + (q[1] - pv[1]).powi(2)).sqrt().min(8.0);
+            }
+            for a in 0..=4 {
+                let f = (a as f64 / 4.0 - 0.5) * 2.0 * 3.4;
+                let (x, y) = (q[0] + side[0] * f, q[1] + side[1] * f);
+                m.vertices.push(Vertex { pos: [x as f32, y as f32, (q[2] + 0.35 - Land::drop(x, y)) as f32], normal: [0.0, 0.0, 1.0], uv: [along as f32, f as f32] });
+            }
+            if i > 0 {
+                let (p0, p1) = (((i - 1) * 5) as u32, (i * 5) as u32);
+                for a in 0..4u32 {
+                    m.indices.extend([p0 + a, p1 + a, p1 + a + 1, p0 + a, p1 + a + 1, p0 + a + 1]);
+                }
+            }
+        }
+        let mat = r.stream_material(lk.water).expect("the stream look");
+        objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: mat });
+    }
     for (c, r, level) in &land.pools {
         waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (level - Land::drop(c[0], c[1])) as f32), size: [(*r * 2.6) as f32, (*r * 2.6) as f32], color: lk.water, absorb: lk.absorb, reflections: 0.8, ripples: 1.2, ripple_size: 0.5, foam: 0.9, ..Water::default() });
     }
@@ -2976,6 +3073,12 @@ fn main() {
         lava: bool,
         /// Out from the rock.
         out: Vec3,
+        /// The lip, the fall's half width, how far out its water is at the lip and how far further out each metre
+        /// down (for the spray falling with it).
+        lip: Vec3,
+        width: f32,
+        lip_out: f32,
+        lean: f32,
     }
     let mut mists: Vec<Mist> = Vec::new();
     let decals: Vec<hearth_render::Decal> = Vec::new();
@@ -3016,8 +3119,11 @@ fn main() {
                 let mut out = (v0 * tt).max(out_max);
                 // each strand wanders a little from side to side and pinches and swells as it falls
                 let ph = kk as f64 * 2.39 + k as f64;
-                let l = lat.0 + (lat.1 - lat.0) * f.powf(0.8) + hw * 0.2 * f * (dz * 0.021 + ph).sin();
-                let ww = (w.0 + (w.1 - w.0) * f) * (1.0 + 0.25 * f * (dz * 0.037 + ph * 1.7).sin());
+                // (wandering far enough to cross its neighbours: strands part and rejoin on the way down)
+                let l = lat.0 + (lat.1 - lat.0) * f.powf(0.8) + hw * 0.3 * f.sqrt() * ((dz * 0.019 + ph).sin() * 0.7 + (dz * 0.047 + ph * 2.3).sin() * 0.3);
+                // a single sheet over the lip, narrowing to its own strand below it, then spreading as it frays
+                let merge = 1.0 + 0.7 * (1.0 - (dz / 25.0).min(1.0));
+                let ww = (w.0 + (w.1 - w.0) * f) * merge * (1.0 + 0.25 * f * (dz * 0.037 + ph * 1.7).sin());
                 let z = top - dz;
                 // keep off the rock: pushed out where the cliff leans out under it (its middle and both edges)
                 let mut landed = false;
@@ -3064,7 +3170,7 @@ fn main() {
                     }
                     let _ = (cc, cz, pth);
                 }
-                if dz >= drop || landed {
+                if landed {
                     // its end tapers to a point a little lower down, not a straight cut across
                     let (lp, lc, lz, lw) = *rows.last().unwrap();
                     for (j, shrink) in [0.6, 0.3, 0.06].iter().enumerate() {
@@ -3072,6 +3178,10 @@ fn main() {
                         let c2 = [lc[0] + dir[0] * 0.3 * d, lc[1] + dir[1] * 0.3 * d];
                         rows.push((lp + d, c2, lz - d * 0.5, lw * shrink));
                     }
+                    break;
+                }
+                if dz >= drop {
+                    // (into the pool: its end is hidden in the white water there)
                     break;
                 }
                 dz = (dz + if dz < 2.0 { 0.25 } else if dz < 10.0 { 1.0 } else { 3.0 }).min(drop);
@@ -3106,11 +3216,17 @@ fn main() {
             core
         } else {
             // a broad core, then strands in front leaving the lip faster: they part from it and spread as they fall
-            let core = add_strand(&mut sheet, 0, 70.0, (0.0, 0.0), (hw * 0.7, hw * 1.15), 1.8, 2.0);
-            for i in 1..=10u32 {
-                let l0 = hw * (-0.85 + 1.7 * h(i, 1));
-                let w0 = hw * (0.10 + 0.14 * h(i, 2));
-                add_strand(&mut sheet, i, 30.0, (l0, l0 * 2.6 + hw * (h(i, 4) - 0.5)), (w0, w0 * 3.0), 2.2 + 2.2 * h(i, 3), 2.0);
+            // (every strand starts inside the notch, so it pours over the lip; a tall fall flares only a little: it
+            // breaks up into veils and spray instead)
+            // (a narrow core behind, and a dozen strands spread evenly over the notch's width in front of it)
+            let core = add_strand(&mut sheet, 0, 70.0, (0.0, 0.0), (hw * 0.4, hw * 0.45), 1.8, 2.0);
+            for i in 1..=12u32 {
+                let e = (i as f64 - 0.5 + 0.6 * (h(i, 1) - 0.5)) / 12.0;
+                let l0 = n.hw * 0.9 * (-1.0 + 2.0 * e);
+                // (the outer ones thinner, straying further out as they fall: the fall's edge frays)
+                let outer = (2.0 * e - 1.0).abs();
+                let w0 = hw * (0.07 + 0.05 * h(i, 2)) * (1.0 - 0.4 * outer);
+                add_strand(&mut sheet, i, 30.0, (l0, l0 * (1.5 + 0.6 * outer) + hw * 0.3 * (h(i, 4) - 0.5)), (w0, w0 * 1.5), 2.0 + 1.6 * h(i, 3), 2.0);
             }
             core
         };
@@ -3152,7 +3268,7 @@ fn main() {
             objs.push(Object { mesh: r.add_mesh(&vent).unwrap(), transform: Mat4::IDENTITY, material: m });
         }
         // where it lands
-        let radius = hw * if fall.lava { 2.2 } else { 2.6 };
+        let radius = if fall.lava { hw * 2.2 } else { land.pools.iter().find(|p| ((p.0[0] - landing[0]).powi(2) + (p.0[1] - landing[1]).powi(2)).sqrt() < p.1).map(|p| p.1 * 0.95).unwrap_or(hw * 2.6) };
         let mut disc = MeshData::default();
         let (rings, spokes) = (14usize, 56usize);
         let zc = (below - Land::drop(landing[0], landing[1])) as f32 + if fall.lava { 0.12 } else { 0.18 };
@@ -3207,7 +3323,7 @@ fn main() {
             let m = r.wet_rock_material(reach as f32, (top - below) as f32).expect("the wet rock look");
             objs.push(Object { mesh: r.add_mesh(&wet).unwrap(), transform: Mat4::IDENTITY, material: m });
         }
-        mists.push(Mist { at: Vec3::new(landing[0] as f32, landing[1] as f32, zc), radius: radius as f32, height: drop as f32, lava: fall.lava, out: Vec3::new(dir[0] as f32, dir[1] as f32, 0.0) });
+        mists.push(Mist { at: Vec3::new(landing[0] as f32, landing[1] as f32, zc), radius: radius as f32, height: drop as f32, lava: fall.lava, out: Vec3::new(dir[0] as f32, dir[1] as f32, 0.0), lip: Vec3::new(n.lip[0] as f32, n.lip[1] as f32, (top - Land::drop(n.lip[0], n.lip[1])) as f32), width: hw as f32, lip_out: 1.0, lean: (((landing[0] - n.lip[0]).powi(2) + (landing[1] - n.lip[1]).powi(2)).sqrt() / drop) as f32 });
     }
     // boulders round the waterfalls' pools, a few in them
     if !land.pools.is_empty() {
@@ -3222,6 +3338,8 @@ fn main() {
             let col = ground.far_colour(c[0] + pr * 3.0, c[1]);
             let col = if col[0] > 1.5 { [col[0] / 255.0, col[1] / 255.0, col[2] / 255.0] } else { col };
             let mat = Material { shade: Some([0.55, 0.55, 0.7]), ..toon([col[0] * 0.55, col[1] * 0.5, col[2] * 0.48]) };
+            // (wet: darker, with a sheen)
+            let wet_mat = Material { shade: Some([0.5, 0.52, 0.7]), roughness: 0.35, ..toon([col[0] * 0.3, col[1] * 0.28, col[2] * 0.27]) };
             for i in 0..16u32 {
                 let hh = |s: u32| hash(pi as i64 * 101 + i as i64, s as i64, 991) as f64;
                 let inside = i >= 12;
@@ -3231,7 +3349,7 @@ fn main() {
                 let size = (if inside { 1.2 + 1.8 * hh(3) } else { 1.0 + 3.2 * hh(3) }) as f32;
                 let z = if inside { (level - Land::drop(x, y)) as f32 - size * 0.45 } else { mz(x, y) - size * 0.3 };
                 let t = Mat4::from_scale_rotation_translation(Vec3::new(size * (0.8 + 0.5 * hh(4) as f32), size, size * (0.7 + 0.3 * hh(5) as f32)), Quat::from_rotation_z(hh(6) as f32 * 6.3), Vec3::new(x as f32, y as f32, z));
-                objs.push(Object { mesh: rock_id, transform: t, material: mat.clone() });
+                objs.push(Object { mesh: rock_id, transform: t, material: if inside || hh(7) < 0.6 { wet_mat.clone() } else { mat.clone() } });
             }
         }
     }
@@ -3285,20 +3403,38 @@ fn main() {
                 let size = m.radius * (0.3 + hh(i, 6) * 0.45) + age * 0.6;
                 let p = place(lat, fwd, rise, size);
                 let life_fade = (age / 1.5).min(1.0) * (1.0 - age / life);
-                let a = (0.12 + 0.16 * (1.0 - (rise / (m.height * 0.2)).min(1.0))) * life_fade;
+                let a = (0.06 + 0.1 * (1.0 - (rise / (m.height * 0.2)).min(1.0))) * life_fade;
                 soft.push(hearth_render::Particle { position: p, size, color: [0.9, 0.95, 1.0, a], rotation: hh(i, 7) * 6.0 });
             }
-            for i in 0..110u32 {
+            for i in 0..150u32 {
+                // the lower half of a tall fall turns to drifting spray: fine white veils falling with it and blown
+                // a little out from it
+                let life = 4.0 + hh(i, 30) * 3.0;
+                let age = (t / life + hh(i, 31)).fract() * life;
+                // (thickest along its edges, where the wind strips spray off it)
+                let u = hh(i, 32) * 2.0 - 1.0;
+                let lat = u.signum() * u.abs().sqrt() * m.width * 1.25;
+                let down = m.height * (0.35 + 0.6 * hh(i, 33)) + age * 6.0;
+                if down > m.height - 2.0 {
+                    continue;
+                }
+                let size = 3.0 + hh(i, 34) * 5.0 + (down / m.height) * 5.0;
+                let fwd = m.lip_out + down * m.lean + size * 0.55 + 1.5 + age * 0.8;
+                let p = m.lip + side * lat + m.out * fwd - Vec3::Z * down;
+                let a = 0.28 * (age / 0.8).min(1.0) * (1.0 - age / life) * (down / m.height).min(1.0);
+                soft.push(hearth_render::Particle { position: p, size, color: [1.0, 1.0, 1.0, a], rotation: hh(i, 35) * 6.0 });
+            }
+            for i in 0..200u32 {
                 // white water: thick bright billows rolling up and out where it lands, hiding its foot
                 let life = 3.0 + hh(i, 20) * 2.5;
                 let age = (t / life + hh(i, 21)).fract() * life;
-                let lat = (hh(i, 22) * 2.0 - 1.0) * m.radius * 0.6 * (1.0 + age * 0.15);
-                let fwd = hh(i, 23) * m.radius * 0.25 + age * 1.6;
-                let rise = age * 3.0 + hh(i, 24).powi(2) * m.height * 0.06;
-                let size = 8.0 + hh(i, 25) * 10.0 + age * 2.0;
+                let lat = (hh(i, 22) * 2.0 - 1.0) * m.width * 1.4 * (1.0 + age * 0.15);
+                let fwd = hh(i, 23) * m.width * 0.6 + age * 1.6;
+                let rise = age * 2.4 + hh(i, 24).powi(2) * m.height * 0.05;
+                let size = 9.0 + hh(i, 25) * 10.0 + age * 2.0;
                 let p = place(lat, fwd, rise, size);
-                let a = 0.6 * (age / 0.6).min(1.0) * (1.0 - age / life);
-                soft.push(hearth_render::Particle { position: p, size, color: [1.0, 1.0, 1.0, a], rotation: hh(i, 26) * 6.0 });
+                let a = 0.4 * (age / 0.6).min(1.0) * (1.0 - age / life);
+                soft.push(hearth_render::Particle { position: p, size: size * 0.75, color: [1.0, 1.0, 1.0, a], rotation: hh(i, 26) * 6.0 });
             }
             for i in 0..140u32 {
                 // spray: small white drops leaping from the foot
