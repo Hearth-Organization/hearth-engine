@@ -49,7 +49,7 @@ pub fn scene(r: &mut Renderer, middle: Vec3) -> Result<Scene, String> {
         // a small bright window beside the camera: the light seen in her eyes
         panel(middle + vec3(-0.40, -1.7, 0.28), 0.36, 0.46, [1.0, 0.98, 0.95], 0.45),
         panel(middle + vec3(-1.5, -1.6, 0.9), 0.7, 1.5, [1.0, 0.96, 0.92], 1.1),
-        panel(middle + vec3(2.2, -0.5, 0.3), 0.9, 1.7, [0.90, 0.93, 1.0], 1.0),
+        panel(middle + vec3(2.4, 0.0, 0.3), 0.9, 1.7, [0.90, 0.93, 1.0], 1.0),
         panel(middle + vec3(1.3, 1.6, 1.0), 0.35, 1.6, [0.75, 0.85, 1.0], 4.5),
         panel(middle + vec3(-1.5, 1.5, 0.8), 0.3, 1.6, [1.0, 0.82, 0.66], 3.2),
     ];

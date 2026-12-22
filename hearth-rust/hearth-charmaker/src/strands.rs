@@ -337,7 +337,7 @@ pub fn fringe(s: &Style, crown: &Crown, solid: &Field, count: u32, seed: u32) ->
             // the root, a little way behind the hairline
             let way = vec3(a.sin(), 0.0, a.cos());
             let edge = crown.middle + way * 0.09;
-            let high = crown.eyes + 0.047 + 0.016 + 0.020 * layer;
+            let high = crown.eyes + 0.047 + 0.010 + 0.020 * layer + 0.030 * d.roll() * d.roll();
             let root = solid.leave(vec3(crown.middle.x, high - 0.02, crown.middle.z), (edge - crown.middle + Vec3::Y * 0.045).normalize(), 0.2, 0.0);
             let side = if root.x - crown.part >= 0.0 { 1.0 } else { -1.0 };
             let out = (root.x - crown.part).abs() / 0.07;

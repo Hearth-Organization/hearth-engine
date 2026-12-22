@@ -44,13 +44,13 @@ const FACE: &[(&str, f32)] = &[
     ("chin/chin-jaw-drop-decr", 0.5),
     ("chin/chin-width-decr", 0.10),
     ("chin/chin-triangle", 0.10),
-    ("*cheek/cheek-volume-incr", 0.45),
+    ("*cheek/cheek-volume-incr", 0.22),
     ("*cheek/cheek-inner-incr", 0.35),
     ("nose/nose-width1-decr", 0.4),
     ("nose/nose-width2-decr", 0.4),
     ("head/head-oval", 0.30),
     ("head/head-scale-horiz-decr", 0.50),
-    ("head/head-age-decr", 0.35),
+    ("head/head-age-decr", 0.10),
     ("*eyes/eye-bag-decr", 0.9),
     ("mouth/mouth-laugh-lines-out", 0.5),
     ("expression/units/caucasian/eye-left-slit", 0.40),
@@ -175,7 +175,26 @@ fn main() {
     for t in hands.uvs.iter_mut().flatten() {
         *t = (*t - glam::vec2(0.35, 0.83)) / glam::vec2(0.43, 0.17);
     }
-    let lids = portrait::lid_lines(&her, &m);
+    let mut lids = portrait::lid_lines(&her, &m);
+    // the anime face: a head from an anime model, over the same neck and clothes
+    let anime = (std::env::var("STYLE").as_deref() == Ok("anime")).then(|| {
+        let file = hearth_assets::load(Path::new(&std::env::var("ANIME").expect("ANIME: an anime model (.vrm)"))).unwrap();
+        let top = skin.points.iter().map(|p| p.y).fold(f32::MIN, f32::max);
+        let head = portrait::anime_head(&file, &m, top, 1.06).expect("a VRoid head");
+        println!("anime {:?}", head.marks);
+        (file, head)
+    });
+    if let Some((_, a)) = &anime {
+        // only the neck is ours
+        let cut = m.chin.y - 0.004;
+        let keep: Vec<bool> = skin.faces.iter().map(|f| f.iter().all(|&v| skin.points[v as usize].y < cut)).collect();
+        let mut k = keep.iter();
+        skin.faces.retain(|_| *k.next().unwrap());
+        let mut k = keep.iter();
+        skin.uvs.retain(|_| *k.next().unwrap());
+        m = a.marks.clone();
+        lids = Default::default();
+    }
     let crown = strands::Crown { middle: vec3(0.0, m.eyes[0].y + 0.028, m.eyes[0].z - 0.082), eyes: m.eyes[0].y, part: 0.016 };
     let paint = portrait::Paint { crown: Some(crown), ..portrait::Paint::default() };
     // everything the hair and clothes lie on
@@ -199,6 +218,16 @@ fn main() {
     // (FACE: only head and hands, for quick looks at the face)
     let pieces = if std::env::var("FACE").is_ok() { Vec::new() } else { wardrobe::adventurer(&her, &mut solid, &mut keep) };
     println!("dressed in {:.1} s, {} triangles", t0.elapsed().as_secs_f32(), pieces.iter().map(|p| p.mesh.indices.len() / 3).sum::<usize>());
+    if let Some((_, a)) = &anime {
+        // the hair lies on this head, not ours
+        let cut = a.marks.chin.y + 0.004;
+        solid = solid.cut(|p| p.y - cut);
+        for (n, s, _) in &a.parts {
+            if n.contains("Face_00_SKIN") {
+                solid.wear(&s.points, &s.tris, 0.0005);
+            }
+        }
+    }
     let style = strands::Style::default();
     let locks = strands::grow(&style, &crown, &solid, 5);
     let mut locks = locks;
@@ -206,7 +235,8 @@ fn main() {
     let mane = strands::comb(&locks, if quick { 0.4 } else { 1.0 }, if quick { 0.000_55 } else { 0.000_30 }, 26, &solid, crown.middle, 11);
     println!("hair: {} locks, {} triangles, {:.1} s", locks.len(), mane.indices.len() / 3, t0.elapsed().as_secs_f32());
     let t = std::time::Instant::now();
-    let painted = portrait::paint_skin(&her, &skin, &rest, &plain, &m, &lids[0], &paint, std::env::var("SKIN").ok().and_then(|x| x.parse().ok()).unwrap_or(if quick { 2048 } else { 4096 }));
+    let skin_size: usize = std::env::var("SKIN").ok().and_then(|x| x.parse().ok()).unwrap_or(if quick { 2048 } else { 4096 });
+    let painted = portrait::paint_skin(&her, &skin, &rest, &plain, &m, &lids[0], &paint, skin_size);
     let painted_hands = portrait::paint_skin(&her, &hands, &hands_rest, &m0, &m, &lids[0], &paint, if quick { 512 } else { 2048 });
     println!("skin painted in {:.1} s; {:?}", t.elapsed().as_secs_f32(), m);
     if std::env::var("FLAT").is_ok() {
@@ -222,20 +252,43 @@ fn main() {
         scene.objects.push(Object { mesh, transform: to_world(), material });
     };
     put(&mut scene, &mut r, &skin.mesh(), mat);
+    if let Some((file, a)) = &anime {
+        for (n, s, tex) in &a.parts {
+            if n.contains("Face_00_SKIN") {
+                let s = s.finer().finer();
+                let q = Quads::of_sheet(&s);
+                // her lips drawn with the same outline, sized to this mouth
+                let rest: Vec<glam::Vec3> = s.points.iter().map(|p| { let d = *p - m.mouth; plain.mouth + vec3(d.x * 1.25, d.y * 1.5 - 0.0072, if d.length() < 0.03 { -0.004 } else { -0.05 }) }).collect();
+                let painted = portrait::paint_skin(&her, &q, &rest, &plain, &m, &lids[0], &paint, skin_size);
+                let mat = portrait::skin_material(&mut r, &painted).unwrap();
+                put(&mut scene, &mut r, &s.mesh(glam::Vec2::ONE), mat);
+            } else {
+                let image = tex.map(|t| &file.images[t]);
+                let texture = image.map(|i| r.add_texture(&i.rgba, i.width, i.height).unwrap());
+                let wet = n.contains("_EYE");
+                put(&mut scene, &mut r, &s.finer().mesh(glam::Vec2::ONE), Material { color: [1.0, 1.0, 1.0, if n.contains("EyeWhite") || n.contains("Mouth") { 1.0 } else { 0.99 }], texture, roughness: if wet { 0.35 } else { 0.8 }, no_shadow: true, double_sided: true, ..Material::default() });
+            }
+        }
+    } else {
     put(&mut scene, &mut r, &inner.mesh(), Material { color: [0.10, 0.018, 0.016, 1.0], roughness: 0.45, ..Material::default() });
+    }
     let mat = portrait::skin_material(&mut r, &painted_hands).unwrap();
     put(&mut scene, &mut r, &hands.mesh(), mat);
     dress(&mut scene, &mut r, pieces);
     let iris = portrait::iris_picture(1024, vec3(0.05, 0.16, 0.20), vec3(0.30, 0.42, 0.30));
     let iris = r.add_texture(&iris, 1024, 1024).unwrap();
     let hair = |root: [f32; 3], tip: [f32; 3], rough: f32| Material { color: [root[0], root[1], root[2], 1.0], scatter: tip, roughness: rough, kind: MaterialKind::Strands, clear_coat: 1.0, through: 0.5, double_sided: true, ..Material::default() };
+    if anime.is_none() {
     put(&mut scene, &mut r, &portrait::lashes(&lids, &m, 7), hair([0.010, 0.006, 0.005], [0.006, 0.004, 0.004], 0.7));
     if std::env::var("BALD").is_err() {
         put(&mut scene, &mut r, &mane, hair([0.115, 0.038, 0.017], [0.245, 0.088, 0.036], 0.30));
     }
+    }
     let tris = skin.triangles();
     let near = tailor::Near::new(&skin.points, &tris, 0.006);
+    if anime.is_none() {
     put(&mut scene, &mut r, &portrait::brows(&near, &m, 9), hair([0.10, 0.045, 0.028], [0.13, 0.06, 0.04], 0.45));
+    }
     let face = vec3(head.head.x, -head.head.z, head.head.y + 0.07);
     for (name, eye, to, fov) in [
         
@@ -248,6 +301,7 @@ fn main() {
         ("behind", vec3(1.4, 4.0, 1.25), vec3(0.0, 0.0, 0.86), 26.0),
         ("chest", vec3(-0.35, -1.6, 1.42), vec3(0.0, 0.0, 1.27), 21.0),
         ("arm", vec3(-1.1, -1.4, 1.2), vec3(-0.22, -0.12, 1.08), 17.0),
+        ("skin", vec3(-0.30, -0.95, m.mouth.y + 0.04), vec3(-0.006, -0.12, m.mouth.y + 0.026), 8.6),
         ("pores", vec3(m.eyes[1].x, -m.eyes[1].z, m.eyes[1].y) + vec3(-0.16, -0.42, -0.02), vec3(-0.026, -m.eyes[1].z - 0.01, m.eyes[1].y - 0.030), 8.0),
         ("hand", vec3(-0.75, -1.0, 1.0), vec3(-0.272, -0.225, 0.885), 9.0),
         ("bust", vec3(-0.55, -1.9, 1.62), vec3(0.0, 0.0, 1.46), 21.0),
@@ -264,7 +318,7 @@ fn main() {
         // she looks at whoever is looking, as far as eyes turn
         let seen = vec3(eye.x, eye.z, -eye.y);
         let worn = scene.objects.len();
-        for (e, s) in [(m0.eyes[0], 1.0f32), (m0.eyes[1], -1.0)] {
+        for (e, s) in [(m0.eyes[0], 1.0f32), (m0.eyes[1], -1.0)].into_iter().filter(|_| anime.is_none()) {
             let at = (seen - e).normalize();
             let gaze = if at.z > 0.2 { vec3(at.x.clamp(-0.42, 0.42) + s * 0.02, at.y.clamp(-0.2, 0.2), at.z.max(0.3)) } else { vec3(s * 0.035, -0.02, 1.0) };
             let eye = portrait::eye(e, m0.eye_radius, gaze, &sculpt);

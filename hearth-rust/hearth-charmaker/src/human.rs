@@ -277,6 +277,17 @@ fn mix_weights(list: &[(([u8; 4], [f32; 4]), f32)]) -> ([u8; 4], [f32; 4]) {
 }
 
 impl Quads {
+    /// A mesh of triangles as quads with two corners together (for painting), its `flat` being picture coordinates.
+    pub fn of_sheet(s: &crate::tailor::Sheet) -> Quads {
+        Quads {
+            points: s.points.clone(),
+            weights: vec![([0; 4], [1.0, 0.0, 0.0, 0.0]); s.points.len()],
+            from: vec![u32::MAX; s.points.len()],
+            faces: s.tris.iter().map(|t| [t[0], t[1], t[2], t[2]]).collect(),
+            uvs: s.tris.iter().map(|t| [s.flat[t[0] as usize], s.flat[t[1] as usize], s.flat[t[2] as usize], s.flat[t[2] as usize]]).collect(),
+        }
+    }
+
     /// Four times the quads, the surface rounded (Catmull-Clark); open edges stay smooth curves.
     pub fn smooth(&self) -> Quads {
         let n = self.points.len();

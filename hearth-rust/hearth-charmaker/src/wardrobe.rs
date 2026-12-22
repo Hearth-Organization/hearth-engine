@@ -424,7 +424,7 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
         keep("vest", &mut || {
             let mut s = under.shell(0.0030, |p| {
                 let neck = vec2(p.x, (p.z - 0.005) * 1.05).length() - 0.060 - (p.z * 0.25).max(0.0);
-                (p.y - m.waist).min(m.neck.y + 0.03 - p.y).min(arm_x - 0.016 - p.x.abs()).min(if p.y > m.neck.y - 0.09 { neck } else { 1.0 })
+                (p.y - m.waist).min(m.neck.y + 0.03 - p.y).min(if p.y > m.neck.y - 0.075 { 0.078 - p.x.abs() } else { 1.0 }).min(arm_x - 0.016 - p.x.abs()).min(if p.y > m.neck.y - 0.09 { neck } else { 1.0 })
             });
             for _ in 0..3 {
                 s.clear(solid, 0.0030);
@@ -460,7 +460,7 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
         }
         // (held flat under the leather waist)
         for i in 0..hang.free.len() {
-            if hang.sheet.points[i].y < m.waist + 0.110 {
+            if hang.sheet.points[i].y < m.waist + 0.140 {
                 hang.free[i] = 0.0;
             }
         }
@@ -682,13 +682,15 @@ pub fn adventurer(h: &Human, solid: &mut Field, keep: Keep) -> Vec<Piece> {
         }
         let down = even(&down, 0.004);
         let hem = run((0..cols - 1).map(|i| (rows - 3) * cols + i).collect());
-        for l in [down, hem] {
-            let mut braid = ribbon(&l, 0.022, 0.0016);
-            for _ in 0..3 {
+        for (l, times) in [(down, 3), (hem, 0)] {
+            let mut braid = ribbon(&l, 0.022, if times == 0 { 0.0034 } else { 0.0016 });
+            for _ in 0..times {
                 braid.clear(solid, 0.0022);
                 braid.soften(0.5, 3);
             }
-            braid.clear(solid, 0.0012);
+            if times > 0 {
+                braid.clear(solid, 0.0012);
+            }
             put("trim", Cloth::Trim, braid.mesh(metre));
         }
     }
