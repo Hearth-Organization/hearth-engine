@@ -61,6 +61,14 @@ impl Renderer {
         self.shared_shader(HEAT_GLOW_WGSL)
     }
 
+    /// Molten rock pouring down a cliff (uv as `falls_material`'s: metres down the fall and across it): hot streaks
+    /// racing down with dark strands of crust among them, brightest where it tips over the lip. `flow` is how fast
+    /// it falls (metres a second), `heat` how much of it glows; `glow` its brightest colour.
+    pub fn lavafall_material(&mut self, lava: Lava) -> Result<Material, String> {
+        let shader = self.shared_shader(LAVAFALL_WGSL)?;
+        Ok(Material { color: [lava.flow, lava.heat, 0.0, 1.0], emissive: lava.glow, roughness: 0.8, shader: Some(shader), double_sided: true, ..Material::default() })
+    }
+
     /// A material for molten rock: slow-drifting dark crust plates, bright cracks, banded anime heat.
     pub fn lava_material(&mut self, lava: Lava) -> Result<Material, String> {
         let shader = self.shared_shader(LAVA_WGSL)?;
@@ -75,12 +83,15 @@ impl Renderer {
     }
 }
 
+const LAVAFALL_WGSL: &str = include_str!("lavafall.wgsl");
+
 const HEAT_GLOW_WGSL: &str = r#"
 fn hearth_surface(s: Surface) -> Surface {
     var o = s;
     let heat = o.emissive;
     // lit by the heat: the ground's colour, a touch of the bare glow where it's hottest
-    o.emissive = heat * o.albedo * 2.4 + heat * heat * 0.25;
+    // (dark rock gets a little of the bare glow too, or it would stay black beside the brightest lava)
+    o.emissive = heat * (o.albedo * 2.4 + vec3<f32>(0.14)) + heat * heat * 0.25;
     return o;
 }
 "#;
