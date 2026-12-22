@@ -614,7 +614,8 @@ impl Land {
                 }
             } else if lk.lava && sd > -90.0 {
                 // a lava lake's shore: a rim of black rock standing up round it
-                let rim = level + 1.2 + (-sd) * 0.3 + (fbm(x / 20.0, y / 20.0, 73, 3) as f64 - 0.5) * 3.0;
+                // (a low lip, sloping gently: a high wall rising away from the lava hid its own glowing shore)
+                let rim = level + 1.0 + (-sd) * 0.07 + (fbm(x / 20.0, y / 20.0, 73, 3) as f64 - 0.5) * 2.0;
                 let w = 1.0 - smooth(40.0, 90.0, -sd);
                 h = (h + (rim - h) * w).max(level + 0.8);
             } else if sd > -300.0 && !lk.lava {
@@ -752,7 +753,9 @@ impl Land {
         }
         if lake {
             // a whole lake of it lights much further: up and over its rim
-            return (((-d / 22.0).exp() * 0.65 + (-d / 150.0).exp() * 0.4) * (-up / 90.0).exp()).min(1.0);
+            // brightest on the ground lying just over the lava's level (its shore, whatever the rim's shape), then
+            // a long dim reach up over the rim
+            return ((-up / 12.0).exp() * (-d / 45.0).exp() + (-d / 150.0).exp() * 0.35 * (-up / 90.0).exp()).min(1.0);
         }
         (((-d / 6.0).exp() * 0.85 + (-d / 28.0).exp() * 0.15) * (-up / 9.0).exp()).min(1.0)
     }

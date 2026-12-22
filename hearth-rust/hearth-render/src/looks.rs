@@ -92,6 +92,11 @@ fn hearth_surface(s: Surface) -> Surface {
     // lit by the heat: the ground's colour, a touch of the bare glow where it's hottest
     // (dark rock gets a little of the bare glow too, or it would stay black beside the brightest lava)
     o.emissive = heat * (o.albedo * 2.4 + vec3<f32>(0.14)) + heat * heat * 0.25;
+    // and a rim of the glow along edges seen side-on (a bank's crest against the lava beyond it), as anime lights
+    // an outline from behind
+    let v = normalize(frame.camera.xyz - o.world);
+    let rim = pow(1.0 - clamp(abs(dot(normalize(o.normal), v)), 0.0, 1.0), 6.0);
+    o.emissive += heat * smoothstep(0.15, 0.45, length(heat)) * rim * 0.6;
     return o;
 }
 "#;
