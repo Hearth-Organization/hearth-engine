@@ -206,6 +206,12 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     var slope = ripples(i.world.xy, t, fw) * w.scatter.w + i.wave_slope;
     let muv = (i.world.xy - w.map.xy) / max(w.map.zw, vec2<f32>(0.001)) + 0.5;
     let in_map = all(muv >= vec2<f32>(0.0)) && all(muv <= vec2<f32>(1.0));
+    // where the game's own water says it's dry (its foam picture see-through there), there's none of this sheet
+    if (in_map && w.horizon.w > 0.5) {
+        if (textureSampleLevel(foam_map, samp, muv, 0.0).a < 0.5) {
+            discard;
+        }
+    }
     if (w.zenith.w > 0.5 && in_map) {
         let nm = textureSampleLevel(normal_map, samp, muv, 0.0).xyz * 2.0 - 1.0;
         slope = slope + nm.xy / max(nm.z, 0.2);
@@ -340,15 +346,18 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     let at2 = reach + 1.6 + 0.8 * lap + wav;
     let line2 = (1.0 - smoothstep(0.0, max(soft * 1.2, 0.08), abs(dist - at2))) * smoothstep(0.35, 0.6, noise(flowp * 0.5 + vec2<f32>(0.0, t * 0.2))) * far_fade * calm2;
     var foam = max(max(line1, line2 * 0.7), wash);
+    var white = 0.0;
     // white water where the flow is fast: broken patches drifting with it (still water has none)
     let pattern = smoothstep(0.45, 0.8, noise(flowp * 3.0 + vec2<f32>(t * 0.3, 0.0)) * 0.6 + noise(flowp * 9.0 - vec2<f32>(0.0, t * 0.5)) * 0.4);
     let fast = smoothstep(0.8, 2.0, length(w.size_flow.zw));
     foam = max(foam, smoothstep(0.1, 0.2, deep0) * (1.0 - smoothstep(0.2, 0.6, deep0)) * pattern * 0.3 * fast);
     if (w.horizon.w > 0.5 && in_map) {
-        foam = foam + textureSampleLevel(foam_map, samp, muv, 0.0).r * pattern;
+        // (the game's own white water: solid where it's thick, breaking into patches as it thins; seen from afar too)
+        let churned = textureSampleLevel(foam_map, samp, muv, 0.0).r;
+        white = smoothstep(0.42, 0.56, churned * 1.15 + (pattern - 0.5) * 0.45) * smoothstep(0.02, 0.12, churned);
     }
     // too far to draw a line a few centimetres wide: fade it as it shrinks under a pixel
-    let f = clamp(foam * w.ambient.w, 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.6, fw));
+    let f = max(clamp(foam * w.ambient.w, 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.6, fw)), white * min(w.ambient.w, 1.0) * 0.92);
     col = mix(col, vec3<f32>(0.95, 0.97, 1.0) * (lit * 0.85 + 0.15), f);
     return vec4<f32>(col, 1.0);
 }

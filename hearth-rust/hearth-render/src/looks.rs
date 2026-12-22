@@ -111,8 +111,16 @@ impl Renderer {
         let shader = self.shared_shader(FALLS_WGSL)?;
         Ok(Material { color: [falls.speed, falls.white, falls.height, 1.0], roughness: 1.0, shader: Some(shader), double_sided: true, no_shadow: true, ..Material::default() })
     }
+
+    /// Real falling water (`hearth_game::flow::Fall::mesh`): torn licks of water in flat anime tones; `deep` its colour
+    /// in the shade.
+    pub fn flow_material(&mut self, deep: [f32; 3]) -> Result<Material, String> {
+        let shader = self.shared_shader(FLOW_WGSL)?;
+        Ok(Material { color: [deep[0], deep[1], deep[2], 1.0], roughness: 1.0, shader: Some(shader), double_sided: true, no_shadow: true, ..Material::default() })
+    }
 }
 
+const FLOW_WGSL: &str = include_str!("flow.wgsl");
 const LAVAFALL_WGSL: &str = include_str!("lavafall.wgsl");
 const SPLASH_WGSL: &str = include_str!("splash.wgsl");
 const WET_ROCK_WGSL: &str = include_str!("wet_rock.wgsl");

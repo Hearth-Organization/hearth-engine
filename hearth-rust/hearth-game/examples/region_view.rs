@@ -3010,7 +3010,7 @@ fn main() {
         objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: mat });
     }
     for (c, r, level) in &land.pools {
-        waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (level - Land::drop(c[0], c[1])) as f32), size: [(*r * 2.6) as f32, (*r * 2.6) as f32], color: lk.water, absorb: lk.absorb, reflections: 0.8, ripples: 1.2, ripple_size: 0.5, foam: 0.9, ..Water::default() });
+        waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (level - Land::drop(c[0], c[1])) as f32), size: [(*r * 7.0) as f32, (*r * 7.0) as f32], color: lk.water, absorb: lk.absorb, reflections: 0.8, ripples: 1.2, ripple_size: 0.5, foam: 0.9, ..Water::default() });
     }
     for (sh, lake) in land.lakes.iter().filter(|(_, l)| !l.lava) {
         let (lo, hi) = (sh.line.lo, sh.line.hi);
@@ -3125,6 +3125,25 @@ fn main() {
         lean: f32,
     }
     let mut mists: Vec<Mist> = Vec::new();
+    // the waterfalls are real water: poured over the lip, falling, landing in their pool (or the lake or sea below)
+    struct RealFall {
+        fall: hearth_game::flow::Fall,
+        pool: Option<hearth_game::flow::Pool>,
+        /// Which of the scene's waters it lands in, and that water's own height.
+        water: Option<usize>,
+        rate: f32,
+        size: f32,
+        /// The rock round it: a fine grid of heights (corner, cell, cells across).
+        rock: (Vec<f32>, [f32; 2], f32, usize),
+    }
+    let rock_at = |g: &(Vec<f32>, [f32; 2], f32, usize), x: f32, y: f32| -> f32 {
+        let (u, v) = (((x - g.1[0]) / g.2).clamp(0.0, g.3 as f32 - 1.001), ((y - g.1[1]) / g.2).clamp(0.0, g.3 as f32 - 1.001));
+        let (i, j) = (u as usize, v as usize);
+        let (a, b) = (u - i as f32, v - j as f32);
+        let q = |i: usize, j: usize| g.0[j * g.3 + i];
+        (q(i, j) * (1.0 - a) + q(i + 1, j) * a) * (1.0 - b) + (q(i, j + 1) * (1.0 - a) + q(i + 1, j + 1) * a) * b
+    };
+    let mut real_falls: Vec<RealFall> = Vec::new();
     let decals: Vec<hearth_render::Decal> = Vec::new();
     for (k, fall) in land.f.falls.iter().enumerate() {
         let Some(n) = land.notches.iter().find(|n| n.fall == k) else { continue };
@@ -3248,7 +3267,65 @@ fn main() {
             [last.1[0], last.1[1], last.2]
         };
         let h = |i: u32, s: u32| hash(k as i64 * 31 + i as i64, s as i64, 777) as f64;
-        let landing = if fall.lava {
+        if !fall.lava {
+            let lip = Vec3::new(n.lip[0] as f32, n.lip[1] as f32, (top - Land::drop(n.lip[0], n.lip[1])) as f32);
+            let foot_z = (below - Land::drop(foot[0], foot[1])) as f32;
+            // its stream above, running to the lip in its channel
+            let mut m = MeshData::default();
+            let (len, cols) = (n.len.min(110.0), 6usize);
+            let rows = (len / 2.0) as usize;
+            for i in 0..=rows {
+                let u = len * (1.0 - i as f64 / rows as f64);
+                for a in 0..=cols {
+                    let f = a as f64 / cols as f64 * 2.0 - 1.0;
+                    let w = n.hw * 1.15;
+                    let (x, y) = (n.lip[0] - dir[0] * u + side[0] * f * w, n.lip[1] - dir[1] * u + side[1] * f * w);
+                    m.vertices.push(Vertex { pos: [x as f32, y as f32, (top - Land::drop(x, y)) as f32], normal: [0.0, 0.0, 1.0], uv: [(len - u) as f32, (f * 2.4) as f32] });
+                }
+                if i > 0 {
+                    let (p0, p1) = (((i - 1) * (cols + 1)) as u32, (i * (cols + 1)) as u32);
+                    for a in 0..cols as u32 {
+                        m.indices.extend([p0 + a, p1 + a, p1 + a + 1, p0 + a, p1 + a + 1, p0 + a + 1]);
+                    }
+                }
+            }
+            let mat = r.stream_material(lk.water).expect("the stream look");
+            objs.push(Object { mesh: r.add_mesh(&m).unwrap(), transform: Mat4::IDENTITY, material: mat });
+            // the rock from behind the lip to well past where it lands
+            let mid = [(n.lip[0] + foot[0]) / 2.0, (n.lip[1] + foot[1]) / 2.0];
+            let reach = ((n.lip[0] - foot[0]).powi(2) + (n.lip[1] - foot[1]).powi(2)).sqrt() / 2.0 + hw * 3.0 + 45.0;
+            let cells = ((reach * 2.0 / 0.8) as usize).min(420);
+            let cell = reach * 2.0 / (cells - 1) as f64;
+            let grid: Vec<f32> = (0..cells * cells).map(|k| { let (x, y) = (mid[0] - reach + (k % cells) as f64 * cell, mid[1] - reach + (k / cells) as f64 * cell); gz(x, y).max(mz(x, y)) }).collect();
+            let rock = (grid, [(mid[0] - reach) as f32, (mid[1] - reach) as f32], cell as f32, cells);
+            // what it lands in
+            let pool = land.pools.iter().find(|q| ((q.0[0] - foot[0]).powi(2) + (q.0[1] - foot[1]).powi(2)).sqrt() < q.1 * 1.2);
+            let water = waters.iter().enumerate().filter(|(_, w)| (w.center.z - foot_z).abs() < 3.0 && (w.center.x as f64 - foot[0]).abs() < w.size[0] as f64 / 2.0 && (w.center.y as f64 - foot[1]).abs() < w.size[1] as f64 / 2.0).min_by(|a, b| a.1.size[0].total_cmp(&b.1.size[0])).map(|(k, _)| k);
+            let (middle, size) = pool.map(|q| ([q.0[0] as f32, q.0[1] as f32], q.1 as f32 * 7.0)).unwrap_or(([(foot[0] + dir[0] * hw) as f32, (foot[1] + dir[1] * hw) as f32], (hw * 9.0).max(90.0) as f32));
+            let level = water.map(|k| waters[k].center.z).unwrap_or(foot_z);
+            let mut sim = hearth_game::flow::Pool::new(middle.into(), size, if pool.is_some() { 224 } else { 128 }, |x, y| gz(x as f64, y as f64).max(mz(x as f64, y as f64)), level);
+            if pool.is_none() {
+                sim.beyond = Some(level);
+            }
+            // (about as much as its pool's stream carries away at the pool's own level)
+            let rate = (hw * 2.0 * 0.24) as f32;
+            let mut f = hearth_game::flow::Fall::new(lip, Vec3::new(dir[0] as f32, dir[1] as f32, 0.0), n.hw as f32 * 0.9, rate);
+            // STILL=n: as after a storm, n times the water
+            f.rate *= std::env::var("STILL").ok().and_then(|x| x.parse::<f32>().ok()).unwrap_or(1.0);
+            f.wind = Vec3::new(dir[0] as f32 * 1.6 + side[0] as f32, dir[1] as f32 * 1.6 + side[1] as f32, 0.0);
+            f.parcels = (hw as f32 * 170.0).clamp(1500.0, 4200.0);
+            let mut real = RealFall { fall: f, pool: Some(sim), water, rate, size: (hw as f32 * 0.085).clamp(0.6, 1.9), rock };
+            // already pouring when the scene opens
+            for _ in 0..((2.0 * drop / 9.81).sqrt() * 40.0 * 2.0 + 500.0) as usize {
+                let g = &real.rock;
+                real.fall.step(1.0 / 40.0, &|x, y| rock_at(g, x, y), real.pool.as_mut());
+            }
+            eprintln!("fall {}: {:.0} ft, real water: {} parcels in the air, {:.0} gallons a second, its pool at {:+.1} ft", fall.name, drop / FT, real.fall.count(), rate * 264.2, real.pool.as_ref().and_then(|p| p.level()).map_or(0.0, |l| (l - level) / FT as f32));
+            real_falls.push(real);
+        }
+        let landing = if !fall.lava {
+            [foot[0], foot[1], below]
+        } else if fall.lava {
             // a few thick ropes: they hang close to the rock, sag and draw together as they go down
             // (spread across the whole vent, overlapping: ropes merge and part again as they sag)
             let core = add_strand(&mut sheet, 0, 60.0, (0.0, 0.0), (hw * 0.6, hw * 0.85), 0.7, 1.2);
@@ -3280,7 +3357,9 @@ fn main() {
             r.falls_material(hearth_render::looks::Falls { speed: 9.0, white: 0.7, height: drop as f32 }).expect("the falls look")
         };
         eprintln!("fall {}: {:.0} ft from its lip at ({:.0}, {:.0}) to ({:.0}, {:.0}), {} triangles", fall.name, drop / FT, n.lip[0] / FT, n.lip[1] / FT, landing[0] / FT, landing[1] / FT, sheet.indices.len() / 3);
-        objs.push(Object { mesh: r.add_mesh(&sheet).unwrap(), transform: Mat4::IDENTITY, material: mat });
+        if fall.lava {
+            objs.push(Object { mesh: r.add_mesh(&sheet).unwrap(), transform: Mat4::IDENTITY, material: mat });
+        }
         // a lavafall's vent: its channel full of lava up to the lip, and its glow lighting the notch's walls
         if fall.lava {
             let p = [n.lip[0] - dir[0] * 6.0, n.lip[1] - dir[1] * 6.0];
@@ -3332,7 +3411,9 @@ fn main() {
             }
         }
         let sm = r.splash_material(if fall.lava { Some(lk.lava) } else { None }, radius as f32).expect("the splash look");
-        objs.push(Object { mesh: r.add_mesh(&disc).unwrap(), transform: Mat4::IDENTITY, material: sm });
+        if fall.lava {
+            objs.push(Object { mesh: r.add_mesh(&disc).unwrap(), transform: Mat4::IDENTITY, material: sm });
+        }
         if !fall.lava {
             // the rock beside and behind it dark and wet with its spray: a thin layer just in front of the face
             let reach = hw * 4.5;
@@ -3367,7 +3448,9 @@ fn main() {
             let m = r.wet_rock_material(reach as f32, (top - below) as f32).expect("the wet rock look");
             objs.push(Object { mesh: r.add_mesh(&wet).unwrap(), transform: Mat4::IDENTITY, material: m });
         }
-        mists.push(Mist { at: Vec3::new(landing[0] as f32, landing[1] as f32, zc), radius: radius as f32, height: drop as f32, lava: fall.lava, out: Vec3::new(dir[0] as f32, dir[1] as f32, 0.0), lip: Vec3::new(n.lip[0] as f32, n.lip[1] as f32, (top - Land::drop(n.lip[0], n.lip[1])) as f32), width: hw as f32, lip_out: 1.0, lean: (((landing[0] - n.lip[0]).powi(2) + (landing[1] - n.lip[1]).powi(2)).sqrt() / drop) as f32 });
+        if fall.lava {
+            mists.push(Mist { at: Vec3::new(landing[0] as f32, landing[1] as f32, zc), radius: radius as f32, height: drop as f32, lava: fall.lava, out: Vec3::new(dir[0] as f32, dir[1] as f32, 0.0), lip: Vec3::new(n.lip[0] as f32, n.lip[1] as f32, (top - Land::drop(n.lip[0], n.lip[1])) as f32), width: hw as f32, lip_out: 1.0, lean: (((landing[0] - n.lip[0]).powi(2) + (landing[1] - n.lip[1]).powi(2)).sqrt() / drop) as f32 });
+        }
     }
     // boulders round the waterfalls' pools, a few in them
     if !land.pools.is_empty() {
@@ -3744,6 +3827,45 @@ fn main() {
             }
             std::thread::sleep(std::time::Duration::from_millis(40));
         }
+        // the falls and their pools as they are this moment
+        let flow_look = r.flow_material([lk.water[0] * 1.3 + 0.10, lk.water[1] * 1.3 + 0.24, lk.water[2] * 1.2 + 0.40]).expect("the flowing water look");
+        let still_objs = scene.objects.len();
+        let mut made: (Vec<hearth_render::MeshId>, Vec<hearth_render::TextureId>) = Default::default();
+        let mut pour = |r: &mut Renderer, scene: &mut Scene, falls: &[RealFall]| {
+            scene.objects.truncate(still_objs);
+            made.0.drain(..).for_each(|m| r.remove_mesh(m));
+            made.1.drain(..).for_each(|t| r.remove_texture(t));
+            let mut puffs = Vec::new();
+            for f in falls {
+                // (more water, thicker strands)
+                let m = f.fall.mesh(scene.camera.eye, f.size * (f.fall.rate / f.rate).powf(0.45));
+                if !m.indices.is_empty() {
+                    let id = r.add_mesh(&m).unwrap();
+                    made.0.push(id);
+                    scene.objects.push(Object { mesh: id, transform: Mat4::IDENTITY, material: flow_look.clone() });
+                }
+                puffs.extend(f.fall.mist(f.size * 5.5, [0.95, 0.98, 1.0], 0.045));
+                if let (Some(k), Some(p)) = (f.water, &f.pool) {
+                    let (normal, foam) = p.pictures();
+                    let n = r.add_data_texture(&normal, p.n as u32, p.n as u32, hearth_render::DataKind::Normal).unwrap();
+                    let w = r.add_data_texture(&foam, p.n as u32, p.n as u32, hearth_render::DataKind::Linear).unwrap();
+                    made.1.extend([n, w]);
+                    let size = p.cell * p.n as f32;
+                    let water = &mut scene.water[k];
+                    water.normal_map = Some(n);
+                    water.foam_map = Some(w);
+                    water.map_center = [p.corner.x + size / 2.0, p.corner.y + size / 2.0];
+                    water.map_size = [size, size];
+                    // a pool of its own stands as high as the water in it
+                    if p.beyond.is_none() {
+                        if let Some(l) = p.level() {
+                            water.center.z = l;
+                        }
+                    }
+                }
+            }
+            scene.particles.push(hearth_render::ParticleBatch { particles: puffs, ..Default::default() });
+        };
         // CLIP=frames,fps[,dx,dy,dz]: a clip instead of a still: <out>/<view>/0000.png ..., the scene's time running
         // and the camera gliding dx, dy, dz feet over the clip (eye and target together)
         if let Ok(c) = std::env::var("CLIP") {
@@ -3762,6 +3884,31 @@ fn main() {
                 scene.camera.target = target + glide * e;
                 scene.time = k as f32 / fps as f32;
                 scene.particles = mist_particles(&mists, scene.time);
+                // STORM=n: a storm in the hills: the falls swell to n times over the first half and sink back
+                let storm = std::env::var("STORM").ok().and_then(|x| x.parse::<f32>().ok()).unwrap_or(1.0);
+                let swell = 1.0 + (storm - 1.0) * (f * std::f32::consts::PI).sin().powi(2);
+                for w in real_falls.iter_mut() {
+                    w.fall.rate = w.rate * swell;
+                    for _ in 0..2 {
+                        let g = &w.rock;
+                        w.fall.step(0.5 / fps as f32, &|x, y| rock_at(g, x, y), w.pool.as_mut());
+                        // POOL_SPEED=n: the pool's filling and draining sped up (a pool takes minutes to rise)
+                        if let (Some(p), Some(quick)) = (w.pool.as_mut(), std::env::var("POOL_SPEED").ok().and_then(|x| x.parse::<f32>().ok())) {
+                            let c = p.corner + glam::Vec2::splat(p.cell * p.n as f32 / 2.0);
+                            let foam = p.foam.clone();
+                            for _ in 0..4 {
+                                let dt = 0.5 / fps as f32 * quick / 4.0;
+                                for i in 0..12 {
+                                    let a = i as f32 * 0.524;
+                                    p.pour(c + glam::Vec2::new(a.cos(), a.sin()) * p.cell * 9.0, w.fall.rate * dt / 12.0, 0.0);
+                                }
+                                p.step(dt);
+                            }
+                            p.foam = foam;
+                        }
+                    }
+                }
+                pour(&mut r, &mut scene, &real_falls);
                 for _ in 0..6 {
                     r.stream_virtual_texture(&scene.camera);
                 }
@@ -3774,6 +3921,8 @@ fn main() {
             println!("saved {} frames in {} ({:.1} s a frame)", frames, dir.display(), (t0.elapsed().as_secs_f32() - start) / frames.max(1) as f32);
             continue;
         }
+        let mut scene = scene;
+        pour(&mut r, &mut scene, &real_falls);
         let img = r.render(&scene).expect("a frame");
         let f = out.join(format!("{}.png", v.name));
         image::save_buffer(&f, &img, w, ht, image::ColorType::Rgba8).expect("saving");

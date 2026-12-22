@@ -23,6 +23,7 @@ pub mod canvas;
 pub mod military_hud;
 pub mod cinematics;
 pub mod cloth;
+pub mod flow;
 pub mod crowd;
 pub mod destruction;
 pub mod combat;

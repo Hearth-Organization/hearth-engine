@@ -43,6 +43,7 @@ pub struct Water {
     /// The game's own waves: a normal map over `map_center`/`map_size` (a compute shader's NORMALS: wakes).
     pub normal_map: Option<crate::TextureId>,
     /// Foam where its red is (a compute shader's WAVES height, a painted mask), over the same area.
+    /// Where it's see-through (alpha under a half) there's no water at all: a flood's own ragged edge.
     pub foam_map: Option<crate::TextureId>,
     pub map_center: [f32; 2],
     pub map_size: [f32; 2],
