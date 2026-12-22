@@ -905,16 +905,67 @@ fn blob(m: &mut MeshData, ball: &dyn Fn(f32) -> MeshData, c: Vec3, side: Vec3, f
     m.indices.extend(b.indices.iter().map(|i| i + base));
 }
 
+/// How far cloth stands out at angle `a` round a robe with `folds` folds: broad rounded ridges, narrow deep valleys.
+fn fold_at(a: f32, folds: f32, seed: i64) -> f32 {
+    let w = (a * folds + hash(seed, (a * 3.0) as i64, 31) * 0.4).sin() * 0.5 + 0.5;
+    w.powf(0.6) * 1.2 - 0.7 + (a * folds * 2.0 + 1.3).sin() * 0.1
+}
+
+/// Ink lines down the deepest valleys of a robe made by `lathe_folds` (same arguments), on the side facing `face`:
+/// from the hem up to a height each, as an anime drawing shows folds.
+#[allow(clippy::too_many_arguments)]
+fn fold_lines(lines: &mut MeshData, at: Vec3, prof: &[(f32, f32)], scale: f32, folds: f32, depth: f32, seed: i64, face: Vec3) {
+    let top = prof.last().map(|p| p.1).unwrap_or(1.0).max(0.01);
+    let radius = |a: f32, hz: f32| -> f32 {
+        let k = prof.windows(2).position(|w| hz >= w[0].1 && hz <= w[1].1).unwrap_or(0);
+        let (p0, p1) = (prof[k], prof[k + 1]);
+        let t = ((hz - p0.1) / (p1.1 - p0.1).max(1e-4)).clamp(0.0, 1.0);
+        let rr = p0.0 + (p1.0 - p0.0) * t;
+        let hem = (1.0 - hz / top).clamp(0.0, 1.0);
+        rr * (1.0 + depth * (0.25 + 0.75 * hem) * fold_at(a, folds, seed))
+    };
+    let n = 720;
+    let f = |k: i32| fold_at(k.rem_euclid(n) as f32 / n as f32 * std::f32::consts::TAU, folds, seed);
+    for k in 0..n {
+        if !(f(k) < f(k - 1) && f(k) <= f(k + 1) && f(k) < -0.25) {
+            continue;
+        }
+        let a = k as f32 / n as f32 * std::f32::consts::TAU;
+        let d = Vec3::new(a.cos(), a.sin(), 0.0);
+        if d.dot(face) < -0.1 {
+            continue;
+        }
+        let tang = Vec3::new(-a.sin(), a.cos(), 0.0);
+        let reach = top * (0.2 + hash(seed, k as i64, 37) * 0.3);
+        let base = lines.vertices.len() as u32;
+        let steps = 10;
+        for q in 0..=steps {
+            let t = q as f32 / steps as f32;
+            let hz = reach * t;
+            let w = 0.005 * (1.0 - t * 0.85) * smooth(0.0, 0.15, t).max(0.4) * scale;
+            let c = at + d * (radius(a, hz) * scale + 0.006 * scale) + Vec3::Z * hz * scale;
+            for e in [-1.0f32, 1.0] {
+                lines.vertices.push(Vertex { pos: (c + tang * w * e).to_array(), normal: d.to_array(), uv: [0.5, 0.5] });
+            }
+        }
+        for q in 0..steps as u32 {
+            let (i, j) = (base + q * 2, base + q * 2 + 1);
+            lines.indices.extend([i, j, j + 2, i, j + 2, i + 2, i, j + 2, j, i, i + 2, j + 2]);
+        }
+    }
+}
+
 /// A turned shape whose surface falls in folds like cloth: `folds` round it, deepest at the hem.
 fn lathe_folds(m: &mut MeshData, at: Vec3, prof: &[(f32, f32)], scale: f32, folds: f32, depth: f32, seed: i64) {
-    let segs = 48u32;
+    // about twelve steps across each fold, so its valley comes out sharp
+    let segs = ((folds * 12.0) as u32).max(48);
     let base = m.vertices.len() as u32;
     let top = prof.last().map(|p| p.1).unwrap_or(1.0).max(0.01);
     for &(rr, hz) in prof.iter() {
         let hem = (1.0 - hz / top).clamp(0.0, 1.0);
         for j in 0..segs {
             let a = j as f32 / segs as f32 * std::f32::consts::TAU;
-            let fold = (a * folds + hash(seed, (a * 3.0) as i64, 31) * 0.4).sin() * 0.5 + (a * folds * 2.0 + 1.3).sin() * 0.15;
+            let fold = fold_at(a, folds, seed);
             let r = rr * (1.0 + depth * (0.25 + 0.75 * hem) * fold);
             let d = Vec3::new(a.cos(), a.sin(), 0.0);
             m.vertices.push(Vertex { pos: (at + d * r * scale + Vec3::Z * hz * scale).to_array(), normal: d.to_array(), uv: [0.0, 0.0] });
@@ -945,10 +996,127 @@ fn lathe_folds(m: &mut MeshData, at: Vec3, prof: &[(f32, f32)], scale: f32, fold
     }
 }
 
+/// A calm head for a statue, sculpted as one surface: a rounded crown, a narrower jaw and soft chin, a small nose,
+/// shallow eye hollows and the faint line of a mouth; the closed eyes' lashes, the brows and the lips drawn as thin
+/// carved lines into `lines` (stone a shade darker). Centred on `c`, looking along `face`, `s` its size.
+fn sculpted_head(m: &mut MeshData, lines: &mut MeshData, c: Vec3, side: Vec3, face: Vec3, s: f32) {
+    let rad = Vec3::new(0.088, 0.1, 0.12) * s;
+    let g = |x: f32, z: f32, w: f32, h: f32| (-((x * x) / w + (z * z) / h)).exp();
+    let (eye_x, eye_z) = (0.4f32, -0.08f32);
+    // a point on the head for a direction (x along side, y to the front, z up), in the head's own frame
+    let surf = |d: Vec3| -> Vec3 {
+        let front = d.y.max(0.0);
+        let low = smooth(0.0, 1.0, -d.z);
+        let mut p = d;
+        p.x *= 1.0 - 0.3 * low;
+        p.y *= 1.0 - 0.08 * low - 0.1 * front.powi(4);
+        p.y += 0.1 * low * front * front;
+        if d.y < 0.0 && d.z > -0.2 {
+            p.y *= 1.06;
+        }
+        let mut out = 0.0;
+        out += 0.07 * g(d.x, d.z + 0.3, 0.004, 0.03) * front.powi(3);
+        out -= 0.035 * (g(d.x - eye_x, d.z - eye_z, 0.035, 0.012) + g(d.x + eye_x, d.z - eye_z, 0.035, 0.012)) * front;
+        out -= 0.012 * g(d.x, d.z + 0.58, 0.01, 0.0015) * front;
+        out += 0.02 * (g(d.x - 0.42, d.z + 0.3, 0.03, 0.03) + g(d.x + 0.42, d.z + 0.3, 0.03, 0.03)) * front;
+        p * (1.0 + out)
+    };
+    let to_world = |p: Vec3| c + side * p.x * rad.x + face * p.y * rad.y + Vec3::Z * p.z * rad.z;
+    let (rings, segs) = (30u32, 40u32);
+    let base = m.vertices.len() as u32;
+    for i in 0..=rings {
+        let th = i as f32 / rings as f32 * std::f32::consts::PI;
+        for j in 0..=segs {
+            let ph = j as f32 / segs as f32 * std::f32::consts::TAU;
+            let d = Vec3::new(th.sin() * ph.cos(), th.sin() * ph.sin(), th.cos());
+            m.vertices.push(Vertex { pos: to_world(surf(d)).to_array(), normal: (side * d.x + face * d.y + Vec3::Z * d.z).to_array(), uv: [0.5, 0.5] });
+        }
+    }
+    let row = segs + 1;
+    let idx0 = m.indices.len();
+    for i in 0..rings {
+        for j in 0..segs {
+            let (a, b) = (base + i * row + j, base + i * row + j + 1);
+            let (cc, dd) = (a + row, b + row);
+            m.indices.extend([a, cc, dd, a, dd, b]);
+        }
+    }
+    smooth_normals(m, base, idx0);
+    // carved lines: a thin ribbon along a curve given as (x, z) on the face, standing just off the surface
+    let mut line = |pts: &[(f32, f32)], width: &dyn Fn(f32) -> f32| {
+        let on = |x: f32, z: f32| {
+            let d = Vec3::new(x, (1.0 - x * x - z * z).max(0.0).sqrt(), z);
+            let p = surf(d);
+            (to_world(p * 1.02), side * d.x + face * d.y + Vec3::Z * d.z)
+        };
+        let lb = lines.vertices.len() as u32;
+        let n = pts.len();
+        for (k, &(x, z)) in pts.iter().enumerate() {
+            let t = k as f32 / (n - 1) as f32;
+            let (prev, next) = (pts[k.saturating_sub(1)], pts[(k + 1).min(n - 1)]);
+            let along = Vec2::new(next.0 - prev.0, next.1 - prev.1).normalize_or(Vec2::X);
+            let w = width(t);
+            for e in [-1.0f32, 1.0] {
+                let (q, nn) = on(x - along.y * w * e, z + along.x * w * e);
+                lines.vertices.push(Vertex { pos: q.to_array(), normal: nn.normalize().to_array(), uv: [0.5, 0.5] });
+            }
+        }
+        for k in 0..n as u32 - 1 {
+            let (a, b) = (lb + k * 2, lb + k * 2 + 1);
+            lines.indices.extend([a, b, b + 2, a, b + 2, a + 2, a, b + 2, b, a, a + 2, b + 2]);
+        }
+    };
+    for e in [-1.0f32, 1.0] {
+        // closed eyes: a long lash line curving down, heavier at its outer end
+        let lash: Vec<(f32, f32)> = (0..=12).map(|k| { let t = k as f32 / 12.0; let x = 0.18 + t * 0.34; (e * x, eye_z - 0.02 - 0.07 * (1.0 - ((t - 0.5) * 2.0).powi(2))) }).collect();
+        line(&lash, &|t| 0.012 + 0.02 * t * t);
+        // the brow: a fine soft arc above
+        let brow: Vec<(f32, f32)> = (0..=10).map(|k| { let t = k as f32 / 10.0; (e * (0.16 + t * 0.36), eye_z + 0.2 + 0.05 * (1.0 - ((t - 0.4) * 2.0).powi(2))) }).collect();
+        line(&brow, &|t| 0.012 * (1.0 - (t - 0.4).abs()));
+    }
+    // a small calm mouth, the faintest smile
+    let mouth: Vec<(f32, f32)> = (0..=8).map(|k| { let t = k as f32 / 8.0; let x = (t - 0.5) * 0.2; (x, -0.58 + 0.03 * (x / 0.1).powi(2)) }).collect();
+    line(&mouth, &|t| 0.011 * (1.0 - (t - 0.5).abs() * 1.4));
+}
+
+/// Normals for the faces from `idx0` on, from the finished surface, over the vertices from `base`.
+fn smooth_normals(m: &mut MeshData, base: u32, idx0: usize) {
+    let mut nrm = vec![Vec3::ZERO; m.vertices.len() - base as usize];
+    for t in m.indices[idx0..].chunks(3) {
+        let (a, b, c) = (Vec3::from(m.vertices[t[0] as usize].pos), Vec3::from(m.vertices[t[1] as usize].pos), Vec3::from(m.vertices[t[2] as usize].pos));
+        let f = (b - a).cross(c - a);
+        for &i in t {
+            nrm[(i - base) as usize] += f;
+        }
+    }
+    for (i, n) in nrm.iter().enumerate() {
+        let v = &mut m.vertices[base as usize + i];
+        let old = Vec3::from(v.normal);
+        let nn = n.normalize_or(old);
+        v.normal = (if nn.dot(old) < 0.0 { -nn } else { nn }).to_array();
+    }
+}
+
+/// A four-pointed star, flat on a wall (`n` out of it), `r` from its middle to a point.
+fn star4(m: &mut MeshData, c: Vec3, u: Vec3, v: Vec3, n: Vec3, r: f32) {
+    let base = m.vertices.len() as u32;
+    m.vertices.push(Vertex { pos: c.to_array(), normal: n.to_array(), uv: [0.5, 0.5] });
+    for k in 0..8 {
+        let a = k as f32 / 8.0 * std::f32::consts::TAU;
+        let rr = if k % 2 == 0 { r } else { r * 0.28 };
+        m.vertices.push(Vertex { pos: (c + (u * a.cos() + v * a.sin()) * rr).to_array(), normal: n.to_array(), uv: [0.5, 0.5] });
+    }
+    for k in 0..8u32 {
+        let (a, b) = (base + 1 + k, base + 1 + (k + 1) % 8);
+        if u.cross(v).dot(n) > 0.0 { m.indices.extend([base, a, b]) } else { m.indices.extend([base, b, a]) }
+    }
+}
+
 /// A robed figure on a plinth, `h` tall, facing `face`: a long robe falling in folds, a sash, a veil over the hair
 /// falling down the back, a calm face (brow, nose, chin), wide sleeves, both hands holding an open book before it, and a
 /// ring of light behind its head (into `halo`, drawn in gilt).
-pub fn statue(m: &mut MeshData, halo: &mut MeshData, at: Vec3, face: Vec3, h: f32, add_box: &dyn Fn(&mut MeshData, Vec3, Vec3, Vec3, Vec3), ball: &dyn Fn(f32) -> MeshData) {
+#[allow(clippy::too_many_arguments)]
+pub fn statue(m: &mut MeshData, halo: &mut MeshData, lines: &mut MeshData, at: Vec3, face: Vec3, h: f32, add_box: &dyn Fn(&mut MeshData, Vec3, Vec3, Vec3, Vec3), ball: &dyn Fn(f32) -> MeshData) {
     let s = h / 2.0;
     let side = face.cross(Vec3::Z);
     // the plinth: a stepped block
@@ -956,7 +1124,9 @@ pub fn statue(m: &mut MeshData, halo: &mut MeshData, at: Vec3, face: Vec3, h: f3
     add_box(m, at + Vec3::Z * 0.5 * s, face * 0.36 * s, side * 0.36 * s, Vec3::Z * 0.06 * s);
     let foot = at + Vec3::Z * 0.56 * s;
     // the robe, hem to shoulders, in folds
-    lathe_folds(m, foot, &[(0.34, 0.0), (0.33, 0.05), (0.28, 0.35), (0.22, 0.6), (0.2, 0.66), (0.22, 0.78), (0.24, 0.9), (0.23, 1.0), (0.16, 1.07), (0.07, 1.1)], s, 9.0, 0.14, 3);
+    let robe = [(0.34, 0.0), (0.33, 0.05), (0.28, 0.35), (0.22, 0.6), (0.2, 0.66), (0.22, 0.78), (0.24, 0.9), (0.23, 1.0), (0.16, 1.07), (0.07, 1.1)];
+    lathe_folds(m, foot, &robe, s, 11.0, 0.24, 3);
+    fold_lines(lines, foot, &robe, s, 11.0, 0.24, 3, face);
     // the sash at the waist
     lathe(m, foot + Vec3::Z * 0.61 * s, &[(0.215, 0.0), (0.225, 0.03), (0.225, 0.07), (0.215, 0.1)], s);
     let shoulder_z = foot + Vec3::Z * 1.02 * s;
@@ -964,14 +1134,13 @@ pub fn statue(m: &mut MeshData, halo: &mut MeshData, at: Vec3, face: Vec3, h: f3
     // the neck and head: an oval, a little forward and tilted down, with brow, nose and chin
     lathe(m, foot + Vec3::Z * 1.06 * s, &[(0.065, 0.0), (0.06, 0.1)], s);
     let head = foot + Vec3::Z * 1.25 * s + face * 0.02 * s;
-    blob(m, ball, head, side, face, Vec3::new(0.09, 0.105, 0.125) * s);
-    // the jaw, narrowing to a soft chin
-    blob(m, ball, head + face * 0.03 * s - Vec3::Z * 0.055 * s, side, face, Vec3::new(0.068, 0.075, 0.075) * s);
-    add_box(m, head + face * 0.105 * s - Vec3::Z * 0.01 * s, side * 0.012 * s, face * 0.02 * s, Vec3::Z * 0.035 * s);
+    sculpted_head(m, lines, head, side, face, s);
+    // hair under the veil: a fringe parted in the middle, swept out to each temple, and a lock down each cheek
     for e in [-1.0f32, 1.0] {
-        add_box(m, head + face * 0.095 * s + side * e * 0.04 * s + Vec3::Z * 0.035 * s, side * 0.03 * s, face * 0.012 * s, Vec3::Z * 0.008 * s);
-        // closed eyes: a soft dent under each brow
-        blob(m, ball, head + face * 0.085 * s + side * e * 0.038 * s + Vec3::Z * 0.012 * s, side, face, Vec3::new(0.022, 0.012, 0.008) * s);
+        blob(m, ball, head + side * e * 0.04 * s + face * 0.074 * s + Vec3::Z * 0.062 * s, side, face, Vec3::new(0.052, 0.024, 0.03) * s);
+    }
+    for e in [-1.0f32, 1.0] {
+        blob(m, ball, head + side * e * 0.078 * s + face * 0.035 * s - Vec3::Z * 0.06 * s, side, face, Vec3::new(0.018, 0.026, 0.09) * s);
     }
     // the veil: over the crown of the head, framing the face, down the back to the waist
     blob(m, ball, head - face * 0.035 * s + Vec3::Z * 0.025 * s, side, face, Vec3::new(0.112, 0.11, 0.14) * s);
@@ -1005,6 +1174,8 @@ pub fn statue(m: &mut MeshData, halo: &mut MeshData, at: Vec3, face: Vec3, h: f3
 
 pub fn build_dress(d: &Dress, parts: &mut DressParts, add_box: &dyn Fn(&mut MeshData, Vec3, Vec3, Vec3, Vec3), ball: &dyn Fn(f32) -> MeshData) {
     let r = |k: u64| hash(d.seed as i64, k as i64, 9001);
+    // the statues' carved lines (closed eyes, brows, lips): the same stone a shade darker
+    let mut carved = MeshData::default();
     let lo = Vec3::from(d.min);
     let hi = Vec3::from(d.max);
     let c = (lo + hi) * 0.5;
@@ -1091,7 +1262,7 @@ pub fn build_dress(d: &Dress, parts: &mut DressParts, add_box: &dyn Fn(&mut Mesh
             add_box(&mut parts.stone, wall + inward * 0.3 + Vec3::Z * (nz - 0.1), fwd * (nw + 0.3), inward * 0.32, Vec3::Z * 0.1);
             if niche_k.is_multiple_of(2) {
                 let mut halo = MeshData::default();
-                statue(&mut parts.statues, &mut halo, wall + inward * 0.45 + Vec3::Z * nz, inward, 3.2, add_box, ball);
+                statue(&mut parts.statues, &mut halo, &mut carved, wall + inward * 0.45 + Vec3::Z * nz, inward, 3.2, add_box, ball);
                 parts.metal.vertices.extend(halo.vertices.iter().copied());
                 let off = parts.metal.vertices.len() as u32 - halo.vertices.len() as u32;
                 parts.metal.indices.extend(halo.indices.iter().map(|i| i + off));
@@ -1137,7 +1308,8 @@ pub fn build_dress(d: &Dress, parts: &mut DressParts, add_box: &dyn Fn(&mut Mesh
     add_box(&mut parts.carpet, at(hl - dais_d * 0.62, 0.0, top + 0.6), fwd * 0.82, side * 0.5, Vec3::Z * 0.56);
     let mut halo = MeshData::default();
     let sh = (hgt - top - 1.6).min(7.0);
-    statue(&mut parts.statues, &mut halo, at(hl - 1.4, 0.0, top), -fwd, sh, add_box, ball);
+    statue(&mut parts.statues, &mut halo, &mut carved, at(hl - 1.4, 0.0, top), -fwd, sh, add_box, ball);
+    parts.cloth.push((std::mem::take(&mut carved), [0.3, 0.27, 0.26]));
     // a soft light from high on one side, so the great figure's folds and face shade
     parts.glows.push((at(hl - 5.0, 3.5, top + sh * 1.1), [1.0, 0.86, 0.66], 6.0, sh * 2.2));
     parts.metal.vertices.extend(halo.vertices.iter().copied());
@@ -1154,9 +1326,14 @@ pub fn build_dress(d: &Dress, parts: &mut DressParts, add_box: &dyn Fn(&mut Mesh
     }
     ring_band(&mut parts.metal, at(hl - 0.3, 0.0, top + ah * 0.8), side, Vec3::Z, -fwd, aw + 0.05, aw + 0.55, 0.0, std::f32::consts::PI, 0.6);
     ring_band(&mut parts.stone, at(hl - 0.36, 0.0, top + ah * 0.8), side, Vec3::Z, -fwd, aw + 0.55, aw + 0.75, 0.0, std::f32::consts::PI, 0.5);
-    for k in 0..14 {
-        let p = at(hl - 0.14, (r(500 + k) - 0.5) * aw * 1.7, top + 1.0 + r(520 + k) * (ah - 1.5));
-        add_box(&mut parts.metal, p, fwd * 0.02, side * 0.07, Vec3::Z * 0.07);
+    for k in 0..26 {
+        // gold stars of every size, a few large ones and many small, kept off the figure
+        let (u, z) = ((r(500 + k) - 0.5) * aw * 1.8, top + 1.0 + r(520 + k) * (ah - 1.5));
+        if u.abs() < 0.9 && z < top + sh * 1.05 {
+            continue;
+        }
+        let size = 0.05 + r(540 + k).powi(3) * 0.2;
+        star4(&mut parts.metal, at(hl - 0.15, u, z), side, Vec3::Z, -fwd, size);
     }
     let cloth = if d.style == "hall" { [0.2, 0.32, 0.6] } else { [0.62, 0.12, 0.14] };
     for e in [-1.0f32, 1.0] {
