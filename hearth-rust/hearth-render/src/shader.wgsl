@@ -659,12 +659,17 @@ var<private> thread_shift: f32;
 var<private> skin_round: vec3<f32>;
 var<private> skin_thin: f32;
 var<private> skin_dark: f32;
+// (a tube or panel: the way to its middle, for what it lights evenly; its shine sits elsewhere on it. w: in use)
+var<private> lamp_way: vec4<f32>;
+fn lit_from(l: vec3<f32>) -> vec3<f32> {
+    return select(l, lamp_way.xyz, lamp_way.w > 0.5);
+}
 
 // Cloth: threads. Silky cloth's shine is narrow along its threads and wide across them (GGX, stretched); fuzz (wool,
 // velvet, cotton's down) glows toward the edges (Charlie sheen); thin cloth lets some light through from behind.
 fn shade_cloth(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, metallic: f32, rough: f32, spread: f32) -> vec3<f32> {
-    let nl_raw = dot(n, l);
-    let nl = max(nl_raw, 0.0);
+    let nl_raw = dot(n, lit_from(l));
+    let nl = max(dot(n, l), 0.0);
     let nv = max(dot(n, v), 0.02);
     let nh = max(dot(n, h), 0.0);
     let silky = object.kind.y;
@@ -711,7 +716,7 @@ fn shade_strand(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance
     let m2 = exp(-s2 * s2 / (2.0 * r2 * r2)) / (r2 * 2.5066);
     let tl = dot(t, l);
     let sin_l = sqrt(max(1.0 - tl * tl, 0.0));
-    let ndl = dot(n, l);
+    let ndl = dot(n, lit_from(l));
     // the hair in front of a strand shades it: only what faces the light shines
     let face = smoothstep(-0.25, 0.45, ndl);
     let fr = 0.045 + 0.95 * pow(1.0 - clamp(dot(h, v), 0.0, 1.0), 5.0);
@@ -760,12 +765,13 @@ fn skin_grain(q: vec2<f32>) -> f32 {
 // oil on top; thin places (ears, nostrils, fingers) glow red with a light behind them; pale down catches grazing light.
 fn shade_skin(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance: vec3<f32>, albedo: vec3<f32>, rough: f32, spread: f32) -> vec3<f32> {
     let round = skin_round;
-    let lr = dot(normalize(mix(n, round, 0.60)), l);
-    let lg = dot(normalize(mix(n, round, 0.25)), l);
-    let lb = dot(n, l);
+    let from_lamp = lit_from(l);
+    let lr = dot(normalize(mix(n, round, 0.60)), from_lamp);
+    let lg = dot(normalize(mix(n, round, 0.25)), from_lamp);
+    let lb = dot(n, from_lamp);
     let w = vec3<f32>(0.42, 0.17, 0.09);
     let soaked = clamp((vec3<f32>(lr, lg, lb) + w) / ((vec3<f32>(1.0) + w) * (vec3<f32>(1.0) + w)), vec3<f32>(0.0), vec3<f32>(1.0));
-    let nl = max(lb, 0.0);
+    let nl = max(dot(n, l), 0.0);
     let nv = clamp(dot(n, v), 0.0001, 1.0);
     let nh = max(dot(n, h), 0.0);
     let f = 0.028 + 0.972 * pow(1.0 - clamp(dot(h, v), 0.0, 1.0), 5.0);
@@ -776,7 +782,7 @@ fn shade_skin(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance: 
     let lobes = d_ggx(nh, w1) * (a1 / w1) * (a1 / w1) * 0.84 + d_ggx(nh, w2) * (a2 / w2) * (a2 / w2) * 0.16;
     let shine = lobes * g_smith(nv, max(nl, 0.0001), rough) * f / (4.0 * nv * max(nl, 0.0001)) * (0.4 + 2.0 * object.kind.y);
     let down = pow(1.0 - nv, 3.0) * 0.30 * object.kind.y;
-    let behind = pow(clamp(dot(v, -normalize(l + round * 0.4)), 0.0, 1.0), 3.0) + 0.35 * clamp(-dot(round, l), 0.0, 1.0);
+    let behind = pow(clamp(dot(v, -normalize(from_lamp + round * 0.4)), 0.0, 1.0), 3.0) + 0.35 * clamp(-dot(round, from_lamp), 0.0, 1.0);
     let glow = object.scatter.rgb * behind * skin_thin * object.motion.z * 0.55;
     return ((1.0 - f) * albedo / PI * soaked + vec3<f32>(shine * nl) + albedo * down * nl + glow * albedo / PI) * radiance;
 }
@@ -828,11 +834,12 @@ fn shade_wide(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, radiance: vec3<f32>, alb
     let keep = (a / max(wide, 0.0001)) * (a / max(wide, 0.0001));
     let spec = d_ggx(nh, wide) * keep * g_smith(nv, nl, rough) * f / (4.0 * nv * max(nl, 0.0001));
     let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic);
-    var lit = (kd * albedo / PI + spec) * radiance * nl;
+    let even = max(dot(n, lit_from(l)), 0.0);
+    var lit = (kd * albedo / PI * even + spec * nl) * radiance;
     if (kind == 2u) {
         // Skin: light soaks in and comes out past the shadow's edge, reddened (wrapped lighting).
         let wrap = 0.5;
-        let soaked = max((dot(n, l) + wrap) / (1.0 + wrap), 0.0) - nl;
+        let soaked = max((dot(n, lit_from(l)) + wrap) / (1.0 + wrap), 0.0) - even;
         lit += kd * albedo / PI * object.scatter.rgb * max(soaked, 0.0) * radiance;
     }
     if ((kind == 1u || kind == 3u) && object.kind.y > 0.0) {
@@ -906,7 +913,12 @@ fn lamp_light(lt: Light, world: vec3<f32>, n: vec3<f32>, v: vec3<f32>, albedo: v
         fall *= atlas_lit(i32(lt.across.w) - 1, lt.pos_range.xyz, world, n);
     }
     let to_shine = shine - world;
-    return shade_wide(n, v, to_shine / max(length(to_shine), 0.0001), lt.color.rgb * fall * front, albedo, metallic, rough, clamp(lt.color.w / max(dist, 0.0001), 0.0, 2.0));
+    if (lt.along.w > 0.5 && lt.spot_more.y < 0.5) {
+        lamp_way = vec4<f32>(normalize(mix(near, lt.pos_range.xyz, 0.5) - world), 1.0);
+    }
+    let c = shade_wide(n, v, to_shine / max(length(to_shine), 0.0001), lt.color.rgb * fall * front, albedo, metallic, rough, clamp(lt.color.w / max(dist, 0.0001), 0.0, 2.0));
+    lamp_way = vec4<f32>(0.0);
+    return c;
 }
 
 // Long and flat lights (tubes, panels): the point on the light nearest a surface point (for how bright it is there)
@@ -933,13 +945,9 @@ fn panel_clamp(c: vec3<f32>, u: vec3<f32>, v: vec3<f32>, q: vec3<f32>) -> vec3<f
 fn panel_near_ray(c: vec3<f32>, u: vec3<f32>, v: vec3<f32>, o: vec3<f32>, r: vec3<f32>) -> vec3<f32> {
     let nrm = normalize(cross(u, v));
     let den = dot(r, nrm);
-    if (abs(den) > 1.0e-4) {
-        let s = dot(c - o, nrm) / den;
-        if (s > 0.0) {
-            return panel_clamp(c, u, v, o + r * s);
-        }
-    }
-    return panel_clamp(c, u, v, o);
+    // (a ray that runs past the panel's plane meets it far out: its edge on that side, with no jump between the two)
+    let s = dot(c - o, nrm) / select(den, 1.0e-5, abs(den) < 1.0e-5);
+    return panel_clamp(c, u, v, o + r * select(1000.0, min(s, 1000.0), s > 0.0));
 }
 
 // The sky in a direction (Z up): ground below, horizon to zenith above.

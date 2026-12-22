@@ -50,8 +50,10 @@ pub fn scene(r: &mut Renderer, middle: Vec3) -> Result<Scene, String> {
         panel(middle + vec3(-0.40, -1.7, 0.28), 0.22, 0.28, [1.0, 0.98, 0.95], 0.45),
         panel(middle + vec3(-1.5, -1.6, 0.9), 0.45, 0.9, [1.0, 0.96, 0.92], 1.2),
         panel(middle + vec3(2.4, 0.0, 0.3), 0.5, 1.2, [0.96, 0.95, 1.0], 0.6),
-        panel(middle + vec3(1.3, 1.6, 1.0), 0.35, 1.6, [0.75, 0.85, 1.0], 4.5),
+        panel(middle + vec3(1.3, 1.6, 1.0), 0.35, 1.6, [0.75, 0.85, 1.0], 3.0),
         panel(middle + vec3(-1.5, 1.5, 0.8), 0.3, 1.6, [1.0, 0.82, 0.66], 3.2),
+        // a pale card held low in front: opens the shade under brow, nose and lip
+        panel(middle + vec3(0.15, -1.1, -0.75), 0.9, 0.5, [1.0, 0.95, 0.90], 0.42),
     ];
     let floor = r.add_mesh(&shapes::plane(24.0))?;
     s.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.07, 0.07, 0.085, 1.0], roughness: 0.75, ..Material::default() } });

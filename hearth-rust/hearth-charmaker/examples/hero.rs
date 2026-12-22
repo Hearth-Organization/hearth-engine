@@ -40,7 +40,16 @@ const FACE: &[(&str, f32)] = &[
     ("mouth/mouth-lowerlip-volume-incr", 0.15),
     ("mouth/mouth-scale-horiz-decr", 0.10),
     ("mouth/mouth-angles-up", 0.15),
-    ("chin/chin-width-decr", 0.25),
+    ("mouth/mouth-upperlip-volume-incr", 0.45),
+    ("mouth/mouth-upperlip-height-incr", 0.30),
+    ("mouth/mouth-cupidsbow-incr", 0.45),
+    ("*ears/ear-trans-up", 0.45),
+    ("*ears/ear-wing-decr", 0.60),
+    ("*ears/ear-scale-decr", 0.15),
+    ("chin/chin-prominent-incr", 0.15),
+    ("chin/chin-height-incr", 0.10),
+    ("chin/chin-bones-incr", 0.20),
+    ("chin/chin-width-decr", 0.15),
     ("chin/chin-jaw-drop-decr", 0.25),
     ("head/head-oval", 0.35),
     ("forehead/forehead-scale-vert-decr", 0.10),
@@ -137,8 +146,28 @@ fn main() {
     for p in &mut her.points {
         *p = sculpt.on(*p);
     }
+    portrait::round_skull(&mut her.points, vec3(0.0, m0.eyes[0].y + 0.012, m0.eyes[0].z - 0.080));
     let mut m = portrait::marks(&her);
     m.eyes = [sculpt.on(m0.eyes[0]), sculpt.on(m0.eyes[1])];
+    if std::env::var("MEASURE").is_ok() {
+        let c = vec3(0.0, m.eyes[0].y + 0.012, m.eyes[0].z - 0.080);
+        println!("{m:?}");
+        let body = her.quads(|g, f| g == "body" && f.iter().all(|&v| her.points[v as usize].y > m.chin.y - 0.03)).smooth();
+        for (name, off) in [("profile", 0.0f32), ("across", 1.0)] {
+            for k in 0..19 {
+                let a = (k as f32 * 10.0).to_radians();
+                let d = if off == 0.0 { vec3(0.0, a.sin(), a.cos()) } else { vec3(a.cos(), a.sin(), 0.0) };
+                let far = body.points.iter().filter(|p| (**p - c).normalize().dot(d) > 0.9985).map(|p| p.distance(c)).fold(0.0, f32::max);
+                print!("{name} {}: {:.1}  ", k * 10, far * 1000.0);
+            }
+            println!();
+        }
+        for x in [0.0f32, 0.01, 0.02, 0.03, 0.04, 0.05, 0.055, 0.06, 0.065, 0.07] {
+            let l = body.points.iter().filter(|p| (p.x - x).abs() < 0.004 && p.y < m.mouth.y + 0.02 && p.z > -0.06).copied().min_by(|a, b| a.y.total_cmp(&b.y));
+            println!("jaw at x {:.0}: {:?}", x * 1000.0, l);
+        }
+        return;
+    }
     // only skin that shows is ever built: head and neck, and hands
     let (chest, wrist) = (her.bones[her.bone("neck01")].head.y - 0.02, her.bones[her.bone("wrist.L")].head);
     let points = her.points.clone();
@@ -160,15 +189,17 @@ fn main() {
         *t = (*t - glam::vec2(0.35, 0.83)) / glam::vec2(0.43, 0.17);
     }
     let mut lids = portrait::lid_lines(&her, &m);
-    let nostrils = if std::env::var("NOCARVE").is_ok() { vec![vec3(9.0, 9.0, 9.0); 2] } else { portrait::carve(&mut skin, &rest, &plain, &m, &lids[0]) };
+    let (nostrils, dark) = if std::env::var("NOCARVE").is_ok() { (vec![vec3(9.0, 9.0, 9.0); 2], vec![0.0; skin.points.len()]) } else { portrait::carve(&mut skin, &rest, &plain, &m, &lids[0]) };
     // the outer corners of the lids run out softly
-    let outer: Vec<_> = lids[0].iter().map(|l| (l[39], 0.0070, 0.9)).collect();
+    let outer: Vec<_> = lids[0].iter().map(|l| (l[39], 0.0100, 0.9)).collect();
     portrait::ease(&mut skin, &outer, 60);
-    let corners = [1.0f32, -1.0].map(|s| (m.mouth + vec3(s * 0.0225, -0.0075, -0.0125), 0.0070, 0.6));
-    portrait::ease(&mut skin, &corners, 24);
+    let corners = [1.0f32, -1.0].map(|s| (m.mouth + vec3(s * 0.0232, -0.0072, -0.0125), 0.0065, 0.9));
+    portrait::ease(&mut skin, &corners, 50);
+    portrait::ease(&mut skin, &[(m.mouth + vec3(0.0, -0.0190, -0.004), 0.014, 0.8), (m.mouth + vec3(0.010, -0.0180, -0.007), 0.012, 0.8), (m.mouth + vec3(-0.010, -0.0180, -0.007), 0.012, 0.8)], 40);
     let t = std::time::Instant::now();
-    let open = portrait::openness(&skin, 0.016);
-    println!("openness in {:.1} s, {} points", t.elapsed().as_secs_f32(), open.len());
+    let mut open = portrait::openness(&skin, 0.016);
+    open.iter_mut().zip(&dark).for_each(|(o, d)| *o *= 1.0 - 0.93 * d);
+    println!("openness in {:.1} s, {} points, least {:.2}", t.elapsed().as_secs_f32(), open.len(), open.iter().copied().fold(1.0, f32::min));
     // the anime face: a head from an anime model, over the same neck and clothes
     let anime = (std::env::var("STYLE").as_deref() == Ok("anime")).then(|| {
         let file = hearth_assets::load(Path::new(&std::env::var("ANIME").expect("ANIME: an anime model (.vrm)"))).unwrap();
@@ -260,13 +291,20 @@ fn main() {
     let mut scene = studio::scene(&mut r, vec3(0.0, 0.0, 1.5)).unwrap();
     let grey = Material { color: [0.36, 0.35, 0.34, 1.0], roughness: 0.62, ..Material::default() };
     let mat = if clay { grey.clone() } else { portrait::skin_material(&mut r, &painted).unwrap() };
+    if let Ok(t) = std::env::var("TRY") {
+        // (which light or effect a mark comes from)
+        if t.contains("ao") { scene.post.ao = 0.0; }
+        if t.contains("bounce") { scene.post.bounce = 0.0; }
+        if t.contains("sun") { scene.sun = None; }
+        if t.contains("panels") { scene.lights.clear(); }
+    }
     let put = |scene: &mut hearth_render::Scene, r: &mut Renderer, mesh: &hearth_render::MeshData, material: Material| {
         let mesh = r.add_mesh(mesh).unwrap();
         scene.objects.push(Object { mesh, transform: to_world(), material });
     };
     if clay {
         // (how open each place is, as a shade of grey)
-        let ramp: Vec<u8> = (0..256).flat_map(|i| { let v = strands::smooth(0.18, 0.85, i as f32 / 255.0); let v = ((0.03 + 0.97 * v).powf(1.0 / 2.2) * 255.0) as u8; [v, v, v, 255] }).collect();
+        let ramp: Vec<u8> = (0..256).flat_map(|i| { let v = if std::env::var("OPEN").is_ok() { i as f32 / 255.0 } else { strands::smooth(0.18, 0.85, i as f32 / 255.0) }; let w = ((0.03 + 0.97 * v).powf(1.0 / 2.2) * 255.0) as u8; if std::env::var("OPEN").is_ok() { [w, 255 - w, 0, 255] } else { [w, w, w, 255] } }).collect();
         let ramp = r.add_texture(&ramp, 256, 1).unwrap();
         let mut q = Quads { points: skin.points.clone(), weights: skin.weights.clone(), from: skin.from.clone(), faces: skin.faces.clone(), uvs: Vec::new() };
         q.uvs = q.faces.iter().map(|f| f.map(|v| glam::vec2(0.02 + 0.96 * open[v as usize], 0.5))).collect();
@@ -343,6 +381,10 @@ fn main() {
         ("p2", face + vec3(-1.30, -1.52, 0.03), face + vec3(0.0, 0.0, -0.026), 8.8),
         ("p3", face + vec3(-2.0, 0.0, 0.0), face + vec3(0.0, -0.012, -0.026), 8.8),
         ("p5", vec3(m.eyes[1].x, -m.eyes[1].z, m.eyes[1].y) + vec3(-0.25, -1.95, 0.0), vec3(m.eyes[1].x, -m.eyes[1].z, m.eyes[1].y), 1.7),
+        ("e2", vec3(m.eyes[0].x + 0.25, -1.9, m.eyes[0].y), vec3(m.eyes[0].x + 0.004, -m.eyes[0].z, m.eyes[0].y), 1.5),
+        ("m1", vec3(-0.35, -1.9, m.mouth.y), vec3(0.0, -m.mouth.z, m.mouth.y - 0.004), 1.9),
+        ("n1", vec3(-0.12, -0.6, m.nose.y - 0.25), vec3(0.0, -m.nose.z + 0.014, m.nose.y - 0.006), 4.0),
+        ("n2", vec3(-0.12, -1.0, m.nose.y), vec3(0.0, -m.nose.z + 0.014, m.nose.y - 0.006), 2.6),
         ("p4", face + vec3(-0.45, -1.95, -0.02), vec3(0.0, -m.nose.z, m.nose.y - 0.004), 3.6),
     ] {
         if !want.is_empty() && !want.iter().any(|x| x == name) {
@@ -357,7 +399,9 @@ fn main() {
             let gaze = if at.z > 0.2 { vec3(at.x.clamp(-0.42, 0.42) + s * 0.02, at.y.clamp(-0.2, 0.2), at.z.max(0.3)) } else { vec3(s * 0.035, -0.02, 1.0) };
             let eye = portrait::eye(e, m0.eye_radius, gaze, &sculpt);
             if clay {
-                put(&mut scene, &mut r, &eye.dome, Material { color: [0.42, 0.41, 0.40, 1.0], roughness: 0.4, ..Material::default() });
+                for part in [&eye.ball, &eye.dome] {
+                    put(&mut scene, &mut r, part, Material { color: [0.42, 0.41, 0.40, 1.0], roughness: 0.4, ..Material::default() });
+                }
                 continue;
             }
             put(&mut scene, &mut r, &eye.ball, Material { color: [1.0; 4], texture: Some(iris), roughness: 0.45, kind: MaterialKind::Eye, ..Material::default() });

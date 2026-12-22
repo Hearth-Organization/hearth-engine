@@ -77,6 +77,8 @@ pub fn ideal(m: &Marks, amount: f32) -> Sculpt {
     for side in [1.0f32, -1.0] {
         // the jaw's corners in, so the face tapers from the cheekbones
         l.push(Pull { at: vec3(side * 0.052, m.mouth.y - 0.004, m.mouth.z - 0.060), reach: vec3(0.036, 0.046, 0.055), size: Vec3::ONE, shift: vec3(-side * 0.0015, 0.0, 0.0) * amount });
+        // ... with a soft corner under the ear
+        l.push(Pull { at: vec3(side * 0.054, m.mouth.y - 0.010, m.mouth.z - 0.108), reach: vec3(0.030, 0.026, 0.032), size: Vec3::ONE, shift: vec3(side * 0.0030, -0.0030, 0.0) });
     }
     // the nose small and short, its bridge soft
     l.push(Pull { at: m.nose + vec3(0.0, 0.004, -0.012), reach: vec3(0.034, 0.036, 0.036), size: s(0.84, 0.84, 0.82), shift: vec3(0.0, 0.0014, -0.0026) * amount });
@@ -84,7 +86,7 @@ pub fn ideal(m: &Marks, amount: f32) -> Sculpt {
     l.push(Pull { at: m.mouth + vec3(0.0, 0.0, -0.008), reach: vec3(0.040, 0.022, 0.036), size: s(0.94, 1.02, 1.02), shift: vec3(0.0, 0.0020, 0.0) * amount });
     for (e, side) in [(m.eyes[0], 1.0), (m.eyes[1], -1.0)] {
         // the eyes large, a little tilted up at their outer corners
-        l.push(Pull { at: e + vec3(0.0, 0.0, 0.008), reach: vec3(0.056, 0.050, 0.060), size: s(1.25, 1.23, 1.05), shift: vec3(side * 0.0016, -0.0030, 0.0010) * amount });
+        l.push(Pull { at: e + vec3(0.0, 0.0, 0.008), reach: vec3(0.056, 0.050, 0.060), size: s(1.38, 1.40, 1.08), shift: vec3(side * 0.0016, -0.0030, 0.0010) * amount });
         l.push(Pull { at: e + vec3(side * 0.020, 0.001, 0.006), reach: vec3(0.018, 0.018, 0.03), size: Vec3::ONE, shift: vec3(side * 0.0010, 0.0022, 0.0) * amount });
         // soft cheeks
         l.push(Pull { at: e + vec3(side * 0.012, -0.036, 0.010), reach: vec3(0.040, 0.034, 0.045), size: Vec3::ONE, shift: vec3(side * 0.0010, 0.0, 0.0044) * amount });
@@ -291,7 +293,7 @@ fn lid_way(p: Vec3, lid: &[Vec3]) -> (f32, f32) {
 
 /// The lips' outline above and below the line where they meet, corner to middle: a real bow with its two peaks.
 fn lip_edge(t: f32, upper: bool) -> f32 {
-    const UP: [(f32, f32); 7] = [(0.0, 0.80), (0.10, 0.88), (0.21, 1.0), (0.42, 0.80), (0.66, 0.47), (0.86, 0.19), (1.0, 0.0)];
+    const UP: [(f32, f32); 7] = [(0.0, 0.80), (0.10, 0.88), (0.21, 1.0), (0.42, 0.88), (0.66, 0.63), (0.86, 0.31), (1.0, 0.0)];
     const LOW: [(f32, f32); 7] = [(0.0, 1.0), (0.18, 1.0), (0.36, 0.93), (0.55, 0.76), (0.74, 0.49), (0.90, 0.20), (1.0, 0.0)];
     let l = if upper { &UP } else { &LOW };
     let p: Vec<Vec3> = l.iter().map(|q| vec3(q.0, q.1, 0.0)).collect();
@@ -305,9 +307,11 @@ fn lip_edge(t: f32, upper: bool) -> f32 {
 }
 
 /// The fine shapes a base mesh is too coarse for, pressed into the finished skin: the lids' creases, open nostrils and
-/// the nose's wings, the groove from nose to lip. Returns where the nostrils are.
-pub fn carve(q: &mut Quads, rest: &[Vec3], before: &Marks, m: &Marks, lid: &[Vec<Vec3>; 2]) -> Vec<Vec3> {
+/// the nose's wings, the groove from nose to lip. Returns where the nostrils are, and how deep
+/// inside one each point lies (0 to 1).
+pub fn carve(q: &mut Quads, rest: &[Vec3], before: &Marks, m: &Marks, lid: &[Vec<Vec3>; 2]) -> (Vec<Vec3>, Vec<f32>) {
     let n = q.normals();
+    let mut dark = vec![0.0f32; q.points.len()];
     // each nostril: the deepest hollow under the nose
     let under: Vec<usize> = (0..q.points.len()).filter(|&i| { let d = q.points[i] - m.nose; d.x.abs() < 0.013 && d.y < 0.004 && d.y > -0.016 && d.z < 0.002 && d.z > -0.022 }).collect();
     let mut holes = Vec::new();
@@ -334,10 +338,14 @@ pub fn carve(q: &mut Quads, rest: &[Vec3], before: &Marks, m: &Marks, lid: &[Vec
         let mut to = *p;
         for (k, h) in holes.iter().enumerate() {
             let s = if k == 0 { 1.0 } else { -1.0 };
-            let d = *p - *h;
+            // (the opening lies a little outside and behind its deepest place)
+            let d = *p - *h - vec3(s * 0.0005, 0.0010, -0.0020);
             // up into the nose, longer front to back than across
-            let far = (vec3(d.x, d.y, 0.0).length_squared() / (0.0027f32 * 0.0027) + d.z * d.z / (0.0042f32 * 0.0042)).sqrt();
-            to += vec3(0.0, 0.0056, -0.0026) * (1.0 - smooth(0.30, 1.10, far)) * if n[i].y < 0.35 { 1.0 } else { 0.0 };
+            let far = (d.x * d.x / (0.0040f32 * 0.0040) + d.y * d.y / (0.0040f32 * 0.0040) + d.z * d.z / (0.0062f32 * 0.0062)).sqrt();
+            let faces_out = smooth(0.40, 0.15, n[i].y) * (1.0 - smooth(0.25, 0.55, n[i].x * s) * smooth(0.0008, 0.0026, d.x * s));
+            let deep = (1.0 - smooth(0.62, 1.0, far)) * faces_out;
+            to += vec3(0.0, 0.0035, -0.0110) * deep;
+            dark[i] = dark[i].max(smooth(0.0, 0.55, (1.0 - smooth(0.62, 1.12, far)) * faces_out));
             // the wing: a little fuller, with a groove behind it
             let w = *h + vec3(s * 0.0052, 0.0022, -0.0012);
             to += n[i] * 0.000_35 * (-((*p - w) / 0.0036).length_squared()).exp();
@@ -363,7 +371,7 @@ pub fn carve(q: &mut Quads, rest: &[Vec3], before: &Marks, m: &Marks, lid: &[Vec
         }
         // the lips just touch, all the way into the corners
         if r.x.abs() < 0.030 && r.z > -0.045 && y.abs() < 0.018 {
-            let shut = 0.000_85 * smooth(0.030, 0.0255, r.x.abs()) * (-(y / 0.0042).powi(2)).exp();
+            let shut = 0.000_85 * smooth(0.0268, 0.0225, r.x.abs()) * (-(y / 0.0042).powi(2)).exp();
             to.y -= if y > 0.0 { shut } else { -shut };
         }
         let t = (r.x.abs() / 0.0238).min(1.0);
@@ -373,17 +381,18 @@ pub fn carve(q: &mut Quads, rest: &[Vec3], before: &Marks, m: &Marks, lid: &[Vec
             to.y += 0.000_55 * (-((r.x.abs() - 0.0046) / 0.0026).powi(2) - ((y - 0.0100) / 0.0026).powi(2)).exp();
             to.y -= 0.000_30 * (-(r.x / 0.0028).powi(2) - ((y - 0.0098) / 0.0022).powi(2)).exp();
             to += n[i] * 0.000_35 * (-(r.x / 0.0040).powi(2) - ((y - 0.0036) / 0.0030).powi(2)).exp();
+            to += (n[i] * 0.000_55 + vec3(0.0, 0.000_35, 0.0)) * (-((r.x.abs() - 0.0115) / 0.0050).powi(2) - ((y - 0.0052) / 0.0034).powi(2)).exp();
             // the lower lip: two pillows
             to += n[i] * 0.000_40 * (-((r.x.abs() - 0.0062) / 0.0048).powi(2) - ((y + 0.0055) / 0.0035).powi(2)).exp();
             // ... thinning toward the corners
             to += (n[i] * -0.000_9 + vec3(0.0, 0.000_7, 0.0)) * (-((r.x.abs() - 0.0170) / 0.0050).powi(2) - ((y + 0.0062) / 0.0040).powi(2)).exp();
             // a thin raised line where lip meets skin, felt more than seen
             let e = if y > 0.0 { 0.0112 * lip_edge(t, true) - y } else { 0.0108 * lip_edge(t, false) + y };
-            to += n[i] * 0.000_11 * (-((e + 0.0002) / 0.0014).powi(2)).exp() * front;
+            to += n[i] * 0.000_18 * (-((e + 0.0002) / 0.0014).powi(2)).exp() * front;
         }
         *p = to;
     }
-    holes
+    (holes, dark)
 }
 
 /// Pores: small round pits scattered evenly (how deep here, 0..1).
@@ -501,6 +510,23 @@ pub fn mouth_inside(q: &mut Quads, rest: &[Vec3], before: &Marks) -> Quads {
         to.uvs.push(t);
     }
     out
+}
+
+/// A rounder skull: the crown raised, the corner where the forehead turns into it taken back. `c`: the middle of the
+/// skull. By how much, every ten degrees from the brow over the top to the back of the head, along the middle.
+pub fn round_skull(points: &mut [Vec3], c: Vec3) {
+    const BY: [f32; 19] = [1.0, 0.996, 0.987, 0.977, 0.966, 0.970, 0.994, 1.028, 1.043, 1.043, 1.032, 1.021, 1.013, 1.010, 1.016, 1.010, 1.004, 1.0, 1.0];
+    for p in points {
+        let d = *p - c;
+        let a = d.y.atan2(d.z).to_degrees() / 10.0;
+        if d.y > 0.0 && (0.0..18.0).contains(&a) {
+            let k = a.floor() as usize;
+            let (t, w) = (a - k as f32, 1.0 - smooth(0.015, 0.080, d.x.abs()));
+            let t = t * t * (3.0 - 2.0 * t);
+            let by = BY[k] + (BY[k + 1] - BY[k]) * t;
+            *p = c + d * (1.0 + (by - 1.0) * w);
+        }
+    }
 }
 
 /// Smooths the finished skin round some places: (where, how far, how much).
