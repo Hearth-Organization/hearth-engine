@@ -31,7 +31,7 @@ pub fn cloth_material(r: &mut Renderer, f: &Fabric, silky: f32, fuzz: [f32; 3], 
 /// The lights and backdrop, everything round `middle` (the engine's Z-up world; the camera looks from -Y).
 pub fn scene(r: &mut Renderer, middle: Vec3) -> Result<Scene, String> {
     let mut s = Scene {
-        sun: Some(Sun { direction: vec3(0.26, 0.80, -0.50).normalize(), color: [1.0, 0.94, 0.86], intensity: 1.5 }),
+        sun: Some(Sun { direction: vec3(0.12, 0.84, -0.48).normalize(), color: [1.0, 0.94, 0.86], intensity: 1.5 }),
         sky: Some(Sky { zenith: [0.13, 0.15, 0.20], horizon: [0.12, 0.12, 0.15], ground: [0.17, 0.145, 0.13], ..Sky::default() }),
         clear: [0.1, 0.1, 0.12, 1.0],
         post: Post { bloom: 0.035, ao: 1.0, ao_radius: 0.05, bounce: 0.6, bounce_reach: 0.3, reflections: 0.0, vignette: 0.15, smooth_edges: true, ..Post::default() },
@@ -47,8 +47,8 @@ pub fn scene(r: &mut Renderer, middle: Vec3) -> Result<Scene, String> {
     };
     s.lights = vec![
         // a small bright window beside the camera: the light seen in her eyes
-        panel(middle + vec3(-0.40, -1.7, 0.28), 0.22, 0.28, [1.0, 0.98, 0.95], 0.45),
-        panel(middle + vec3(-1.5, -1.6, 0.9), 0.7, 1.2, [1.0, 0.96, 0.92], 2.1),
+        panel(middle + vec3(-0.40, -1.7, 0.28), 0.14, 0.18, [1.0, 0.98, 0.95], 0.45),
+        panel(middle + vec3(-1.5, -1.6, 0.9), 0.34, 0.5, [1.0, 0.96, 0.92], 2.1),
         panel(middle + vec3(2.4, 0.0, 0.3), 1.0, 1.4, [0.98, 0.95, 0.96], 1.3),
         panel(middle + vec3(1.3, 1.6, 1.0), 0.35, 1.6, [0.75, 0.85, 1.0], 3.0),
         panel(middle + vec3(-1.5, 1.5, 0.8), 0.3, 1.6, [1.0, 0.82, 0.66], 3.2),

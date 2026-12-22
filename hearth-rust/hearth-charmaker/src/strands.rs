@@ -108,7 +108,7 @@ pub fn comb(locks: &[Lock], share: f32, width: f32, steps: usize, head: &Field, 
     for l in locks {
         let n = ((l.hairs as f32 * share) as u32).max(3);
         // the lock's own frame along its line
-        let k = 24;
+        let k = 48;
         let mut line: Vec<Vec3> = (0..=k).map(|i| along(&l.line, i as f32 / k as f32)).collect();
         for p in line.iter_mut() {
             if head.at(*p) < 0.002 {
@@ -163,7 +163,13 @@ pub fn comb(locks: &[Lock], share: f32, width: f32, steps: usize, head: &Field, 
                     // each hair starts at its own place on the scalp, and joins the lock further on
                     let own_way = 1.0 - smooth(0.0, 0.9, t * long / 0.055);
                     let p = p + (root - p) * own_way;
-                    if head.at(p) < 0.0008 { head.onto(p, 0.0008) } else { p }
+                    let high = head.at(p);
+                    if high < 0.0008 {
+                        return head.onto(p, 0.0008);
+                    }
+                    // it leaves the scalp lying nearly flat, under the hair that comes from nearer the parting
+                    let top = 0.001 + t * long * 0.16;
+                    if t * long < 0.075 && high > top { p - head.out(p) * (high - top) * smooth(0.075, 0.045, t * long) } else { p }
                 })
                 .collect();
             let w = width * (0.75 + 0.5 * d.roll());
@@ -389,8 +395,7 @@ pub fn curtain(s: &Style, crown: &Crown, solid: &Field, count: u32, seed: u32) -
         // the root: beside the parting, from the hairline back
         let x0 = crown.part + side * (0.002 + 0.020 * u + 0.004 * d.roll());
         let root = front(x0, crown.eyes + 0.050 + 0.026 * d.roll() * (1.0 - 0.4 * u), 0.0);
-        // (over the hair behind it, on the side the parting is nearer to as well)
-        let lift = 0.006 + 0.007 * layer + if side * crown.part > 0.0 { 0.002 } else { 0.0 };
+        let lift = 0.003 + 0.006 * layer;
         let own = d.both() * 0.004;
         let far = |k: f32| (k + own) * side + crown.part * 0.35;
         let mut line = vec![root - solid.out(root) * 0.001, root + solid.out(root) * lift * 0.7 + vec3(side * 0.009, 0.001, 0.0)];
@@ -415,6 +420,37 @@ pub fn curtain(s: &Style, crown: &Crown, solid: &Field, count: u32, seed: u32) -
         out.push(Lock { line, half: [wide * 0.8, wide * 1.2, wide * 0.10], thick: if wisp { 0.001 } else { 0.0045 }, deep: (1.0 - layer) * 0.35, hairs: (s.hairs as f32 * hairs) as u32, stray: 0.0016 });
     }
     out
+}
+
+/// The short fine hairs along the hairline, lying on the skin and swept the way the rest is combed.
+pub fn downy(crown: &Crown, solid: &Field, count: u32, seed: u32) -> MeshData {
+    let mut m = MeshData::default();
+    let mut d = Dice(seed.max(1));
+    for _ in 0..count {
+        // from temple to temple
+        let a = d.both() * 1.05;
+        let way = vec3(a.sin(), 0.0, a.cos());
+        let mut root = crown.middle + way * 0.09 + Vec3::Y * 0.02;
+        for _ in 0..3 {
+            root = solid.onto(root, 0.0003);
+            root.y += 0.0005 + 0.007 * d.roll() * d.roll() - 0.0035 * d.roll() * d.roll() - crown.above(root);
+        }
+        let root = solid.onto(root, 0.0003);
+        let side = if root.x >= crown.part { 1.0 } else { -1.0 };
+        let long = 0.006 + 0.014 * d.roll() * d.roll();
+        let turn = d.bell() * 0.5;
+        let mut dir = vec3(side * (0.75 + 0.4 * a.abs()), 0.55 - 0.9 * a.abs() + turn, -0.3).normalize();
+        let mut p = root;
+        let mut pts = vec![p];
+        for _ in 0..8 {
+            let n = solid.out(p);
+            dir = (dir - n * dir.dot(n) + vec3(side * 0.05, -0.10, 0.0)).normalize_or(dir);
+            p = solid.onto(p + dir * long / 8.0, 0.0005 + 0.0004 * d.roll());
+            pts.push(p);
+        }
+        strand(&mut m, &pts, |t| 0.000_13 * (1.0 - t * 0.85), |p| solid.out(p), d.roll(), 0.0, None);
+    }
+    m
 }
 
 /// Smooth repeatable noise along a line (0..1).

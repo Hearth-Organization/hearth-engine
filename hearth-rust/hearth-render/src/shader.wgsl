@@ -813,7 +813,8 @@ fn shade_skin(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance: 
     let nl = max(dot(n, l), 0.0);
     let nv = clamp(dot(n, v), 0.0001, 1.0);
     let nh = max(dot(n, h), 0.0);
-    let f = 0.028 + 0.972 * pow(1.0 - clamp(dot(h, v), 0.0, 1.0), 5.0);
+    // (the down and cells of real skin break the mirror at its edges: it never gets as bright as glass)
+    let f = 0.028 + 0.45 * pow(1.0 - clamp(dot(h, v), 0.0, 1.0), 5.0);
     let a1 = clamp(rough * rough, 0.01, 1.0);
     let a2 = clamp(rough * rough * 0.36, 0.01, 1.0);
     let w1 = clamp(a1 + spread * 0.5, 0.0, 1.0);

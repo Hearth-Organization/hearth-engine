@@ -31,7 +31,8 @@ fn body(data: &Path) -> Result<Human, String> {
 const FACE: &[(&str, f32)] = &[
     ("*eyes/eye-scale-incr", 0.22),
     ("*eyes/eye-corner2-up", 0.25),
-    ("*eyes/eye-height2-incr", 0.10),
+    ("expression/units/caucasian/eye-left-slit", 0.30),
+    ("expression/units/caucasian/eye-right-slit", 0.30),
     ("*eyes/eye-bag-decr", 0.6),
     ("nose/nose-scale-horiz-decr", 0.30),
     ("nose/nose-point-up", 0.25),
@@ -276,7 +277,7 @@ fn main() {
     if clay {
         locks.truncate(3);
     }
-    let mane = strands::comb(&locks, if quick { 0.4 } else { 1.0 }, if quick { 0.000_55 } else { 0.000_30 }, 26, &solid, &crown, 11);
+    let mane = strands::comb(&locks, if quick { 0.4 } else { 1.0 }, if quick { 0.000_55 } else { 0.000_30 }, 40, &solid, &crown, 11);
     println!("hair: {} locks, {} triangles, {:.1} s", locks.len(), mane.indices.len() / 3, t0.elapsed().as_secs_f32());
     let t = std::time::Instant::now();
     let skin_size: usize = std::env::var("SKIN").ok().and_then(|x| x.parse().ok()).unwrap_or(if quick { 2048 } else { 4096 });
@@ -348,10 +349,14 @@ fn main() {
     if anime.is_none() && !clay {
     put(&mut scene, &mut r, &portrait::lashes(&lids, &m, 7), hair([0.010, 0.006, 0.005], [0.006, 0.004, 0.004], 0.7));
         let (pink, water) = portrait::eye_corners(&lids, &m);
-        put(&mut scene, &mut r, &pink, Material { color: [0.56, 0.27, 0.22, 1.0], roughness: 0.42, scatter: [1.0, 0.3, 0.2], kind: MaterialKind::Skin, clear_coat: 0.6, ..Material::default() });
-        put(&mut scene, &mut r, &water, Material { color: [0.0, 0.0, 0.0, 0.01], roughness: 0.12, kind: MaterialKind::Glass, clear_coat: 1.0, no_shadow: true, ..Material::default() });
+        put(&mut scene, &mut r, &pink, Material { color: [0.60, 0.27, 0.23, 1.0], roughness: 0.34, scatter: [1.0, 0.3, 0.2], kind: MaterialKind::Skin, clear_coat: 0.6, ..Material::default() });
+        // the upper lid's soft shade on the ball
+        let dim: Vec<u8> = (0..64).flat_map(|j| (0..32).flat_map(move |i| { let (u, v) = (i as f32 / 31.0, j as f32 / 63.0); let a = 0.62 * (1.0 - strands::smooth(0.0, 1.0, v)).powf(1.3) * strands::smooth(0.0, 0.08, u) * strands::smooth(1.0, 0.92, u); [26, 14, 14, (a * 255.0) as u8] })).collect();
+        let dim = r.add_texture(&dim, 32, 64).unwrap();
+        put(&mut scene, &mut r, &water, Material { color: [1.0, 1.0, 1.0, 0.99], texture: Some(dim), roughness: 1.0, no_shadow: true, double_sided: true, ..Material::default() });
     }
     if std::env::var("BALD").is_err() && !clay {
+        put(&mut scene, &mut r, &strands::downy(&crown, &solid, 900, 5), hair([0.11, 0.050, 0.030], [0.20, 0.095, 0.055], 0.5));
         put(&mut scene, &mut r, &mane, hair([0.088, 0.034, 0.018], [0.22, 0.088, 0.040], 0.32));
     }
     let tris = skin.triangles();
@@ -384,6 +389,7 @@ fn main() {
         ("p2", face + vec3(-1.30, -1.52, 0.03), face + vec3(0.0, 0.0, -0.026), 8.8),
         ("p3", face + vec3(-2.0, 0.0, 0.0), face + vec3(0.0, -0.012, -0.026), 8.8),
         ("p5", vec3(m.eyes[1].x, -m.eyes[1].z, m.eyes[1].y) + vec3(-0.25, -1.95, 0.0), vec3(m.eyes[1].x, -m.eyes[1].z, m.eyes[1].y), 1.7),
+        ("top", face + vec3(-0.75, -1.5, 0.75), face + vec3(0.02, -0.02, 0.10), 5.5),
         ("e2", vec3(m.eyes[0].x + 0.25, -1.9, m.eyes[0].y), vec3(m.eyes[0].x + 0.004, -m.eyes[0].z, m.eyes[0].y), 1.5),
         ("m1", vec3(-0.35, -1.9, m.mouth.y), vec3(0.0, -m.mouth.z, m.mouth.y - 0.004), 1.9),
         ("n1", vec3(-0.12, -0.6, m.nose.y - 0.25), vec3(0.0, -m.nose.z + 0.014, m.nose.y - 0.006), 4.0),
