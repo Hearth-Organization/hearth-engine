@@ -238,7 +238,7 @@ pub fn grow(s: &Style, crown: &Crown, solid: &Field, seed: u32) -> Vec<Lock> {
         let over = (q.x - crown.part * smooth(-0.06, 0.02, q.z)).signum();
         // rims and undersides lie close; the top layers stand further off
         let layer = d.roll();
-        let off = 0.003 + s.body * (0.25 + 0.75 * layer) * smooth(0.0, 0.03, high);
+        let off = 0.003 + s.body * (0.25 + 0.75 * layer) * smooth(0.0, 0.03, high) * (0.35 + 0.65 * smooth(0.0, 0.05, (q.x - crown.part).abs()));
         let long = s.long[0] + (s.long[1] - s.long[0]) * smooth(0.45, 0.8, front);
         let long = long * (0.86 + 0.22 * d.roll()) + 0.06 * smooth(0.02, 0.10, high);
         // away from the parting and back off the face
@@ -275,10 +275,17 @@ pub fn grow(s: &Style, crown: &Crown, solid: &Field, seed: u32) -> Vec<Lock> {
                 }
             }
             // it falls in front of the shoulders or behind them, not out over the arms
-            let low = crown.eyes - 0.16 - p.y;
+            let low = crown.eyes - 0.14 - p.y;
+            let beside = smooth(crown.eyes - 0.02, crown.eyes - 0.10, p.y);
+            if beside > 0.0 {
+                let to = if turn.abs() < 1.25 { 0.055 } else { -0.095 };
+                let off = to - f.z;
+                if off * to.signum() > 0.0 {
+                    p.z += off.clamp(-0.008, 0.008) * beside;
+                }
+            }
             if low > 0.0 {
-                p.x -= f.x.signum() * (f.x.abs() - 0.105).clamp(0.0, 0.006);
-                p.z += if f.z > -0.012 { 0.004 } else { -0.003 } * smooth(0.0, 0.04, low);
+                p.x -= f.x.signum() * (f.x.abs() - 0.100).clamp(0.0, 0.007);
             }
             let was = line[k - 1];
             dir = (p - was).normalize_or(dir);

@@ -271,6 +271,16 @@ impl Field {
         }
     }
 
+    /// Only the part of the solid where `side` is below zero (metres, about).
+    pub fn cut(&self, side: impl Fn(Vec3) -> f32) -> Field {
+        let mut f = self.clone();
+        let [nx, ny, _] = self.dims;
+        for (i, d) in f.d.iter_mut().enumerate() {
+            *d = d.max(side(self.place(i % nx, i / nx % ny, i / nx / ny)));
+        }
+        f
+    }
+
     /// Hollows filled and small bumps smoothed (cloth spans them): blurred `times` times.
     pub fn eased(&self, times: usize) -> Field {
         let mut f = self.clone();
@@ -611,6 +621,18 @@ impl Sheet {
         }
     }
 
+    /// Lifted wherever it's closer than `gap` metres to what's under it.
+    pub fn clear(&mut self, under: &Field, gap: f32) {
+        for p in &mut self.points {
+            for _ in 0..3 {
+                let d = under.at(*p);
+                if d < gap {
+                    *p += under.out(*p) * (gap - d);
+                }
+            }
+        }
+    }
+
     /// Evens out which way the weave runs from triangle to triangle (silk shows the smallest kink in it).
     pub fn ease_weave(&mut self, times: usize) {
         let near = self.neighbours();
@@ -672,9 +694,135 @@ impl Sheet {
         d
     }
 
+    /// Cut in two along `side` = 0 (points close to the line moved onto it), each half laid flat from `first`: where
+    /// a tailor would put a seam, so the weave runs true on both sides of it.
+    pub fn seamed(&self, side: impl Fn(Vec3) -> f32, first: impl Fn(Vec3, bool) -> Vec2, passes: usize) -> Sheet {
+        let mut s = self.clone();
+        let near = s.neighbours();
+        let mut v: Vec<f32> = s.points.iter().map(|p| side(*p)).collect();
+        for i in 0..s.points.len() {
+            // the nearest crossing on this point's edges
+            let cross = near[i].iter().filter(|&&j| v[i] * v[j as usize] < 0.0).map(|&j| (v[i] / (v[i] - v[j as usize]), j)).min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((t, j)) = cross.filter(|c| c.0 < 0.5) {
+                s.points[i] = s.points[i].lerp(s.points[j as usize], t);
+                v[i] = 0.0;
+            }
+        }
+        let mut out = Sheet::default();
+        for half in [false, true] {
+            let mut map: HashMap<u32, u32> = HashMap::new();
+            let mut part = Sheet::default();
+            for t in &s.tris {
+                let m: f32 = t.iter().map(|&i| v[i as usize]).sum();
+                if (m > 0.0) != half {
+                    continue;
+                }
+                let t = t.map(|i| {
+                    *map.entry(i).or_insert_with(|| {
+                        part.points.push(s.points[i as usize]);
+                        part.flat.push(first(s.points[i as usize], half));
+                        part.points.len() as u32 - 1
+                    })
+                });
+                part.tris.push(t);
+            }
+            let rest = part.points.clone();
+            part.lay_flat(&rest, passes);
+            out.join(&part);
+        }
+        out
+    }
+
+    /// The facing at each point, shared between points that lie together (across a seam).
+    pub fn shared_normals(&self) -> Vec<Vec3> {
+        let n = self.normals();
+        let key = |p: Vec3| ((p.x * 2e4).round() as i32, (p.y * 2e4).round() as i32, (p.z * 2e4).round() as i32);
+        let mut sum: HashMap<(i32, i32, i32), Vec3> = HashMap::new();
+        for (p, n) in self.points.iter().zip(&n) {
+            *sum.entry(key(*p)).or_default() += *n;
+        }
+        self.points.iter().zip(&n).map(|(p, n)| sum[&key(*p)].normalize_or(*n)).collect()
+    }
+
+    /// Open edges that nearly meet (sewn ones, after hanging) brought exactly together.
+    pub fn weld(&mut self, reach: f32) {
+        let rim = self.rim_points();
+        let near = self.neighbours();
+        let old = self.points.clone();
+        let cell = |p: Vec3| ((p.x / reach).floor() as i32, (p.y / reach).floor() as i32, (p.z / reach).floor() as i32);
+        let mut grid: HashMap<(i32, i32, i32), Vec<u32>> = HashMap::new();
+        for &i in &rim {
+            grid.entry(cell(old[i as usize])).or_default().push(i);
+        }
+        for &i in &rim {
+            let p = old[i as usize];
+            let c = cell(p);
+            let mut best: Option<(f32, u32)> = None;
+            for x in -1..=1 {
+                for y in -1..=1 {
+                    for z in -1..=1 {
+                        for &j in grid.get(&(c.0 + x, c.1 + y, c.2 + z)).into_iter().flatten() {
+                            let d = old[j as usize].distance(p);
+                            if j != i && d < reach && !near[i as usize].contains(&j) && best.is_none_or(|b| d < b.0) {
+                                best = Some((d, j));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some((_, j)) = best {
+                self.points[i as usize] = (p + old[j as usize]) * 0.5;
+            }
+        }
+    }
+
+    /// A sheet with two sides `t` metres apart and a rounded edge between them (leather, felt, a turned hem).
+    pub fn thick(&self, t: f32) -> Sheet {
+        let n = self.shared_normals();
+        let count = self.points.len() as u32;
+        // edges lying on another edge are seams, not open
+        let key = |p: Vec3| ((p.x * 2e4).round() as i32, (p.y * 2e4).round() as i32, (p.z * 2e4).round() as i32);
+        let mut twins: HashMap<(i32, i32, i32), u32> = HashMap::new();
+        for p in &self.points {
+            *twins.entry(key(*p)).or_default() += 1;
+        }
+        let twin = |i: u32| twins[&key(self.points[i as usize])] > 1;
+        let mut s = self.clone();
+        let inner = Sheet { points: self.points.iter().zip(&n).map(|(p, n)| *p - *n * t).collect(), tris: self.tris.iter().map(|t| [t[0], t[2], t[1]]).collect(), flat: self.flat.clone() };
+        s.join(&inner);
+        for r in self.rims() {
+            let m = r.len();
+            if m < 3 {
+                continue;
+            }
+            let base = s.points.len() as u32;
+            for k in 0..m {
+                let i = r[k] as usize;
+                let run = self.points[r[(k + 1) % m] as usize] - self.points[r[(k + m - 1) % m] as usize];
+                let out = run.cross(n[i]).normalize_or(Vec3::ZERO);
+                for (deep, push) in [(0.15, 0.32), (0.5, 0.5), (0.85, 0.32)] {
+                    s.points.push(self.points[i] - n[i] * t * deep + out * t * push);
+                    s.flat.push(self.flat[i]);
+                }
+            }
+            for k in 0..m {
+                let q = (k + 1) % m;
+                if twin(r[k]) && twin(r[q]) {
+                    continue;
+                }
+                let a = [r[k], base + k as u32 * 3, base + k as u32 * 3 + 1, base + k as u32 * 3 + 2, r[k] + count];
+                let b = [r[q], base + q as u32 * 3, base + q as u32 * 3 + 1, base + q as u32 * 3 + 2, r[q] + count];
+                for l in 0..4 {
+                    s.tris.extend([[a[l], a[l + 1], b[l + 1]], [a[l], b[l + 1], b[l]]]);
+                }
+            }
+        }
+        s
+    }
+
     /// Ready to draw: the pictures repeat every `tile` metres of cloth.
     pub fn mesh(&self, tile: Vec2) -> MeshData {
-        let n = self.normals();
+        let n = self.shared_normals();
         MeshData {
             vertices: (0..self.points.len()).map(|i| Vertex { pos: self.points[i].into(), normal: n[i].into(), uv: (self.flat[i] / tile).into() }).collect(),
             indices: self.tris.iter().flatten().copied().collect(),
@@ -686,6 +834,33 @@ impl Sheet {
     pub fn lining(&self, thick: f32) -> Sheet {
         let n = self.normals();
         Sheet { points: self.points.iter().zip(&n).map(|(p, n)| *p - *n * thick).collect(), tris: self.tris.iter().map(|t| [t[0], t[2], t[1]]).collect(), flat: self.flat.clone() }
+    }
+
+    /// Points that lie together made one (its seams closed), for finding its real edges.
+    pub fn joined(&self) -> Sheet {
+        let key = |p: Vec3| ((p.x * 2e4).round() as i32, (p.y * 2e4).round() as i32, (p.z * 2e4).round() as i32);
+        let mut ids: HashMap<(i32, i32, i32), u32> = HashMap::new();
+        let mut s = Sheet::default();
+        let map: Vec<u32> = self
+            .points
+            .iter()
+            .zip(&self.flat)
+            .map(|(p, f)| {
+                *ids.entry(key(*p)).or_insert_with(|| {
+                    s.points.push(*p);
+                    s.flat.push(*f);
+                    s.points.len() as u32 - 1
+                })
+            })
+            .collect();
+        s.tris = self.tris.iter().map(|t| t.map(|i| map[i as usize])).filter(|t| t[0] != t[1] && t[1] != t[2] && t[2] != t[0]).collect();
+        s
+    }
+
+    /// Its outside made its inside.
+    pub fn flip(mut self) -> Sheet {
+        self.tris.iter_mut().for_each(|t| t.swap(1, 2));
+        self
     }
 
     pub fn join(&mut self, o: &Sheet) {
@@ -729,6 +904,8 @@ pub struct Hang {
     bends: Vec<([u32; 4], f32, f32)>,
     /// Points sewn together (they pull to each other until they meet).
     pub sewn: Vec<(u32, u32)>,
+    /// How far apart sewn points stay (one layer lying on another).
+    pub sewn_gap: f32,
     /// Points drawn to a place, and how strongly (0..1 a step).
     pub drawn: Vec<(u32, Vec3, f32)>,
     pub drape: Drape,
@@ -777,7 +954,7 @@ impl Hang {
                 }
             }
         }
-        Hang { before: sheet.points.clone(), free: vec![1.0; sheet.points.len()], links, bends, sewn: Vec::new(), drawn: Vec::new(), drape, gravity: vec3(0.0, -9.81, 0.0), pairs: Vec::new(), apart, sheet }
+        Hang { before: sheet.points.clone(), free: vec![1.0; sheet.points.len()], links, bends, sewn: Vec::new(), sewn_gap: 0.0, drawn: Vec::new(), drape, gravity: vec3(0.0, -9.81, 0.0), pairs: Vec::new(), apart, sheet }
     }
 
     fn find_pairs(&mut self) {
@@ -810,6 +987,9 @@ impl Hang {
 
     /// Moves on by `time` seconds in steps of 1/60, `small` smaller ones in each.
     pub fn run(&mut self, solid: &Field, time: f32, small: usize, slow: f32) {
+        for &(a, b) in &self.sewn {
+            self.apart.insert((a.min(b), a.max(b)));
+        }
         let frames = (time * 60.0).round() as usize;
         let dt = 1.0 / 60.0 / small as f32;
         // stiffness as give per force (XPBD): folding resistance grows steeply with `stiff`
@@ -873,7 +1053,7 @@ impl Hang {
                 };
                 if k % 2 == 0 { self.links.iter().for_each(&mut stretch) } else { self.links.iter().rev().for_each(&mut stretch) }
                 for &(a, b) in &self.sewn {
-                    link(p, &self.free, a, b, 0.0, 0.5);
+                    link(p, &self.free, a, b, self.sewn_gap, 0.5);
                 }
                 for &(i, to, k) in &self.drawn {
                     let q = &mut p[i as usize];
@@ -954,6 +1134,7 @@ impl Hang {
         }
         h.gravity = self.gravity;
         h.sewn = self.sewn;
+        h.sewn_gap = self.sewn_gap;
         h
     }
 }

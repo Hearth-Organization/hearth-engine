@@ -23,6 +23,7 @@ pub mod held;
 pub mod wear;
 pub mod fabric;
 pub mod human;
+pub mod wardrobe;
 pub mod tailor;
 pub mod studio;
 pub mod strands;

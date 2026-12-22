@@ -78,7 +78,7 @@ pub fn ideal(m: &Marks, amount: f32) -> Sculpt {
     // the nose small and short, its bridge soft
     l.push(Pull { at: m.nose + vec3(0.0, 0.004, -0.012), reach: vec3(0.034, 0.036, 0.036), size: s(0.88, 0.86, 0.78), shift: vec3(0.0, 0.0020, -0.0028) * amount });
     // the mouth a little narrower, the lips fuller
-    l.push(Pull { at: m.mouth + vec3(0.0, 0.0, -0.008), reach: vec3(0.040, 0.022, 0.036), size: s(0.84, 1.12, 1.03), shift: vec3(0.0, 0.0022, 0.0) * amount });
+    l.push(Pull { at: m.mouth + vec3(0.0, 0.0, -0.008), reach: vec3(0.040, 0.022, 0.036), size: s(0.94, 1.02, 1.02), shift: vec3(0.0, 0.0020, 0.0) * amount });
     for (e, side) in [(m.eyes[0], 1.0), (m.eyes[1], -1.0)] {
         // the eyes large, a little tilted up at their outer corners
         l.push(Pull { at: e + vec3(0.0, 0.0, 0.008), reach: vec3(0.036, 0.034, 0.045), size: s(1.22, 1.19, 1.05), shift: vec3(side * 0.0012, -0.0012, 0.0008) * amount });
@@ -201,9 +201,13 @@ pub fn wrap_head(q: &mut Quads, m: &Marks) {
         let (l, h) = (a.iter().copied().fold(f32::MAX, f32::min), a.iter().copied().fold(f32::MIN, f32::max));
         if h - l > 1.0 {
             // across the seam at the back
+            // (each face belongs to the end its middle is on)
+            let left = f.iter().map(|&v| q.points[v as usize].x).sum::<f32>() > 0.0;
             for x in &mut a {
-                if *x < 0.0 {
-                    *x += 2.0;
+                if left && *x < 0.0 {
+                    *x = 1.0;
+                } else if !left && *x > 0.0 {
+                    *x = -1.0;
                 }
             }
         }
@@ -263,7 +267,7 @@ pub fn mouth_inside(q: &mut Quads, rest: &[Vec3], before: &Marks) -> Quads {
 }
 
 fn bulge(x: f32) -> f32 {
-    1.55 * x - 0.55 * x * x * x.abs()
+    1.55 * x - 0.55 * x * x * x
 }
 
 /// Paints skin over `body` (already smoothed; picture coordinates as MakeHuman's). `lip` for the base's own points.
@@ -386,12 +390,11 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
             let (faces, shade) = (&faces, &shade);
             s.spawn(move || {
                 let (y0, y1) = (k * per, k * per + part.len() / n);
-                for (f, t) in faces {
+                // (past the right edge, the seam at the back: painted at both ends)
+                let past = |t: &[Vec2; 3]| t[0].x.max(t[1].x).max(t[2].x) > 1.0;
+                let twice = faces.iter().map(|(f, t)| (f, *t)).chain(faces.iter().filter(|(_, t)| past(t)).map(|(f, t)| (f, t.map(|t| t - Vec2::X))));
+                for (f, t) in twice {
                     let q = t.map(|t| t * n as f32);
-                    // (past the right edge: the seam at the back, painted at both ends)
-                    if q[0].max(q[1]).max(q[2]).x > n as f32 + 1.0 {
-                        continue;
-                    }
                     let lo = q[0].min(q[1]).min(q[2]) - 1.0;
                     let hi = q[0].max(q[1]).max(q[2]) + 1.0;
                     if hi.y < y0 as f32 || lo.y > y1 as f32 {
