@@ -877,8 +877,8 @@ pub fn paint_skin(h: &Human, body: &Quads, rest: &[Vec3], before: &Marks, m: &Ma
         {
             let d = q0 - before.mouth;
             let x = d.x.abs();
-            let w = smooth(0.0170, 0.0235, x) * smooth(0.0330, 0.0260, x) * smooth(-0.05, -0.035, d.z);
-            let w = w * (0.80 * (-((d.y - LIP_SEAM) / 0.0011).powi(2)).exp() + 0.22 * (-((d.y - LIP_SEAM) / 0.0042).powi(2)).exp());
+            let w = smooth(0.0170, 0.0235, x) * smooth(0.0275, 0.0232, x) * smooth(-0.05, -0.035, d.z);
+            let w = w * (0.75 * (-((d.y - LIP_SEAM) / 0.0011).powi(2)).exp() + 0.12 * (-((d.y - LIP_SEAM) / 0.0042).powi(2)).exp());
             c = c.lerp(c * vec3(0.30, 0.13, 0.11), w);
             rough += (0.85 - rough) * w;
         }
