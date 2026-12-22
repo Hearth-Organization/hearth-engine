@@ -1112,7 +1112,7 @@ pub fn eye_corners(lines: &[[Vec<Vec3>; 2]; 2], m: &Marks) -> (MeshData, MeshDat
     for k in 0..2 {
         let (up, low, e) = (&lines[0][k], &lines[1][k], m.eyes[k]);
         let s = if k == 0 { 1.0 } else { -1.0 };
-        let at = (up[0] + low[0]) * 0.5 + vec3(-s * 0.0002, -0.0003, -0.0016);
+        let at = (up[0] + low[0]) * 0.5 + vec3(-s * 0.0006, -0.0004, -0.0022);
         crate::wardrobe::bead(&mut pink, at, vec3(s, 0.15, 0.35).normalize(), (at - e).normalize_or(Vec3::Z), vec3(0.0021, 0.0012, 0.0012));
         let line: Vec<Vec3> = (3..=31).map(|i| { let p = crate::strands::along(low, i as f32 / 38.0); p - (p - e).normalize_or(Vec3::Z) * 0.000_2 + vec3(0.0, 0.000_55, -0.000_25) }).collect();
         crate::wardrobe::merge(&mut water, crate::wardrobe::rod(&line, 0.000_18, false, Vec3::Y));

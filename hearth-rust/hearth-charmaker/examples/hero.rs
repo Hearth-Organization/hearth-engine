@@ -269,12 +269,14 @@ fn main() {
     let style = strands::Style::default();
     let locks = strands::grow(&style, &crown, &solid, 5);
     let mut locks = locks;
-    locks.extend(strands::curtain(&style, &crown, &solid, 34, 21));
+    // (the fringe takes the place of what would grow along the front)
+    locks.retain(|l| { let q = l.line[0] - crown.middle; !(q.x.atan2(q.z).abs() < 0.40 && crown.above(l.line[0]) < 0.010) });
+    locks.extend(strands::curtain(&style, &crown, &solid, 54, 21));
     let clay = std::env::var("CLAY").is_ok();
     if clay {
         locks.truncate(3);
     }
-    let mane = strands::comb(&locks, if quick { 0.4 } else { 1.0 }, if quick { 0.000_55 } else { 0.000_30 }, 26, &solid, crown.middle, 11);
+    let mane = strands::comb(&locks, if quick { 0.4 } else { 1.0 }, if quick { 0.000_55 } else { 0.000_30 }, 26, &solid, &crown, 11);
     println!("hair: {} locks, {} triangles, {:.1} s", locks.len(), mane.indices.len() / 3, t0.elapsed().as_secs_f32());
     let t = std::time::Instant::now();
     let skin_size: usize = std::env::var("SKIN").ok().and_then(|x| x.parse().ok()).unwrap_or(if quick { 2048 } else { 4096 });
@@ -350,7 +352,7 @@ fn main() {
         put(&mut scene, &mut r, &water, Material { color: [0.0, 0.0, 0.0, 0.01], roughness: 0.12, kind: MaterialKind::Glass, clear_coat: 1.0, no_shadow: true, ..Material::default() });
     }
     if std::env::var("BALD").is_err() && !clay {
-        put(&mut scene, &mut r, &mane, hair([0.072, 0.030, 0.017], [0.175, 0.074, 0.036], 0.34));
+        put(&mut scene, &mut r, &mane, hair([0.088, 0.034, 0.018], [0.22, 0.088, 0.040], 0.32));
     }
     let tris = skin.triangles();
     let near = tailor::Near::new(&skin.points, &tris, 0.006);
@@ -407,7 +409,7 @@ fn main() {
             }
             put(&mut scene, &mut r, &eye.ball, Material { color: [1.0; 4], texture: Some(iris), roughness: 0.45, kind: MaterialKind::Eye, ..Material::default() });
             put(&mut scene, &mut r, &eye.dome, Material { color: [0.0, 0.0, 0.0, 0.01], roughness: 0.13, kind: MaterialKind::Glass, clear_coat: 1.0, no_shadow: true, ..Material::default() });
-            put(&mut scene, &mut r, &eye.film, Material { color: [0.0, 0.0, 0.0, 0.01], roughness: 0.13, kind: MaterialKind::Glass, clear_coat: 0.10, no_shadow: true, ..Material::default() });
+            put(&mut scene, &mut r, &eye.film, Material { color: [0.0, 0.0, 0.0, 0.01], roughness: 0.42, kind: MaterialKind::Glass, clear_coat: 0.04, no_shadow: true, ..Material::default() });
         }
         let px = studio::shoot(&mut r, &scene, w, h, 2).unwrap();
         scene.objects.truncate(worn);
