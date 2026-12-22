@@ -1257,6 +1257,9 @@ pub fn build_trunk(t: &Trunk, m: &mut MeshData, seed: i64) {
     let segs = 40usize;
     let base = m.vertices.len() as u32;
     let total: f32 = ring_c.windows(2).map(|w| w[0].0.distance(w[1].0)).sum();
+    // one count of bark repeats round the whole tube (a count that changed along it would show as rings)
+    let mean_r = ring_c.iter().map(|r| r.1).sum::<f32>() / ring_c.len() as f32;
+    let repeats = (std::f32::consts::TAU * mean_r / 13.0).round().max(1.0);
     let mut along = 0.0f32;
     let mut prev_side = Vec3::ZERO;
     for (k, &(c, rad)) in ring_c.iter().enumerate() {
@@ -1268,7 +1271,6 @@ pub fn build_trunk(t: &Trunk, m: &mut MeshData, seed: i64) {
         if k > 0 {
             along += ring_c[k].0.distance(ring_c[k - 1].0);
         }
-        let circ = std::f32::consts::TAU * rad;
         for j in 0..=segs {
             let a = j as f32 / segs as f32 * std::f32::consts::TAU;
             // furrows and swellings: the bark's ridges run along it, twisting slowly
@@ -1280,7 +1282,7 @@ pub fn build_trunk(t: &Trunk, m: &mut MeshData, seed: i64) {
             let lobes = (0..5).map(|q| { let ph = hash(seed, q, 75) * std::f32::consts::TAU; let w = 0.6 + hash(seed, q, 77) * 0.8; ((a * 1.0 - ph).cos().max(0.0)).powf(6.0) * w }).sum::<f32>();
             let d = side * a.cos() + up * a.sin();
             let p = c + d * rad * lump * (1.0 + foot * t.flare * (0.35 + lobes));
-            m.vertices.push(Vertex { pos: p.to_array(), normal: d.to_array(), uv: [j as f32 / segs as f32 * (circ / 13.0).round().max(1.0), along / 14.0] });
+            m.vertices.push(Vertex { pos: p.to_array(), normal: d.to_array(), uv: [j as f32 / segs as f32 * repeats, along / 14.0] });
         }
     }
     let row = (segs + 1) as u32;
@@ -1323,35 +1325,78 @@ pub fn build_trunk(t: &Trunk, m: &mut MeshData, seed: i64) {
 /// Bark as old trees have it: broad uneven plates, longer than wide, split by deep dark cracks that follow the
 /// trunk (the picture's second direction), fine fibre along each plate, moss settled in and round the cracks.
 /// Returns the colour and its normal map.
+/// Value noise that wraps with `cu` cells across and `cv` up (so it can be stretched one way).
+fn pnoise2(u: f32, v: f32, cu: i64, cv: i64, k: u64) -> f32 {
+    let (gx, gy) = (u * cu as f32, v * cv as f32);
+    let (xi, yi) = (gx.floor() as i64, gy.floor() as i64);
+    let (fx, fy) = (gx - xi as f32, gy - yi as f32);
+    let (sx, sy) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
+    let h = |a: i64, b: i64| hash(a.rem_euclid(cu), b.rem_euclid(cv), k);
+    let a = h(xi, yi) + (h(xi + 1, yi) - h(xi, yi)) * sx;
+    let b = h(xi, yi + 1) + (h(xi + 1, yi + 1) - h(xi, yi + 1)) * sx;
+    a + (b - a) * sy
+}
+
+fn fbm2(u: f32, v: f32, cu: i64, cv: i64, k: u64, octaves: u32) -> f32 {
+    let (mut t, mut a, mut s) = (0.0, 0.5, 0.0);
+    for o in 0..octaves {
+        t += pnoise2(u, v, cu << o, cv << o, k + o as u64 * 7) * a;
+        s += a;
+        a *= 0.5;
+    }
+    t / s
+}
+
+/// Old bark: long plates in an interlaced net, furrows wandering up the trunk and splitting and joining again, each
+/// plate cracked across here and there, its own shade, moss down in the furrows.
 pub fn bark(n: usize) -> (Vec<u8>, Vec<u8>) {
     let mut out = vec![0u8; n * n * 4];
     let mut height = vec![0.0f32; n * n];
-    let ridges = 7.0;
+    // plates: a net of tall cells (wrapping, 10 across and 3 up each tile), their edges the furrows, so the furrows
+    // wander up the trunk splitting and joining round each plate
+    let (cu, cv) = (10i64, 3i64);
+    let cell = |gx: i64, gy: i64| -> Vec2 {
+        let (a, b) = (gx.rem_euclid(cu), gy.rem_euclid(cv));
+        Vec2::new(gx as f32 + 0.15 + hash(a, b, 841) * 0.7, gy as f32 + 0.1 + hash(a, b, 843) * 0.8)
+    };
     for j in 0..n {
         for i in 0..n {
             let (u, v) = (i as f32 / n as f32, j as f32 / n as f32);
-            // long ridges up the trunk, wandering, splitting and joining
-            let w = u * ridges + (fbm(u, v, 2, 801, 3) - 0.5) * 0.9 + (fbm(u, v, 7, 803, 2) - 0.5) * 0.35;
-            let col = w.floor();
-            let r = w - col;
-            // each ridge is broken across now and then into tall plates
-            let along = v * 3.0 + hash(col.rem_euclid(ridges) as i64, 0, 805) * 7.0;
-            let piece = along.floor();
-            let pf = along - piece;
-            let id = hash(col.rem_euclid(ridges) as i64, piece.rem_euclid(3.0) as i64, 807);
-            let furrow_w = 0.2 + fbm(u, v, 6, 809, 2) * 0.16;
-            let side = smooth(0.0, furrow_w, r) * smooth(1.0, 1.0 - furrow_w, r);
-            let gap = smooth(0.0, 0.035, pf) * smooth(1.0, 0.965, pf);
-            let plate = side * (0.35 + 0.65 * gap);
-            let fibre = ((v * 90.0 + fbm(u, v, 12, 813, 2) * 8.0 + u * 20.0).sin() * 0.5 + 0.5) * 0.05;
-            let h = plate.powf(0.7) * (0.8 + id * 0.25) - fibre * plate + fbm(u, v, 20, 815, 2) * 0.04;
+            // a little wander so the plates' sides are not straight
+            let wu = u + (fbm2(u, v, 4, 2, 845, 3) - 0.5) * 0.05;
+            let wv = v + (fbm2(u, v, 3, 3, 847, 2) - 0.5) * 0.08;
+            let p = Vec2::new(wu * cu as f32, wv * cv as f32);
+            let (xi, yi) = (p.x.floor() as i64, p.y.floor() as i64);
+            let (mut d1, mut d2, mut id_c) = (9.0f32, 9.0f32, (0i64, 0i64));
+            for dy in -3..=3 {
+                for dx in -1..=1 {
+                    let q = cell(xi + dx, yi + dy);
+                    // measured squashed up and down, so the cells come out tall
+                    let dd = Vec2::new(p.x - q.x, (p.y - q.y) * 0.32).length();
+                    if dd < d1 {
+                        d2 = d1;
+                        d1 = dd;
+                        id_c = ((xi + dx).rem_euclid(cu), (yi + dy).rem_euclid(cv));
+                    } else if dd < d2 {
+                        d2 = dd;
+                    }
+                }
+            }
+            let edge = d2 - d1;
+            let id = hash(id_c.0, id_c.1, 849);
+            let furrow_w = 0.3 + fbm2(u, v, 6, 3, 831, 2) * 0.16;
+            let side = smooth(0.02, furrow_w * 0.6, edge) * (0.75 + 0.25 * smooth(0.0, furrow_w * 1.8, edge));
+            let deep = 1.0 - smooth(0.0, furrow_w * 0.7, edge);
+            // the plate's face: rounded, roughened, with fine fibres up it
+            let fibre = fbm2(u, v, 64, 4, 833, 2);
+            let plate = side;
+            let h = plate.powf(0.6) * (0.8 + id * 0.3) + (fibre - 0.5) * 0.08 * plate + fbm(u, v, 20, 815, 2) * 0.06;
             height[j * n + i] = h;
-            let tone = (0.78 + id * 0.3) * (0.86 + fbm(u, v, 5, 817, 3) * 0.28);
-            let k = tone * (0.16 + 0.84 * plate.powf(0.8)) * (0.95 - fibre * 0.5);
+            let tone = (0.8 + id * 0.3) * (0.88 + fbm(u, v, 5, 817, 3) * 0.24);
+            let k = tone * (0.32 + 0.68 * plate.powf(0.8)) * (0.94 + (fibre - 0.5) * 0.25);
             let base = [0.4 * k, 0.32 * k, 0.25 * k];
-            // moss: down in the furrows, in patches
             let patch = smooth(0.5, 0.72, fbm(u, v, 3, 819, 3));
-            let moss = patch * (1.0 - smooth(0.1, 0.5, side)) * 0.8 + patch * 0.06;
+            let moss = patch * deep * 0.85 + patch * 0.05;
             let mc = [0.2 * tone, 0.34 * tone, 0.14 * tone];
             let p = (j * n + i) * 4;
             out[p] = srgb(base[0] + (mc[0] - base[0]) * moss);
@@ -1360,7 +1405,7 @@ pub fn bark(n: usize) -> (Vec<u8>, Vec<u8>) {
             out[p + 3] = 255;
         }
     }
-    (out, normals_from(&height, n, n as f32 / 20.0))
+    (out, normals_from(&height, n, n as f32 / 26.0))
 }
 
 // ---------------------------------------------------------------- ground cover

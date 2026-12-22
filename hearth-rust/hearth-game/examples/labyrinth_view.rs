@@ -1164,6 +1164,18 @@ fn main() {
     // great roots and trunks: furrowed bark over their rock
     if !floor.trunks.is_empty() {
         let (bark_c, bark_n) = kit::bark(512);
+        if let Ok(file) = std::env::var("BARK_DUMP") {
+            // the bark picture alone, twice over each way, to judge how it tiles
+            let mut big = vec![0u8; 1024 * 1024 * 4];
+            for y in 0..1024 {
+                for x in 0..1024 {
+                    let (s, d) = (((y % 512) * 512 + x % 512) * 4, (y * 1024 + x) * 4);
+                    big[d..d + 4].copy_from_slice(&bark_c[s..s + 4]);
+                }
+            }
+            image::save_buffer(&file, &big, 1024, 1024, image::ColorType::Rgba8).expect("saving");
+            std::process::exit(0);
+        }
         let bark_tex = r.add_texture(&bark_c, 512, 512).expect("bark");
         let bark_nm = r.add_data_texture(&bark_n, 512, 512, hearth_render::DataKind::Normal).expect("bark's bumps");
         for (k, t) in floor.trunks.iter().enumerate() {
