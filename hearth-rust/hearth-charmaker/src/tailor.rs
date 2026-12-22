@@ -281,6 +281,14 @@ impl Field {
         f
     }
 
+    /// More of the solid: wherever `side` is below zero (metres, about).
+    pub fn fill(&mut self, side: impl Fn(Vec3) -> f32) {
+        let [nx, ny, _] = self.dims;
+        for i in 0..self.d.len() {
+            self.d[i] = self.d[i].min(side(self.place(i % nx, i / nx % ny, i / nx / ny)));
+        }
+    }
+
     /// Hollows filled and small bumps smoothed (cloth spans them): blurred `times` times.
     pub fn eased(&self, times: usize) -> Field {
         let mut f = self.clone();

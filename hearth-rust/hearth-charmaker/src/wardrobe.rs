@@ -130,7 +130,7 @@ pub fn stitches(line: &[(Vec3, Vec3)], pitch: f32, long: f32, thick: f32) -> Mes
 }
 
 /// A rounded bead (a stitch, a rivet's head): half its size along `run`, up `n` and across.
-fn bead(m: &mut MeshData, at: Vec3, run: Vec3, n: Vec3, half: Vec3) {
+pub fn bead(m: &mut MeshData, at: Vec3, run: Vec3, n: Vec3, half: Vec3) {
     let side = run.cross(n).normalize_or(Vec3::Z);
     let base = m.vertices.len() as u32;
     let (rings, spokes) = (5u32, 8u32);

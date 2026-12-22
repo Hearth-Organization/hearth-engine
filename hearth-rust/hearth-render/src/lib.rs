@@ -141,7 +141,8 @@ pub struct Material {
     /// clear: mostly reflection at a glance, see-through face on; give it some see-through alpha).
     pub kind: MaterialKind,
     /// The clear coat's strength (enhanced and eye: 0 none, 1 a glossy varnish; skin: its oil's shine, and above 0 it's
-    /// drawn as living skin, the red of its rough-metal picture then being how thin it is: 1 an ear, 0 a forehead;
+    /// drawn as living skin, the red of its rough-metal picture then being how thin it is (1 an ear, 0 a forehead) and
+    /// the blue how strong its finest grain is, with `height_scale` the metres of skin its pictures cover;
     /// glass: its shine shown in full however clear it is).
     pub clear_coat: f32,
     /// Skin: the colour light comes out as after soaking in (linear), and an occlusion picture of its own (red

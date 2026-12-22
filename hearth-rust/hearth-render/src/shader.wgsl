@@ -775,7 +775,7 @@ fn shade_skin(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, h: vec3<f32>, radiance: 
     let w2 = clamp(a2 + spread * 0.5, 0.0, 1.0);
     let lobes = d_ggx(nh, w1) * (a1 / w1) * (a1 / w1) * 0.84 + d_ggx(nh, w2) * (a2 / w2) * (a2 / w2) * 0.16;
     let shine = lobes * g_smith(nv, max(nl, 0.0001), rough) * f / (4.0 * nv * max(nl, 0.0001)) * (0.4 + 2.0 * object.kind.y);
-    let down = pow(1.0 - nv, 4.0) * 0.16 * object.kind.y;
+    let down = pow(1.0 - nv, 3.0) * 0.30 * object.kind.y;
     let behind = pow(clamp(dot(v, -normalize(l + round * 0.4)), 0.0, 1.0), 3.0) + 0.35 * clamp(-dot(round, l), 0.0, 1.0);
     let glow = object.scatter.rgb * behind * skin_thin * object.motion.z * 0.55;
     return ((1.0 - f) * albedo / PI * soaked + vec3<f32>(shine * nl) + albedo * down * nl + glow * albedo / PI) * radiance;
@@ -1131,7 +1131,8 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         // (`height_scale` is how many metres of skin the picture covers, top to bottom)
         let q = suv * object.relief.x * 1000.0;
         let far = max(length(duv1), length(duv2)) * object.relief.x * 1000.0;
-        let near = 1.0 - smoothstep(0.05, 0.22, far);
+        // (blue of the rough-metal picture: how strong the grain is here; none on lids and lips)
+        let near = (1.0 - smoothstep(0.05, 0.22, far)) * mr.b;
         if (near > 0.0) {
             let e = max(far, 0.02);
             let h = skin_grain(q);
