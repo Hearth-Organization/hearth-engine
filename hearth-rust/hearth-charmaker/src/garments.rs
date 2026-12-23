@@ -47,7 +47,10 @@ pub struct Dummy {
     pub ankle: Vec3,
     pub chest: f32,
     pub bones: Bones,
-    head: (Vec3, Vec3),
+    /// Her left and right hands and forearms.
+    hands: [usize; 2],
+    forearms: [usize; 2],
+    pub(crate) head: (Vec3, Vec3),
     pub man: bool,
 }
 
@@ -74,7 +77,7 @@ pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-fn mix(a: f32, b: f32, t: f32) -> f32 {
+pub(crate) fn mix(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
@@ -148,6 +151,8 @@ impl Dummy {
             ankle: at("leftFoot")?.1,
             chest: chest_at.y,
             bones: Bones { hips, spine, chest, head, legs: [leg_l, at("rightUpperLeg")?.0], shins: [shin_l, at("rightLowerLeg")?.0] },
+            hands: [at("leftHand")?.0, at("rightHand")?.0],
+            forearms: [at("leftLowerArm")?.0, at("rightLowerArm")?.0],
             head: (Vec3::ZERO, Vec3::ZERO),
             man,
             pos,
@@ -161,6 +166,13 @@ impl Dummy {
         let hb = crate::hair_parts::head_box(file, head, &world).map(|(a, b)| (world[head].transform_point3(a), world[head].transform_point3(b))).unwrap_or((world_head - Vec3::splat(0.1), world_head + vec3(0.1, 0.2, 0.1)));
         d.head = (hb.0.min(hb.1), hb.0.max(hb.1));
         Some(d)
+    }
+
+    pub(crate) fn hand(&self, left: bool) -> usize {
+        self.hands[usize::from(!left)]
+    }
+    pub(crate) fn forearm(&self, left: bool) -> usize {
+        self.forearms[usize::from(!left)]
     }
 
     fn spot(&self, i: usize) -> Spot {
@@ -331,10 +343,10 @@ fn normals(pos: &[Vec3], tris: &[[u32; 3]]) -> Vec<Vec3> {
 
 /// A corner of cloth: where it is, its place on the cloth (metres across and along), and the bones it follows.
 #[derive(Clone, Debug)]
-struct Corner {
-    p: Vec3,
-    uv: Vec2,
-    bend: Vec<(usize, f32)>,
+pub(crate) struct Corner {
+    pub p: Vec3,
+    pub uv: Vec2,
+    pub bend: Vec<(usize, f32)>,
 }
 
 /// Which of the garment's cloths a part is: they can each be dyed their own colour.
@@ -358,6 +370,11 @@ pub enum Stuff {
     Mail(Metal),
     /// Overlapping scales.
     Scales(Metal),
+    Wood,
+    /// A cut stone, glowing a little: ruby, sapphire, emerald, amber, amethyst.
+    Gem(u8),
+    /// Hair, to be dyed the person's own colour.
+    Hair,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -431,7 +448,25 @@ impl Garment {
         (&mut p.1, &mut p.2)
     }
 
-    fn add(&mut self, s: Stuff, c: Vec<Corner>, t: Vec<[u32; 3]>) {
+    /// Another's parts, each corner moved by `to`.
+    pub(crate) fn join(&mut self, other: Garment, to: &dyn Fn(Vec3) -> Vec3) {
+        for (s, mut c, t) in other.parts {
+            c.iter_mut().for_each(|c| c.p = to(c.p));
+            self.add(s, c, t);
+        }
+    }
+
+    /// All of it moving with one bone.
+    pub(crate) fn bend_all(&mut self, bone: usize) {
+        self.parts.iter_mut().flat_map(|p| p.1.iter_mut()).for_each(|c| c.bend = vec![(bone, 1.0)]);
+    }
+
+    /// Its corners, and how many triangles.
+    pub fn shape(&self) -> (Vec<Vec3>, usize) {
+        (self.parts.iter().flat_map(|p| p.1.iter().map(|c| c.p)).collect(), self.parts.iter().map(|p| p.2.len()).sum())
+    }
+
+    pub(crate) fn add(&mut self, s: Stuff, c: Vec<Corner>, t: Vec<[u32; 3]>) {
         let (cs, ts) = self.part(s);
         let from = cs.len() as u32;
         cs.extend(c);
@@ -439,7 +474,7 @@ impl Garment {
     }
 
     /// A sheet of `rows` by `cols` corners (`closed`: the last column meets the first; its cloth place is carried on).
-    fn sheet(&mut self, s: Stuff, rows: usize, cols: usize, closed: bool, at: &dyn Fn(usize, usize) -> Corner) {
+    pub(crate) fn sheet(&mut self, s: Stuff, rows: usize, cols: usize, closed: bool, at: &dyn Fn(usize, usize) -> Corner) {
         let n = cols + usize::from(closed);
         let mut c = Vec::with_capacity(rows * n);
         for r in 0..rows {
@@ -1569,6 +1604,12 @@ pub enum Slot {
     Feet,
     Head,
     Neck,
+    /// A weapon, and what's on the other arm.
+    Weapon,
+    Shield,
+    /// The whole head of hair but the fringe; and something added to a head of hair.
+    Hair,
+    HairAdd,
 }
 
 /// A garment in the wardrobe: its name (its materials' names begin `Cut_<name>_`), what it is, and who wears it.
@@ -2034,6 +2075,26 @@ fn picture(s: Stuff) -> Image {
                     let rim = (0.0..0.07).contains(&d);
                     metal(m).map(|c| (c * if rim { 1.18 } else { l }).min(1.0))
                 }
+                Stuff::Wood => {
+                    // (long grain that meets itself where the picture repeats)
+                    let long = |k: f32, n, seed| mix(noise(u, v * k, n, seed), noise(u, (v - 1.0) * k + 1.0, n, seed), v);
+                    let rings = (long(0.12, 26, 12) - 0.5) * 0.30 + (long(0.06, 90, 13) - 0.5) * 0.16;
+                    let l = 0.50 + rings + soft;
+                    [l * 0.98, l * 0.70, l * 0.47]
+                }
+                Stuff::Gem(k) => {
+                    let shine = 0.62 + 0.55 * (((u * 5.0 + v * 9.0) * TAU).sin() * 0.5 + 0.5).powi(2);
+                    [[0.95f32, 0.16, 0.24], [0.20, 0.46, 1.0], [0.14, 0.84, 0.46], [1.0, 0.66, 0.16], [0.70, 0.32, 1.0]][k as usize % 5].map(|c| c * shine + (shine - 0.95).max(0.0) * 1.2)
+                }
+                Stuff::Hair => {
+                    // painted locks: strands along it, darker between, a soft shine across near its root
+                    let long = |k: f32, n, seed| mix(noise(u, v * k, n, seed), noise(u, (v - 1.0) * k + 1.0, n, seed), v);
+                    let strand = (long(0.05, 40, 21) - 0.5) * 0.30 + (long(0.03, 120, 22) - 0.5) * 0.18;
+                    let ragged = 0.035 * (noise(u, 0.3, 46, 23) - 0.5);
+                    let at = v + ragged;
+                    let shine = (smooth(0.20, 0.235, at) * smooth(0.33, 0.27, at)).powf(1.5) * 0.36;
+                    [(0.60 + strand + shine).max(0.2); 3]
+                }
                 Stuff::Straw => {
                     let t = ((u * 48.0).floor() as i32 + (v * 48.0).floor() as i32) % 2;
                     let l = 0.84 + if t == 0 { 0.07 } else { -0.05 } + (h(x as i32 / 3, y as i32 / 3, 9) - 0.5) * 0.08;
@@ -2062,7 +2123,7 @@ fn metal(m: Metal) -> [f32; 3] {
         Metal::Black => [0.23, 0.22, 0.27],
         Metal::Moon => [0.72, 0.86, 1.0],
         Metal::Lacquer => [0.72, 0.16, 0.14],
-        Metal::Blued => [0.28, 0.38, 0.60],
+        Metal::Blued => [0.34, 0.42, 0.56],
     }
 }
 
@@ -2134,11 +2195,6 @@ pub fn whole_skin(file: &mut ModelFile, donor: &ModelFile) -> usize {
         }
     }
     let count = indices.len() / 3;
-    // (painted all over: its own maker may have left the hidden skin unpainted)
-    let picture = |f: &ModelFile, k: usize, p: usize| f.meshes[k].parts[p].1.and_then(|m| f.materials[m].texture);
-    if let (Some(to), Some(of), true) = (picture(file, bk, bp), picture(donor, dk, dp), count > 0) {
-        file.images[to] = donor.images[of].clone();
-    }
     let d = &mut file.meshes[bk].parts[bp].0;
     for (v, j, w) in new_corners {
         d.vertices.push(v);
@@ -2150,6 +2206,47 @@ pub fn whole_skin(file: &mut ModelFile, donor: &ModelFile) -> usize {
         m.clear();
     }
     count
+}
+
+/// The body painted with another model's skin picture: some makers paint stockings on, or leave what clothes hid unpainted.
+/// The last of a wardrobe's donors gives the picture, so it should be a clean one.
+pub fn skin_picture(file: &mut ModelFile, donor: &ModelFile) {
+    let find = |f: &ModelFile| f.materials.iter().find(|m| { let n = m.name.to_ascii_lowercase(); n.contains("body") && n.contains("skin") }).and_then(|m| m.texture);
+    if let (Some(to), Some(of)) = (find(file), find(donor)) {
+        // (see-through where that model's own clothes hid it; ours must be there)
+        file.images[to] = donor.images[of].clone();
+        let img = &mut file.images[to];
+        // (and black where nothing was painted: plain skin there)
+        let lit = |p: &[u8]| p[..3].iter().map(|v| u32::from(*v)).sum::<u32>() > 150;
+        let (mut sum, mut n) = ([0u64; 3], 0u64);
+        for p in img.rgba.chunks_exact(4).filter(|p| lit(p)) {
+            (0..3).for_each(|k| sum[k] += u64::from(p[k]));
+            n += 1;
+        }
+        let plain = sum.map(|v| (v / n.max(1)) as u8);
+        for p in img.rgba.chunks_exact_mut(4) {
+            if !lit(p) {
+                p[..3].copy_from_slice(&plain);
+            }
+            p[3] = 255;
+        }
+    }
+}
+
+/// Each of `of` made into something, by `hands` threads.
+fn share<T: Sync, R: Send>(of: &[T], hands: usize, make: &(dyn Fn(&T) -> R + Sync)) -> Vec<R> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let made: Vec<std::sync::Mutex<Option<R>>> = of.iter().map(|_| Default::default()).collect();
+    std::thread::scope(|s| {
+        for _ in 0..hands.min(of.len()) {
+            s.spawn(|| {
+                while let Some(t) = { let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed); of.get(i).map(|t| (i, t)) } {
+                    *made[t.0].lock().unwrap() = Some(make(t.1));
+                }
+            });
+        }
+    });
+    made.into_iter().filter_map(|m| m.into_inner().unwrap()).collect()
 }
 
 /// Takes off everything the model came dressed in and gives it the whole wardrobe instead (`names`, or all of it): each
@@ -2177,30 +2274,29 @@ pub fn put_on(file: &mut ModelFile, man: bool, names: &[&str]) -> Vec<Item> {
     let mut items: Vec<Item> = if names.is_empty() { known().filter(|i| i.by.contains(&sex)).collect() } else { names.iter().filter_map(|n| item(n)).collect() };
     let mut had = std::collections::HashSet::new();
     items.retain(|i| had.insert(i.name.clone()));
-    for item in items {
-        let g = make(&d, &item.name);
+    // (a town's worth is a lot of sewing: many hands, and the cloths painted beside)
+    let hands = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    let sewn: Vec<Garment> = share(&items, hands, &|item| crate::weapons::carry(&d, &item.name).or_else(|| crate::hairdo::hair(&d, &item.name)).unwrap_or_else(|| make(&d, &item.name)));
+    let mut stuffs: Vec<Stuff> = Vec::new();
+    for (s, _, t) in sewn.iter().flat_map(|g| &g.parts) {
+        if !t.is_empty() && !stuffs.contains(s) {
+            stuffs.push(*s);
+        }
+    }
+    for (s, p) in stuffs.iter().zip(share(&stuffs, hands, &|s| picture(*s))) {
+        file.images.push(p);
+        pictures.insert(*s, file.images.len() - 1);
+    }
+    for (item, g) in items.into_iter().zip(sewn) {
         for (stuff, corners, tris) in g.parts {
             if tris.is_empty() {
                 continue;
             }
-            let tex = *pictures.entry(stuff).or_insert_with(|| {
-                file.images.push(picture(stuff));
-                file.images.len() - 1
-            });
-            file.materials.push(MaterialAsset { name: stuff.name(&item), color: [1.0; 4], roughness: 1.0, texture: Some(tex), double_sided: true, toon: Some(ToonAsset { shade: stuff.shade(), outline: true, unlit: false }), ..Default::default() });
+            let tex = pictures[&stuff];
+            file.materials.push(material(stuff, &item, tex));
             let mat = file.materials.len() - 1;
-            let pos: Vec<Vec3> = corners.iter().map(|c| c.p).collect();
-            // (corners at one place shade as one, seams or not)
-            let mut same: HashMap<[i32; 3], usize> = HashMap::new();
-            let first: Vec<usize> = pos.iter().enumerate().map(|(i, p)| *same.entry((*p * 20_000.0).round().as_ivec3().to_array()).or_insert(i)).collect();
-            let joined: Vec<[u32; 3]> = tris.iter().map(|t| t.map(|i| first[i as usize] as u32)).collect();
-            let n = normals(&pos, &joined);
-            let border = matches!(stuff, Stuff::Main(p) | Stuff::Second(p) if p.band());
-            let mut data = MeshData::default();
-            for (i, c) in corners.iter().enumerate() {
-                // (an embroidered hem is at the picture's foot; the rest of the cloth above it is plain)
-                let v = if border { (c.uv.y / 0.5).clamp(0.004, 0.6) } else { c.uv.y / 0.5 };
-                data.vertices.push(Vertex { pos: c.p.into(), normal: n[first[i]].into(), uv: [c.uv.x / 0.5, v] });
+            let mut data = mesh(stuff, &corners, &tris);
+            for c in &corners {
                 let mut j = [0u8; 4];
                 let mut w = [0.0f32; 4];
                 for (k, (node, share)) in c.bend.iter().take(4).enumerate() {
@@ -2214,7 +2310,6 @@ pub fn put_on(file: &mut ModelFile, man: bool, names: &[&str]) -> Vec<Item> {
                 data.joints.push(j);
                 data.weights.push(w.map(|x| x / sum));
             }
-            data.indices = tris.into_iter().flatten().collect();
             parts.push((data, Some(mat)));
         }
         done.push(item);
@@ -2226,6 +2321,59 @@ pub fn put_on(file: &mut ModelFile, man: bool, names: &[&str]) -> Vec<Item> {
     file.nodes.push(NodeAsset { name: "Wardrobe".into(), translation: Vec3::ZERO, rotation: glam::Quat::IDENTITY, scale: Vec3::ONE, mesh: Some(file.meshes.len() - 1), skin: Some(file.skins.len() - 1), light: None, children: Vec::new() });
     file.roots.push(file.nodes.len() - 1);
     done
+}
+
+/// A garment or weapon on its own as a still model (a thing on a rack, on the ground, in a shop), in its own shape.
+pub fn model(g: &Garment, name: &str) -> ModelFile {
+    let item = Item { name: name.into(), slot: Slot::Weapon, by: Vec::new(), covers: Vec::new() };
+    let mut file = ModelFile::default();
+    let mut parts = Vec::new();
+    for (stuff, corners, tris) in &g.parts {
+        file.images.push(picture(*stuff));
+        let tex = file.images.len() - 1;
+        file.materials.push(material(*stuff, &item, tex));
+        parts.push((mesh(*stuff, corners, tris), Some(file.materials.len() - 1)));
+    }
+    let n = parts.len();
+    file.meshes.push(MeshAsset { name: name.into(), parts, morphs: vec![Vec::new(); n] });
+    file.nodes.push(NodeAsset { name: name.into(), translation: Vec3::ZERO, rotation: glam::Quat::IDENTITY, scale: Vec3::ONE, mesh: Some(0), skin: None, light: None, children: Vec::new() });
+    file.roots.push(0);
+    file
+}
+
+fn material(stuff: Stuff, item: &Item, tex: usize) -> MaterialAsset {
+    let gem = matches!(stuff, Stuff::Gem(_));
+    MaterialAsset { name: stuff.name(item), color: [1.0; 4], roughness: 1.0, texture: Some(tex), emissive_map: gem.then_some(tex), emissive: if gem { [0.55; 3] } else { [0.0; 3] }, double_sided: true, toon: Some(ToonAsset { shade: stuff.shade(), outline: true, unlit: false }), ..Default::default() }
+}
+
+/// Corners and triangles as a mesh, shaded smooth over seams.
+fn mesh(stuff: Stuff, corners: &[Corner], tris: &[[u32; 3]]) -> MeshData {
+    let pos: Vec<Vec3> = corners.iter().map(|c| c.p).collect();
+    // (corners at one place shade as one, seams or not; but a hard edge stays hard: cut metal and stone)
+    let hard = matches!(stuff, Stuff::Gem(_) | Stuff::Plate(..));
+    let flat = normals(&pos, tris);
+    let mut same: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
+    let key = |p: &Vec3| (*p * 20_000.0).round().as_ivec3().to_array();
+    for (i, p) in pos.iter().enumerate() {
+        same.entry(key(p)).or_default().push(i);
+    }
+    // (weighed by the area of what meets there)
+    let mut raw = vec![Vec3::ZERO; pos.len()];
+    for t in tris {
+        let [a, b, c] = t.map(|i| pos[i as usize]);
+        let f = (b - a).cross(c - a);
+        t.iter().for_each(|i| raw[*i as usize] += f);
+    }
+    let border = matches!(stuff, Stuff::Main(p) | Stuff::Second(p) if p.band());
+    let mut data = MeshData::default();
+    for (i, c) in corners.iter().enumerate() {
+        let n = same[&key(&c.p)].iter().filter(|k| !hard || flat[**k].dot(flat[i]) > 0.62).map(|k| raw[*k]).sum::<Vec3>().normalize_or(flat[i]);
+        // (an embroidered hem is at the picture's foot; the rest of the cloth above it is plain)
+        let v = if border { (c.uv.y / 0.5).clamp(0.004, 0.6) } else { c.uv.y / 0.5 };
+        data.vertices.push(Vertex { pos: c.p.into(), normal: n.into(), uv: [c.uv.x / 0.5, v] });
+    }
+    data.indices = tris.iter().flatten().copied().collect();
+    data
 }
 
 /// Which part of the skin a place is: one of `ZONES`, a hand or the scalp ("hand": always bare), or the trunk (None).
@@ -2302,30 +2450,30 @@ fn zones(file: &mut ModelFile, d: &Dummy) {
 // ---------------------------------------------------------------------------------------------------- designs by number
 
 /// Quick repeatable choices for a design.
-struct Pick(u64);
+pub(crate) struct Pick(u64);
 
 impl Pick {
-    fn new(kind: &str, n: u32) -> Pick {
+    pub fn new(kind: &str, n: u32) -> Pick {
         let mut h = 0xcbf2_9ce4_8422_2325u64 ^ u64::from(n).wrapping_mul(0x9E37_79B9_7F4A_7C15);
         for b in kind.bytes() {
             h = (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3);
         }
         Pick(h)
     }
-    fn unit(&mut self) -> f32 {
+    pub fn unit(&mut self) -> f32 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         ((z ^ (z >> 31)) >> 40) as f32 / 16_777_216.0
     }
-    fn of<T: Copy>(&mut self, l: &[T]) -> T {
+    pub fn of<T: Copy>(&mut self, l: &[T]) -> T {
         l[(self.unit() * l.len() as f32) as usize % l.len()]
     }
-    fn maybe(&mut self, p: f32) -> bool {
+    pub fn maybe(&mut self, p: f32) -> bool {
         self.unit() < p
     }
-    fn from(&mut self, a: f32, b: f32) -> f32 {
+    pub fn from(&mut self, a: f32, b: f32) -> f32 {
         a + (b - a) * self.unit()
     }
 }
@@ -2343,17 +2491,42 @@ fn known() -> impl Iterator<Item = Item> {
     KNOWN.iter().map(|k| Item { name: k.name.into(), slot: k.slot, by: k.by.to_vec(), covers: k.covers.to_vec() })
 }
 
-/// A design's kind and number: "tunics412" is the four hundred and twelfth tunic.
+/// A design's kind and number: "tunics412" is the four hundred and twelfth tunic; "tunics412t" the same tucked in, to
+/// go with a skirt (its own skirts would fight with the other's); "pants7t" tucked into high boots.
 fn numbered(name: &str) -> Option<(&'static str, Slot, u32)> {
     let at = name.find(|c: char| c.is_ascii_digit())?;
-    let n = name[at..].parse().ok()?;
+    let n = name[at..].trim_end_matches('t').parse().ok()?;
     KINDS.iter().find(|k| k.0 == &name[..at]).map(|k| (k.0, k.1, n))
+}
+
+/// How far a top's sleeves stand off the arm at most (metres), 0 without sleeves: what a coat has to go over.
+pub fn sleeve_room(name: &str) -> f32 {
+    match numbered(name) {
+        Some((kind @ ("shirt" | "blouses" | "tunics" | "jackets" | "wraps" | "bodices" | "dresses" | "robes"), _, n)) => if kind == "bodices" { 0.05 } else { plan_top(kind, n).0.sleeve.map(|s| s.loose.into_iter().fold(0.0, f32::max)).unwrap_or(0.0) },
+        _ => 0.03,
+    }
+}
+
+/// How low a skirt or gown goes: 0 the hip, 1 the ankle.
+pub fn how_long(name: &str) -> f32 {
+    match numbered(name) {
+        Some(("skirts", _, n)) => plan_skirt(n).long,
+        Some((kind @ ("dresses" | "robes"), _, n)) => plan_top(kind, n).1.map(|f| f.long).unwrap_or(0.0),
+        _ => 0.0,
+    }
 }
 
 /// What a piece is, by its name: one of the hand-drawn ones, or a numbered design.
 pub fn item(name: &str) -> Option<Item> {
     if let Some(k) = known().find(|k| k.name == name) {
         return Some(k);
+    }
+    if let Some((kind, _)) = crate::hairdo::numbered(name) {
+        let whole = crate::hairdo::HEADS.contains(&kind);
+        return Some(Item { name: name.into(), slot: if whole { Slot::Hair } else { Slot::HairAdd }, by: vec!["w", "m"], covers: Vec::new() });
+    }
+    if let Some((kind, ..)) = crate::weapons::numbered(name) {
+        return Some(Item { name: name.into(), slot: if kind == "shields" { Slot::Shield } else { Slot::Weapon }, by: vec!["w", "m"], covers: Vec::new() });
     }
     let (kind, slot, n) = numbered(name)?;
     let mut q = Pick::new(kind, n);
@@ -2366,14 +2539,13 @@ pub fn item(name: &str) -> Option<Item> {
         "dresses" => {
             let (t, sk, _) = plan_top(kind, n);
             let mut c = arms(t.sleeve.map(|s| s.to).unwrap_or(0.0));
-            c.push("thigh");
             if sk.is_some_and(|s| s.long > 0.8) {
-                c.extend(["calf", "shin"]);
+                c.extend(["thigh", "calf", "shin"]);
             }
             (vec!["w"], c)
         }
         "pants" => (both.into(), if q.maybe(0.24) { T.to_vec() } else { L.to_vec() }),
-        "skirts" => (vec!["w"], if plan_skirt(n).long > 0.8 { L.to_vec() } else { T.to_vec() }),
+        "skirts" => (vec!["w"], if plan_skirt(n).long > 0.8 { L.to_vec() } else { Vec::new() }),
         "boots" => (both.into(), match q.of(&[0, 1, 1, 2, 2, 3]) { 0 => vec!["foot"], 1 => vec!["ankle", "foot"], 2 => vec!["shin", "ankle", "foot"], _ => vec!["calf", "shin", "ankle", "foot"] }),
         "mail" => (both.into(), A.to_vec()),
         "helms" => (both.into(), if plan_helm(n).0 >= 4 { vec!["hair"] } else { Vec::new() }),
@@ -2479,8 +2651,8 @@ fn plan_top(kind: &str, n: u32) -> (Top, Option<Fall>, u32) {
         }
         "bodices" => {
             t.sleeve = None;
-            t.over = 0.024;
-            t.loose = 0.0;
+            t.over = 0.030;
+            t.loose = 0.004;
             t.hem = q.from(0.0, 0.25);
             t.neck = q.of(&[Neckline::Square, Neckline::Vee(0.07), Neckline::Square]);
             t.front = q.of(&[Front::Laces, Front::Laces, Front::Buttons]);
@@ -2570,6 +2742,7 @@ fn designed(d: &Dummy, g: &mut Garment, name: &str) {
     use Pattern::*;
     use Stuff::*;
     let Some((kind, _, n)) = numbered(name) else { return };
+    let tucked = name.ends_with('t');
     let mut q = Pick::new(kind, n);
     let (waist, knee, ankle) = (d.waist, d.knee, d.ankle.y);
     match kind {
@@ -2578,21 +2751,23 @@ fn designed(d: &Dummy, g: &mut Garment, name: &str) {
             let mut w = Pick::new("waist", n);
             if t.neck == Neckline::Wrap || kind == "bodices" {
                 let full = Sleeve { to: w.of(&[0.42, 0.97, 0.97]), loose: [0.028, 0.044, 0.046], cuff: Some(Linen) };
-                top(d, g, &Top { cloth: Linen, trim: Linen, sleeve: (kind == "bodices").then_some(full), neck: if kind == "bodices" { t.neck } else { Neckline::Vee(0.045) }, hem: 0.1, loose: if kind == "bodices" { 0.016 } else { 0.0 }, over: 0.005, front: Front::Plain });
+                top(d, g, &Top { cloth: Linen, trim: Linen, sleeve: (kind == "bodices").then_some(full), neck: if kind == "bodices" { t.neck } else { Neckline::Vee(0.045) }, hem: 0.1, loose: if kind == "bodices" { 0.004 } else { 0.0 }, over: 0.005, front: Front::Plain });
             }
             top(d, g, &t);
-            if let Some(f) = fall {
-                hang_down(d, g, &f, waist + 0.010, t.over + 0.016);
+            if let Some(f) = fall.filter(|_| !(tucked && matches!(kind, "tunics" | "jackets" | "wraps"))) {
+                // (a short skirt over trousers stands clear of them)
+                let clear = if matches!(kind, "tunics" | "jackets" | "wraps") { 0.018 } else { 0.0 };
+                hang_down(d, g, &f, waist + 0.010, t.over + 0.016 + clear);
             }
             let wide = w.from(0.8, 1.7);
-            girt(d, g, belt, t.over + if fall.is_some() { 0.036 } else { 0.026 }, wide);
+            girt(d, g, belt, t.over + if tucked { 0.026 } else if matches!(kind, "tunics" | "jackets" | "wraps") && fall.is_some() { 0.050 } else if fall.is_some() { 0.036 } else { 0.026 }, wide);
         }
         "pants" => {
             let short = q.maybe(0.24);
             let cloth = Main(q.of(&[Plain, Plain, Plain, Stripes, Herringbone, Checks, Plaid, Rows, Quilted]));
             let l = q.of(&[[0.006, 0.006, 0.006], [0.014, 0.016, 0.020], [0.020, 0.026, 0.034], [0.030, 0.050, 0.058], [0.036, 0.022, 0.010]]);
             let gather = short || l[2] > 0.05 || q.maybe(0.3);
-            trousers(d, g, cloth, q.of(&[Main(Plain), Second(Plain), Leather]), if short { q.from(0.42, 0.56) } else { 0.965 }, l, gather);
+            trousers(d, g, cloth, q.of(&[Main(Plain), Second(Plain), Leather]), if short { q.from(0.42, 0.56) } else { 0.965 }, if tucked { [l[0], l[1].min(0.012), 0.004] } else { l }, gather && !tucked);
         }
         "skirts" => {
             hang_down(d, g, &plan_skirt(n), waist, 0.012);
@@ -2639,6 +2814,9 @@ fn designed(d: &Dummy, g: &mut Garment, name: &str) {
         "mail" => {
             let m = match set_metal(n).0 { Metal::Lacquer | Metal::Blued => Metal::Iron, m => m };
             let s = q.of(&[Mail(m), Mail(m), Scales(m), Main(Quilted)]);
+            // (a padded shirt under it, its sleeves to the wrist)
+            let mut w = Pick::new("arming", n);
+            top(d, g, &Top { cloth: w.of(&[Main(Quilted), Main(Quilted), Main(Plain), Linen]), trim: Leather, sleeve: Some(Sleeve { to: 0.96, loose: [0.003, 0.006, 0.004], cuff: None }), neck: Neckline::High, hem: 0.0, loose: 0.0, over: 0.004, front: Front::Plain });
             top(d, g, &Top { cloth: s, trim: q.of(&[Leather, Gold, Second(Plain)]), sleeve: Some(Sleeve { to: q.of(&[0.42, 0.90, 0.96]), loose: [0.010, 0.012, 0.014], cuff: None }), neck: q.of(&[Neckline::Round, Neckline::High]), hem: 0.0, loose: 0.006, over: 0.012, front: Front::Plain });
             hang_down(d, g, &Fall { cloth: s, trim: Leather, long: q.from(0.12, 0.38), flare: 0.04, pleats: 9.0, deep: 0.007, sharp: 0.0, open: 0.0, slits: if q.maybe(0.5) { 0.4 } else { 0.0 }, tiers: 1, ruffle: false, under: false }, waist + 0.010, 0.022);
             girt(d, g, 1, 0.034, 1.2);

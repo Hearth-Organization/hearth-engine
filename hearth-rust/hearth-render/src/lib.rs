@@ -516,6 +516,8 @@ pub struct Scene {
     pub ground: Option<Ground>,
     /// Meshes drawn at every place in a set of copies (trees, grass, rocks by the million), only the ones in view.
     pub instanced: Vec<Instanced>,
+    /// People and animals by the hundred, their places new every frame (`crowd::Crowds`).
+    pub crowds: crowd::Crowds,
     /// The weather on every material out in it (rain making things wet and puddles, snow lying on what faces up,
     /// dirt): Iron Horizon's weather drives it; a `sheltered` material keeps out of it.
     pub weather: Weather,
@@ -641,7 +643,7 @@ pub struct SkinnedObject {
 
 impl Default for Scene {
     fn default() -> Scene {
-        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new(), lamp_shadows: LampShadows::Off, gi: GiVolume::Off, volumetric: VolumetricFog::default(), fog_volumes: Vec::new(), sun_clipmap: SunClipmap::Off }
+        Scene { camera: Camera::default(), sun: None, ambient: [0.03; 3], lights: Vec::new(), objects: Vec::new(), details: Vec::new(), clear: [0.0, 0.0, 0.0, 1.0], exposure: 1.0, sky: None, shadows: true, god_rays: None, post: Post::default(), skinned: Vec::new(), ray_tracing: true, particles: Vec::new(), lines: Vec::new(), decals: Vec::new(), fog: None, time: 0.0, shadow_cascades: true, wireframe: false, gpu_particles: Vec::new(), wind: Vec3::ZERO, compute: Vec::new(), water: Vec::new(), ground: None, instanced: Vec::new(), crowds: Default::default(), weather: Weather::default(), origin: glam::DVec3::ZERO, probes: Vec::new(), lamp_shadows: LampShadows::Off, gi: GiVolume::Off, volumetric: VolumetricFog::default(), fog_volumes: Vec::new(), sun_clipmap: SunClipmap::Off }
     }
 }
 
@@ -825,6 +827,8 @@ struct Item {
     /// copies' draw counted on the card (every pass draws those).
     places: wgpu::Buffer,
     copies: u32,
+    /// The first of its copies in `places`.
+    first: u32,
     culled: Option<(wgpu::Buffer, wgpu::Buffer)>,
     /// Instanced: the copies culled to the near sun shadow's box (drawn there instead of the camera's).
     near_culled: Option<(wgpu::Buffer, wgpu::Buffer)>,
@@ -1008,6 +1012,8 @@ pub struct Renderer {
     near_culled: HashMap<usize, instancing::Culled>,
     /// One copy at its own place (what every ordinary thing is drawn with).
     one_place: wgpu::Buffer,
+    /// This frame's crowds' places, all in one (made again only when there are more than fit).
+    crowd_places: Option<(wgpu::Buffer, usize)>,
     /// This frame's ground (object bind groups read it).
     ground_now: Option<Ground>,
     /// The pipeline layout surfaces are drawn with, for material shaders made later.
@@ -1685,6 +1691,7 @@ impl Renderer {
             culled: HashMap::new(),
             near_culled: HashMap::new(),
             one_place,
+            crowd_places: None,
             ground_now: None,
             pbr_layout: layout.clone(),
             material_shaders: HashMap::new(),
@@ -2721,7 +2728,7 @@ impl Renderer {
         let align = self.device.limits().min_uniform_buffer_offset_alignment.max(1) as u64;
         let size = std::mem::size_of::<GpuObject>() as u64;
         pool.stride = size.div_ceil(align) * align;
-        let wanted = (scene.objects.len() + scene.skinned.len() + scene.details.len() + scene.instanced.len()) as u64;
+        let wanted = (scene.objects.len() + scene.skinned.len() + scene.details.len() + scene.instanced.len() + scene.crowds.draws.len()) as u64;
         if pool.buffer.is_none() || pool.capacity < wanted.max(1) {
             let capacity = wanted.max(256).next_power_of_two();
             pool.buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("objects"), size: capacity * pool.stride, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
@@ -2791,7 +2798,7 @@ impl Renderer {
             let prev = self.prev_places.get(&(o.mesh, *n)).copied().unwrap_or(o.transform);
             *n += 1;
             let (group, offset) = place(&mut pool, &o.transform, &prev, &o.material, None)?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, mesh.bounds) });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, first: 0, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, mesh.bounds) });
         }
         let mut posed: Vec<(&[Mat4], usize)> = Vec::new();
         for s in &scene.skinned {
@@ -2825,7 +2832,7 @@ impl Renderer {
                 }
             };
             let offset = offset as u32;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: None });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, first: 0, culled: None, near_culled: None, shader: o.material.shader, ball: None });
         }
         // Detail models: the pieces for this camera (full detail near, far fewer triangles far away), picked on the
         // graphics card (cut_details) or, as the fallback, here.
@@ -2838,7 +2845,7 @@ impl Renderer {
                 }
                 let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material, None)?;
                 let shadow = lists.shadow.as_ref().map(|(a, _)| (self.one_place.clone(), a.clone()));
-                items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib: lists.out.clone(), count: lists.triangles * 3, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: Some((self.one_place.clone(), lists.args.clone())), near_culled: shadow, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
+                items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib: lists.out.clone(), count: lists.triangles * 3, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, first: 0, culled: Some((self.one_place.clone(), lists.args.clone())), near_culled: shadow, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
                 continue;
             }
             let camera = o.transform.inverse().transform_point3(scene.camera.eye);
@@ -2848,7 +2855,7 @@ impl Renderer {
             }
             let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("detail indices"), contents: bytemuck::cast_slice(&indices), usage: wgpu::BufferUsages::INDEX });
             let (group, offset) = place(&mut pool, &o.transform, &o.transform, &o.material, None)?;
-            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
+            items.push(Item { vb: d.vertices.clone(), skin: d.skin.clone(), ib, count: indices.len() as u32, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, d.bounds), places: self.one_place.clone(), copies: 1, first: 0, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, d.bounds) });
         }
         // Many copies of a mesh: the ones in view, culled and counted on the card (cull_instanced).
         for (k, inst) in scene.instanced.iter().enumerate() {
@@ -2859,7 +2866,15 @@ impl Renderer {
                 continue;
             }
             let (group, offset) = place(&mut pool, &Mat4::IDENTITY, &Mat4::IDENTITY, &inst.material, inst.crowd)?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: inst.material.double_sided, no_shadow: inst.material.no_shadow, far_copies: inst.min_distance > 0.0, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, culled: Some((c.dst.clone(), c.args.clone())), near_culled: self.near_culled.get(&k).map(|n| (n.dst.clone(), n.args.clone())), shader: inst.material.shader, ball: None });
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: inst.material.double_sided, no_shadow: inst.material.no_shadow, far_copies: inst.min_distance > 0.0, opaque: inst.material.color[3] >= 0.999, far: 0.0, places: set.src.clone(), copies: set.count, first: 0, culled: Some((c.dst.clone(), c.args.clone())), near_culled: self.near_culled.get(&k).map(|n| (n.dst.clone(), n.args.clone())), shader: inst.material.shader, ball: None });
+        }
+        // Crowds: every one's place in one buffer, sent once; whoever's in view was picked already.
+        if let (Some((places, _)), false) = (&self.crowd_places, scene.crowds.draws.is_empty()) {
+            for d in &scene.crowds.draws {
+                let Some(mesh) = self.meshes.get(&d.mesh).filter(|_| d.count > 0 && (d.first + d.count) as usize <= scene.crowds.places.len()) else { continue };
+                let (group, offset) = place(&mut pool, &Mat4::IDENTITY, &Mat4::IDENTITY, &d.material, Some(d.moves))?;
+                items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: d.material.double_sided, no_shadow: d.material.no_shadow, far_copies: d.far, opaque: d.material.color[3] >= 0.999, far: 0.0, places: places.clone(), copies: d.count, first: d.first, culled: None, near_culled: None, shader: d.material.shader, ball: None });
+            }
         }
         if !pool.data.is_empty() {
             self.queue.write_buffer(&buffer, 0, &pool.data);
@@ -2869,6 +2884,17 @@ impl Renderer {
 
     /// Culls each instanced mesh's copies to the ones the camera sees, on the card (before anything is drawn).
     fn cull_instanced(&mut self, scene: &Scene, encoder: &mut wgpu::CommandEncoder) {
+        let people = &scene.crowds.places;
+        if !people.is_empty() {
+            if self.crowd_places.as_ref().is_none_or(|b| b.1 < people.len()) {
+                let room = (people.len() * 3 / 2).next_multiple_of(1024);
+                self.crowd_places = Some((self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("crowds"), size: room as u64 * 64, usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }), room));
+            }
+            let data: Vec<[[f32; 4]; 4]> = people.iter().map(|m| m.to_cols_array_2d()).collect();
+            if let Some((b, _)) = &self.crowd_places {
+                self.queue.write_buffer(b, 0, bytemuck::cast_slice(&data));
+            }
+        }
         self.culled.retain(|k, _| *k < scene.instanced.len());
         self.near_culled.retain(|k, _| *k < scene.instanced.len());
         if scene.instanced.is_empty() {
@@ -3056,7 +3082,7 @@ impl Renderer {
                 }
                 None => {
                     pass.set_vertex_buffer(2, it.places.slice(..));
-                    pass.draw_indexed(0..it.count, 0, 0..it.copies);
+                    pass.draw_indexed(0..it.count, 0, it.first..it.first + it.copies);
                 }
             }
         }

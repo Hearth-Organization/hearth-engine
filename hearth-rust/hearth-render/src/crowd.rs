@@ -34,6 +34,28 @@ pub enum CrowdDraw {
     Impostor,
 }
 
+/// Crowds whose places are new every frame, sent to the card all together: people in hundreds of different clothes cost
+/// one upload and a draw for each kind of garment, not a cull and a buffer each (as `Instanced` does, which is for
+/// forests that stay). Give only those in view.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Crowds {
+    /// Everyone's places (`crowd_place`, `of_person`), those of one draw side by side.
+    pub places: Vec<Mat4>,
+    pub draws: Vec<CrowdOf>,
+}
+
+/// One mesh drawn at `count` of the places from `first` on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CrowdOf {
+    pub mesh: crate::MeshId,
+    pub material: crate::Material,
+    pub first: u32,
+    pub count: u32,
+    pub moves: CrowdDraw,
+    /// Far off: no shadows, nor in mirrors.
+    pub far: bool,
+}
+
 /// One baked clip: where its frames start (a row each) and how many.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BakedClip {

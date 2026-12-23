@@ -11,6 +11,7 @@ pub mod remote;
 pub mod rails;
 pub mod figure;
 pub mod foliage;
+pub mod closet;
 pub mod folk;
 pub mod automation;
 pub mod serialize;

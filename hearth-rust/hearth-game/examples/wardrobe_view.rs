@@ -8,8 +8,53 @@ use glam::{Mat4, vec3};
 use hearth_game::creator::{Character, Hero, slot};
 use hearth_render::{Camera, Material, MaterialKind, Object, Renderer, Scene, Sky, Sun, shapes};
 
+/// `-- weapons out.png swords1 axes3 ...`: weapons standing in a row.
+fn rack(a: &[String]) {
+    let (w, h) = std::env::var("SIZE").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((1920u32, 1080u32));
+    let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
+    let mut scene = Scene::default();
+    let hex = |h: u32| [16, 8, 0].map(|s| (((h >> s) & 255) as f32 / 255.0).powf(2.2));
+    let gap: f32 = std::env::var("GAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.26);
+    let n = a.len();
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for (i, name) in a.iter().enumerate() {
+        let file = hearth_charmaker::garments::model(&hearth_charmaker::weapons::weapon(name, std::env::var("SHEATHED").is_ok()), name);
+        let x = (i as f32 - (n as f32 - 1.0) / 2.0) * gap;
+        let turn = Mat4::from_translation(vec3(x, 0.0, 0.0)) * Mat4::from_rotation_z(0.45) * Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let dyes = hearth_game::creator::dyes_of(&file);
+        for (d, m) in &file.meshes[0].parts {
+            let m = &file.materials[m.unwrap()];
+            d.vertices.iter().for_each(|v| { lo = lo.min(v.pos[1]); hi = hi.max(v.pos[1]); });
+            let img = &file.images[m.texture.unwrap()];
+            let t = r.add_texture(&img.rgba, img.width, img.height).unwrap();
+            let dye = dyes.get(&m.name.to_ascii_lowercase()).map(|d| hearth_render::Dye { to: hearth_render::DyeTo::Color(if let hearth_render::DyeTo::Person(k) = d.to { hex([0, 0, 0, 0xd8c8a0, [0x2f5288u32, 0x9a2f2a, 0x3a6a48, 0x5a3a7a][i % 4], 0, 0x5a3820, 0][k as usize]) } else { [0.5; 3] }), ..*d });
+            let mesh = r.add_mesh(d).unwrap();
+            scene.objects.push(Object { mesh, transform: turn, material: Material { color: [1.0; 4], texture: Some(t), emissive: m.emissive, emissive_map: m.emissive_map.map(|_| t), kind: MaterialKind::Toon, roughness: 1.0, double_sided: true, shade: m.toon.as_ref().map(|t| t.shade), dye, ..Default::default() } });
+        }
+    }
+    let mid = (lo + hi) / 2.0;
+    let fov: f32 = 20.0;
+    let need = ((hi - lo) / 2.0).max(n as f32 * gap / 2.0 * h as f32 / w as f32) * 1.06;
+    scene.camera = Camera { eye: vec3(0.0, -need / (fov.to_radians() / 2.0).tan(), mid), target: vec3(0.0, 0.0, mid), fov, ..Default::default() };
+    scene.sun = Some(Sun { direction: vec3(0.45, 0.75, -0.62).normalize(), color: [1.0, 0.95, 0.88], intensity: 1.7 });
+    scene.sky = Some(Sky { zenith: [0.30, 0.32, 0.42], horizon: [0.52, 0.50, 0.58], ground: [0.30, 0.28, 0.32], physical: false, stars: 0.0, clouds: 0.0, moon: 0.0 });
+    scene.ambient = [0.30, 0.30, 0.36];
+    for _ in 0..3 {
+        let _ = r.render(&scene);
+    }
+    let img = r.render(&scene).expect("a picture");
+    image::save_buffer(&a_out(), &img, w, h, image::ColorType::Rgba8).expect("saving");
+}
+
+fn a_out() -> String {
+    std::env::args().nth(2).unwrap()
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
+    if a[1] == "weapons" {
+        return rack(&a[3..]);
+    }
     let man = a[3] == "m";
     let sets: Vec<Vec<&str>> = a[4..].iter().map(|s| s.split('+').collect()).collect();
     let body = if man { "height=0.98,head=0.900,neck=1.060,neck_width=1.10,legs=1.080,shoulders=1.150,chest=1.05,waist=1.040,hips=0.920,bust=0.6,muscle=1.1" } else { "height=1.04,head=0.900,neck=1.050,legs=1.100,shoulders=1.060,waist=0.950,bust=0.95" };
@@ -21,7 +66,7 @@ fn main() {
     for m in &file.meshes {
         for (d, mat) in &m.parts {
             let n = mat.map(|m| file.materials[m].name.clone()).unwrap_or_default();
-            if n.starts_with("Cut_") {
+            if n.starts_with("Cut_") || n.contains("SKIN") {
                 println!("{n}: {} triangles", d.indices.len() / 3);
             }
         }
@@ -50,7 +95,7 @@ fn main() {
         let x = (i as f32 - (sets.len() as f32 - 1.0) / 2.0) * gap;
         let yaw = if back { std::f32::consts::FRAC_PI_2 } else { -std::f32::consts::FRAC_PI_2 } + 0.28;
         scene.skinned.extend(hero.parts_worn(vec3(x, 0.0, 0.0), yaw, 0.0, [1.0, 1.0], &colors, &|k, name| {
-            let on = if let Some(rest) = name.strip_prefix("cut_") { set.contains(&rest.split('_').next().unwrap_or("")) } else if let Some((_, z)) = name.split_once("_zone_") { !covers.contains(&z) } else if name.contains("hair") && covers.contains(&"hair") { false } else { true };
+            let on = if let Some(rest) = name.strip_prefix("cut_") { set.contains(&rest.split('_').next().unwrap_or("")) } else if let Some((_, z)) = name.split_once("_zone_") { !covers.contains(&z) } else if name.contains("hair") && (covers.contains(&"hair") || std::env::var("BALD").is_ok()) { false } else { true };
             on.then(|| own[k])
         }));
     }

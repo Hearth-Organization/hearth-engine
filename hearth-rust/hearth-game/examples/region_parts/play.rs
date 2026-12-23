@@ -179,7 +179,6 @@ struct Play {
     at: Vec3,
     /// The picture's things without the near trees, and where the eye was when they were last picked.
     things: usize,
-    copies: usize,
     picked: Option<Vec3>,
     /// The grass on the graphics card, what's being grown, and the one growing it.
     plots: HashMap<(i32, i32), (u8, Vec<Object>)>,
@@ -248,14 +247,14 @@ pub fn start(g: &mut Game, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: 
             }
         });
     }
-    let (things, copies) = (scene.objects.len(), scene.instanced.len());
+    let things = scene.objects.len();
     w.insert_resource(MoreObjects::default());
     w.insert_resource(MoreSkinned::default());
     if w.resource::<RendererJobs>().is_none() {
         w.insert_resource(RendererJobs::default());
     }
     w.insert_resource(WholeScene(scene));
-    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, copies, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false });
+    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -425,12 +424,10 @@ fn system(w: &mut World) {
             let view = hearth_game::cameras::final_camera(w).map(|c| (c.eye, c.target));
             let Some(p) = w.resource_mut::<Play>() else { return };
             if let Some((eye, target)) = view {
-                let mut crowd = Vec::new();
+                let mut crowd = Default::default();
                 p.folk.crowd(r, eye, target, &mut crowd);
-                let copies = p.copies;
                 if let Some(s) = w.resource_mut::<WholeScene>() {
-                    s.0.instanced.truncate(copies);
-                    s.0.instanced.extend(crowd);
+                    s.0.crowds = crowd;
                 }
             }
             let Some(p) = w.resource_mut::<Play>() else { return };

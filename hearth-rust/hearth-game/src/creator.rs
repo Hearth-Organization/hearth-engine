@@ -1348,6 +1348,12 @@ impl Hero {
     pub fn dressed(c: &Character, fine: bool) -> Result<ModelFile, String> {
         let read = |p: &Path| hearth_assets::load(p).map_err(|e| format!("{}: {e}", p.display()));
         let base = read(Path::new(&c.base))?;
+        // (`front:`, `back:`: only the fringe, or only what's behind)
+        if let Some((front, p)) = c.hair.strip_prefix("front:").map(|p| (true, p)).or_else(|| c.hair.strip_prefix("back:").map(|p| (false, p))) {
+            let mut donor = read(Path::new(p))?;
+            hearth_charmaker::hair_parts::half(&mut donor, front);
+            return Ok(assemble(base, &shape::Body::from_spec(&c.body), &face::Face::default(), &c.hair, &colors::Colors::default(), &Default::default(), &Default::default(), Some(&donor), &[], None));
+        }
         let donor = match c.hair.strip_prefix("mix:").and_then(|p| p.split_once('|')) {
             // one's fringe with another's hair behind
             Some((front, back)) => Some(hearth_charmaker::hair_parts::mix(read(Path::new(front))?, read(Path::new(back))?)?),
@@ -1373,7 +1379,9 @@ impl Hero {
             hearth_charmaker::hair_parts::transplant(&mut file, &read(Path::new(h))?)?;
         }
         for p in c.outfit.strip_prefix("skin:").into_iter().flat_map(|l| l.split('|')) {
-            hearth_charmaker::garments::whole_skin(&mut file, &read(Path::new(p))?);
+            let donor = read(Path::new(p))?;
+            hearth_charmaker::garments::whole_skin(&mut file, &donor);
+            hearth_charmaker::garments::skin_picture(&mut file, &donor);
         }
         hearth_charmaker::extras::apply(&mut file, &hearth_charmaker::extras::Extras::from_spec(&c.extras));
         let mut file = shape::reshape(&file, &shape::Body::from_spec(&c.body));
@@ -1445,6 +1453,19 @@ impl Hero {
         Ok(h)
     }
 
+    /// The same with only some of her parts (`keep`, by number): what one person wears out of a whole wardrobe.
+    pub fn twin_wearing(&self, begin: f32, keep: &dyn Fn(usize) -> bool) -> Result<Hero, String> {
+        let live = self.built.live.as_ref().ok_or("the character has no bones")?;
+        let of = |n: usize| (0..n).filter(|k| keep(*k)).collect::<Vec<_>>();
+        let mine = of(self.built.parts.len());
+        let file = live.file.clone();
+        let copy = Live { springs: crate::vrm::Springs::new(&live.file, &live.pose), rest: live.rest.clone(), pose: live.pose.clone(), moved: live.moved, skins: mine.iter().map(|k| live.skins[*k]).collect(), still_nodes: live.still_nodes.clone(), hips: live.hips, chest: live.chest, spine: live.spine, wings: live.wings.clone(), time: begin * 40.0, last_spin: None, file };
+        let b = &self.built;
+        let mut h = Hero::of(Built { parts: mine.iter().map(|k| b.parts[*k].clone()).collect(), names: mine.iter().map(|k| b.names[*k].clone()).collect(), small: mine.iter().map(|k| b.small[*k]).collect(), simpler: mine.iter().map(|k| b.simpler[*k].clone()).collect(), still: b.still.clone(), upright: b.upright, gpu: Default::default(), live: Some(copy), head: b.head })?;
+        h.phase = begin;
+        Ok(h)
+    }
+
     /// This look as a crowd wears it: its walk and its way of standing recorded bone by bone, so the graphics card can
     /// play them on any number of people by itself.
     pub fn for_crowds(&self) -> Result<CrowdLook, String> {
@@ -1456,7 +1477,7 @@ impl Hero {
         different.sort_unstable();
         different.dedup();
         let one = |s: usize| skins.iter().position(|x| *x == s).unwrap_or(0);
-        let mut record = |h: &mut Hero, frames: usize, dt: f32, speed: f32| -> Vec<Vec<Vec<Mat4>>> {
+        let record = |h: &mut Hero, frames: usize, dt: f32, speed: f32| -> Vec<Vec<Vec<Mat4>>> {
             let mut out = vec![Vec::with_capacity(frames); different.len()];
             for _ in 0..frames {
                 for (o, s) in out.iter_mut().zip(&different) {
@@ -1575,8 +1596,17 @@ impl Hero {
             }
         }
         let now = live.springs.step_moved(&live.file, &mut l, moved, dt);
-        for (part, &s) in self.built.parts.iter_mut().zip(&live.skins) {
-            part.2 = crate::vrm::bones(&live.file, s, &now);
+        // (parts bending on the same bones: worked out once)
+        let mut had: Vec<(usize, usize)> = Vec::new();
+        for k in 0..self.built.parts.len() {
+            let s = live.skins[k];
+            if let Some((_, from)) = had.iter().find(|h| h.0 == s).copied() {
+                let (a, b) = self.built.parts.split_at_mut(k);
+                b[0].2.clone_from(&a[from].2);
+            } else {
+                self.built.parts[k].2 = crate::vrm::bones(&live.file, s, &now);
+                had.push((s, k));
+            }
         }
         for (part, &n) in self.built.still.iter_mut().zip(&live.still_nodes) {
             part.2 = now[n];

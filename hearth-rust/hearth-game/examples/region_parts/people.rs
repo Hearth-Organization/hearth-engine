@@ -6,17 +6,18 @@
 //! own swinging hair and clothes; the rest play a recorded walk on the graphics card, simpler the further off.
 
 use glam::{Mat4, Vec2, Vec3};
+use hearth_game::closet::Closet;
 use hearth_game::creator::{is_face, Character, CrowdLook, Faces, Hero};
 use hearth_game::folk::{Dice, Land, Someone};
-use hearth_render::crowd::{crowd_place, of_person};
-use hearth_render::{CrowdDraw, Instanced, InstancesId, Material, MaterialKind, Object, Renderer, SkinnedObject};
+use hearth_render::crowd::{crowd_place, of_person, CrowdOf, Crowds};
+use hearth_render::{CrowdDraw, Material, MaterialKind, Renderer, SkinnedObject};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// Whole characters within this (metres), and how many of each look at most.
 const WHOLE: f32 = 17.0;
 const EACH: usize = 24;
 /// The recorded ones' two versions reach this far.
-const FINE: f32 = 42.0;
+const FINE: f32 = 25.0;
 const FAR: f32 = 420.0;
 
 /// People in a home, on average (a medieval city's).
@@ -99,11 +100,10 @@ enum Does {
 }
 
 struct Person {
-    /// Who they are, and what they've put on: which kind of body, which outfit and which hair (looks).
+    /// Who they are, their kind of body, and all they have on: which look, and which of its things.
     who: Someone,
     kind: usize,
-    outfit: usize,
-    hair: usize,
+    wears: Vec<(usize, usize)>,
     does: Does,
     at: Vec3,
     yaw: f32,
@@ -120,19 +120,36 @@ struct Person {
     floor: bool,
 }
 
-/// One model on the graphics card: an outfit on a body, and a head of hair, each worn by whoever wears it.
+/// One model on the graphics card: a body with a whole town's wardrobe on it, or half a head of hair. What each person
+/// wears of it is drawn at them.
 struct Look {
     hero: Hero,
     crowd: CrowdLook,
-    /// The sets of copies and what's drawn at each: the outfit's (near, far), the hair's (near, far), ears, tail, horns.
-    sets: Vec<(InstancesId, Vec<Instanced>)>,
-    places: Vec<Vec<Mat4>>,
+    /// Which of its things each part is (a garment, a stretch of skin, the hair...: `key`).
+    key_of: Vec<Option<usize>>,
+    /// For each thing: what's drawn near and further off.
+    sets: Vec<[Vec<CrowdOf>; 2]>,
+    places: Vec<[Vec<Mat4>; 2]>,
 }
-const OUTFIT: usize = 0;
-const HAIR: usize = 2;
-const EARS: usize = 4;
-const TAIL: usize = 5;
-const HORNS: usize = 6;
+
+/// Which thing a part belongs to, by its material's name in small letters.
+fn key(name: &str) -> Option<String> {
+    if let Some(rest) = name.strip_prefix("cut_") {
+        return Some(format!("cut_{}", rest.split('_').next().unwrap_or("")));
+    }
+    if let Some((_, z)) = name.split_once("_zone_") {
+        return Some(format!("zone_{z}"));
+    }
+    Some(match part(name) {
+        Part::Outfit => "skin",
+        Part::Face => "face",
+        Part::Hair => "hair",
+        Part::Ears => "ears",
+        Part::Tail => "tail",
+        Part::Horns => "horns",
+        Part::Costume => return None,
+    }.to_string())
+}
 
 /// What a part of a model is, by its material's name in small letters.
 #[derive(Clone, Copy, PartialEq)]
@@ -165,47 +182,34 @@ fn part(name: &str) -> Part {
     }
 }
 
-/// A person near enough to be whole: their outfit's body, their hair, what else grows on them, moving together, and
-/// their own face.
+/// A person near enough to be whole: their body in their clothes and their hair, moving together, and their own face.
 struct Near {
     who: Option<usize>,
-    body: Option<Hero>,
-    hair: Option<Hero>,
-    more: Option<Hero>,
+    worn: Vec<(usize, Hero)>,
     face: Vec<(String, hearth_render::MeshId)>,
 }
 
 struct Kind {
-    man: bool,
     faces: Faces,
-    /// (look, what it's for).
-    outfits: Vec<(usize, Vec<String>)>,
-    hairs: Vec<(usize, Vec<String>)>,
-    /// The look with ears, a tail and horns.
-    more: usize,
     near: Vec<Near>,
 }
 
-/// The wardrobe file: for women and for men, a body, the outfits and the hair to go round.
+/// The wardrobe file: for women and for men, a body, and the hand-made hair to go round (fringes and backs, worn in any
+/// pairs). The clothes are the town's own (`hearth_game::closet`).
 #[derive(serde::Deserialize)]
 struct Wardrobe {
-    kinds: Vec<Closet>,
+    kinds: Vec<Base>,
 }
 #[derive(serde::Deserialize)]
-struct Closet {
+struct Base {
     man: bool,
     base: String,
     #[serde(default)]
     body: String,
-    outfits: Vec<Garment>,
-    hairs: Vec<Garment>,
-}
-#[derive(serde::Deserialize)]
-struct Garment {
-    wear: String,
-    /// Who wears it: "guard", "court", "folk", "old", "work" (nobody in particular: anyone).
-    #[serde(default)]
-    by: Vec<String>,
+    /// Characters whose skin makes up for what the body's own maker left out under its clothes.
+    skins: Vec<String>,
+    fronts: Vec<String>,
+    backs: Vec<String>,
 }
 
 /// Who stands where.
@@ -268,15 +272,19 @@ fn rnd(k: usize, salt: u64) -> f32 {
 impl People {
     /// `rounds`: walks, and how many people are on each. `strollers`: how many are out on each town's `streets` (some of them
     /// standing about in twos and threes).
-    pub fn gather(r: &mut Renderer, file: &str, land: &Land, seed: u64, stand: &[Stand], rounds: Vec<Round>, mut streets: Vec<Street>, strollers: &[usize]) -> Result<People, String> {
+    pub fn gather(r: &mut Renderer, file: &str, continent: &str, land: &Land, seed: u64, stand: &[Stand], rounds: Vec<Round>, mut streets: Vec<Street>, strollers: &[usize]) -> Result<People, String> {
         let closets: Wardrobe = serde_json::from_str(&std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?).map_err(|e| format!("{file}: {e}"))?;
-        // the models: each outfit with one of the hairs (or the other way round), so each is made once
-        let mut jobs: Vec<(usize, Character)> = Vec::new();
-        for (k, c) in closets.kinds.iter().enumerate() {
-            for i in 0..c.outfits.len().max(c.hairs.len()) {
-                let extras = if i == 0 { "ears,tail,horns".to_string() } else { String::new() };
-                jobs.push((k, Character { name: format!("{k} {i}"), base: c.base.clone(), body: c.body.clone(), hair: c.hairs[i % c.hairs.len()].wear.clone(), outfit: c.outfits[i % c.outfits.len()].wear.clone(), extras, ..Default::default() }));
-            }
+        // the models: each kind's body with every design the town has, each fringe and each back of the head
+        struct Job {
+            kind: usize,
+            hair: Option<(bool, String)>,
+        }
+        let mut jobs: Vec<Job> = Vec::new();
+        let shops: Vec<Closet> = closets.kinds.iter().map(|c| Closet::for_town(c.man, continent, seed, 1.0)).collect();
+        for (kind, c) in closets.kinds.iter().enumerate() {
+            jobs.push(Job { kind, hair: None });
+            jobs.extend(c.fronts.iter().map(|p| Job { kind, hair: Some((true, p.clone())) }));
+            jobs.extend(c.backs.iter().map(|p| Job { kind, hair: Some((false, p.clone())) }));
         }
         let next = std::sync::atomic::AtomicUsize::new(0);
         let made: Vec<std::sync::Mutex<Option<Result<Made, String>>>> = jobs.iter().map(|_| Default::default()).collect();
@@ -285,36 +293,70 @@ impl People {
                 s.spawn(|| {
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some((_, c)) = jobs.get(i) else { break };
-                        *made[i].lock().unwrap() = Some(make(c, i == 0 || jobs[i - 1].0 != jobs[i].0));
+                        let Some(j) = jobs.get(i) else { break };
+                        let c = &closets.kinds[j.kind];
+                        let who = Character { base: c.base.clone(), body: c.body.clone(), ..Default::default() };
+                        let done = match &j.hair {
+                            None => {
+                                let names = shops[j.kind].all();
+                                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                                Hero::with_wardrobe(&Character { outfit: format!("skin:{}", c.skins.join("|")), extras: "ears,tail,horns".into(), ..who }, c.man, &names).map(|f| make(f, true))
+                            }
+                            Some((front, p)) => Hero::dressed(&Character { hair: format!("{}:{p}", if *front { "front" } else { "back" }), ..who }, false).map(|f| make(f, false)),
+                        };
+                        *made[i].lock().unwrap() = Some(done);
                     }
                 });
             }
         });
+        let made: Vec<Made> = jobs.iter().zip(made).map(|(j, m)| m.into_inner().unwrap().unwrap_or_else(|| Err("it wasn't made".into())).map_err(|e| format!("{:?}: {e}", j.hair))).collect::<Result<_, _>>()?;
+        let find = |look: usize, k: &str| made[look].keys.iter().position(|x| x == k).map(|i| (look, i));
         let mut p = People::default();
         // who's who: everyone out, each by their own number
         let mut all: Vec<Person> = Vec::new();
         let closet_of = |man: bool| closets.kinds.iter().position(|c| c.man == man).unwrap_or(0);
-        let mut first = Vec::new();
-        let mut n = 0;
-        for c in &closets.kinds {
-            first.push(n);
-            n += c.outfits.len().max(c.hairs.len());
-        }
-        let mut add = |all: &mut Vec<Person>, at: Vec3, yaw: f32, does: Does, role: &str, floor: bool| {
+        let looks_of = |kind: usize, front: bool| -> Vec<usize> { jobs.iter().enumerate().filter(|(_, j)| j.kind == kind && j.hair.as_ref().is_some_and(|h| h.0 == front)).map(|(i, _)| i).collect() };
+        let body_of = |kind: usize| jobs.iter().position(|j| j.kind == kind && j.hair.is_none()).unwrap_or(0);
+        let add = |all: &mut Vec<Person>, at: Vec3, yaw: f32, does: Does, role: &str, floor: bool| {
             let k = all.len();
             let number = seed.wrapping_mul(1_000_003).wrapping_add(k as u64);
             let trade = match role { "guard" => Some("of the watch"), "court" => Some("of the castle"), "sells" => Some("trader"), _ => None };
             let mut who = Someone::new(number, land, trade);
             let mut d = Dice::new(number ^ 0xC107_4E5);
             let kind = closet_of(who.man);
-            let choose = |d: &mut Dice, of: &[Garment], want: &str| -> usize {
-                let fit: Vec<usize> = (0..of.len()).filter(|i| of[*i].by.iter().any(|b| b == want)).collect();
-                let any: Vec<usize> = (0..of.len()).filter(|i| of[*i].by.is_empty() || of[*i].by.iter().any(|b| b == "folk")).collect();
-                if !fit.is_empty() { *d.pick(&fit) } else if !any.is_empty() { *d.pick(&any) } else { 0 }
-            };
-            let outfit = choose(&mut d, &closets.kinds[kind].outfits, match role { "guard" | "court" => role, _ if who.old => "old", _ => "folk" });
-            let hair = choose(&mut d, &closets.kinds[kind].hairs, if who.old { "old" } else { "folk" });
+            let body = body_of(kind);
+            let shop = &shops[kind];
+            let mut names = shop.dress(&mut d, role, who.old);
+            // (deep skin goes with locs, curls and rows more often)
+            let c = who.colors[hearth_game::creator::slot::SKIN as usize];
+            let dark = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] < 0.24;
+            let (head, more) = shop.hair(&mut d, dark, role == "guard");
+            names.extend(more);
+            let covers: Vec<&str> = names.iter().filter_map(|n| hearth_charmaker::garments::item(n)).flat_map(|i| i.covers).collect();
+            let mut wears: Vec<(usize, usize)> = Vec::new();
+            wears.extend(find(body, "skin"));
+            wears.extend(find(body, "face"));
+            for z in hearth_charmaker::garments::ZONES {
+                if !covers.contains(&z) {
+                    wears.extend(find(body, &format!("zone_{z}")));
+                }
+            }
+            if !covers.contains(&"hair") {
+                let (fronts, backs) = (looks_of(kind, true), looks_of(kind, false));
+                let fringe = match &head {
+                    Some(h) => { names.push(h.clone()); h.starts_with("slick") && d.unit() < 0.75 }
+                    None => { wears.extend(find(*d.pick(&backs), "hair")); true }
+                };
+                if fringe {
+                    wears.extend(find(*d.pick(&fronts), "hair"));
+                }
+            }
+            wears.extend(names.iter().filter_map(|n| find(body, &format!("cut_{n}"))));
+            for (has, k) in [(who.ears, "ears"), (who.tail, "tail"), (who.horns, "horns")] {
+                if has {
+                    wears.extend(find(body, k));
+                }
+            }
             if role == "guard" {
                 // the watch in their town's colours
                 let mut t = Dice::new(seed);
@@ -323,7 +365,7 @@ impl People {
                     who.colors[s as usize] = town.colors[s as usize];
                 }
             }
-            all.push(Person { who, kind, outfit: first[kind] + outfit, hair: first[kind] + hair, does, at, yaw, pace: 0.0, speed: 0.0, step: rnd(k, 3), breath: rnd(k, 4), whole: None, waited: 0.0, floor });
+            all.push(Person { who, kind, wears, does, at, yaw, pace: 0.0, speed: 0.0, step: rnd(k, 3), breath: rnd(k, 4), whole: None, waited: 0.0, floor });
         };
         join(&mut streets);
         for (k, s) in stand.iter().enumerate() {
@@ -374,12 +416,15 @@ impl People {
         // everything onto the graphics card, everyone's colours with it
         let colors: Vec<[f32; 3]> = all.iter().flat_map(|q| q.who.colors).collect();
         let mut shared = Default::default();
-        let nowhere = [Mat4::from_translation(Vec3::Z * -5000.0) * Mat4::from_scale(Vec3::splat(1e-3)); 32];
-        let mut faces: Vec<Option<Faces>> = Vec::new();
-        for ((k, c), m) in jobs.iter().zip(made) {
-            let m = m.into_inner().unwrap().unwrap_or_else(|| Err("it wasn't made".into())).map_err(|e| format!("{}, {}: {e}", c.outfit, c.hair))?;
-            if faces.len() <= *k {
-                faces.push(m.faces);
+        let mut faces: Vec<Option<Faces>> = closets.kinds.iter().map(|_| None).collect();
+        let bodies: Vec<usize> = (0..closets.kinds.len()).map(body_of).collect();
+        let (mut things, mut heads) = (0, 0);
+        for (j, m) in jobs.iter().zip(made) {
+            if let Some(f) = m.faces {
+                faces[j.kind] = Some(f);
+                things += m.keys.iter().filter(|k| k.starts_with("cut_")).count();
+            } else {
+                heads += 1;
             }
             let hero = Hero::for_wardrobe(r, m.file, &mut shared)?;
             let crowd = hero.for_crowds()?;
@@ -392,46 +437,48 @@ impl People {
                     r.add_baked_animation(&f)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            // from further off: light figures, each triangle in one of the wearer's colours
+            let light = match &m.far {
+                Some(f) => {
+                    let mut bend = f.moves(&crowd.skins, &crowd.moves)?;
+                    bend.colors = colors.clone();
+                    let bend = r.add_baked_animation(&bend)?;
+                    let dye = Some(hearth_render::Dye { how: hearth_render::DyeHow::Figure, from: [1.0; 3], to: hearth_render::DyeTo::Person(0) });
+                    Some((bend, Material { color: [1.0; 4], texture: Some(r.add_texture(&f.picture.rgba, f.picture.width, f.picture.height)?), kind: MaterialKind::Toon, roughness: 0.9, double_sided: true, ink: false, shade: Some([0.72, 0.66, 0.76]), dye, ..Material::default() }))
+                }
+                None => None,
+            };
+            let keys_of = |name: &str| key(name).and_then(|k| m.keys.iter().position(|x| *x == k));
             let mut sets = Vec::new();
-            for of in [Part::Outfit, Part::Outfit, Part::Hair, Part::Hair, Part::Ears, Part::Tail, Part::Horns] {
-                let set = r.add_instances(&nowhere)?;
-                let far = sets.len() == OUTFIT + 1 || sets.len() == HAIR + 1;
-                let draws = if far {
-                    // from further off: one light figure, each triangle in one of their colours
-                    let f = if of == Part::Hair { &m.far_hair } else { &m.far_body };
-                    match f {
-                        Some(f) => {
-                            let mut bend = f.moves(&crowd.skins, &crowd.moves)?;
-                            bend.colors = colors.clone();
-                            let bend = r.add_baked_animation(&bend)?;
-                            let dye = Some(hearth_render::Dye { how: hearth_render::DyeHow::Figure, from: [1.0; 3], to: hearth_render::DyeTo::Person(0) });
-                            let material = Material { color: [1.0; 4], texture: Some(r.add_texture(&f.picture.rgba, f.picture.width, f.picture.height)?), kind: MaterialKind::Toon, roughness: 0.9, double_sided: true, ink: false, shade: Some([0.72, 0.66, 0.76]), dye, ..Material::default() };
-                            vec![Instanced { mesh: r.add_mesh(&f.mesh)?, material, set, max_distance: 0.0, min_distance: 0.0, crowd: Some(CrowdDraw::Baked(bend)) }]
-                        }
-                        None => Vec::new(),
+            for (i, _) in m.keys.iter().enumerate() {
+                let close: Vec<CrowdOf> = crowd
+                    .parts
+                    .iter()
+                    .filter(|q| !q.small && keys_of(&q.name) == Some(i))
+                    .map(|q| CrowdOf { mesh: q.simpler.first().copied().unwrap_or(q.mesh), material: q.material, first: 0, count: 0, moves: CrowdDraw::Baked(moves[q.moves]), far: false })
+                    .collect();
+                let mut off = Vec::new();
+                if let (Some(f), Some((bend, material))) = (&m.far, &light) {
+                    if !f.meshes[i].indices.is_empty() {
+                        off.push(CrowdOf { mesh: r.add_mesh(&f.meshes[i])?, material: *material, first: 0, count: 0, moves: CrowdDraw::Baked(*bend), far: true });
                     }
-                } else {
-                    crowd
-                        .parts
-                        .iter()
-                        .filter(|q| !q.small && (part(&q.name) == of || of == Part::Outfit && part(&q.name) == Part::Face))
-                        .map(|q| Instanced { mesh: q.simpler.first().copied().unwrap_or(q.mesh), material: q.material, set, max_distance: 0.0, min_distance: 0.0, crowd: Some(CrowdDraw::Baked(moves[q.moves])) })
-                        .collect()
-                };
-                sets.push((set, draws));
+                }
+                sets.push([close, off]);
             }
-            let places = sets.iter().map(|_| Vec::new()).collect();
-            p.looks.push(Look { hero, crowd, sets, places });
+            let places = sets.iter().map(|_| Default::default()).collect();
+            let key_of = hero.part_names().map(|(_, n)| keys_of(n)).collect();
+            p.looks.push(Look { hero, crowd, key_of, sets, places });
         }
-        for (k, c) in closets.kinds.into_iter().enumerate() {
-            let faces = faces[k].take().ok_or("no faces were kept")?;
-            let near = (0..EACH).map(|_| Ok(Near { who: None, body: None, hair: None, more: None, face: faces.meshes(r)? })).collect::<Result<Vec<_>, String>>()?;
-            let looks = |of: Vec<Garment>| of.into_iter().enumerate().map(|(i, g)| (first[k] + i, g.by)).collect();
-            p.kinds.push(Kind { man: c.man, faces, outfits: looks(c.outfits), hairs: looks(c.hairs), more: first[k], near });
+        for faces in faces {
+            let faces = faces.ok_or("no faces were kept")?;
+            let near = (0..EACH).map(|_| Ok(Near { who: None, worn: Vec::new(), face: faces.meshes(r)? })).collect::<Result<Vec<_>, String>>()?;
+            p.kinds.push(Kind { faces, near });
         }
-        eprintln!("the wardrobe: {}", p.kinds.iter().map(|k| format!("{} outfits and {} heads of hair for {}", k.outfits.len(), k.hairs.len(), if k.man { "men" } else { "women" })).collect::<Vec<_>>().join(", "));
+        let mut different = std::collections::HashSet::new();
+        all.iter().for_each(|q| { different.insert(q.wears.clone()); });
+        eprintln!("the wardrobe: {things} garments, weapons and ways to do hair, {heads} hand-made fringes and backs; {} people, {} different looks before colours", all.len(), different.len());
         for (k, q) in all.iter_mut().enumerate() {
-            q.pace = p.looks[q.outfit].crowd.walk * q.who.size[1] * (0.84 + rnd(k, 2) * 0.32) * if q.who.old { 0.75 } else { 1.0 };
+            q.pace = p.looks[bodies[q.kind]].crowd.walk * q.who.size[1] * (0.84 + rnd(k, 2) * 0.32) * if q.who.old { 0.75 } else { 1.0 };
             q.speed = if matches!(q.does, Does::Stands) { 0.0 } else { q.pace };
         }
         p.all = all;
@@ -510,7 +557,7 @@ impl People {
                 let way = if step.length() > dt * 0.3 { step.y.atan2(step.x) } else { face };
                 p.yaw = turn_to(p.yaw, way, 1.0 - (-dt * 5.0).exp());
             }
-            p.step = (p.step + go / (self.looks[p.outfit].crowd.length * p.who.size[1]).max(0.1)).fract();
+            p.step = (p.step + go / (self.looks[p.wears[0].0].crowd.length * p.who.size[1]).max(0.1)).fract();
             p.breath = (p.breath + dt * 1.5 / TAU).fract();
             if p.floor {
                 if let Does::Rounds { which, along: d } = &p.does {
@@ -545,7 +592,7 @@ impl People {
         let mut moving: Vec<(&mut Hero, f32)> = Vec::new();
         for one in self.kinds.iter_mut().flat_map(|k| k.near.iter_mut()) {
             let Some(p) = one.who.map(|k| &all[k]).filter(|p| p.whole.is_some()) else { continue };
-            for h in [&mut one.body, &mut one.hair, &mut one.more].into_iter().flatten() {
+            for (_, h) in &mut one.worn {
                 // (longer legs, longer steps)
                 moving.push((h, p.speed / p.who.size[1]));
             }
@@ -569,18 +616,21 @@ impl People {
     pub fn dress(&mut self, r: &mut Renderer, most: usize) {
         for _ in 0..most {
             let Some((k, l, i)) = self.wait.pop() else { return };
-            let more = self.kinds[l].more;
             let p = &mut self.all[k];
-            let one = &mut self.kinds[l].near[i];
-            let twin = |look: usize| {
-                let mut h = self.looks[look].hero.twin(p.breath).ok()?;
-                h.take_over(p.step, p.speed > 0.2);
-                h.step(1.0 / 60.0, p.speed / p.who.size[1], 0.0);
-                Some(h)
-            };
-            one.body = twin(p.outfit);
-            one.hair = twin(p.hair);
-            one.more = if p.who.ears || p.who.tail || p.who.horns { twin(more) } else { None };
+            let mut looks: Vec<usize> = p.wears.iter().map(|w| w.0).collect();
+            looks.dedup();
+            looks.sort_unstable();
+            looks.dedup();
+            self.kinds[l].near[i].worn = looks
+                .into_iter()
+                .filter_map(|look| {
+                    let has = &self.looks[look];
+                    let mut h = has.hero.twin_wearing(p.breath, &|k| has.key_of[k].is_some_and(|t| p.wears.contains(&(look, t)))).ok()?;
+                    h.take_over(p.step, p.speed > 0.2);
+                    h.step(1.0 / 60.0, p.speed / p.who.size[1], 0.0);
+                    Some((look, h))
+                })
+                .collect();
             let one = &self.kinds[l].near[i];
             for ((name, mesh), (n, corners)) in one.face.iter().zip(self.kinds[l].faces.shape(&p.who.face)) {
                 debug_assert_eq!(name, n);
@@ -593,35 +643,27 @@ impl People {
     /// The whole characters in front of the eye.
     pub fn draw(&self, eye: Vec3, target: Vec3, skinned: &mut Vec<SkinnedObject>) {
         let ahead = (target - eye).truncate().normalize_or_zero();
-        for (kind, one) in self.kinds.iter().flat_map(|k| k.near.iter().map(move |n| (k, n))) {
+        for one in self.kinds.iter().flat_map(|k| k.near.iter()) {
             let Some(p) = one.who.map(|k| &self.all[k]).filter(|p| p.whole.is_some()) else { continue };
             let d = (p.at - eye).truncate();
             if d.length() > 6.0 && d.normalize().dot(ahead) < 0.5 {
                 continue;
             }
-            let mut draw = |h: &Option<Hero>, look: usize, want: &dyn Fn(Part) -> bool| {
-                let Some(h) = h else { return };
-                let own: Vec<_> = self.looks[look].hero.part_names().map(|(m, _)| m).collect();
-                skinned.extend(h.parts_worn(p.at, p.yaw, d.length(), p.who.size, &p.who.colors, &|k, name| {
-                    let what = part(name);
-                    if !want(what) {
-                        return None;
-                    }
-                    if what == Part::Face { one.face.iter().find(|f| f.0 == name).map(|f| f.1) } else { own.get(k).copied() }
-                }));
-            };
-            draw(&one.body, p.outfit, &|w| matches!(w, Part::Outfit | Part::Face));
-            draw(&one.hair, p.hair, &|w| w == Part::Hair);
-            draw(&one.more, kind.more, &|w| w == Part::Ears && p.who.ears || w == Part::Tail && p.who.tail || w == Part::Horns && p.who.horns);
+            for (_, h) in &one.worn {
+                let own: Vec<_> = h.part_names().map(|(m, _)| m).collect();
+                skinned.extend(h.parts_worn(p.at, p.yaw, d.length(), p.who.size, &p.who.colors, &|k, name| if part(name) == Part::Face { one.face.iter().find(|f| f.0 == name).map(|f| f.1) } else { own.get(k).copied() }));
+            }
         }
     }
 
-    /// Everyone else: their places this frame sent to the card, and what to draw at them.
-    pub fn crowd(&mut self, r: &mut Renderer, eye: Vec3, target: Vec3, out: &mut Vec<Instanced>) {
+    /// Everyone else: their places this frame, and what to draw at them.
+    pub fn crowd(&mut self, r: &mut Renderer, eye: Vec3, target: Vec3, out: &mut Crowds) {
+        out.places.clear();
+        out.draws.clear();
         self.dress(r, 2);
         let ahead = (target - eye).truncate().normalize_or_zero();
         for l in &mut self.looks {
-            l.places.iter_mut().for_each(Vec::clear);
+            l.places.iter_mut().flatten().for_each(Vec::clear);
         }
         for (k, p) in self.all.iter().enumerate().filter(|(_, p)| p.whole.is_none()) {
             let d = (p.at - eye).truncate();
@@ -632,33 +674,22 @@ impl People {
             let far = off > FINE;
             let size = Mat4::from_scale(Vec3::new(p.who.size[0], p.who.size[0], p.who.size[1]));
             let place = Mat4::from_translation(p.at) * Mat4::from_rotation_z(p.yaw + FRAC_PI_2) * size;
-            let mut put = |look: usize, set: usize| {
+            for &(look, thing) in &p.wears {
                 let l = &mut self.looks[look];
+                if l.sets[thing][usize::from(far)].is_empty() {
+                    continue;
+                }
                 let clips = &l.crowd.moves[0].clips;
                 let (clip, through) = if p.speed > 0.2 { (&clips[1], p.step) } else { (&clips[0], p.breath) };
                 // (held at the very moment they're at: their place is sent anew each frame anyway)
-                l.places[set].push(of_person(crowd_place(place * l.crowd.upright, clip, 0.0, through * clip.frames as f32 / hearth_render::crowd::BAKE_FPS), k));
-            };
-            put(p.outfit, OUTFIT + usize::from(far));
-            put(p.hair, HAIR + usize::from(far));
-            let more = self.kinds[p.kind].more;
-            for (has, set) in [(p.who.ears, EARS), (p.who.tail, TAIL), (p.who.horns, HORNS)] {
-                if has && off < FINE * 2.0 {
-                    put(more, set);
-                }
+                l.places[thing][usize::from(far)].push(of_person(crowd_place(place * l.crowd.upright, clip, 0.0, through * clip.frames as f32 / hearth_render::crowd::BAKE_FPS), k));
             }
         }
-        let nowhere = Mat4::from_translation(Vec3::Z * -5000.0) * Mat4::from_scale(Vec3::splat(1e-3));
-        for l in &mut self.looks {
-            for ((set, draws), places) in l.sets.iter().zip(&mut l.places) {
-                if places.is_empty() {
-                    continue;
-                }
-                // (always a whole number of thirty-twos, so the card's buffer is seldom made again)
-                places.resize(places.len().next_multiple_of(32), nowhere);
-                if r.update_instances(*set, places).is_ok() {
-                    out.extend(draws.iter().copied());
-                }
+        for l in &self.looks {
+            for (draws, places) in l.sets.iter().flatten().zip(l.places.iter().flatten()).filter(|(_, p)| !p.is_empty()) {
+                let first = out.places.len() as u32;
+                out.places.extend_from_slice(places);
+                out.draws.extend(draws.iter().map(|d| CrowdOf { first, count: places.len() as u32, ..*d }));
             }
         }
     }
@@ -693,35 +724,25 @@ impl People {
     }
 }
 
-/// A model made ready off the graphics card: its light figures for far off, and its faces if it's its kind's first.
+/// A model made ready off the graphics card: its things, its light figures for far off, and its faces if it has them.
 struct Made {
     file: hearth_assets::ModelFile,
-    far_body: Option<hearth_game::figure::Figure>,
-    far_hair: Option<hearth_game::figure::Figure>,
+    keys: Vec<String>,
+    far: Option<hearth_game::figure::Figures>,
     faces: Option<Faces>,
 }
 
-fn make(c: &Character, first: bool) -> Result<Made, String> {
-    let mut file = Hero::dressed(c, false)?;
-    let tiny = |n: &str| ["lash", "brow", "eye", "highlight", "mouth", "iris"].iter().any(|w| n.contains(w));
-    let far_body = hearth_game::figure::figure(&file, 0.07, &|n| tiny(n) || !matches!(part(n), Part::Outfit | Part::Face));
-    let far_hair = hearth_game::figure::figure(&file, 0.06, &|n| part(n) != Part::Hair);
-    let faces = first.then(|| Faces::new(&file));
-    // (a crowd's cloth at half its size: hundreds of outfits' pictures wouldn't fit otherwise)
-    let cloth: Vec<usize> = file.materials.iter().filter(|m| m.name.to_ascii_lowercase().contains("cloth")).flat_map(|m| [m.texture, m.normal_map, m.emissive_map]).flatten().collect();
-    for i in cloth {
-        let Some(img) = file.images.get_mut(i).filter(|i| i.width >= 2048 && i.height >= 2048) else { continue };
-        let (w, h) = (img.width as usize / 2, img.height as usize / 2);
-        let mut out = Vec::with_capacity(w * h * 4);
-        for y in 0..h {
-            for x in 0..w {
-                for k in 0..4 {
-                    let at = |a: usize, b: usize| img.rgba[((y * 2 + b) * w * 2 + x * 2 + a) * 4 + k] as u32;
-                    out.push(((at(0, 0) + at(1, 0) + at(0, 1) + at(1, 1) + 2) / 4) as u8);
-                }
-            }
+fn make(file: hearth_assets::ModelFile, body: bool) -> Made {
+    let mut keys: Vec<String> = Vec::new();
+    // (a body's own hair goes: everyone's comes from their own head; and a head of hair's body)
+    let mine = |n: &str| key(n).filter(|k| if body { k != "hair" } else { k == "hair" });
+    for m in &file.materials {
+        if let Some(k) = mine(&m.name.to_ascii_lowercase()).filter(|k| !keys.contains(k)) {
+            keys.push(k);
         }
-        (img.rgba, img.width, img.height) = (out, w as u32, h as u32);
     }
-    Ok(Made { file, far_body, far_hair, faces })
+    let tiny = |n: &str| !n.starts_with("cut_") && ["lash", "brow", "eye", "highlight", "mouth", "iris"].iter().any(|w| n.contains(w));
+    let far = hearth_game::figure::figures(&file, if body { 0.040 } else { 0.045 }, keys.len(), &|n| if tiny(n) { None } else { mine(n).and_then(|k| keys.iter().position(|x| *x == k)) });
+    let faces = body.then(|| Faces::new(&file));
+    Made { file, keys, far, faces }
 }

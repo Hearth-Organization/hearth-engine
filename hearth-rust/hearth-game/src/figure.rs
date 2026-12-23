@@ -23,6 +23,19 @@ fn linear(v: u8) -> f32 {
 /// Parts that can be dyed keep only their light and dark, and their dots' alpha says which of the wearer's colours they
 /// take (`hearth_render::DyeHow::Figure`).
 pub fn figure(file: &ModelFile, cell: f32, skip: &dyn Fn(&str) -> bool) -> Option<Figure> {
+    let f = figures(file, cell, 1, &|n| (!skip(n)).then_some(0))?;
+    Some(Figure { mesh: f.meshes.into_iter().next()?, picture: f.picture, bones: f.bones })
+}
+
+/// Many at once from one file (each garment of a wardrobe its own), sharing one picture and one set of bones.
+pub struct Figures {
+    pub meshes: Vec<MeshData>,
+    pub picture: Image,
+    pub bones: Vec<(usize, usize)>,
+}
+
+/// `group`: which of the `many` figures a part belongs to, by its material's name in small letters.
+pub fn figures(file: &ModelFile, cell: f32, many: usize, group: &dyn Fn(&str) -> Option<usize>) -> Option<Figures> {
     let dyes = crate::creator::dyes_of(file);
     #[derive(Default)]
     struct Spot {
@@ -33,19 +46,17 @@ pub fn figure(file: &ModelFile, cell: f32, skip: &dyn Fn(&str) -> bool) -> Optio
         weights: [f32; 4],
     }
     let mut spots: Vec<Spot> = Vec::new();
-    let mut by_cell: HashMap<([i32; 3], [i8; 3], usize), usize> = HashMap::new();
+    let mut by_cell: HashMap<([i32; 3], [i8; 3], usize, usize), usize> = HashMap::new();
     let mut bones: Vec<(usize, usize)> = Vec::new();
     let mut bone_of: HashMap<(usize, usize), u8> = HashMap::new();
-    let mut tris: Vec<([usize; 3], [f32; 3], u8)> = Vec::new();
+    let mut tris: Vec<([usize; 3], [f32; 3], u8, usize)> = Vec::new();
     let mut had: std::collections::HashSet<[usize; 3]> = Default::default();
     for node in &file.nodes {
         let (Some(k), Some(skin)) = (node.mesh, node.skin) else { continue };
         let Some(mesh) = file.meshes.get(k) else { continue };
         for (data, mat) in &mesh.parts {
             let Some(m) = mat.and_then(|m| file.materials.get(m)) else { continue };
-            if data.joints.len() != data.vertices.len() || skip(&m.name.to_ascii_lowercase()) {
-                continue;
-            }
+            let Some(mine) = group(&m.name.to_ascii_lowercase()).filter(|_| data.joints.len() == data.vertices.len()) else { continue };
             let picture = m.texture.and_then(|t| file.images.get(t)).filter(|i| i.width > 0 && i.height > 0);
             // (colour, and how solid)
             let look = |u: f32, v: f32| -> [f32; 4] {
@@ -78,7 +89,7 @@ pub fn figure(file: &ModelFile, cell: f32, skip: &dyn Fn(&str) -> bool) -> Optio
                         let p = Vec3::from(data.vertices[i].pos);
                         let n = Vec3::from(data.vertices[i].normal);
                         // (the two sides of a sleeve or a skirt stay apart)
-                        let key = ((p / cell).round().as_ivec3().to_array(), n.to_array().map(|x| x.round() as i8), skin);
+                        let key = ((p / cell).round().as_ivec3().to_array(), n.to_array().map(|x| x.round() as i8), skin, mine);
                         let at = *by_cell.entry(key).or_insert_with(|| {
                             let mut joints = [0u8; 4];
                             let mut weights = [0.0f32; 4];
@@ -122,9 +133,9 @@ pub fn figure(file: &ModelFile, cell: f32, skip: &dyn Fn(&str) -> bool) -> Optio
                         Some(d) if d.how != DyeHow::Cloth || crate::creator::cloth_keeps(c) < 0.5 => {
                             let slot = if let DyeTo::Person(k) = d.to { k + 1 } else { 0 };
                             let light = if d.how == DyeHow::Ratio { [0, 1, 2].map(|k| c[k] / d.from[k].max(1e-3)) } else { [(luma(c) / luma(d.from).max(1e-3)).clamp(0.12, 2.4); 3] };
-                            (s, light.map(|l| l / 2.5), slot)
+                            (s, light.map(|l| l / 2.5), slot, mine)
                         }
-                        _ => (s, c, 0),
+                        _ => (s, c, 0, mine),
                     });
                 }
             }
@@ -133,16 +144,17 @@ pub fn figure(file: &ModelFile, cell: f32, skip: &dyn Fn(&str) -> bool) -> Optio
     if tris.is_empty() || bones.is_empty() {
         return None;
     }
-    let width = 64u32;
+    let width = if tris.len() > 16_000 { 512u32 } else { 64 };
     let height = (tris.len() as u32).div_ceil(width).next_power_of_two().max(1);
     let mut rgba = vec![255u8; (width * height * 4) as usize];
-    let mut mesh = MeshData::default();
-    for (k, (s, c, slot)) in tris.iter().enumerate() {
+    let mut meshes = vec![MeshData::default(); many];
+    for (k, (s, c, slot, mine)) in tris.iter().enumerate() {
         rgba[k * 4 + 3] = 255 - 16 * slot;
         for a in 0..3 {
             rgba[k * 4 + a] = (c[a].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
         }
         let uv = [(k as u32 % width) as f32 / width as f32 + 0.5 / width as f32, (k as u32 / width) as f32 / height as f32 + 0.5 / height as f32];
+        let mesh = &mut meshes[*mine];
         for i in s {
             let p = &spots[*i];
             mesh.indices.push(mesh.vertices.len() as u32);
@@ -151,10 +163,10 @@ pub fn figure(file: &ModelFile, cell: f32, skip: &dyn Fn(&str) -> bool) -> Optio
             mesh.weights.push(p.weights);
         }
     }
-    Some(Figure { mesh, picture: Image { rgba, width, height }, bones })
+    Some(Figures { meshes, picture: Image { rgba, width, height }, bones })
 }
 
-impl Figure {
+impl Figures {
     /// The character's recorded moves (`skins`: which skin each of `moves` is for) for this figure's own bones.
     pub fn moves(&self, skins: &[usize], moves: &[BakedFrames]) -> Result<BakedFrames, String> {
         let first = moves.first().ok_or("no moves were recorded")?;
@@ -175,6 +187,12 @@ impl Figure {
             out.push_clip(&clip.name, frames)?;
         }
         Ok(out)
+    }
+}
+
+impl Figure {
+    pub fn moves(&self, skins: &[usize], moves: &[BakedFrames]) -> Result<BakedFrames, String> {
+        Figures { meshes: Vec::new(), picture: Image { rgba: Vec::new(), width: 0, height: 0 }, bones: self.bones.clone() }.moves(skins, moves)
     }
 }
 
