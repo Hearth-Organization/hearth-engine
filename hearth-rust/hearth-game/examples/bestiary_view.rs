@@ -14,7 +14,14 @@ struct List {
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let num = |k: &str, d: f32| std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d);
+    // (`folk`: the forms the character maker makes instead)
     let list: List = serde_json::from_str(&std::fs::read_to_string(&a[1]).expect("the monsters")).expect("the monsters");
+    if a[2] == "folk" {
+        for f in list.forms.iter().filter(|f| bestiary::person(f).is_some()) {
+            println!("{}", f.name);
+        }
+        return;
+    }
     let every = num("EVERY", 1.0).max(1.0) as usize;
     let mut want: Vec<&Form> = Vec::new();
     for n in &a[3..] {
@@ -37,7 +44,7 @@ fn main() {
     let t0 = std::time::Instant::now();
     let made: Vec<bestiary::Monster> = want.iter().map(|f| bestiary::make(f, num("FINE", 90.0) as u32)).collect();
     println!("made {} in {:.1} s", made.len(), t0.elapsed().as_secs_f32());
-    let (gap, deep) = (1.30, 1.75);
+    let (gap, deep) = (1.30, num("DEEP", 1.75));
     for (k, m) in made.iter().enumerate() {
         println!("{:2} {}: {} triangles, {} bones", k + 1, want[k].name, m.mesh.indices.len() / 3, m.moves.bones);
         let big = if real { 0.12 } else { 1.0 / (want[k].size_ft * 0.3048) };

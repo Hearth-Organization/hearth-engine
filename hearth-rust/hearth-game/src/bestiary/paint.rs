@@ -207,7 +207,11 @@ impl Paint {
             coat = Coat::Stripes;
         }
         // each its own shade
-        let main = (main * d.from(0.90, 1.10)).clamp(Vec3::ZERO, Vec3::ONE);
+        let main = (main.lerp(mark, d.from(0.0, 0.26)) * d.from(0.78, 1.18)).clamp(Vec3::ZERO, Vec3::ONE);
+        let pale = (pale.lerp(main, d.from(0.0, 0.35)) * d.from(0.92, 1.06)).clamp(Vec3::ZERO, Vec3::ONE);
+        if matches!(coat, Coat::Plain | Coat::Spots | Coat::Stripes) && matches!(f.body.as_str(), "beast" | "small-beast" | "serpent") && d.unit() < 0.55 {
+            coat = [Coat::Plain, Coat::Spots, Coat::Stripes, Coat::Marble][(d.unit() * 3.99) as usize];
+        }
         let glow = if marks > 0.0 { mark } else { mark.lerp(Vec3::ONE, 0.3) };
         let eye = hex([0xffd040, 0xff5040, 0x60e0a0, 0x60b0ff, 0xd070ff, 0xf09030][(d.unit() * 5.99) as usize]);
         let cloth = hex([0x8a3a2c, 0x46628a, 0x6a5638, 0x5a4270, 0x3f6a4c, 0x8a6a30, 0x3a3c48, 0xb09a78][(d.unit() * 7.99) as usize]);

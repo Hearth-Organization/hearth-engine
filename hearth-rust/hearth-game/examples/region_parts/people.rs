@@ -213,6 +213,24 @@ struct Base {
 }
 
 /// Who stands where.
+pub struct Known {
+    pub at: Vec3,
+    pub yaw: f32,
+    pub name: String,
+    pub trade: String,
+    pub says: Vec<String>,
+    pub people: hearth_game::folk::People,
+    pub man: bool,
+    pub old: bool,
+    /// Their own colours: which (`creator::slot`), linear.
+    pub colors: Vec<(u8, [f32; 3])>,
+    /// guard, court or folk: what they're dressed in; a cloak over it.
+    pub role: String,
+    pub cloak: bool,
+    pub tall: f32,
+}
+
+/// Somebody standing about.
 pub struct Stand {
     pub at: Vec3,
     pub yaw: f32,
@@ -274,7 +292,7 @@ pub fn rnd(k: usize, salt: u64) -> f32 {
 impl People {
     /// `rounds`: walks, and how many people are on each. `strollers`: how many are out on each town's `streets` (some of them
     /// standing about in twos and threes).
-    pub fn gather(r: &mut Renderer, file: &str, continent: &str, land: &Land, seed: u64, stand: &[Stand], rounds: Vec<Round>, mut streets: Vec<Street>, strollers: &[usize], strangers: &[(super::monsters::Place, hearth_game::bestiary::Form, hearth_game::bestiary::Like)]) -> Result<People, String> {
+    pub fn gather(r: &mut Renderer, file: &str, continent: &str, land: &Land, seed: u64, stand: &[Stand], rounds: Vec<Round>, mut streets: Vec<Street>, strollers: &[usize], strangers: &[(super::monsters::Place, hearth_game::bestiary::Form, hearth_game::bestiary::Like)], known: &[Known]) -> Result<People, String> {
         let closets: Wardrobe = serde_json::from_str(&std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?).map_err(|e| format!("{file}: {e}"))?;
         // the models: each kind's body with every design the town has, each fringe and each back of the head
         struct Job {
@@ -319,7 +337,7 @@ impl People {
         let closet_of = |man: bool| closets.kinds.iter().position(|c| c.man == man).unwrap_or(0);
         let looks_of = |kind: usize, front: bool| -> Vec<usize> { jobs.iter().enumerate().filter(|(_, j)| j.kind == kind && j.hair.as_ref().is_some_and(|h| h.0 == front)).map(|(i, _)| i).collect() };
         let body_of = |kind: usize| jobs.iter().position(|j| j.kind == kind && j.hair.is_none()).unwrap_or(0);
-        let add = |all: &mut Vec<Person>, at: Vec3, yaw: f32, does: Does, role: &str, floor: bool, like: Option<(&hearth_game::bestiary::Form, &hearth_game::bestiary::Like)>| {
+        let add = |all: &mut Vec<Person>, at: Vec3, yaw: f32, does: Does, role: &str, floor: bool, like: Option<(&hearth_game::bestiary::Form, &hearth_game::bestiary::Like)>, known: Option<&Known>| {
             let k = all.len();
             let number = seed.wrapping_mul(1_000_003).wrapping_add(k as u64);
             let trade = match role { "guard" => Some("of the watch"), "court" => Some("of the castle"), "sells" => Some("trader"), _ => None };
@@ -340,6 +358,23 @@ impl People {
                 who.size = [who.size[0] * l.tall, l.tall];
                 (who.name, who.trade) = (f.name.clone(), format!("{} kind", f.track.to_ascii_lowercase()));
             }
+            if let Some(q) = known {
+                for j in 1..400u64 {
+                    if who.man == q.man && who.old == q.old && (who.people == q.people || j > 200) {
+                        break;
+                    }
+                    who = Someone::new(number ^ (j << 40), land, trade);
+                }
+                use hearth_game::folk::People as P;
+                let beast = q.people == P::Beastfolk;
+                (who.people, who.ears, who.tail, who.horns) = (q.people, beast, beast, q.people == P::Demon);
+                who.face.ear_point = match q.people { P::Elf => 1.1, P::Demon => 0.6, _ => 0.0 };
+                for (s, c) in &q.colors {
+                    who.colors[*s as usize] = *c;
+                }
+                who.size = [who.size[0] * q.tall, who.size[1] * q.tall];
+                (who.name, who.trade, who.says) = (q.name.clone(), q.trade.clone(), q.says.clone());
+            }
             let mut d = Dice::new(number ^ 0xC107_4E5);
             let kind = closet_of(who.man);
             let body = body_of(kind);
@@ -348,7 +383,10 @@ impl People {
             // (deep skin goes with locs, curls and rows more often)
             let c = who.colors[hearth_game::creator::slot::SKIN as usize];
             let dark = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] < 0.24;
-            let (head, more) = shop.hair(&mut d, dark, role == "guard");
+            if known.is_some_and(|q| q.cloak) && !names.iter().any(|n| n.starts_with("cloaks")) {
+                names.extend(shop.all().into_iter().find(|n| n.starts_with("cloaks")));
+            }
+            let (head, more) = shop.hair(&mut d, dark, role == "guard" && known.is_none());
             names.extend(more);
             let covers: Vec<&str> = names.iter().filter_map(|n| hearth_charmaker::garments::item(n)).flat_map(|i| i.covers).collect();
             let mut wears: Vec<(usize, usize)> = Vec::new();
@@ -375,7 +413,7 @@ impl People {
                     wears.extend(find(body, k));
                 }
             }
-            if role == "guard" && like.is_none() {
+            if role == "guard" && like.is_none() && known.is_none() {
                 // the watch in their town's colours
                 let mut t = Dice::new(seed);
                 let town = Someone::new(t.unit().to_bits() as u64, land, None);
@@ -387,14 +425,14 @@ impl People {
         };
         join(&mut streets);
         for (k, s) in stand.iter().enumerate() {
-            add(&mut all, s.at, s.yaw + if s.guard { 0.0 } else { (rnd(k, 5) - 0.5) * 0.5 }, Does::Stands, if s.guard { "guard" } else if s.floor { "court" } else { "folk" }, s.floor, None);
+            add(&mut all, s.at, s.yaw + if s.guard { 0.0 } else { (rnd(k, 5) - 0.5) * 0.5 }, Does::Stands, if s.guard { "guard" } else if s.floor { "court" } else { "folk" }, s.floor, None, None);
         }
         for (which, r) in rounds.iter().enumerate() {
             let (round, n) = (&r.line, r.people);
             for i in 0..n {
                 let d = long(round) * (i as f32 + rnd(all.len(), 6) * 0.6) / n as f32;
                 let (a, b) = (along(round, d), along(round, d + 0.5));
-                add(&mut all, a, (b.y - a.y).atan2(b.x - a.x), Does::Rounds { which, along: d }, if r.floor { "court" } else { "folk" }, r.floor, None);
+                add(&mut all, a, (b.y - a.y).atan2(b.x - a.x), Does::Rounds { which, along: d }, if r.floor { "court" } else { "folk" }, r.floor, None, None);
             }
         }
         // the streets: by their length, wider ones busier
@@ -419,20 +457,23 @@ impl People {
                 for i in 0..many {
                     let a = from + i as f32 / many as f32 * TAU;
                     let q = c + Vec2::new(a.cos(), a.sin()) * (0.42 + 0.09 * many as f32);
-                    add(&mut all, q.extend(0.0), a + PI, Does::Stands, "folk", false, None);
+                    add(&mut all, q.extend(0.0), a + PI, Does::Stands, "folk", false, None, None);
                 }
                 n += many;
             } else {
                 let way = if rnd(k, 11) < 0.5 { 1.0 } else { -1.0 };
                 let side = room * (0.18 + 0.8 * rnd(k, 13));
                 let q = at + right * way * side;
-                add(&mut all, q.extend(0.0), (on.y * way).atan2(on.x * way), Does::Street { which, along: d, way, side }, "folk", false, None);
+                add(&mut all, q.extend(0.0), (on.y * way).atan2(on.x * way), Does::Street { which, along: d, way, side }, "folk", false, None, None);
                 n += 1;
             }
         }
         }
         for (p, f, l) in strangers {
-            add(&mut all, p.at, p.yaw, Does::Stands, if l.fights { "guard" } else if l.court { "court" } else { "folk" }, p.floor, Some((f, l)));
+            add(&mut all, p.at, p.yaw, Does::Stands, if l.fights { "guard" } else if l.court { "court" } else { "folk" }, p.floor, Some((f, l)), None);
+        }
+        for q in known {
+            add(&mut all, q.at, q.yaw, Does::Stands, &q.role, false, None, Some(q));
         }
         // everything onto the graphics card, everyone's colours with it
         let colors: Vec<[f32; 3]> = all.iter().flat_map(|q| q.who.colors).collect();

@@ -46,6 +46,12 @@ pub(super) enum Face {
 
 /// Gives back (hips, chest, head) bones.
 pub(super) fn two(b: &mut Body, w: &mut Way, q: &Two, parent: Option<usize>) -> [usize; 3] {
+    // (each its own build)
+    let q = &{
+        let mut by = |v: f32, much: f32| v * w.d.from(1.0 - much, 1.0 + much);
+        let much = if parent.is_some() { 0.05 } else { 0.13 };
+        Two { head: by(q.head, 0.07), broad: by(q.broad, much), belly: by(q.belly, much * 1.3), limb: by(q.limb, much), hunch: by(q.hunch, 0.4), ..*q }
+    };
     b.melt = if q.rocky { 0.012 } else if q.bony { 0.016 } else { 0.032 };
     let hip_z = q.waist_up.unwrap_or(q.legs);
     let top = 1.0 - q.head * 1.05;

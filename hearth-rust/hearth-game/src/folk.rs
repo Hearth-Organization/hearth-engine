@@ -198,6 +198,8 @@ pub struct Someone {
     pub old: bool,
     pub name: String,
     pub trade: String,
+    /// What they have to say (somebody known for something); empty: small talk (`talk`).
+    pub says: Vec<String>,
 }
 
 fn color(hex: u32) -> [f32; 3] {
@@ -325,7 +327,25 @@ impl Someone {
         }
         let name = format!("{} {}", d.pick(if man { land.men } else { land.women }), d.pick(land.families));
         let trade = trade.map(str::to_string).unwrap_or_else(|| if old && d.chance(0.4) { "elder".into() } else { d.pick(TRADES).to_string() });
-        Someone { people, man, colors, face, size: [up.sqrt() * wide, up], ears: people == People::Beastfolk, tail: people == People::Beastfolk || people == People::Demon && d.chance(0.6), horns: people == People::Demon, old, name, trade }
+        Someone { people, man, colors, face, size: [up.sqrt() * wide, up], ears: people == People::Beastfolk, tail: people == People::Beastfolk || people == People::Demon && d.chance(0.6), horns: people == People::Demon, old, name, trade, says: Vec::new() }
+    }
+
+    /// What they say the `time`th time they're spoken to.
+    pub fn talk(&self, time: usize) -> &str {
+        if !self.says.is_empty() {
+            return &self.says[time % self.says.len()];
+        }
+        let own = self.name.bytes().chain(self.trade.bytes()).fold(17usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize));
+        let of: &[&str] = match self.trade.as_str() {
+            "of the watch" => &["Keep your blade in its sheath and we'll get on fine.", "Quiet watch. I like a quiet watch.", "Something howled past the wall last night. Something big.", "Move along, please. Unless you're lost. Are you lost?", "I had a perfectly good knee until this job. Now I have two bad ones."],
+            "of the castle" => &["You may look at the tapestries. You may not touch the tapestries.", "The court is in a mood today. Walk softly.", "There are four hundred steps to the top. I have counted. Daily.", "If anyone asks, I was here the whole time."],
+            "trader" => &["Fresh this morning! Well. This week.", "For you? The same price as for everyone. It's a good price.", "Touch it, smell it, buy it. In that order.", "I had one just like it yesterday. Sold it to somebody with a cape.", "No refunds on potions. You know why."],
+            "innkeeper" => &["Beds upstairs, trouble outside.", "Stew's hot. Don't ask, just eat it.", "The table in the corner's taken. It's always taken. Hooded fellow."],
+            "elder" => &["In my day the monsters had manners.", "I was at the wall when it held. Remind me to tell you. Remind me who you are, too.", "Sit a while. Nobody sits any more."],
+            _ => &["Lovely sky, isn't it? It's always a lovely sky here.", "You're not from here. It's the boots.", "They say there's a door in a field that opens one day in seven. I've never seen it.", "My cousin found a lamp-lit bath house over a red bridge. Couldn't find it again.", "If a slime follows you home, that's that. It's your slime now.", "I could have been an adventurer. I have the hat.", "Did you see the lights over the old ruins? No? Me neither, then.", "Watch the camps past the fields. They've been drumming.", "Some fool paid gold for a ball of blue glass. Said there were seven.", "I'm late. I'm always late. Good morning!", "You look like someone about to do something loud.", "Never trust a chest in an empty room. That's just sense.", "The labyrinth goes down for ever. My brother-in-law said so. He's still down there.", "Somebody sang at my window all night. Beautiful. Get them to stop."],
+        };
+        // (each has two or three things to say, their own)
+        of[(own + time % 3) % of.len()]
     }
 }
 

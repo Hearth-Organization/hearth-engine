@@ -9,7 +9,7 @@ pub const ALL: [&str; 24] = ["mausoleum", "kicked-wall", "bath-house", "walking-
 /// One of them by name; `seed` also says which, where there are several (the star marbles: how many stars).
 pub fn egg(name: &str, seed: u64) -> Option<Lair> {
     let mut m = Make { b: Builder::new(), s: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1, spots: Vec::new(), fires: Vec::new() };
-    let mut tints: Vec<(Surface, [f32; 3])> = vec![(Surface::Glass, [0.035, 0.03, 0.04])];
+    let mut tints: Vec<(Surface, [f32; 3])> = vec![(Surface::Glass, [0.035, 0.03, 0.04]), (Surface::Frame, [0.86, 0.80, 0.68])];
     let v = vec3;
     let up = Vec3::Z;
     let radius = match name {
@@ -424,7 +424,7 @@ pub fn egg(name: &str, seed: u64) -> Option<Lair> {
         // a steaming pool in the rocks, buckets, towels, and a flag on it
         "hot-spring" => {
             tints.extend([(Surface::Slate, [0.10, 0.50, 0.56]), (Surface::Awning, [0.85, 0.25, 0.20])]);
-            m.b.cyl(Surface::Slate, -up * 0.2, 5.2, 0.48, 36, true);
+            m.b.cyl(Surface::Slate, -up * 0.6, 5.2, 1.05, 36, true);
             for k in 0..30 {
                 let (a, z) = (k as f32 / 30.0 * TAU, m.r(0.5, 1.15));
                 let q = m.r(5.2, 5.9);
@@ -444,7 +444,7 @@ pub fn egg(name: &str, seed: u64) -> Option<Lair> {
             m.b.boxa(Surface::Door, v(-7.6, 7.45, 0.2), v(7.4, 7.55, 2.1));
             // those already in: only their heads and backs out of the water
             for k in 0..4 {
-                m.spots.push((round(k as f32 * 1.4 + 0.5, 3.0) + up * 0.05, k as f32 * 1.4 + 0.5 + PI));
+                m.spots.push((round(k as f32 * 1.4 + 0.5, 3.0) + up * 0.22, k as f32 * 1.4 + 0.5 + PI));
             }
             8.5
         }

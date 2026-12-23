@@ -69,6 +69,7 @@ pub(super) fn wing(b: &mut Body, parent: usize, at: Vec3, s: f32, long: f32, kin
 }
 
 /// Four-footed: wolves, foxes, hares, rats, boars; low and splayed: lizards, drakes; with wings and a long neck: dragons.
+#[derive(Clone, Copy)]
 pub(super) struct Four {
     pub long: f32,
     pub deep: f32,
@@ -90,11 +91,78 @@ pub(super) struct Four {
     pub mane: f32,
     pub bony: bool,
     pub slit: bool,
+    /// How long its horns and ears are, against the usual.
+    pub horn: f32,
+    pub ear: f32,
 }
 
-pub(super) const HOUND: Four = Four { long: 0.66, deep: 0.155, legs: 0.36, splay: 0.0, neck: 0.18, head: 0.17, snout: 0.62, ears: 0, tails: 1, tail: 0.38, bushy: 0.42, horns: 0, spines: false, wings: None, mane: 0.0, bony: false, slit: false };
+pub(super) const HOUND: Four = Four { long: 0.66, deep: 0.155, legs: 0.36, splay: 0.0, neck: 0.18, head: 0.17, snout: 0.62, ears: 0, tails: 1, tail: 0.38, bushy: 0.42, horns: 0, spines: false, wings: None, mane: 0.0, bony: false, slit: false, horn: 1.0, ear: 1.0 };
+
+/// Each form its own animal: its proportions, and what the years have given it.
+fn own(w: &mut Way, q: &Four) -> Four {
+    let d = &mut w.d;
+    let mut by = |v: f32, much: f32| v * d.from(1.0 - much, 1.0 + much);
+    Four { long: by(q.long, 0.13), deep: by(q.deep, 0.14), legs: by(q.legs, 0.20), neck: by(q.neck, 0.22), head: by(q.head, 0.10), snout: by(q.snout, 0.22), tail: by(q.tail, 0.22), bushy: by(q.bushy, 0.22), mane: by(q.mane, 0.35), horn: by(q.horn * mix(0.70, 1.75, w.t), 0.25), ear: by(q.ear, 0.28), ..*q }
+}
+
+/// What a beast grows as it rises: a ruff, plates down its back, spikes at the shoulder, a second pair of horns, a gem.
+fn risen(b: &mut Body, w: &mut Way, q: &Four, chest: usize, root: usize, head: usize, face: Vec3, hip_z: f32) {
+    let (l, r, h, st) = (q.long, q.deep, q.head, w.f.stage);
+    // (foxes and hares stay graceful)
+    let fair = matches!(w.f.track.as_str(), "Tails" | "Moonhop" | "Shrine") || w.f.body == "spirit";
+    let pick = w.d.unit();
+    if st >= 4 && q.mane <= 0.05 && !q.bony && q.splay < 0.2 && (fair || pick < 0.6) {
+        // a ruff of tufts at its breast
+        for k in 0..7 {
+            let a = (k as f32 / 6.0 - 0.5) * 2.6;
+            let c = vec3(a.sin() * r * 0.62, -l * 0.30 - r * 0.62, hip_z + r * 0.15 - (1.0 - a.cos()) * r * 0.1);
+            b.lump(chest, PALE, c, r * 0.30, c + vec3(a.sin() * r * 0.34, -r * 0.20, -r * mix(0.55, 0.95, w.t)), r * 0.05);
+        }
+    }
+    if st >= 6 && !fair && !q.bony && w.d.unit() < 0.5 {
+        // plates, overlapping, from the neck to the hips
+        let n = 4 + (st / 5) as usize;
+        for k in 0..n {
+            let t = k as f32 / (n - 1) as f32;
+            let c = vec3(0.0, mix(-l * 0.34, l * 0.40, t), hip_z + r * mix(0.55, 0.30, t));
+            let turn = Quat::from_rotation_x(0.30);
+            b.egg(if t < 0.5 { chest } else { root }, if pick < 0.5 { DARK } else { BONE }, c, vec3(r * 0.86, l * 0.55 / n as f32 * 1.35, r * 0.62), turn);
+        }
+    }
+    if st >= 9 && !fair && w.d.unit() < 0.6 {
+        let n = 1 + (st / 6) as usize;
+        for s in [-1.0f32, 1.0] {
+            for k in 0..n {
+                let p = vec3(s * r * 0.72, -l * 0.30 + k as f32 * r * 0.42, hip_z + r * 0.42);
+                let long = r * mix(0.7, 1.5, w.t) * (1.0 - 0.18 * k as f32);
+                b.horn(chest, BONE, p, p + vec3(s * long * 0.6, 0.05 * long, long * 0.35), p + vec3(s * long * 0.8, long * 0.35, long), r * 0.17);
+            }
+        }
+    }
+    if st >= 8 && q.horns != 1 && !fair && w.d.unit() < 0.45 {
+        for s in [-1.0f32, 1.0] {
+            let p = face + vec3(s * h * 0.55, h * 0.12, h * 0.25);
+            b.horn(head, BONE, p, p + vec3(s * 0.45, 0.25, -0.05) * h * q.horn, p + vec3(s * 0.55, -0.35, -0.10) * h * q.horn, h * 0.13);
+        }
+    }
+    if fair && st >= 7 || st >= 13 {
+        // a gem on its brow
+        b.egg(head, GLOW, face + vec3(0.0, -h * 0.55, h * 0.52), vec3(0.085, 0.06, 0.13) * h, Quat::IDENTITY);
+    }
+    if fair && st >= 9 {
+        // lights that keep it company
+        for k in 0..(st / 3).min(6) {
+            let a = k as f32 / (st / 3).min(6) as f32 * TAU;
+            let c = vec3(a.cos() * l * 0.62, a.sin() * l * 0.66, hip_z + r * 1.5 + 0.05 * (k as f32 * 2.1).sin());
+            let j = b.bone(Some(root), c);
+            b.slide(j, Z, 0.03, 0.03, k as f32 * 0.17, 1.0);
+            b.egg(j, GLOW, c, vec3(0.018, 0.018, 0.030), Quat::IDENTITY);
+        }
+    }
+}
 
 pub(super) fn four(b: &mut Body, w: &mut Way, q: &Four) {
+    let q = &own(w, q);
     b.melt = if q.bony { 0.018 } else { 0.05 };
     let (l, r) = (q.long, q.deep);
     let hip_z = q.legs + r * 0.55;
@@ -147,7 +215,9 @@ pub(super) fn four(b: &mut Body, w: &mut Way, q: &Four) {
     let half = (r + h) * 0.31 * thin;
     b.lump(neck, MAIN, base, r * 0.62 * thin, m, half);
     b.lump(mid, MAIN, m, half, top, h * 0.62 * thin);
-    muzzle(b, w, q, head, top + vec3(0.0, -h * 0.25, h * 0.15), h);
+    let face = top + vec3(0.0, -h * 0.25, h * 0.15);
+    muzzle(b, w, q, head, face, h);
+    risen(b, w, q, chest, root, head, face, hip_z);
     // the legs: a trot, corner to corner
     for (k, (s, front)) in [(-1.0f32, true), (1.0, false), (1.0, true), (-1.0, false)].into_iter().enumerate() {
         let out = r * mix(0.62, 0.85, q.splay);
@@ -240,15 +310,15 @@ fn muzzle(b: &mut Body, w: &mut Way, q: &Four, head: usize, face: Vec3, h: f32) 
         let e = face + vec3(s * h * 0.42, h * 0.10, h * 0.55);
         match q.ears {
             0 => {
-                let up = e + vec3(s * h * 0.20, h * 0.06, h * 0.75);
+                let up = e + vec3(s * h * 0.20, h * 0.06, h * 0.75 * q.ear);
                 b.sheet(head, MAIN, 5, 5, h * 0.05, &|i, j| e.lerp(up, i) + X * (j - 0.5) * h * 0.55 * (1.0 - i) + Y * h * 0.10 * ((j - 0.5) * 2.0).powi(2));
                 b.sheet(head, DARK, 4, 4, h * 0.02, &|i, j| (e - Y * h * 0.09).lerp(up - Y * h * 0.04, i * 0.8) + X * (j - 0.5) * h * 0.30 * (1.0 - i) + Y * h * 0.06 * ((j - 0.5) * 2.0).powi(2));
             }
             1 => {
                 let k = b.bone(Some(head), e);
                 b.turn(k, X, 0.10, 0.16, 0.4, 1.0);
-                b.lump(k, MAIN, e, h * 0.17, e + vec3(s * h * 0.18, h * 0.35, h * 1.35), h * 0.13);
-                b.lump(k, PALE, e + vec3(s * h * 0.02, -h * 0.10, h * 0.2), h * 0.09, e + vec3(s * h * 0.17, h * 0.22, h * 1.2), h * 0.07);
+                b.lump(k, MAIN, e, h * 0.17, e + vec3(s * h * 0.18, h * 0.35, h * 1.35 * q.ear), h * 0.13);
+                b.lump(k, PALE, e + vec3(s * h * 0.02, -h * 0.10, h * 0.2), h * 0.09, e + vec3(s * h * 0.17, h * 0.22, h * 1.2 * q.ear), h * 0.07);
             }
             2 => {
                 let lay = Quat::from_rotation_z(-s * 0.4);
@@ -258,8 +328,8 @@ fn muzzle(b: &mut Body, w: &mut Way, q: &Four, head: usize, face: Vec3, h: f32) 
             _ => {}
         }
         match q.horns {
-            1 if s > 0.0 => b.horn(head, ACCENT, face + vec3(0.0, -h * 0.35, h * 0.55), face + vec3(0.0, -h * 0.55, h * 1.1), face + vec3(0.0, -h * 0.60, h * 1.9), h * 0.13),
-            2 => b.horn(head, BONE, face + vec3(s * h * 0.32, h * 0.05, h * 0.52), face + vec3(s * h * 0.65, h * 0.75, h * 0.95), face + vec3(s * h * 0.75, h * 1.40, h * 0.95), h * 0.16),
+            1 if s > 0.0 => b.horn(head, ACCENT, face + vec3(0.0, -h * 0.35, h * 0.55), face + vec3(0.0, -h * 0.55, h * (0.55 + 0.55 * q.horn)), face + vec3(0.0, -h * 0.60, h * (0.55 + 1.35 * q.horn)), h * 0.13 * q.horn.sqrt()),
+            2 => b.horn(head, BONE, face + vec3(s * h * 0.32, h * 0.05, h * 0.52), face + vec3(s * h * 0.32, h * 0.05, h * 0.52) + vec3(s * 0.33, 0.70, 0.43) * h * q.horn, face + vec3(s * h * 0.32, h * 0.05, h * 0.52) + vec3(s * 0.43, 1.35, 0.43) * h * q.horn, h * 0.16 * q.horn.sqrt()),
             3 => {
                 let p = face + vec3(s * h * 0.35, h * 0.10, h * 0.55);
                 b.horn(head, BONE, p, p + vec3(s * 0.7, 0.2, 0.6) * h, p + vec3(s * 0.6, 0.3, 1.7) * h, h * 0.13);
@@ -270,7 +340,7 @@ fn muzzle(b: &mut Body, w: &mut Way, q: &Four, head: usize, face: Vec3, h: f32) 
             }
             4 => {
                 let p = nose + vec3(s * h * 0.22, h * 0.20, 0.0);
-                b.horn(jaw, BONE, p, p + vec3(s * 0.35, -0.2, 0.1) * h, p + vec3(s * 0.25, -0.35, 0.65) * h, h * 0.09);
+                b.horn(jaw, BONE, p, p + vec3(s * 0.35, -0.2, 0.1) * h * q.horn, p + vec3(s * 0.25, -0.35, 0.65) * h * q.horn, h * 0.09);
             }
             _ => {}
         }
@@ -617,9 +687,9 @@ pub(super) fn sculpt(b: &mut Body, w: &mut Way) {
                     let said = [("two", 2), ("three", 3), ("five", 5), ("seven", 7), ("nine", 9), ("celestial", 9)].iter().find(|(s, _)| w.name.contains(s)).map(|s| s.1);
                     Four { long: 0.52, deep: 0.13, legs: 0.24, head: 0.16, snout: 0.75, tails: said.unwrap_or(if st > 4 { (st / 2).min(9) } else { 1 }), tail: 0.45, bushy: 0.85, ..HOUND }
                 }
-                "Horn" | "Moonhop" if st < 8 => Four { long: 0.40, deep: 0.17, legs: 0.16, neck: 0.10, snout: 0.15, ears: 1, tail: 0.08, bushy: 0.8, horns: if f.track != "Horn" { 0 } else if w.has(&["jackalope"]) { 3 } else { 1 }, ..HOUND },
-                "Horn" => Four { long: 0.66, deep: 0.27, legs: 0.24, neck: 0.08, head: 0.22, snout: 0.45, ears: 2, tail: 0.25, bushy: 0.0, horns: if st % 2 == 0 { 2 } else { 4 }, spines: true, mane: 0.9, ..HOUND },
-                "Moonhop" => Four { long: 0.46, legs: 0.24, neck: 0.14, snout: 0.2, ears: 1, tail: 0.10, bushy: 0.9, horns: 3, ..HOUND },
+                "Horn" | "Moonhop" if st < 8 => Four { long: 0.40, deep: 0.17, legs: 0.16, neck: 0.10, snout: 0.15, ears: 1, tail: 0.06, bushy: 0.42, horns: if f.track != "Horn" { 0 } else if w.has(&["jackalope"]) { 3 } else { 1 }, ..HOUND },
+                "Horn" => Four { long: 0.66, deep: 0.27, legs: 0.24, neck: 0.08, head: 0.22, snout: 0.45, ears: 2, tail: 0.25, bushy: 0.0, horns: [2, 4, 1, 2, 3][st as usize % 5], spines: st % 3 != 1, mane: if st % 3 == 0 { 0.9 } else { 0.35 }, ..HOUND },
+                "Moonhop" => Four { long: 0.46, legs: 0.24, neck: 0.14, snout: 0.2, ears: 1, tail: 0.08, bushy: 0.50, horns: 3, ..HOUND },
                 "Plague" => Four { long: 0.56, deep: 0.18, legs: 0.13, neck: 0.06, snout: 0.85, ears: 2, tail: 0.55, bushy: 0.0, spines: t > 0.3, ..HOUND },
                 "Vermin" => Four { tail: 0.45, bushy: 0.0, spines: t > 0.3, horns: if t > 0.35 { 2 } else { 0 }, bony: true, ..HOUND },
                 _ => Four { mane: smooth(0.15, 0.5, t), deep: 0.155 + 0.03 * t, spines: w.has(&["fang", "fenrir", "king"]), ..HOUND },

@@ -224,6 +224,44 @@ struct LairSpot {
     folk: Vec<(String, u32)>,
 }
 
+/// Somebody worth meeting.
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct KnownSpot {
+    name: String,
+    trade: String,
+    says: Vec<String>,
+    /// The hidden thing or lair they're at, or `market` (the first town's), and feet from its middle (its way round).
+    by: String,
+    off: [f64; 2],
+    /// Degrees, from facing out to the south.
+    turn: f64,
+    /// human, elf, dwarf, beastfolk, demon.
+    people: String,
+    man: bool,
+    old: bool,
+    /// skin, hair, eyes, cloth, second, bottom, shoes, horns: "#rrggbb".
+    colors: std::collections::BTreeMap<String, String>,
+    role: String,
+    cloak: bool,
+    tall: f64,
+}
+
+impl KnownSpot {
+    /// Where they stand (metres) and which way they look.
+    fn place(&self, land: &Land) -> Option<([f64; 2], f64)> {
+        let (c, turn) = if self.by == "market" {
+            let m = land.f.towns.first()?.markets.first()?;
+            ([m.at[0], m.at[1] - m.size[1] / 2.0], 0.0)
+        } else {
+            let l = land.f.lairs.iter().find(|l| l.name == self.by)?;
+            (l.at, l.facing.to_radians())
+        };
+        let (s, k) = turn.sin_cos();
+        Some(([(c[0] + self.off[0] * k - self.off[1] * s) * FT, (c[1] + self.off[0] * s + self.off[1] * k) * FT], turn + (self.turn - 90.0).to_radians()))
+    }
+}
+
 /// Monsters out in the open: so many, roaming within `radius` feet.
 #[derive(Deserialize, Default, Clone)]
 #[serde(default)]
@@ -411,6 +449,8 @@ struct RegionFile {
     /// Hidden things for those who look; they settle after the lairs, the same way.
     eggs: Vec<LairSpot>,
     wilds: Vec<Wild>,
+    /// People known for something, by a market or a hidden place.
+    known: Vec<KnownSpot>,
     dunes: Vec<Dunes>,
     /// Stones floating in the sky (Aurelan's).
     floating: Vec<Floating>,
@@ -1240,8 +1280,10 @@ fn load(path: &std::path::Path) -> Land {
                 && land.castles.iter().all(|c| ((p[0] - c.at[0] * FT).powi(2) + (p[1] - c.at[1] * FT).powi(2)).sqrt() > 100.0 + r)
                 && land.pads.iter().all(|(c, q, _, _)| ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)).sqrt() > q + r)
                 && roads.iter().all(|(l, road, _)| !l.near_box(p[0], p[1], r + 40.0) || l.dist(p[0], p[1]).0 > r + road.width * FT)
+                && land.lakes.iter().all(|(sh, _)| sh.sdist(p[0], p[1]) < -(r + 18.0))
+                && land.rivers.iter().all(|(l, v)| !l.near_box(p[0], p[1], r + 60.0) || l.dist(p[0], p[1]).0 > r + 8.0 + v.width[0].max(v.width[1]) * FT * 0.6)
                 && land.sea(p[0], p[1]).is_none_or(|(d, _)| d > r + 12.0);
-            if !clear {
+            if !clear || land.sea(p[0], p[1]).is_some_and(|(_, c)| h < c.level * FT + 1.2) {
                 continue;
             }
             let mut worst: f64 = 0.0;
@@ -1258,7 +1300,7 @@ fn load(path: &std::path::Path) -> Land {
             }
             // (a little further for much flatter ground)
             // (nor in a farmer's field, if there's wild ground near)
-            let cost = worst + d * 0.03 + if land.farms.iter().any(|(sh, _)| sh.inside(p[0], p[1])) { 45.0 } else { 0.0 };
+            let cost = worst * if l.kind.starts_with("egg:") { 2.5 } else { 1.0 } + d * 0.03 + if land.farms.iter().any(|(sh, _)| sh.inside(p[0], p[1])) { 45.0 } else { 0.0 };
             if cost < best.0 {
                 best = (cost, p);
             }
@@ -3784,6 +3826,23 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         dead: bool,
         blood: bool,
     }
+    // a glade round each lair and hidden thing, and a way in through the trees
+    let glades: Vec<([f64; 2], f64, f64)> = land.f.lairs.iter().filter_map(|l| l.made().map(|m| ([l.at[0] * FT, l.at[1] * FT], m.radius as f64, l.facing.to_radians()))).collect();
+    let glade = |x: f64, y: f64| {
+        glades.iter().any(|(c, r, turn)| {
+            let (dx, dy) = (x - c[0], y - c[1]);
+            let reach = r * 2.8 + 10.0;
+            if dx.abs() > reach || dy.abs() > reach {
+                return false;
+            }
+            // (its own way round: the way in comes from its south, a little to the west)
+            let (sn, cs) = turn.sin_cos();
+            let (u, v) = (dx * cs + dy * sn, -dx * sn + dy * cs);
+            let along = -(u * 0.387 + v * 0.922);
+            let off = (u * 0.922 - v * 0.387).abs();
+            (dx * dx + dy * dy).sqrt() < r + 8.0 || along > 0.0 && along < reach && off < 7.0 + 0.12 * along
+        })
+    };
     let mut trees: Vec<Tree> = Vec::new();
     let mut hedges: Vec<Mat4> = Vec::new();
     let step = 7.0;
@@ -3809,7 +3868,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             if wet || on_road(x, y, 2.5) {
                 continue;
             }
-            if occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) {
+            if occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) || glade(x, y) {
                 continue;
             }
             // a clearing round each castle and palace
@@ -4919,7 +4978,20 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         }
         // (monsters that have grown into people are dressed with everyone else)
         let strangers = forms.as_ref().map(|f| monsters::people_among(f, &mut monsters)).unwrap_or_default();
-        match people::People::gather(&mut r, &f, &land.f.continent, &hearth_game::folk::land(&land.f.continent, &land.f.name), land.towns.first().map(|t| t.seed).unwrap_or(1), &standing, std::mem::take(&mut rounds), streets, &strollers, &strangers) {
+        let known: Vec<people::Known> = land.f.known.iter().filter_map(|q| {
+            let Some((at, yaw)) = q.place(&land) else {
+                eprintln!("{}: nowhere called {:?}", q.name, q.by);
+                return None;
+            };
+            use hearth_game::folk::People as P;
+            let colors = q.colors.iter().filter_map(|(k, c)| {
+                let slot = ["skin", "hair", "eyes", "cloth", "second", "bottom", "shoes", "horns"].iter().position(|s| s == k)?;
+                let hex = u32::from_str_radix(c.trim_start_matches('#'), 16).ok()?;
+                Some((slot as u8, [16, 8, 0].map(|s| (((hex >> s) & 255) as f32 / 255.0).powf(2.2))))
+            }).collect();
+            Some(people::Known { at: Vec3::new(at[0] as f32, at[1] as f32, gz(at[0], at[1])), yaw: yaw as f32, name: q.name.clone(), trade: q.trade.clone(), says: q.says.clone(), people: match q.people.as_str() { "elf" => P::Elf, "dwarf" => P::Dwarf, "beastfolk" => P::Beastfolk, "demon" => P::Demon, _ => P::Human }, man: q.man, old: q.old, colors, role: if q.role.is_empty() { "folk".into() } else { q.role.clone() }, cloak: q.cloak, tall: if q.tall > 0.0 { q.tall as f32 } else { 1.0 } })
+        }).collect();
+        match people::People::gather(&mut r, &f, &land.f.continent, &hearth_game::folk::land(&land.f.continent, &land.f.name), land.towns.first().map(|t| t.seed).unwrap_or(1), &standing, std::mem::take(&mut rounds), streets, &strollers, &strangers, &known) {
             Ok(p) => {
                 eprintln!("{} people are out ({:.0} s)", p.count(), t0.elapsed().as_secs_f32());
                 folk = p;
@@ -4951,6 +5023,12 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 let (s, c) = l.facing.to_radians().sin_cos();
                 for p in [&mut v.eye, &mut v.look] {
                     (p[0], p[1]) = (l.at[0] + p[0] * c - p[1] * s, l.at[1] + p[0] * s + p[1] * c);
+                }
+            }
+            if let Some((at, yaw)) = land.f.known.iter().find(|q| !v.lair.is_empty() && q.name == v.lair).and_then(|q| q.place(&land)) {
+                let (s, c) = (yaw + std::f64::consts::FRAC_PI_2).sin_cos();
+                for p in [&mut v.eye, &mut v.look] {
+                    (p[0], p[1]) = (at[0] / FT + p[0] * c - p[1] * s, at[1] / FT + p[0] * s + p[1] * c);
                 }
             }
             if let (Some([k, deg]), Some(t)) = (v.ring, land.towns.iter().find(|t| t.crown > 0.0)) {

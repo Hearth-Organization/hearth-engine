@@ -487,13 +487,22 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
     }
     // whoever she's looking at: their name and what they do
     if let Some(who) = w.resource::<Play>().and_then(|p| p.folk.facing(p.at, p.yaw)) {
+        let says = who.talk((t / 7.0) as usize).to_string();
         let (name, does) = (who.name.clone(), format!("{} {}", if who.people == hearth_game::folk::People::Human { "" } else { who.people.name() }, who.trade).trim().to_string());
         egui::Area::new(egui::Id::new("who")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
             egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.label(egui::RichText::new(name).size(26.0).color(egui::Color32::from_rgb(255, 240, 210)));
                     ui.label(egui::RichText::new(does).size(17.0).color(egui::Color32::from_white_alpha(210)));
+                    ui.add_space(4.0);
+                    ui.label(egui::RichText::new(says).size(21.0).color(egui::Color32::WHITE));
                 });
+            });
+        });
+    } else if let Some(name) = w.resource::<Play>().and_then(|p| p.folk.horde.facing(p.at, p.yaw)).map(str::to_string) {
+        egui::Area::new(egui::Id::new("who")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
+            egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
+                ui.label(egui::RichText::new(name).size(26.0).color(egui::Color32::from_rgb(255, 200, 190)));
             });
         });
     }
