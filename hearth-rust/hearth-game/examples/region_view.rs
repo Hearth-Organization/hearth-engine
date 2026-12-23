@@ -1267,7 +1267,7 @@ fn load(path: &std::path::Path) -> Land {
     spots.append(&mut land.f.eggs);
     for (k, l) in spots.iter_mut().enumerate() {
         let Some(made) = l.made() else { continue };
-        let r = made.radius as f64 * 1.25;
+        let r = (made.radius as f64 * 1.25).max(12.0);
         let mut best = (f64::MAX, [l.at[0] * FT, l.at[1] * FT]);
         for step in 0..9000 {
             let (a, d) = (step as f64 * 2.399, 9.0 * (step as f64).sqrt());
@@ -1312,7 +1312,18 @@ fn load(path: &std::path::Path) -> Land {
             l.seed = l.name.bytes().fold(7u64 + k as u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64)) % 1_000_000;
         }
         l.at = [best.1[0] / FT, best.1[1] / FT];
-        land.pads.push((best.1, made.radius as f64 * 1.12, land.height(best.1[0], best.1[1]), 0.0));
+        // its way in faces the open side: turned from the way it was given only where a slope stands before it
+        let here = land.height(best.1[0], best.1[1]);
+        let shut = |facing: f64| {
+            let (sn, cs) = facing.to_radians().sin_cos();
+            let (u, v) = (-0.387 * cs + 0.922 * sn, -0.387 * sn - 0.922 * cs);
+            (1..=8).map(|k| { let d = r + k as f64 * r * 0.25; let up = land.height(best.1[0] + u * d, best.1[1] + v * d) - here; up.max(-up * 0.45) }).fold(0.0, f64::max)
+        };
+        let given = l.facing;
+        if shut(given) > 4.0 {
+            l.facing = (0..12).map(|k| given + k as f64 * 30.0).min_by(|a, b| shut(*a).total_cmp(&shut(*b))).unwrap_or(given);
+        }
+        land.pads.push((best.1, (made.radius as f64 * 1.12).max(12.0), land.height(best.1[0], best.1[1]), 0.0));
     }
     land.f.lairs = spots;
     // the roads' even slopes: the ground every 20 m along, smoothed over 300 m
@@ -3840,7 +3851,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             let (u, v) = (dx * cs + dy * sn, -dx * sn + dy * cs);
             let along = -(u * 0.387 + v * 0.922);
             let off = (u * 0.922 - v * 0.387).abs();
-            (dx * dx + dy * dy).sqrt() < r + 8.0 || along > 0.0 && along < reach && off < 7.0 + 0.12 * along
+            (dx * dx + dy * dy).sqrt() < r + 8.0 || along > 0.0 && along < reach && off < 9.0 + 0.16 * along
         })
     };
     let mut trees: Vec<Tree> = Vec::new();

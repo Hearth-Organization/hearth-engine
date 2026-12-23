@@ -289,6 +289,27 @@ pub fn rnd(k: usize, salt: u64) -> f32 {
     ((h ^ (h >> 32)) & 0xFFFFFF) as f32 / 16_777_216.0
 }
 
+/// The place among the near ones for someone who has none yet: the first that's free.
+pub fn place_for(k: usize, has: &[Option<usize>]) -> Option<usize> {
+    if has.contains(&Some(k)) {
+        return None;
+    }
+    has.iter().position(Option::is_none)
+}
+
+#[cfg(test)]
+#[test]
+fn nobody_gets_two_places() {
+    // (someone waiting to be dressed was given another place every frame, each still in the last person's clothes)
+    let mut has = [None, Some(4), None, None];
+    for _ in 0..5 {
+        if let Some(i) = place_for(7, &has) {
+            has[i] = Some(7);
+        }
+    }
+    assert_eq!(has, [Some(7), Some(4), None, None]);
+}
+
 impl People {
     /// `rounds`: walks, and how many people are on each. `strollers`: how many are out on each town's `streets` (some of them
     /// standing about in twos and threes).
@@ -388,6 +409,10 @@ impl People {
             }
             let (head, more) = shop.hair(&mut d, dark, role == "guard" && known.is_none());
             names.extend(more);
+            if known.is_some() {
+                // (a face worth knowing isn't hidden)
+                names.retain(|n| !["helm", "hats", "hoods", "caps", "coifs"].iter().any(|k| n.starts_with(k)) && !hearth_charmaker::garments::item(n).is_some_and(|i| i.covers.contains(&"hair")));
+            }
             let covers: Vec<&str> = names.iter().filter_map(|n| hearth_charmaker::garments::item(n)).flat_map(|i| i.covers).collect();
             let mut wears: Vec<(usize, usize)> = Vec::new();
             wears.extend(find(body, "skin"));
@@ -641,12 +666,12 @@ impl People {
                 }
             }
             for (_, k) in near {
-                if self.all[k].whole.is_none() {
-                    if let Some(i) = kind.near.iter().position(|w| w.who.is_none()) {
-                        self.wait.retain(|w| w.0 != k);
-                        self.wait.push((k, l, i));
-                        kind.near[i].who = Some(k);
-                    }
+                // (one place each: whoever's still waiting to be dressed keeps the one they were given)
+                let has: Vec<Option<usize>> = kind.near.iter().map(|w| w.who).collect();
+                if let Some(i) = place_for(k, &has) {
+                    self.wait.push((k, l, i));
+                    kind.near[i].who = Some(k);
+                    kind.near[i].worn.clear();
                 }
             }
         }
