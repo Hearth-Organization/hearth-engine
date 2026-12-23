@@ -77,6 +77,7 @@ pub mod interiors;
 pub mod anime_trees;
 pub mod town;
 pub mod landmarks;
+pub mod grand;
 pub mod trees;
 pub mod testing;
 pub mod whitebox;

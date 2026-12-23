@@ -30,10 +30,21 @@ pub enum Surface {
     Shutter,
     /// A shop's cloth awning (stripes; their colour comes from the material).
     Awning,
+    /// Leaded windows lit warm from inside (`grand`'s buildings): give its material a warm glow.
+    LitGlass,
+    /// Gilding: finials, crests, tracery.
+    Gold,
+    /// A red banner with gold trim and an eight-pointed star; its picture is three whole
+    /// banners side by side (so its detail is as fine across as down), each a third of it wide, not by the metre.
+    Banner,
+    /// Black wrought iron: lanterns, grilles, hinges.
+    Iron,
+    /// Warm white cut stone, every block its own tint.
+    PaleStone,
 }
 
 impl Surface {
-    pub const ALL: [Surface; 11] = [Surface::Plaster, Surface::Timber, Surface::Stone, Surface::Terracotta, Surface::Slate, Surface::Brick, Surface::Frame, Surface::Glass, Surface::Door, Surface::Shutter, Surface::Awning];
+    pub const ALL: [Surface; 16] = [Surface::Plaster, Surface::Timber, Surface::Stone, Surface::Terracotta, Surface::Slate, Surface::Brick, Surface::Frame, Surface::Glass, Surface::Door, Surface::Shutter, Surface::Awning, Surface::LitGlass, Surface::Gold, Surface::Banner, Surface::Iron, Surface::PaleStone];
     /// How many metres one repeat of its picture covers.
     pub fn tile(self) -> f32 {
         match self {
@@ -46,7 +57,14 @@ impl Surface {
             Surface::Glass => 1.0,
             Surface::Door | Surface::Shutter => 1.0,
             Surface::Awning => 1.0,
+            Surface::LitGlass => 1.6,
+            Surface::Gold | Surface::Iron | Surface::Banner => 1.0,
+            Surface::PaleStone => 4.0,
         }
+    }
+    /// Whether it shines by its own light (its picture is also where it glows).
+    pub fn glows(self) -> bool {
+        self == Surface::LitGlass
     }
 }
 
@@ -902,6 +920,81 @@ fn colour(s: Surface, u: f32, v: f32) -> [f32; 3] {
             let fade = 0.94 + (fbm(u, v, 82) - 0.5) * 0.08;
             let k = weave * fade;
             if stripe { [0.95 * k, 0.94 * k, 0.90 * k] } else { [0.55 * k, 0.55 * k, 0.55 * k] }
+        }
+        Surface::LitGlass => {
+            // small diamond panes in dark lead, each its own shade of candlelight
+            let n = 6.0;
+            let (a, c) = (u * n + v * n, u * n - v * n);
+            let (fa, fc) = (a.rem_euclid(1.0), c.rem_euclid(1.0));
+            if fa < 0.11 || fc < 0.11 {
+                return [0.24, 0.12, 0.05];
+            }
+            let id = hash2((a.floor() as i32).rem_euclid(n as i32 * 2), (c.floor() as i32).rem_euclid(n as i32 * 2), 91);
+            let soft = 0.90 + (fbm(u, v, 92) - 0.5) * 0.35;
+            let c = if id < 0.45 { mix3([1.0, 0.76, 0.38], [1.0, 0.88, 0.58], id / 0.45) } else if id < 0.85 { mix3([0.98, 0.58, 0.22], [1.0, 0.72, 0.34], (id - 0.45) / 0.40) } else { [0.86, 0.42, 0.16] };
+            [c[0] * soft, c[1] * soft, c[2] * soft]
+        }
+        Surface::Gold => {
+            // beaten gold: soft bright and deep patches
+            let k = 0.88 + (fbm(u, v, 95) - 0.5) * 0.5 + (noise(u, v, 32, 96) - 0.5) * 0.08;
+            [0.98 * k, 0.76 * k, 0.30 * k]
+        }
+        Surface::Banner => {
+            // a banner three times as tall as wide: a gold hem, a thin gold line inside it, the star
+            let u = (u * 3.0).fract();
+            let gold = |k: f32| [0.93 * k, 0.70 * k, 0.27 * k];
+            let weave = 0.97 + (hash2((u * 700.0) as i32, (v * 1400.0) as i32, 101) - 0.5) * 0.06;
+            let edge = u.min(1.0 - u).min(v * 3.0).min((1.0 - v) * 3.0);
+            if edge < 0.075 || (edge > 0.115 && edge < 0.135) {
+                return gold(weave);
+            }
+            let (x, y) = (u - 0.5, (v - 0.40) * 3.0);
+            let rad = (x * x + y * y).sqrt();
+            let star = |r1: f32, r0: f32| {
+                // how far out the star's edge is in this direction: points at every eighth of a turn
+                let step = std::f32::consts::FRAC_PI_4;
+                let t = (y.atan2(x).rem_euclid(step) - step / 2.0).abs() / (step / 2.0);
+                // (straight sides from a point to the notch beside it)
+                let half = step / 2.0;
+                let a = (1.0 - t) * half;
+                r1 * r0 * half.sin() / (r1 * a.sin() + r0 * (half - a).sin())
+            };
+            if rad < star(0.30, 0.155) && !(rad > 0.085 && rad < 0.105) {
+                return gold(weave * 1.03);
+            }
+            let ring = (rad - 0.355).abs() < 0.012;
+            if ring {
+                return gold(weave);
+            }
+            let k = weave * (0.94 + (fbm(u, v, 102) - 0.5) * 0.16);
+            [0.70 * k, 0.09 * k, 0.11 * k]
+        }
+        Surface::Iron => {
+            let k = 0.85 + (fbm(u, v, 105) - 0.5) * 0.5;
+            [0.13 * k, 0.125 * k, 0.14 * k]
+        }
+        Surface::PaleStone => {
+            // cut blocks 0.5 m high in courses, warm white: each its own tint (cream, rose, grey, honey), fine joints,
+            // softly lit upper edges, long pale weather streaks over the whole
+            let rows = 8.0;
+            let r = (v * rows).floor();
+            let cols = 4.0 + (hash2(r as i32, 0, 111) * 2.99).floor();
+            let off = hash2(r as i32, 1, 112);
+            let cu = (u * cols + off).rem_euclid(1.0);
+            let cv = (v * rows).rem_euclid(1.0);
+            let col = ((u * cols + off).floor() as i32).rem_euclid(cols as i32);
+            let id = hash2(col, r as i32, 113);
+            let tone = hash2(col, r as i32, 114);
+            let (dx, dy) = (cu.min(1.0 - cu) / cols * 4.0, cv.min(1.0 - cv) / rows * 4.0);
+            let wob = (noise(u, v, 64, 115) - 0.5) * 0.010;
+            let d = dx.min(dy) + wob;
+            if d < 0.012 {
+                return [0.70, 0.64, 0.57];
+            }
+            let tint = if tone < 0.50 { [0.97, 0.93, 0.86] } else if tone < 0.68 { [0.97, 0.90, 0.80] } else if tone < 0.82 { [0.93, 0.92, 0.90] } else if tone < 0.94 { [0.96, 0.89, 0.84] } else { [0.91, 0.84, 0.74] };
+            let lit = if cv < 0.12 { 0.035 } else if cv > 0.88 { -0.05 } else { 0.0 };
+            let k = 0.93 + id * 0.09 + (fbm(u, v, 116) - 0.5) * 0.14 + (noise2(u, v, 24, 3, 117) - 0.5) * 0.06 + lit + (noise(u, v, 48, 118) - 0.5) * 0.05;
+            [tint[0] * k, tint[1] * k, tint[2] * k]
         }
         Surface::Door | Surface::Shutter => {
             // vertical planks with dark gaps and grain

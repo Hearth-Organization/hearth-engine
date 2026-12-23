@@ -1668,13 +1668,24 @@ fn atmosphere(dir: vec3<f32>, to_sun: vec3<f32>) -> vec3<f32> {
     return (sum_r * rayleigh * phase_r + sum_m * mie * phase_m) * 22.0;
 }
 
+// (whole-number hashes: `fract(sin(x) * 43758.5)` needs more digits than some graphics cards' sine has, and clouds came
+// out shattered into straight-edged pieces on Nvidia)
+fn mixed(n0: u32) -> f32 {
+    var n = (n0 ^ (n0 >> 15u)) * 2246822519u;
+    n = (n ^ (n >> 13u)) * 3266489917u;
+    n = n ^ (n >> 16u);
+    return f32(n >> 8u) / 16777216.0;
+}
+
 fn hash3(p: vec3<f32>) -> f32 {
-    return fract(sin(dot(p, vec3<f32>(127.1, 311.7, 74.7))) * 43758.5453);
+    let q = vec3<i32>(floor(p));
+    return mixed((bitcast<u32>(q.x) * 1597334677u) ^ (bitcast<u32>(q.y) * 3812015801u) ^ (bitcast<u32>(q.z) * 2798796415u));
 }
 
 // Smooth 2D noise and layers of it, for clouds.
 fn hash2(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+    let q = vec2<i32>(floor(p));
+    return mixed((bitcast<u32>(q.x) * 1597334677u) ^ (bitcast<u32>(q.y) * 3812015801u));
 }
 
 fn noise2(p: vec2<f32>) -> f32 {
@@ -1694,6 +1705,119 @@ fn fbm2(p0: vec2<f32>) -> f32 {
         amp *= 0.5;
     }
     return total / 0.97;
+}
+
+// ---- Painted clouds: banks of heaped cumulus in rings round the sky, far small ones low down and nearer bigger ones
+// higher, each lit from the sun's side in three soft tones (light, warm half, cool shade) with a flat shaded base.
+
+fn sky_hash(x: i32, y: i32, k: i32) -> f32 {
+    return mixed((bitcast<u32>(x) * 1597334677u) ^ (bitcast<u32>(y) * 3812015801u) ^ (bitcast<u32>(k) * 2798796415u));
+}
+
+// noise that comes round to itself every `per` cells across (once round the sky)
+fn round_noise(p: vec2<f32>, per: i32, k: i32) -> f32 {
+    let i = vec2<i32>(floor(p));
+    let f = fract(p);
+    let u = f * f * (3.0 - 2.0 * f);
+    let x0 = ((i.x % per) + per) % per;
+    let x1 = (x0 + 1) % per;
+    return mix(mix(sky_hash(x0, i.y, k), sky_hash(x1, i.y, k), u.x), mix(sky_hash(x0, i.y + 1, k), sky_hash(x1, i.y + 1, k), u.x), u.y);
+}
+
+// one layer of round puffs
+fn puffs(p: vec2<f32>, per: i32, k: i32) -> f32 {
+    let i = vec2<i32>(floor(p));
+    var best = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let c = i + vec2<i32>(x, y);
+            let w = ((c.x % per) + per) % per;
+            let at = vec2<f32>(c) + 0.15 + 0.7 * vec2<f32>(sky_hash(w, c.y, k), sky_hash(w, c.y, k + 7));
+            let r = 0.62 + 0.33 * sky_hash(w, c.y, k + 13);
+            let d = p - at;
+            best = max(best, 1.0 - dot(d, d) / (r * r));
+        }
+    }
+    return sqrt(best);
+}
+
+// How thick a bank is (above 0: cloud) at `az` (0 to 1 round the sky) and `el` (degrees up). bank: its base and height
+// in degrees, its puffs round the sky, how much of the sky it covers.
+fn bank_thick(bank: vec4<f32>, k: i32, az: f32, el: f32) -> f32 {
+    let per = i32(bank.z);
+    let x = az * bank.z;
+    let y = (el - bank.x) / bank.y;
+    if (y > 1.6 || y < -0.6) {
+        return -1.0;
+    }
+    let m = round_noise(vec2<f32>(x * 0.25, 3.1), per / 4, k + 40) * 0.65 + round_noise(vec2<f32>(x * 0.5, 8.3), per / 2, k + 41) * 0.35;
+    let heap = smoothstep(0.80 - bank.w, 1.22 - bank.w, m);
+    if (heap <= 0.0) {
+        return -1.0;
+    }
+    let p = vec2<f32>(x, el / 360.0 * bank.z);
+    let b = puffs(p, per, k) * 0.52 + puffs(p * 2.0, per * 2, k + 1) * 0.27 + puffs(p * 4.0, per * 4, k + 2) * 0.14 + puffs(p * 8.0, per * 8, k + 3) * 0.07;
+    return heap * 0.95 - max(y, 0.0) * 0.95 - 0.30 + b * 0.55 * (0.25 + heap) - smoothstep(-0.04, 0.26, -y - 0.14 * (b - 0.45)) * 1.3;
+}
+
+fn painted_sky(d: vec3<f32>, to_sun: vec3<f32>) -> vec3<f32> {
+    let deg = 57.29578;
+    let el = asin(clamp(d.z, -1.0, 1.0)) * deg;
+    let sun_el = asin(clamp(to_sun.z, -1.0, 1.0)) * deg;
+    let az0 = atan2(d.x, d.y) / 6.2831853;
+    var da = az0 - atan2(to_sun.x, to_sun.y) / 6.2831853;
+    da = da - round(da);
+    let az = az0 + 0.5 + frame.sky_more.y * 0.00003;
+    let dusk = (1.0 - smoothstep(12.0, 30.0, sun_el)) * step(0.0, frame.sun_color.a - 0.0001);
+    let horizon = frame.sky_horizon.rgb;
+    let zenith = frame.sky_zenith.rgb;
+    let middle = mix(mix(zenith, horizon, 0.38), horizon * vec3<f32>(0.62, 0.42, 1.05) + zenith * 0.10, dusk);
+    let away = acos(clamp(dot(d, to_sun), -1.0, 1.0)) * deg;
+    let near = exp(-away / 26.0);
+
+    var c = mix(mix(horizon, middle, smoothstep(-2.0, 17.0, el)), zenith, smoothstep(9.0, 52.0, el));
+    c = mix(c, vec3<f32>(1.15, 0.68, 0.26), near * 0.8 * dusk);
+    c = mix(c, vec3<f32>(3.2, 2.7, 1.7), smoothstep(1.9, 1.6, away));
+
+    let light = mix(vec3<f32>(1.06, 1.06, 1.04), vec3<f32>(1.12, 0.60, 0.33), dusk);
+    let half_tone = mix(vec3<f32>(0.74, 0.86, 1.02), vec3<f32>(0.80, 0.235, 0.235), dusk);
+    let shade = mix(vec3<f32>(0.36, 0.49, 0.82), vec3<f32>(0.175, 0.095, 0.265), dusk);
+    // thin streaks high up
+    let st = round_noise(vec2<f32>(az * 40.0 + el * 0.06, el * 0.42), 40, 71) * 0.6 + round_noise(vec2<f32>(az * 120.0 + el * 0.1, el * 1.1), 120, 72) * 0.4;
+    c = mix(c, mix(light, c, 0.35), smoothstep(0.60, 0.80, st) * 0.5 * smoothstep(6.0, 20.0, el));
+
+    let more = (frame.sky_more.x - 0.85) * 0.4;
+    var banks = array<vec4<f32>, 4>(vec4<f32>(0.5, 8.0, 112.0, 0.56), vec4<f32>(3.0, 13.0, 80.0, 0.50), vec4<f32>(12.0, 13.0, 72.0, 0.46), vec4<f32>(27.0, 11.0, 48.0, 0.44));
+    var seeds = array<i32, 4>(11, 29, 41, 57);
+    var hazy = array<f32, 4>(0.50, 0.24, 0.05, 0.05);
+    // (across the sky from the sun the light comes from straight behind the eye: the way to it eases round, or a hard
+    // seam ran up the clouds there)
+    let to = vec2<f32>(-sin(da * 6.2831853) * 70.0, sun_el - el + 18.0);
+    let way = to / max(length(to), 0.001);
+    for (var n = 0; n < 4; n++) {
+        var bank = banks[n];
+        bank.w += more;
+        let k = seeds[n];
+        let t = bank_thick(bank, k, az, el);
+        let cover = smoothstep(0.0, 0.035 + 0.01 * f32(n), t);
+        if (cover <= 0.0) {
+            continue;
+        }
+        let far = bank.y * 0.10;
+        let t2 = bank_thick(bank, k, az + way.x * far / 360.0, el + way.y * far);
+        let t3 = bank_thick(bank, k, az + way.x * far * 2.6 / 360.0, el + way.y * far * 2.6);
+        let per = i32(bank.z * 0.5);
+        let q = vec2<f32>(az, el / 360.0) * bank.z * 0.5;
+        var l = clamp((t - t2) * 1.5 + 0.42, 0.0, 1.0) * 0.55 + clamp((t - t3) * 0.8 + 0.40, 0.0, 1.0) * 0.45;
+        l += (puffs(q, per, k + 90) - puffs(q + way * 0.22, per, k + 90)) * 0.20;
+        l = l * 0.8 + clamp((el - bank.x) / bank.y, 0.0, 1.0) * 0.28;
+        var tone = mix(shade, half_tone, smoothstep(0.24, 0.42, l));
+        tone = mix(tone, light, smoothstep(0.46, 0.62, l));
+        tone = mix(tone, vec3<f32>(1.5, 1.0, 0.45), near * 0.55 * dusk * smoothstep(0.45, 0.7, l));
+        tone = mix(tone, vec3<f32>(2.0, 1.45, 0.65), smoothstep(0.10, 0.0, t) * near * 0.8 * dusk);
+        c = mix(c, mix(tone, mix(horizon, middle, 0.4), hazy[n]), cover);
+    }
+    return c;
 }
 
 // The sky behind everything: one triangle over the whole screen.
@@ -1757,21 +1881,11 @@ fn fs_sky(i: SkyOut) -> @location(0) vec4<f32> {
         }
     }
     if (frame.sky_ground.w <= 0.5 && frame.sky_more.x > 0.0 && d.z > 0.0) {
-        // Painted clouds (the drawn sky, anime): puffy shapes with crisp edges, bright tops and a cool shadowed
-        // underside in two flat tones.
-        let cover = frame.sky_more.x;
-        let at = d.xy / (d.z + 0.12) * 1.6 + vec2<f32>(frame.sky_more.y * 0.004, frame.sky_more.y * 0.0015);
-        let big = fbm2(at * vec2<f32>(0.55, 0.9));
-        let n = big * 0.75 + fbm2(at * 2.3 + vec2<f32>(5.0, 1.0)) * 0.25;
-        let edge = 0.8 - cover * 0.45;
-        let thick = smoothstep(edge, edge + 0.025, n);
-        // under the bright top: what's a little higher in the sky is cloud too
-        let up_n = fbm2(d.xy / (d.z + 0.2) * 1.6 * vec2<f32>(0.55, 0.9)) * 0.75 + fbm2(at * 2.3 + vec2<f32>(5.0, 1.12)) * 0.25;
-        let shadowed = smoothstep(edge + 0.05, edge + 0.075, up_n) * smoothstep(edge + 0.03, edge + 0.06, n);
-        let white = frame.sky_horizon.rgb * 0.35 + vec3<f32>(0.85);
-        let under = mix(white * vec3<f32>(0.74, 0.77, 0.9), frame.sky_zenith.rgb, 0.18);
-        let fade = smoothstep(0.0, 0.08, d.z);
-        c = mix(c, mix(white, under, shadowed), thick * fade);
+        var to_sun = normalize(vec3<f32>(0.3, 0.2, 0.9));
+        if (frame.sun_color.a > 0.0) {
+            to_sun = -normalize(frame.sun_dir.xyz);
+        }
+        c = painted_sky(d, to_sun);
     }
     let fogged = height_fog(d, 2000.0);
     c = c * fogged.a + fogged.rgb;

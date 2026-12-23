@@ -7,7 +7,13 @@
 // how much it glows (0 to 1), blue = how far it falls (metres); its emissive is its hottest orange.
 
 fn lf_hash(p: vec2<f32>) -> f32 {
-    return fract(sin(dot(p, vec2<f32>(127.1, 311.7))) * 43758.5453);
+    // (from the number's own bits: a sine this large differs between graphics cards, and breaks up on some)
+    let q = bitcast<vec2<u32>>(p + vec2<f32>(0.0));
+    var n = (q.x * 1597334677u) ^ (q.y * 3812015801u);
+    n = (n ^ (n >> 15u)) * 2246822519u;
+    n = (n ^ (n >> 13u)) * 3266489917u;
+    n = n ^ (n >> 16u);
+    return f32(n >> 8u) / 16777216.0;
 }
 
 fn lf_noise(p0: vec2<f32>) -> f32 {

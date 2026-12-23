@@ -148,6 +148,13 @@ struct Town {
     walls: bool,
     /// Rings of streets inside the walls (0: only the roads through it).
     rings: u32,
+    /// How far the middle stands over the walls (feet): a hill city, climbing in terraces with cliffs between them,
+    /// a ring of streets on each, to the castle on top (0: the town lies flat).
+    crown: f64,
+    /// The ground's height at a hill city's walls (feet).
+    foot: f64,
+    /// Where a hill city's top stands from its middle (feet): its hill leans that way, steep there, long on the other.
+    lean: [f64; 2],
     seed: u64,
 }
 
@@ -159,6 +166,8 @@ struct Castle {
     size: f64,
     /// Degrees: which way its gate faces (0 south).
     facing: f64,
+    /// A great palace instead of a walled castle.
+    grand: bool,
     seed: u64,
 }
 
@@ -171,6 +180,33 @@ struct Thing {
     kind: String,
     facing: f64,
     seed: u64,
+}
+
+impl Town {
+    /// A spot of a hill city: `rho` of the way out from its top to its walls, toward `a` (radians). Feet.
+    fn spot(&self, rho: f64, a: f64) -> [f64; 2] {
+        [self.at[0] + self.lean[0] * (1.0 - rho) + a.cos() * rho * self.radius, self.at[1] + self.lean[1] * (1.0 - rho) + a.sin() * rho * self.radius]
+    }
+
+    /// How far out a terrace's edge (`at` by rule) really runs toward `a`.
+    fn edge(&self, at: f64, a: f64) -> f64 {
+        (0..6).fold(at, |d, _| at - self.warp(a) * smooth(0.1, 0.4, d) * (1.0 - smooth(0.82, 1.0, d)))
+    }
+
+    /// The other way: how far out a spot (feet) is, and which way.
+    fn polar(&self, x: f64, y: f64) -> (f64, f64) {
+        let o = [self.lean[0] / self.radius, self.lean[1] / self.radius];
+        let v = [(x - self.at[0]) / self.radius - o[0], (y - self.at[1]) / self.radius - o[1]];
+        let (vo, oo, vv) = (v[0] * o[0] + v[1] * o[1], o[0] * o[0] + o[1] * o[1], v[0] * v[0] + v[1] * v[1]);
+        let rho = (vo + (vo * vo + (1.0 - oo) * vv).sqrt()) / (1.0 - oo);
+        (rho, (v[1] + o[1] * rho).atan2(v[0] + o[0] * rho))
+    }
+
+    /// How far a hill city's terraces draw in (+) or bulge out (-) toward `a` (radians; of the town's radius): no hill
+    /// is a round cake. The streets keep to them.
+    fn warp(&self, a: f64) -> f64 {
+        (fbm(a.cos() * 1.1 + 9.0, a.sin() * 1.1 + 9.0, self.seed + 71, 3) as f64 - 0.5) * 0.26 + 0.05 * (a - 1.1).cos()
+    }
 }
 
 /// Where a fall's stream (or a lavafall's vent) runs to the cliff's edge: a channel cut back into the rim from the lip.
@@ -278,7 +314,7 @@ struct RegionFile {
     /// How many lone trees stand on open ground, over the look's own (0: keep the look's).
     wild_trees: f64,
     views: Vec<View>,
-    /// day, evening.
+    /// day, evening, sunset.
     time: String,
 }
 
@@ -558,6 +594,25 @@ impl Land {
         h
     }
 
+    /// A hill city's terraces at a spot: their height (metres) and how much of the ground they make (0 to 1).
+    fn terraces(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let t = self.towns.iter().find(|t| t.crown > 0.0)?;
+        let (d, a) = t.polar(x / FT, y / FT);
+        if d > 1.6 {
+            return None;
+        }
+        // the cliffs wander in and out a little, and are broken into buttresses
+        let f = d + t.warp(a) * smooth(0.1, 0.4, d) * (1.0 - smooth(0.82, 1.0, d)) + (fbm(x / 45.0, y / 45.0, t.seed + 75, 2) as f64 - 0.5) * 0.03 + (fbm(x / 13.0, y / 13.0, t.seed + 73, 2) as f64 - 0.5) * 0.012;
+        // each terrace's edge (of the town's radius) and how much of the climb its cliff is
+        let mut up = 0.0;
+        for (edge, part) in [(0.330, 0.30), (0.465, 0.21), (0.575, 0.17), (0.685, 0.14), (0.795, 0.10)] {
+            up += part * (1.0 - smooth(edge - 0.012, edge + 0.018, f));
+        }
+        up += 0.08 * (1.0 - d.min(1.0));
+        let foot = t.foot * FT;
+        Some((foot + up * t.crown * FT, 1.0 - smooth(1.02, 1.5, d)))
+    }
+
     /// The ground's height (metres, the middle near 0), every feature shaped in.
     fn height(&self, x: f64, y: f64) -> f64 {
         let mut h = self.raw(x, y);
@@ -570,6 +625,9 @@ impl Land {
                 let rise = dome * (1.0 - (d / r).min(1.0).powi(2));
                 h = h + (level + gentle + rise - h) * w;
             }
+        }
+        if let Some((level, w)) = self.terraces(x, y) {
+            h += (level - h) * w;
         }
         // roads: graded to an even slope along them
         for (l, r, prof) in &self.roads {
@@ -885,8 +943,12 @@ fn load(path: &std::path::Path) -> Land {
             let n = 40;
             let pts: Vec<[f64; 2]> = (0..=n).map(|i| {
                 let a = i as f64 / n as f64 * std::f64::consts::TAU + k as f64 * 0.3;
-                let wob = 1.0 + (fbm(a * 3.0, k as f64, t.seed, 2) as f64 - 0.5) * 0.12;
-                [t.at[0] + a.cos() * rr * wob, t.at[1] + a.sin() * rr * wob]
+                let wob = 1.0 + (fbm(a * 3.0, k as f64, t.seed, 2) as f64 - 0.5) * if t.crown > 0.0 { 0.02 } else { 0.12 };
+                let rr = if t.crown > 0.0 {
+                    // where the terrace's own middle is this way
+                    t.edge(rr / t.radius, a) * t.radius
+                } else { rr };
+                if t.crown > 0.0 { t.spot(rr / t.radius * wob, a) } else { [t.at[0] + a.cos() * rr * wob, t.at[1] + a.sin() * rr * wob] }
             }).collect();
             roads.push((Line::new(&pts), Road { name: format!("{} ring {}", t.name, k + 1), points: pts, width: 22.0, kind: "street".into() }, Vec::new()));
         }
@@ -894,7 +956,8 @@ fn load(path: &std::path::Path) -> Land {
             let spokes = 6;
             for i in 0..spokes {
                 let a = (i as f64 + 0.5) / spokes as f64 * std::f64::consts::TAU + (t.seed % 7) as f64 * 0.1;
-                let pts = vec![[t.at[0] + a.cos() * t.radius * 0.12, t.at[1] + a.sin() * t.radius * 0.12], [t.at[0] + a.cos() * t.radius * 0.9, t.at[1] + a.sin() * t.radius * 0.9]];
+                let inner = if t.crown > 0.0 { 0.41 } else { 0.12 };
+                let pts = if t.crown > 0.0 { vec![t.spot(inner, a), t.spot(0.9, a)] } else { vec![[t.at[0] + a.cos() * t.radius * inner, t.at[1] + a.sin() * t.radius * inner], [t.at[0] + a.cos() * t.radius * 0.9, t.at[1] + a.sin() * t.radius * 0.9]] };
                 roads.push((Line::new(&pts), Road { name: format!("{} lane {}", t.name, i), points: pts, width: 16.0, kind: "street".into() }, Vec::new()));
             }
         }
@@ -902,7 +965,7 @@ fn load(path: &std::path::Path) -> Land {
     let mut land = Land { f, ridges, rivers, lakes, coast, islands, roads: Vec::new(), towns, castles, woods, farms, dunes, marshes, cover: None, pads: Vec::new(), pools: Vec::new(), streams: Vec::new(), notches: Vec::new() };
     // pads: towns sit on their middle's ground; castles on theirs
     let mut pads = Vec::new();
-    for t in &land.towns {
+    for t in land.towns.iter().filter(|t| t.crown <= 0.0) {
         let c = [t.at[0] * FT, t.at[1] * FT];
         // a walled town rises gently to its middle, so its roofs and towers step up toward the square
         let r = t.radius * FT * if t.walls { 1.08 } else { 0.9 };
@@ -910,6 +973,9 @@ fn load(path: &std::path::Path) -> Land {
     }
     for c in &land.castles {
         let p = [c.at[0] * FT, c.at[1] * FT];
+        if land.terraces(p[0], p[1]).is_some_and(|t| t.1 > 0.5) {
+            continue;
+        }
         pads.push((p, 95.0 * c.size.max(0.3), land.raw(p[0], p[1]), 0.0));
     }
     land.pads = pads;
@@ -1012,6 +1078,9 @@ fn load(path: &std::path::Path) -> Land {
                 let d = ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)).sqrt();
                 let w = 1.0 - smooth(rr * 0.85, rr * 1.5, d);
                 h += (level + dome * (1.0 - (d / rr).min(1.0).powi(2)) - h) * w;
+            }
+            if let Some((level, w)) = land.terraces(p[0], p[1]) {
+                h += (level - h) * w;
             }
             h
         }).collect();
@@ -1184,7 +1253,8 @@ const WET: usize = 15;
 const KINDS: usize = 16;
 
 fn look(name: &str, time: &str) -> Look {
-    let evening = time == "evening";
+    let sunset = time == "sunset";
+    let evening = time == "evening" || sunset;
     let mut kinds = vec![
         ([0.37, 0.45, 0.22], [0.23, 0.31, 0.13], [0.55, 0.60, 0.31]), // grass
         ([0.46, 0.35, 0.24], [0.30, 0.22, 0.15], [0.62, 0.50, 0.36]), // dirt
@@ -1431,8 +1501,24 @@ fn look(name: &str, time: &str) -> Look {
         }
         _ => {}
     }
+    // a full sunset: the sun on the horizon, a gold and rose sky, violet shade
+    if sunset {
+        lk.sky.zenith = [0.045, 0.10, 0.40];
+        lk.sky.horizon = [1.10, 0.50, 0.24];
+        lk.sky.clouds = 0.95;
+        lk.fog = Fog { color: [0.86, 0.52, 0.44], density: 0.00009, height_falloff: 0.0010, base_height: 0.0, max: 0.72, sun_glow: 0.9 };
+        lk.sun = Sun { direction: Vec3::new(0.90, -0.36, -0.19).normalize(), color: [1.0, 0.66, 0.38], intensity: 3.6 };
+        lk.ambient = [0.46, 0.38, 0.52];
+        lk.water = [0.012, 0.10, 0.13];
+        // (the low gold light takes the blue out of green: cooler, paler greens to start from)
+        lk.leaf = [[0.36, 0.50, 0.20], [0.42, 0.52, 0.22], [0.30, 0.46, 0.22]];
+        for k in [0, 2, 3] {
+            lk.plants[k] = ([0.20, 0.28, 0.15], [0.56, 0.62, 0.36]);
+        }
+        kinds[ROCK] = ([0.62, 0.58, 0.58], [0.38, 0.34, 0.40], [0.82, 0.78, 0.74]);
+    }
     // evening anywhere: the continent's own sky and haze warmed, a low gold sun, violet shade
-    if evening && name != "valdmere" {
+    if evening && !sunset && name != "valdmere" {
         let to = |a: [f32; 3], b: [f32; 3], t: f32| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t);
         lk.sky.zenith = to(lk.sky.zenith, [0.10, 0.18, 0.46], 0.75);
         lk.sky.horizon = to(lk.sky.horizon, [1.0, 0.70, 0.50], 0.85);
@@ -1490,20 +1576,36 @@ fn painted(kind: usize, lk: &Look, n: usize) -> Vec<u8> {
                 }
             }
             if kind == COBBLE {
-                // cobbles: rounded stones in rows, dark gaps
-                let (gx, gy) = (u * 22.0, v * 30.0);
-                let row = gy.floor();
-                let gx = gx + if row as i64 % 2 == 0 { 0.0 } else { 0.5 };
-                let (fx, fy) = (gx.fract() - 0.5, gy.fract() - 0.5);
-                let d = (fx * fx * 1.4 + fy * fy).sqrt();
-                let tone = 0.85 + hash(gx.floor() as i64, row as i64, 91) * 0.3;
-                let c = &mut img[j * n + i];
-                if d > 0.44 {
-                    *c = mix(*c, dark, 0.8);
-                } else {
-                    for k in 0..3 {
-                        c[k] *= tone * (1.05 - d * 0.35);
+                // paving: worn stones of many shapes fitted together, each its own tone, lit along its upper edge, dark
+                // gaps with a little moss
+                let cells = 11i64;
+                let (gx, gy) = (u * cells as f32, v * cells as f32);
+                let (xi, yi) = (gx.floor() as i64, gy.floor() as i64);
+                let (mut d1, mut d2, mut own, mut up) = (9.0f32, 9.0f32, 0.0f32, 0.0f32);
+                for b in -2..=2 {
+                    for a in -2..=2 {
+                        let (cx, cy) = ((xi + a).rem_euclid(cells), (yi + b).rem_euclid(cells));
+                        let (px, py) = ((xi + a) as f32 + 0.16 + 0.68 * hash(cx, cy, 91), (yi + b) as f32 + 0.16 + 0.68 * hash(cx, cy, 93));
+                        let (dx, dy) = (gx - px, gy - py);
+                        let d = (dx * dx + dy * dy).sqrt();
+                        if d < d1 {
+                            d2 = d1;
+                            d1 = d;
+                            own = hash(cx, cy, 95);
+                            up = dy;
+                        } else if d < d2 {
+                            d2 = d;
+                        }
                     }
+                }
+                let edge = d2 - d1;
+                let c = &mut img[j * n + i];
+                let warm = [1.0 + (own - 0.5) * 0.10, 1.0, 1.0 - (own - 0.5) * 0.14];
+                for k in 0..3 {
+                    c[k] *= (0.80 + own * 0.42) * warm[k] * (1.0 - (up * 0.16).clamp(-0.10, 0.12));
+                }
+                if edge < 0.16 {
+                    *c = mix(*c, [dark[0] * 0.62, dark[1] * 0.66, dark[2] * 0.58], ((0.16 - edge) / 0.09).clamp(0.0, 1.0) * 0.9);
                 }
             }
         }
@@ -1755,6 +1857,14 @@ impl Ground {
             } else if !t.walls && d < 0.45 {
                 blend(w, DIRT, (0.55 * (1.0 - d / 0.45)) as f32);
             }
+        }
+        if walled && self.land.terraces(x, y).is_some() {
+            let l = &self.land;
+            let (hx, hy) = (l.height(x + 3.0, y) - l.height(x - 3.0, y), l.height(x, y + 3.0) - l.height(x, y - 3.0));
+            let slope = (hx * hx + hy * hy).sqrt() / 6.0;
+            let green = ((fbm(x / 11.0, y / 11.0, 177, 3) - 0.46) * 5.0).clamp(0.0, 1.0);
+            blend(w, GRASS, smooth(0.16, 0.34, slope) as f32 * 0.95);
+            blend(w, ROCK, smooth(0.55, 0.85, slope) as f32 * (1.0 - green * 0.75));
         }
         let fid = cov.field[at];
         // no fields up a cliff: the rock shows through where the ground is too steep to plough
@@ -2010,14 +2120,14 @@ fn plants_picture(kind: usize, n: usize, colours: ([f32; 3], [f32; 3])) -> Vec<u
                 }
             }
         }
-        if kind == 3 && b % 6 == 0 {
+        if kind == 3 && b % 5 == 0 {
             let x = x0 + lean;
             let cy = 1.0 - tall;
-            let col = [[0.98, 0.97, 0.92], [0.98, 0.86, 0.30], [0.78, 0.64, 0.92], [0.96, 0.58, 0.62]][b / 6 % 4];
-            for j in ((cy - 0.03) * n as f32) as i64..((cy + 0.03) * n as f32) as i64 {
-                for i in ((x - 0.03) * n as f32) as i64..((x + 0.03) * n as f32) as i64 {
+            let col = [[0.98, 0.97, 0.94], [0.98, 0.84, 0.34], [0.72, 0.58, 0.96], [0.98, 0.56, 0.70]][b / 5 % 4];
+            for j in ((cy - 0.045) * n as f32) as i64..((cy + 0.045) * n as f32) as i64 {
+                for i in ((x - 0.045) * n as f32) as i64..((x + 0.045) * n as f32) as i64 {
                     let (dx, dy) = (i as f32 / n as f32 - x, j as f32 / n as f32 - cy);
-                    if i >= 0 && j >= 0 && (i as usize) < n && (j as usize) < n && dx * dx + dy * dy < 0.0008 {
+                    if i >= 0 && j >= 0 && (i as usize) < n && (j as usize) < n && dx * dx + dy * dy < 0.0019 * (0.55 + 0.45 * (dy.atan2(dx) * 5.0).cos()) {
                         img[j as usize * n + i as usize] = [col[0], col[1], col[2], 1.0];
                     }
                 }
@@ -2028,13 +2138,12 @@ fn plants_picture(kind: usize, n: usize, colours: ([f32; 3], [f32; 3])) -> Vec<u
 }
 
 /// A tuft: three crossed upright cards 1 wide and 1 tall, lit as if facing up (so a field of them shades as one).
-fn tuft_mesh() -> MeshData {
+fn tuft_mesh(n: [f32; 3]) -> MeshData {
     let mut m = MeshData::default();
     for k in 0..3 {
         let a = k as f32 / 3.0 * std::f32::consts::PI;
         let (dx, dy) = (a.cos() * 0.5, a.sin() * 0.5);
         let base = m.vertices.len() as u32;
-        let n = [0.0, 0.0, 1.0];
         m.vertices.push(Vertex { pos: [-dx, -dy, 0.0], normal: n, uv: [0.0, 1.0] });
         m.vertices.push(Vertex { pos: [dx, dy, 0.0], normal: n, uv: [1.0, 1.0] });
         m.vertices.push(Vertex { pos: [dx * 1.15, dy * 1.15, 1.0], normal: n, uv: [1.0, 0.0] });
@@ -2313,9 +2422,9 @@ fn main() {
         let k = c.size.max(0.3) as f32;
         let rot = (c.facing as f32).to_radians();
         let z = gz(x, y);
-        let keep = if lk.steppe { hearth_game::landmarks::khan_court(c.seed + 1, k) } else if lk.northern { hearth_game::landmarks::jarls_hall(c.seed + 1, k) } else if lk.elven { hearth_game::landmarks::elf_palace(c.seed + 1, k) } else if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else if lk.tropical { hearth_game::landmarks::island_fort(c.seed + 1, k) } else if lk.demon { hearth_game::landmarks::demon_castle(c.seed + 1, k) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
-        built.add(&keep, Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.3)) * Mat4::from_rotation_z(rot));
-        let half_c = 80.0 * k;
+        let keep = if lk.steppe { hearth_game::landmarks::khan_court(c.seed + 1, k) } else if lk.northern { hearth_game::landmarks::jarls_hall(c.seed + 1, k) } else if lk.elven { hearth_game::landmarks::elf_palace(c.seed + 1, k) } else if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else if lk.tropical { hearth_game::landmarks::island_fort(c.seed + 1, k) } else if lk.demon { hearth_game::landmarks::demon_castle(c.seed + 1, k) } else if c.grand { hearth_game::grand::grand_castle(c.seed + 1) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
+        built.add(&keep, Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.3)) * Mat4::from_rotation_z(rot) * Mat4::from_scale(Vec3::splat(if c.grand { k } else { 1.0 })));
+        let half_c = if c.grand { 92.0 } else { 80.0 } * k;
         let mut v = -half_c;
         while v < half_c {
             let mut u = -half_c;
@@ -2353,8 +2462,8 @@ fn main() {
         let (cx, cy) = (t.at[0] * FT, t.at[1] * FT);
         let rad = t.radius * FT;
         let village = t.kind == "village";
-        // the temple on the square (or at the village's middle)
-        {
+        // the temple on the square (or at the village's middle); a hill city has its castle there
+        if t.crown <= 0.0 {
             let size = if t.kind == "capital" { 1.6 } else if village { 0.8 } else { 1.1 };
             let (x, y) = (cx + 28.0 * size, cy + 6.0);
             let rot = (hash(t.seed as i64, 1, 3) * 4.0).floor() * std::f32::consts::FRAC_PI_2;
@@ -2368,6 +2477,44 @@ fn main() {
                 fountains.push((Vec3::new(cx as f32, cy as f32 - 8.0, gz(cx, cy - 8.0) - 0.2 + 0.75 * f), 4.9 * f));
             }
             claim(&mut occupied, Vec3::new(cx as f32, cy as f32 - 26.0, 0.0), 0.0, 44.0, 52.0, false);
+        }
+        if t.crown > 0.0 {
+            // the castle's terrace held up by great stone arcades all round its front, and stretches of them on the
+            // cliffs below
+            for (edge, arcs) in [(0.330, vec![(-3.3f64, 0.25f64)]), (0.465, vec![(-2.75, -2.05), (-1.0, -0.35)]), (0.575, vec![(-1.95, -1.35)]), (0.685, vec![(-2.9, -2.4), (-0.95, -0.5)])] {
+                for (from, to) in arcs {
+                    let n = ((to - from) * edge * rad / 21.0).round().max(1.0) as usize;
+                    let at = |k: usize| {
+                        let a = from + (to - from) * k as f64 / n as f64;
+                        let e = t.edge(edge, a) + 0.016;
+                        let (p, top, foot) = (t.spot(e, a), t.spot(e - 0.045, a), t.spot(e + 0.035, a));
+                        (Vec3::new((p[0] * FT) as f32, (p[1] * FT) as f32, gz(top[0] * FT, top[1] * FT) + 0.3), gz(foot[0] * FT, foot[1] * FT))
+                    };
+                    for k in 0..n {
+                        let ((a, za), (c, zc)) = (at(k), at(k + 1));
+                        let mid = (a + c) * 0.5;
+                        // (streets climb through in a gap)
+                        if cov.road_dist(mid.x as f64, mid.y as f64).0 - 12.0 < 5.0 {
+                            continue;
+                        }
+                        let h = a.z.min(c.z) - za.min(zc) + 2.0;
+                        if h > 5.0 {
+                            built.add(&hearth_game::grand::arcade_wall(a, c, h), Mat4::IDENTITY);
+                        }
+                    }
+                }
+            }
+            // churches and guild halls standing over the roofs, each on its own terrace
+            for (i, (rho, a, size)) in [(0.41, -2.35f64, 0.95), (0.52, -0.75, 1.0), (0.52, -2.9, 0.85), (0.63, -1.95, 1.1), (0.63, -0.2, 0.9), (0.74, -1.12, 1.0), (0.74, -2.65, 1.15), (0.86, -0.55, 1.2), (0.86, -2.15, 1.0), (0.63, 0.9, 0.9), (0.74, 2.1, 1.0)].iter().enumerate() {
+                let p = t.spot(t.edge(*rho, *a) - 0.018, *a);
+                let (x, y) = (p[0] * FT, p[1] * FT);
+                let rot = (*a + std::f64::consts::FRAC_PI_2) as f32;
+                let k = *size as f32;
+                // (its long side along the terrace)
+                let rot = rot + std::f32::consts::FRAC_PI_2;
+                built.add(&hearth_game::landmarks::temple(t.seed + 40 + i as u64, k), Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.8)) * Mat4::from_rotation_z(rot));
+                claim(&mut occupied, Vec3::new(x as f32, y as f32, 0.0), rot, 14.0 * k, 32.0 * k, false);
+            }
         }
         // houses along every road and street inside the town, both sides, fronts to the road
         for (l, road, _) in &land.roads {
@@ -2411,7 +2558,13 @@ fn main() {
                             let (u, v) = (*a * spec.width as f64, *b * spec.depth as f64);
                             let (ca, sa) = ((rot as f64).cos(), (rot as f64).sin());
                             gz(x + u * ca - v * sa, y + u * sa + v * ca)
-                        }).fold(f32::MAX, f32::min);
+                        });
+                        let (z, high) = z.fold((f32::MAX, f32::MIN), |(a, b), z| (a.min(z), b.max(z)));
+                        // (never half in a cliff)
+                        if high - z > if t.crown > 0.0 { 3.2 } else { 50.0 } {
+                            s += 4.0;
+                            continue;
+                        }
                         let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.2)) * Mat4::from_rotation_z(rot);
                         if village && (lk.northern || lk.steppe) {
                             built.add_tinted(&houses[k], tr, spec.shutter_tint, spec.awning_tint);
@@ -2502,7 +2655,7 @@ fn main() {
                 let along = (*ang).sin() * out[1] + (*ang).cos() * out[0];
                 let a = if along > 0.0 { *ang } else { *ang + std::f64::consts::PI };
                 let rot = (a - std::f64::consts::FRAC_PI_2) as f32 + std::f32::consts::PI;
-                let gate = if lk.demon { hearth_game::landmarks::demon_gate(t.seed + 77) } else if lk.steppe { hearth_game::landmarks::desert_gate(t.seed + 77) } else if lk.northern { hearth_game::landmarks::palisade_gate(t.seed + 77) } else if lk.desert || lk.tropical { hearth_game::landmarks::desert_gate(t.seed + 77) } else { hearth_game::town::city_gate(t.seed + 77) };
+                let gate = if lk.demon { hearth_game::landmarks::demon_gate(t.seed + 77) } else if lk.steppe { hearth_game::landmarks::desert_gate(t.seed + 77) } else if lk.northern { hearth_game::landmarks::palisade_gate(t.seed + 77) } else if lk.desert || lk.tropical { hearth_game::landmarks::desert_gate(t.seed + 77) } else if t.crown > 0.0 { hearth_game::grand::great_gate(t.seed + 77) } else { hearth_game::town::city_gate(t.seed + 77) };
                 built.add(&gate, Mat4::from_translation(Vec3::new(g[0] as f32, g[1] as f32, z - 0.4)) * Mat4::from_rotation_z(rot) * Mat4::from_translation(Vec3::new(0.0, -4.5, 0.0)));
             }
         }
@@ -2591,6 +2744,7 @@ fn main() {
     }
     // bridges where the roads cross the rivers
     let mut bridges = 0;
+    let mut lamps: Vec<Vec3> = Vec::new();
     for (l, road, _) in &land.roads {
         for (rl, river) in &land.rivers {
             let len = l.len();
@@ -2613,6 +2767,23 @@ fn main() {
                     let level = river.level * FT;
                     let z = (level - Land::drop(p[0], p[1])) as f32;
                     let rot = dir[1].atan2(dir[0]) as f32;
+                    if land.towns.iter().any(|t| t.crown > 0.0 && ((p[0] - t.at[0] * FT).powi(2) + (p[1] - t.at[1] * FT).powi(2)).sqrt() < t.radius * FT * 1.8) {
+                        // the hill city's own: a great bridge of round arches with lanterns, its deck as high as the banks
+                        let (a, b) = (l.at(enter - 10.0).0, l.at(s + 10.0).0);
+                        let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt() as f32;
+                        // (tipped a hair, so it meets the road at both banks)
+                        let (za, zb) = (mz(a[0], a[1]) + 0.05, mz(b[0], b[1]) + 0.05);
+                        let deck = za.min(zb);
+                        let wide = (road.width * FT) as f32 + 2.0;
+                        let arches = (len / 21.0).round().max(3.0) as u32;
+                        let at = Mat4::from_translation(Vec3::new(a[0] as f32, a[1] as f32, za)) * Mat4::from_rotation_z((b[1] - a[1]).atan2(b[0] - a[0]) as f32) * Mat4::from_rotation_y(-((zb - za) / len).atan());
+                        built.add(&hearth_game::grand::great_bridge(len, wide, deck - z, arches), at);
+                        lamps.extend(hearth_game::grand::great_bridge_lanterns(len, wide, arches).into_iter().map(|p| at.transform_point3(p)));
+                        bridges += 1;
+                        prev = Some(wet);
+                        s += 1.0;
+                        continue;
+                    }
                     built.add(&hearth_game::landmarks::stone_bridge(span as f32, (road.width * FT) as f32 + 1.2, 6.0), Mat4::from_translation(Vec3::new(p[0] as f32, p[1] as f32, z + 1.1)) * Mat4::from_rotation_z(rot));
                     bridges += 1;
                 }
@@ -2636,6 +2807,10 @@ fn main() {
         let mut m = mats[surf].clone();
         if *surf == Surface::Awning {
             m.color = [0.62, 0.16, 0.16, 1.0];
+        }
+        if *surf == Surface::Glass && land.f.time == "sunset" {
+            m.color = [1.0, 0.72, 0.38, 1.0];
+            m.emissive = [1.5, 0.72, 0.22];
         }
         objs.push(Object { mesh: r.add_mesh(mesh).unwrap(), transform: Mat4::IDENTITY, material: m });
     }
@@ -2689,7 +2864,11 @@ fn main() {
             }
             // in a marsh trees grow on the hummocks, and dead ones stand drowned in the shallows too
             let marsh_l = land.marsh_level(x, y);
-            let wet = match marsh_l { Some(l) => land.height(x, y) < l - 1.0, None => land.water_level_near(x, y).is_some() };
+            let wet = match marsh_l { Some(l) => land.height(x, y) < l - 1.0, None => land.water_level_near(x, y).is_some_and(|l| {
+                // (a hill city's banks are planted right down to the water)
+                let hill = land.towns.iter().any(|t| t.crown > 0.0 && t.polar(x / FT, y / FT).0 < 1.6);
+                !hill || land.height(x, y) < l + 0.9
+            }) };
             if wet || on_road(x, y, 2.5) {
                 continue;
             }
@@ -2697,11 +2876,33 @@ fn main() {
                 continue;
             }
             // a clearing round each castle and palace
-            if land.f.castles.iter().any(|c| ((x - c.at[0] * FT).powi(2) + (y - c.at[1] * FT).powi(2)).sqrt() < 95.0 * c.size.max(0.5)) {
+            if land.f.castles.iter().any(|c| ((x - c.at[0] * FT).powi(2) + (y - c.at[1] * FT).powi(2)).sqrt() < if c.grand { 80.0 } else { 95.0 } * c.size.max(0.5)) {
                 continue;
             }
-            let in_town = land.towns.iter().any(|t| ((x - t.at[0] * FT).powi(2) + (y - t.at[1] * FT).powi(2)).sqrt() < t.radius * FT * if t.walls { 1.12 } else { 0.8 });
+            let in_town = land.towns.iter().any(|t| ((x - t.at[0] * FT).powi(2) + (y - t.at[1] * FT).powi(2)).sqrt() < t.radius * FT * if t.crown > 0.0 { 1.5 } else if t.walls { 1.12 } else { 0.8 });
             if in_town {
+                // and along the water under its walls, trees in loose groves
+                if let Some(t) = land.towns.iter().find(|t| t.crown > 0.0) {
+                    let (rho, _) = t.polar(x / FT, y / FT);
+                    if rho > 1.035 {
+                        let grove = fbm(x / 38.0, y / 38.0, 261, 2);
+                        if grove > 0.47 && hash(x as i64, y as i64, 9) < 0.42 && !on_road(x, y, 14.0) {
+                            trees.push(Tree { p: Vec3::new(x as f32, y as f32, mz(x, y) - 0.4), size: 6.0 + hash(x as i64, y as i64, 17) * 5.0, pine: hash(x as i64, y as i64, 19) < 0.18, palm: false, giant: false, k: (hash(x as i64, y as i64, 13) * 997.0) as usize, dead: false, blood: false });
+                        }
+                        continue;
+                    }
+                }
+                // a hill city's cliffs are green: trees and bushes crowd their feet and brows, and a few stand in yards
+                if land.terraces(x, y).is_some_and(|t| t.1 > 0.9) && !on_road(x, y, 3.0) {
+                    let (hx, hy) = (land.height(x + 7.0, y) - land.height(x - 7.0, y), land.height(x, y + 7.0) - land.height(x, y - 7.0));
+                    let slope = (hx * hx + hy * hy).sqrt() / 14.0;
+                    let p = if slope > 1.5 { 0.10 } else if slope > 0.3 { 0.62 } else { 0.10 };
+                    if hash(x as i64, y as i64, 9) < p {
+                        let size = if slope > 0.3 { 5.0 } else { 6.5 } + hash(x as i64, y as i64, 17) * 4.5;
+                        trees.push(Tree { p: Vec3::new(x as f32, y as f32, mz(x, y) - 0.5), size, pine: hash(x as i64, y as i64, 19) < 0.12, palm: false, giant: false, k: (hash(x as i64, y as i64, 13) * 997.0) as usize, dead: false, blood: false });
+                    }
+                    continue;
+                }
                 // the elves build among their giant trees: one stands here and there between the houses
                 if lk.elven && hash(x as i64, y as i64, 9) < 0.006 && !on_road(x, y, 9.0) {
                     let room = (-3..=3).all(|i: i64| (-3..=3).all(|j: i64| !occupied.contains(&(((x / 2.0).floor()) as i64 + i, ((y / 2.0).floor()) as i64 + j))));
@@ -3033,7 +3234,7 @@ fn main() {
     // lava: molten rock over the channels and lakes (the shared lava look: drifting crust plates, bright cracks), and
     // lamps along it so it lights the rock round it. The rivers' surface runs its uv along the flow, so it moves
     // downstream; the lakes only churn.
-    let mut lights: Vec<hearth_render::PointLight> = Vec::new();
+    let mut lights: Vec<hearth_render::PointLight> = lamps.iter().map(|p| hearth_render::PointLight { position: *p, color: [1.0, 0.66, 0.30], intensity: 26.0, range: 16.0, spot: None, shadows: false, size: 0.3, along: Vec3::ZERO, across: Vec3::ZERO }).collect();
     {
         let mut rivers_m = MeshData::default();
         let mut lakes_m = MeshData::default();
@@ -3752,7 +3953,13 @@ fn main() {
                     let mut w = ground.base_weights(x, y);
                     ground.cover(x, y, &mut w);
                     let grass = w[GRASS] + w[MEADOW] + w[SCRUB] * 0.6;
-                    let (kind, amount, tall) = if w[WHEAT] > 0.5 { (1, w[WHEAT], 1.05) } else if w[CROP] > 0.5 { (2, w[CROP], 0.5) } else if w[GOLDEN] > grass.max(0.3) { (4, w[GOLDEN], 0.55) } else if w[MEADOW] > 0.45 && hash(x as i64, y as i64, 229) < 0.35 { (3, w[MEADOW], 0.5) } else { (0, grass + w[LITTER] * 0.3, 0.45) };
+                    let (kind, amount, tall) = if w[WHEAT] > 0.5 { (1, w[WHEAT], 1.05) } else if w[CROP] > 0.5 { (2, w[CROP], 0.5) } else if w[GOLDEN] > grass.max(0.3) { (4, w[GOLDEN], 0.55) } else if w[MEADOW] > 0.45 && hash(x as i64, y as i64, 229) < 0.35 { (3, w[MEADOW], 0.5) } else { {
+                        // open grass: knee-high here, ankle-high there, with drifts of flowers in it
+                        let drift = fbm(x / 13.0, y / 13.0, 251, 3) + (fbm(x / 60.0, y / 60.0, 253, 2) - 0.5) * 0.5;
+                        let low = 0.22 + 0.40 * fbm(x / 22.0, y / 22.0, 257, 2);
+                        let bloom = !lk.desert && !lk.demon && drift > 0.52 && hash((x * 2.0) as i64, (y * 2.0) as i64, 229) < ((drift - 0.52) * 6.0).min(0.75);
+                        (if bloom { 3 } else { 0 }, grass + w[LITTER] * 0.3, if bloom { low + 0.16 } else { low })
+                    } };
                     // the desert's sand grows only a thin scatter of grass; fields and crops keep theirs
                     let amount = if kind == 0 || kind == 4 || (lk.desert && kind == 3) { amount * lk.tufts } else { amount };
                     // reed beds: tall and thick along a marsh's pools
@@ -3777,7 +3984,8 @@ fn main() {
             let total: usize = sets.iter().map(|s| s.len()).sum();
             eprintln!("{} plants up close", total);
             // drawn as one plain mesh per kind (each tuft moved into place), not as instanced copies
-            let tm = tuft_mesh();
+            // (leaning to a low sun, or the grass would lie in shade all evening)
+            let tm = tuft_mesh((Vec3::Z - lk.sun.direction * 1.1).normalize().into());
             for (k, places) in sets.iter().enumerate() {
                 if places.is_empty() {
                     continue;
