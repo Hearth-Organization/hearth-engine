@@ -1184,6 +1184,12 @@ impl Hero {
             l[n] *= Quat::from_rotation_z(0.012 * (t * 0.55).sin());
         }
         let mut moved = live.moved;
+        // (the standing pose was recorded facing a quarter turn from the way the walk goes)
+        let quarter = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        if let Some(n) = live.hips {
+            l[n] = quarter * l[n];
+        }
+        moved = moved.map(|(n, at)| (n, quarter * at));
         if self.going > 0.002 {
             let (mut w, at) = self.strides.pose(&live.file, &live.rest, false, self.phase);
             let mut place = at.1;

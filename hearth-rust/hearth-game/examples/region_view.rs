@@ -2339,7 +2339,7 @@ fn main() {
     if let Ok(dir) = std::env::var("PLAY_TEST") {
         play::test(std::path::Path::new(&dir));
     } else if std::env::var("PLAY").is_ok() {
-        let settings = hearth_game::Settings { width: 1920, height: 1080, fullscreen: std::env::var("WINDOWED").is_err(), capture_mouse: true, sound: false, ..Default::default() };
+        let settings = hearth_game::Settings { width: 1920, height: 1080, fullscreen: std::env::var("WINDOWED").is_err(), capture_mouse: true, sound: false, upscale: match std::env::var("UPSCALE").as_deref() { Ok("off") => hearth_render::Upscale::Off, Ok("fast") => hearth_render::Upscale::Performance, _ => hearth_render::Upscale::Quality }, ..Default::default() };
         if let Err(e) = hearth_game::run(hearth_game::Game::new("Neverdeep"), settings, |g, r, _| region(Some(r), Some(g))) {
             eprintln!("{e}");
             std::process::exit(1);

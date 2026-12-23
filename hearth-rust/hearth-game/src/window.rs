@@ -149,7 +149,10 @@ fn fullscreen_for(window: &Window, s: &Settings) -> Option<Fullscreen> {
     if !s.fullscreen {
         return None;
     }
-    let monitor = window.available_monitors().find(|m| !s.monitor.is_empty() && m.name().as_deref() == Some(s.monitor.as_str())).or_else(|| window.current_monitor());
+    let monitor = window.available_monitors().find(|m| !s.monitor.is_empty() && m.name().as_deref() == Some(s.monitor.as_str())).or_else(|| window.current_monitor()).or_else(|| {
+        // (a window that opened off every screen, where a switched-off one used to be: the biggest screen)
+        window.available_monitors().max_by_key(|m| m.size().width as u64 * m.size().height as u64)
+    });
     if s.exclusive {
         if let Some(mode) = monitor.as_ref().and_then(|m| {
             m.video_modes().filter(|v| v.size().width == s.width && v.size().height == s.height && (s.refresh_mhz == 0 || v.refresh_rate_millihertz() == s.refresh_mhz)).max_by_key(|v| (v.refresh_rate_millihertz(), v.bit_depth()))
@@ -194,6 +197,9 @@ struct App {
     egui_renderer: Option<egui_wgpu::Renderer>,
     /// The pointer as last set on the window (free for menus or held for looking).
     pointer_free: Option<bool>,
+    /// Frames drawn since the window opened (up to a few): full screen that came out smaller than the screen is left and
+    /// asked for again once the window's settled (Firebox took the size back while a game was still loading).
+    opened: u32,
 }
 
 /// Opens the window and plays the game until it's closed. `setup` runs once the window is open, to load
@@ -235,6 +241,7 @@ pub fn run(game: Game, settings: Settings, setup: impl FnOnce(&mut Game, &mut Re
         egui_state: None,
         egui_renderer: None,
         pointer_free: None,
+        opened: 0,
     };
     event_loop.run_app(&mut app).map_err(|e| format!("the window stopped: {e}"))?;
     match app.failed {
@@ -357,6 +364,17 @@ impl App {
         self.last = now;
         self.read_pads();
         self.apply_screen();
+        if self.opened < 24 {
+            self.opened += 1;
+            if let (true, Some(window)) = (self.settings.fullscreen, &self.window) {
+                let small = window.current_monitor().is_some_and(|m| window.inner_size().width < m.size().width);
+                match self.opened {
+                    12 if small => window.set_fullscreen(None),
+                    24 if window.fullscreen().is_none() => window.set_fullscreen(fullscreen_for(window, &self.settings)),
+                    _ => {}
+                }
+            }
+        }
         // A paused playtest (F8): time stands still, the overlay and the free camera's view still draw.
         let paused = self.game.world.resource::<crate::playtest::Playtest>().is_some_and(|p| p.paused);
         self.game.tick(if paused { 0.0 } else { dt });
