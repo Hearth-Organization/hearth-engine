@@ -2929,9 +2929,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                     built.add(&tower, Mat4::from_translation(Vec3::new(a[0] as f32, a[1] as f32, za)));
                 }
             }
-            if t.crown > 0.0 {
-                posts.extend(gates.iter().map(|(g, a)| (*g, *a)));
-            }
+            posts.extend(gates.iter().map(|(g, a)| (*g, *a)));
             for (g, ang) in &gates {
                 let z = gz(g[0], g[1]);
                 // the gate's front faces out of town (its -Y), the road through it along Y
@@ -3150,6 +3148,42 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 }
             }
         }
+        // a palace's forecourt: paved from its stair to the street, two fountains, lamps
+        for c in land.castles.iter().filter(|c| c.grand) {
+            use hearth_game::grand as g;
+            let (cx, cy, k, a) = (c.at[0] * FT, c.at[1] * FT, c.size.max(0.3), c.facing.to_radians());
+            let to = |x: f64, y: f64| (cx + (x * a.cos() - y * a.sin()) * k, cy + (x * a.sin() + y * a.cos()) * k);
+            let stood = |p: Vec3| {
+                let (x, y) = to(p.x as f64, p.y as f64);
+                Vec3::new(x as f32, y as f32, mz(x, y).max(gz(x, y)))
+            };
+            let [(x0, x1), (y0, y1)] = g::FORECOURT.map(|(a, b)| (a as f64, b as f64));
+            let (nx, ny) = (((x1 - x0) * k).ceil() as usize, ((y1 - y0) * k).ceil() as usize);
+            let base = paving.vertices.len() as u32;
+            for j in 0..=ny {
+                for i in 0..=nx {
+                    let (u, v) = (x0 + (x1 - x0) * i as f64 / nx as f64, y0 + (y1 - y0) * j as f64 / ny as f64);
+                    let p = stood(Vec3::new(u as f32, v as f32, 0.0));
+                    paving.vertices.push(Vertex { pos: [p.x, p.y, p.z + 0.022], normal: [0.0, 0.0, 1.0], uv: [(u * k / 3.2) as f32, (v * k / 3.2) as f32] });
+                }
+            }
+            let row = nx as u32 + 1;
+            for j in 0..ny as u32 {
+                for i in 0..nx as u32 {
+                    let (a, c) = (base + j * row + i, base + (j + 1) * row + i);
+                    paving.indices.extend([a, a + 1, c, a + 1, c + 1, c]);
+                }
+            }
+            for p in g::FORECOURT_FOUNTAINS {
+                let at = stood(p);
+                built.add(&g::grand_fountain(), Mat4::from_translation(at));
+                fountains.extend(g::FOUNTAIN_WATER.map(|(z, r)| (at + Vec3::Z * z, r)));
+            }
+            for p in g::forecourt_lamps() {
+                built.add(&g::street_lamp(), Mat4::from_translation(stood(p)));
+                lamps.push(stood(p) + Vec3::Z * g::STREET_LAMP);
+            }
+        }
         eprintln!("streets paved: {} ({:.0} s)", paving.vertices.len(), t0.elapsed().as_secs_f32());
     }
     // The markets: a paved square either side of the street, rows of stalls back to back with lanes between, a well
@@ -3158,7 +3192,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
     let mut stall_lights: Vec<Vec3> = Vec::new();
     // where people stand (and which way they face) and walk
     let mut standing: Vec<people::Stand> = Vec::new();
-    let mut rounds: Vec<(Vec<Vec3>, usize)> = Vec::new();
+    let mut rounds: Vec<people::Round> = Vec::new();
     {
         use hearth_game::market as mk;
         const DYES: [[u8; 3]; 6] = [[196, 48, 56], [240, 196, 72], [52, 96, 176], [240, 234, 220], [78, 146, 92], [150, 84, 168]];
@@ -3198,10 +3232,10 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 stall_lights.push(at.transform_point3(mk::LIGHT));
                 // its seller, and at some a buyer or two
                 let face = (way[1].atan2(way[0]) + r(3) * 0.09) as f32;
-                standing.push(people::Stand { at: at.transform_point3(Vec3::new(r(21) as f32 * 1.2, 0.22, 0.0)), yaw: face, guard: false });
+                standing.push(people::Stand { at: at.transform_point3(Vec3::new(r(21) as f32 * 1.2, 0.22, 0.0)), yaw: face, guard: false, floor: false });
                 for (k, x) in [(22u64, -0.7f32), (23, 0.75)] {
                     if r(k) > 0.12 {
-                        standing.push(people::Stand { at: at.transform_point3(Vec3::new(x + r(k + 5) as f32 * 0.4, -1.72, 0.0)), yaw: face + std::f32::consts::PI, guard: false });
+                        standing.push(people::Stand { at: at.transform_point3(Vec3::new(x + r(k + 5) as f32 * 0.4, -1.72, 0.0)), yaw: face + std::f32::consts::PI, guard: false, floor: false });
                     }
                 }
                 // something standing in the gap beside it
@@ -3246,10 +3280,10 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                     if turned {
                         p.reverse();
                     }
-                    rounds.push((p, 5));
+                    rounds.push(people::Round { line: p, people: 5, floor: false });
                 }
             }
-            rounds.push((vec![ground(2.4, -hd - 34.0), ground(2.4, hd + 45.0), ground(-2.4, hd + 45.0), ground(-2.4, -hd - 34.0)], 9));
+            rounds.push(people::Round { line: vec![ground(2.4, -hd - 34.0), ground(2.4, hd + 45.0), ground(-2.4, hd + 45.0), ground(-2.4, -hd - 34.0)], people: 9, floor: false });
             // poles along the street, flags across it and from pole to pole
             let mut poles = hearth_game::town::Builder::new();
             let tops: Vec<[Vec3; 2]> = [-0.96f64, -0.32, 0.32, 0.96]
@@ -4411,20 +4445,18 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         eprintln!("{} is dressed ({:.0} s)", c.name, t0.elapsed().as_secs_f32());
         h
     });
-    // The town's people: counted from its homes, as many out as the hour has.
+    // Every town's people: counted from its homes, as many out as the hour has. A castle's household besides: a great
+    // palace has some 420 living in it (the watch, the court, the kitchens and stables), a hold or a keep 90 to its size.
     let mut folk = people::People::default();
-    if let (Ok(f), Some((ti, t))) = (std::env::var("PEOPLE"), land.towns.iter().enumerate().find(|(_, t)| t.crown > 0.0)) {
+    if let Ok(f) = std::env::var("PEOPLE") {
         let hour = match land.f.time.as_str() { "evening" => 19.0, "sunset" => 18.0, "night" => 23.0, "morning" => 8.0, _ => 13.0 };
-        let castle: usize = land.castles.iter().filter(|c| ((c.at[0] - t.at[0]).powi(2) + (c.at[1] - t.at[1]).powi(2)).sqrt() < t.radius).map(|c| if c.grand { 420 } else { 90 }).sum();
-        let living = (homes[ti] as f32 * people::IN_A_HOME) as usize + castle;
-        let out = (living as f32 * people::out_of_doors(hour)) as usize;
         let on = |x: f64, y: f64| Vec3::new(x as f32, y as f32, stand(x, y) + 0.03);
-        // the watch: two each side of every gate, a pair at each end of the great bridges, the castle's gate
+        // the watch: two each side of every gate, a pair at each end of the great bridges
         for (g, a) in &posts {
             let (ax, ay) = (a.cos(), a.sin());
             for (along, side) in [(8.5, 4.6), (8.5, -4.6), (-8.5, 4.6), (-8.5, -4.6)] {
                 let p = on(g[0] + ax * along - ay * side, g[1] + ay * along + ax * side);
-                standing.push(people::Stand { at: p, yaw: ((ay * along) as f32).atan2((ax * along) as f32), guard: true });
+                standing.push(people::Stand { at: p, yaw: ((ay * along) as f32).atan2((ax * along) as f32), guard: true, floor: false });
             }
         }
         for (at, len, wide) in &decks {
@@ -4432,35 +4464,82 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 for side in [-1.0f32, 1.0] {
                     let p = at.transform_point3(Vec3::new(x, side * (wide / 2.0 - 1.2), 0.0));
                     let on_way = at.transform_vector3(Vec3::X * way);
-                    standing.push(people::Stand { at: on(p.x as f64, p.y as f64), yaw: on_way.y.atan2(on_way.x), guard: true });
+                    standing.push(people::Stand { at: on(p.x as f64, p.y as f64), yaw: on_way.y.atan2(on_way.x), guard: true, floor: false });
                 }
             }
         }
-        let streets: Vec<people::Street> = land
-            .roads
-            .iter()
-            .filter(|(_, r, _)| r.kind != "dirt")
-            .filter_map(|(l, r, _)| {
+        // the castles: the watch and the court on a palace's terraces, a pair of guards before any other's door
+        for c in &land.castles {
+            let (x, y) = (c.at[0] * FT, c.at[1] * FT);
+            let k = c.size.max(0.3) as f32;
+            let rot = (c.facing as f32).to_radians();
+            let out = rot - std::f32::consts::FRAC_PI_2;
+            if c.grand {
+                let at = Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.3)) * Mat4::from_rotation_z(rot) * Mat4::from_scale(Vec3::splat(k));
+                let court = hearth_game::grand::grand_castle_folk();
+                let step = Vec3::Z * 0.03;
+                standing.extend(court.watch.iter().map(|p| people::Stand { at: at.transform_point3(*p) + step, yaw: out, guard: true, floor: p.z > 0.1 }));
+                for (i, p) in court.groups.iter().enumerate() {
+                    let n = 2 + (i * 7 + 1) % 3;
+                    for j in 0..n {
+                        let a = i as f32 * 1.7 + j as f32 / n as f32 * std::f32::consts::TAU;
+                        let off = Vec3::new(a.cos(), a.sin(), 0.0) * (0.42 + 0.09 * n as f32);
+                        standing.push(people::Stand { at: at.transform_point3(*p) + off + step, yaw: a + std::f32::consts::PI, guard: false, floor: p.z > 0.1 });
+                    }
+                }
+                rounds.extend(court.walks.into_iter().map(|(l, n)| people::Round { floor: l.iter().any(|p| p.z > 0.1), line: l.into_iter().map(|p| at.transform_point3(p) + step).collect(), people: n }));
+            } else {
+                for side in [-3.2f64, 3.2] {
+                    let (dx, dy) = ((out as f64).cos(), (out as f64).sin());
+                    let d = 80.0 * k as f64 + 2.0;
+                    standing.push(people::Stand { at: on(x + dx * d - dy * side, y + dy * d + dx * side), yaw: out, guard: true, floor: false });
+                }
+            }
+        }
+        let near = |p: Vec3, t: &Town| (((p.x as f64 - t.at[0] * FT).powi(2) + (p.y as f64 - t.at[1] * FT).powi(2)).sqrt() - t.radius * FT).max(0.0);
+        let town_of = |p: Vec3| (0..land.towns.len()).min_by(|a, b| near(p, &land.towns[*a]).total_cmp(&near(p, &land.towns[*b]))).unwrap_or(0);
+        let mut busy = vec![0usize; land.towns.len()];
+        for s in &standing {
+            busy[town_of(s.at)] += 1;
+        }
+        for r in &rounds {
+            busy[town_of(r.line[0])] += r.people;
+        }
+        let mut household = vec![0usize; land.towns.len()];
+        for c in &land.castles {
+            household[town_of(Vec3::new((c.at[0] * FT) as f32, (c.at[1] * FT) as f32, 0.0))] += if c.grand { 420 } else { (90.0 * c.size.max(0.5)) as usize };
+        }
+        let mut streets = Vec::new();
+        let mut strollers = Vec::new();
+        for (ti, t) in land.towns.iter().enumerate() {
+            let living = (homes[ti] as f32 * people::IN_A_HOME) as usize + household[ti];
+            let mut out = (living as f32 * people::out_of_doors(hour)) as usize;
+            let before = streets.len();
+            streets.extend(land.roads.iter().filter(|(_, r, _)| r.kind != "dirt" || t.crown <= 0.0).filter_map(|(l, r, _)| {
                 // (the part in the town and a little way out of its gates)
                 let mut line = Vec::new();
                 let mut s = 0.0;
                 while s <= l.len() {
                     let (p, _) = l.at(s);
                     let off = ((p[0] - t.at[0] * FT).powi(2) + (p[1] - t.at[1] * FT).powi(2)).sqrt();
-                    if off < t.radius * FT + 130.0 {
+                    if off < t.radius * FT + if t.walls { 130.0 } else { 20.0 } {
                         line.push(glam::Vec2::new(p[0] as f32, p[1] as f32));
                     } else if !line.is_empty() {
                         break;
                     }
                     s += 2.0;
                 }
-                (line.len() > 6).then(|| people::Street::new(line, (r.width * FT) as f32))
-            })
-            .collect();
-        let busy = standing.len() + rounds.iter().map(|r| r.1).sum::<usize>();
-        match people::People::gather(&mut r, &f, &standing, std::mem::take(&mut rounds), streets, out.saturating_sub(busy)) {
+                (line.len() > 6).then(|| people::Street::new(line, (r.width * FT) as f32, ti))
+            }));
+            if streets.len() == before {
+                out = busy[ti];
+            }
+            eprintln!("{}: {} homes, {living} people ({} of them the castle's); {} out at {hour:.0}:00, {} of them at market, at court and on watch", t.name, homes[ti], household[ti], out.max(busy[ti]), busy[ti]);
+            strollers.push(out.saturating_sub(busy[ti]));
+        }
+        match people::People::gather(&mut r, &f, &standing, std::mem::take(&mut rounds), streets, &strollers) {
             Ok(p) => {
-                eprintln!("{}: {} homes, {living} people ({castle} of them the castle's); {} out at {hour:.0}:00, {busy} of them at the market and on watch ({:.0} s)", t.name, homes[ti], p.count(), t0.elapsed().as_secs_f32());
+                eprintln!("{} people are out ({:.0} s)", p.count(), t0.elapsed().as_secs_f32());
                 folk = p;
             }
             Err(e) => eprintln!("no townspeople: {e}"),

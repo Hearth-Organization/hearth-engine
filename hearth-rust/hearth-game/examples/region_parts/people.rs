@@ -35,17 +35,19 @@ pub fn out_of_doors(hour: f32) -> f32 {
 pub struct Street {
     pub line: Vec<Vec2>,
     pub wide: f32,
+    /// Which town it's in.
+    pub town: usize,
     far: Vec<f32>,
     meets: Vec<(f32, usize, f32)>,
 }
 
 impl Street {
-    pub fn new(line: Vec<Vec2>, wide: f32) -> Street {
+    pub fn new(line: Vec<Vec2>, wide: f32, town: usize) -> Street {
         let mut far = vec![0.0];
         for w in line.windows(2) {
             far.push(far[far.len() - 1] + w[0].distance(w[1]));
         }
-        Street { line, wide, far, meets: Vec::new() }
+        Street { line, wide, town, far, meets: Vec::new() }
     }
     fn long(&self) -> f32 {
         self.far.last().copied().unwrap_or(0.0)
@@ -64,7 +66,7 @@ pub fn join(streets: &mut [Street]) {
     let mut found: Vec<Vec<(f32, usize, f32)>> = vec![Vec::new(); streets.len()];
     for a in 0..streets.len() {
         for b in 0..streets.len() {
-            if a == b {
+            if a == b || streets[a].town != streets[b].town {
                 continue;
             }
             let mut last = f32::MIN;
@@ -109,6 +111,8 @@ struct Person {
     /// Their whole character, when they're near enough to have one.
     whole: Option<usize>,
     waited: f32,
+    /// On a floor of a building (a castle's terrace, its stairs), not on the ground.
+    floor: bool,
 }
 
 struct Look {
@@ -125,6 +129,16 @@ pub struct Stand {
     pub yaw: f32,
     /// A guard's post (a guard's look).
     pub guard: bool,
+    /// On a building's floor: its height kept as it is.
+    pub floor: bool,
+}
+
+/// A walk round and round.
+pub struct Round {
+    pub line: Vec<Vec3>,
+    /// How many are on it.
+    pub people: usize,
+    pub floor: bool,
 }
 
 #[derive(Default)]
@@ -164,9 +178,9 @@ fn rnd(k: usize, salt: u64) -> f32 {
 }
 
 impl People {
-    /// `rounds`: walks, and how many people are on each. `strollers`: how many are out on the `streets` (some of them
+    /// `rounds`: walks, and how many people are on each. `strollers`: how many are out on each town's `streets` (some of them
     /// standing about in twos and threes).
-    pub fn gather(r: &mut Renderer, file: &str, stand: &[Stand], rounds: Vec<(Vec<Vec3>, usize)>, mut streets: Vec<Street>, strollers: usize) -> Result<People, String> {
+    pub fn gather(r: &mut Renderer, file: &str, stand: &[Stand], rounds: Vec<Round>, mut streets: Vec<Street>, strollers: &[usize]) -> Result<People, String> {
         let looks: Vec<Character> = serde_json::from_str(&std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?).map_err(|e| format!("{file}: {e}"))?;
         let made: Vec<_> = std::thread::scope(|s| {
             let jobs: Vec<_> = looks
@@ -229,34 +243,36 @@ impl People {
         join(&mut streets);
         // (a look isn't worn by two neighbours: each takes one of the others after the last)
         let mut last = 0usize;
-        let mut add = |all: &mut Vec<Person>, at: Vec3, yaw: f32, does: Does, guard: bool| {
+        let mut add = |all: &mut Vec<Person>, at: Vec3, yaw: f32, does: Does, guard: bool, floor: bool| {
             let k = all.len();
             let from = if guard { &guards } else { &folk };
             last += 1 + (rnd(k, 1) * (from.len().saturating_sub(1)) as f32) as usize;
             let look = from[last % from.len()];
             let pace = p.looks[look].crowd.walk * (0.84 + rnd(k, 2) * 0.32);
             let speed = if matches!(does, Does::Stands) { 0.0 } else { pace };
-            all.push(Person { look, does, at, yaw, pace, speed, step: rnd(k, 3), breath: rnd(k, 4), whole: None, waited: 0.0 });
+            all.push(Person { look, does, at, yaw, pace, speed, step: rnd(k, 3), breath: rnd(k, 4), whole: None, waited: 0.0, floor });
         };
         let mut all = Vec::new();
         for (k, s) in stand.iter().enumerate() {
-            add(&mut all, s.at, s.yaw + if s.guard { 0.0 } else { (rnd(k, 5) - 0.5) * 0.5 }, Does::Stands, s.guard);
+            add(&mut all, s.at, s.yaw + if s.guard { 0.0 } else { (rnd(k, 5) - 0.5) * 0.5 }, Does::Stands, s.guard, s.floor);
         }
-        for (which, (round, n)) in rounds.iter().enumerate() {
-            for i in 0..*n {
-                let d = long(round) * (i as f32 + rnd(all.len(), 6) * 0.6) / *n as f32;
+        for (which, r) in rounds.iter().enumerate() {
+            let (round, n) = (&r.line, r.people);
+            for i in 0..n {
+                let d = long(round) * (i as f32 + rnd(all.len(), 6) * 0.6) / n as f32;
                 let (a, b) = (along(round, d), along(round, d + 0.5));
-                add(&mut all, a, (b.y - a.y).atan2(b.x - a.x), Does::Rounds { which, along: d }, false);
+                add(&mut all, a, (b.y - a.y).atan2(b.x - a.x), Does::Rounds { which, along: d }, false, r.floor);
             }
         }
         // the streets: by their length, wider ones busier
-        let room: Vec<f32> = streets.iter().map(|s| s.long() * s.wide.min(10.0)).collect();
+        for (town, &strollers) in strollers.iter().enumerate() {
+        let room: Vec<f32> = streets.iter().map(|s| if s.town == town { s.long() * s.wide.min(10.0) } else { 0.0 }).collect();
         let whole: f32 = room.iter().sum();
         let mut n = 0;
         while n < strollers && whole > 1.0 {
             let k = all.len() + n * 7;
             let mut pick = rnd(k, 7) * whole;
-            let which = room.iter().position(|l| { pick -= l; pick <= 0.0 }).unwrap_or(0);
+            let which = room.iter().position(|l| { pick -= l; *l > 0.0 && pick <= 0.0 }).unwrap_or_else(|| room.iter().position(|l| *l > 0.0).unwrap_or(0));
             let s = &streets[which];
             let d = rnd(k, 8) * s.long();
             let (at, on) = s.at(d);
@@ -270,20 +286,21 @@ impl People {
                 for i in 0..many {
                     let a = from + i as f32 / many as f32 * TAU;
                     let q = c + Vec2::new(a.cos(), a.sin()) * (0.42 + 0.09 * many as f32);
-                    add(&mut all, q.extend(0.0), a + PI, Does::Stands, false);
+                    add(&mut all, q.extend(0.0), a + PI, Does::Stands, false, false);
                 }
                 n += many;
             } else {
                 let way = if rnd(k, 11) < 0.5 { 1.0 } else { -1.0 };
                 let side = room * (0.18 + 0.8 * rnd(k, 13));
                 let q = at + right * way * side;
-                add(&mut all, q.extend(0.0), (on.y * way).atan2(on.x * way), Does::Street { which, along: d, way, side }, false);
+                add(&mut all, q.extend(0.0), (on.y * way).atan2(on.x * way), Does::Street { which, along: d, way, side }, false, false);
                 n += 1;
             }
         }
+        }
         p.all = all;
         p.streets = streets;
-        p.rounds = rounds.into_iter().map(|r| r.0).collect();
+        p.rounds = rounds.into_iter().map(|r| r.line).collect();
         Ok(p)
     }
 
@@ -359,7 +376,11 @@ impl People {
             }
             p.step = (p.step + go / self.looks[p.look].crowd.length.max(0.1)).fract();
             p.breath = (p.breath + dt * 1.5 / TAU).fract();
-            if off < FAR + 20.0 || p.at.z == 0.0 {
+            if p.floor {
+                if let Does::Rounds { which, along: d } = &p.does {
+                    p.at.z = along(&self.rounds[*which], *d).z;
+                }
+            } else if off < FAR + 20.0 || p.at.z == 0.0 {
                 p.at.z = ground(p.at);
             }
         }

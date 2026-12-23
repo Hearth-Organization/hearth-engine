@@ -1689,6 +1689,69 @@ fn stairs(b: &mut Builder, half: f32, y: (f32, f32), z: (f32, f32)) {
     }
 }
 
+/// Who's outdoors at the `grand_castle`, in its own measure (before it's scaled): the watch (where, on its floors),
+/// the middles of groups who've stopped to talk, and walks with how many are on each. All face away from the castle.
+pub struct CastleFolk {
+    pub watch: Vec<Vec3>,
+    pub groups: Vec<Vec3>,
+    pub walks: Vec<(Vec<Vec3>, usize)>,
+}
+
+/// How high the water stands in a `grand_fountain`'s basin and in its bowl, and how far across each reaches (metres).
+pub const FOUNTAIN_WATER: [(f32, f32); 2] = [(0.72, 6.35), (3.52, 2.45)];
+
+/// A palace's fountain, some 15 m across and 7 m tall: a wide basin with a moulded rim to sit on, a turned stem in
+/// its middle carrying a scalloped bowl, and a gilded finial.
+pub fn grand_fountain() -> Building {
+    let mut b = Builder::new();
+    let z = Vec3::ZERO;
+    lathe(&mut b, PaleStone, z, &[(7.7, -0.6), (7.7, 0.16), (7.25, 0.2), (7.25, 0.3), (6.95, 0.42), (6.9, 0.72), (7.05, 0.84), (7.3, 0.9), (7.34, 1.02), (7.2, 1.1), (6.5, 1.1), (6.4, 1.02), (6.4, 0.1), (0.0, 0.1)], 48, false);
+    lathe(&mut b, PaleStone, z, &[(1.5, 0.0), (1.5, 0.95), (1.32, 1.05), (1.0, 1.15), (0.62, 1.45), (0.5, 1.9), (0.62, 2.3), (0.86, 2.55), (0.7, 2.7), (0.95, 2.85), (1.9, 3.1), (2.65, 3.45), (2.85, 3.62), (2.85, 3.72), (2.55, 3.72), (2.45, 3.5), (1.0, 3.3), (0.0, 3.3)], 32, false);
+    lathe(&mut b, PaleStone, z, &[(0.55, 3.2), (0.42, 3.7), (0.3, 4.1), (0.36, 4.5), (0.55, 4.8), (0.42, 4.95), (0.6, 5.05), (1.05, 5.3), (1.12, 5.42), (0.95, 5.42), (0.0, 5.3)], 24, false);
+    lathe(&mut b, Gold, z, &[(0.3, 5.3), (0.16, 5.6), (0.3, 5.85), (0.42, 6.15), (0.34, 6.45), (0.14, 6.7), (0.05, 7.1), (0.0, 7.3)], 16, false);
+    // posts round the basin, a gilded ball on each
+    for k in 0..8 {
+        let a = (k as f32 + 0.5) * PI / 4.0;
+        let c = Vec3::new(a.cos() * 7.1, a.sin() * 7.1, 0.0);
+        lathe(&mut b, PaleStone, c, &[(0.42, 0.0), (0.42, 1.25), (0.5, 1.32), (0.5, 1.42), (0.3, 1.5), (0.0, 1.5)], 8, true);
+        lathe(&mut b, Gold, c, &[(0.12, 1.48), (0.26, 1.64), (0.28, 1.8), (0.18, 1.98), (0.0, 2.05)], 12, false);
+    }
+    b.finish()
+}
+
+/// The paved forecourt before the `grand_castle` (x, then y), its fountains and its lamps.
+pub const FORECOURT: [(f32, f32); 2] = [(-84.0, 84.0), (-92.0, -24.0)];
+pub const FORECOURT_FOUNTAINS: [Vec3; 2] = [Vec3::new(-30.0, -66.0, 0.0), Vec3::new(30.0, -66.0, 0.0)];
+pub fn forecourt_lamps() -> Vec<Vec3> {
+    let row = |x: f32, y: f32| [Vec3::new(-x, y, 0.0), Vec3::new(x, y, 0.0)];
+    [(12.0, -90.0), (30.0, -90.0), (48.0, -90.0), (66.0, -90.0), (81.0, -72.0), (81.0, -48.0), (46.0, -46.0), (17.0, -73.0)].into_iter().flat_map(|(x, y)| row(x, y)).collect()
+}
+
+pub fn grand_castle_folk() -> CastleFolk {
+    let (t1, t0, t2) = (11.0f32, 6.5f32, 20.0f32);
+    let v = Vec3::new;
+    let mut f = CastleFolk { watch: Vec::new(), groups: Vec::new(), walks: Vec::new() };
+    for s in [-1.0f32, 1.0] {
+        // the top of each stair, the great door, then along the terraces' edges
+        f.watch.extend([v(s * 8.8, -38.4, t1), v(s * 6.6, -17.8, t2), v(s * 6.0, -14.6, t2)]);
+        f.watch.extend([18.0, 27.0, 36.0].map(|x| v(s * x, -38.6, t1)));
+        f.watch.extend([23.0, 37.0, 51.0].map(|x| v(s * x, -18.6, t2)));
+        f.watch.extend([50.0, 62.0, 74.0].map(|x| v(s * x, -23.4, t0)));
+        f.groups.extend([v(s * 17.0, -33.0, t1), v(s * 25.0, -26.0, t1), v(s * 33.0, -33.5, t1), v(s * 30.0, -17.4, t2), v(s * 44.0, -17.4, t2)]);
+        f.walks.push((vec![v(s * 12.0, -36.6, t1), v(s * 40.0, -36.6, t1), v(s * 40.0, -23.5, t1), v(s * 12.0, -23.5, t1)], 6));
+    }
+    // the forecourt: round its two fountains, by the lamps, and across it
+    for s in [-1.0f32, 1.0] {
+        f.groups.extend([v(s * 24.5, -68.0, 0.0), v(s * 34.0, -61.0, 0.0), v(s * 36.0, -72.0, 0.0), v(s * 15.0, -84.0, 0.0), v(s * 52.0, -80.0, 0.0), v(s * 60.0, -52.0, 0.0)]);
+        f.walks.push((vec![v(s * 6.0, -88.0, 0.0), v(s * 20.0, -78.0, 0.0), v(s * 66.0, -78.0, 0.0), v(s * 66.0, -48.0, 0.0), v(s * 18.0, -48.0, 0.0), v(s * 18.0, -74.0, 0.0)], 7));
+        f.watch.extend([v(s * 13.2, -60.5, 0.0), v(s * 9.0, -90.0, 0.0)]);
+    }
+    // up the great stairs to the door and down again
+    let up = |x: f32| [v(x, -59.0, 0.0), v(x, -40.0, t1), v(x, -36.0, t1), v(x, -20.0, t2), v(x, -14.5, t2)];
+    f.walks.push((up(3.4).into_iter().chain(up(-3.4).into_iter().rev()).collect(), 16));
+    f
+}
+
 /// The palace-cathedral of Varenhold: white and pale gold, on terraces of tall arches. It faces -Y and stands on
 /// z = 0, inside x -85..85 and y -60..60, its golden spire about 120 m up. In the middle a great front with a glowing
 /// rose window 16 m across over a deep doorway, flying buttresses, a lit crossing tower; to both sides halls, gabled
@@ -1724,7 +1787,7 @@ pub fn grand_castle(seed: u64) -> Building {
         run(b, v(58.0, 55.0, t2), v(0.0, 55.0, t2), t2, 8.3, Edge::Balusters, 0);
         // long banners on the upper terrace's front
         for x in [23.0f32, 37.0] {
-            banner(b, &Fr::new(v(sd * x + 0.35 * sd, -20.75, t2 - 0.9), 0.0), 2.3, 7.4, x);
+            banner(b, &Fr::new(v(sd * x + 0.35 * sd, -20.75, t2 - 0.7), 0.0), 2.0, 6.2, x);
         }
         // a wall from the upper terrace's stair down to the middle terrace, closing its sides
         b.boxa(PaleStone, v((sd * 8.0).min(sd * 9.5), -20.4, t0), v((sd * 8.0).max(sd * 9.5), -16.4, t2));
