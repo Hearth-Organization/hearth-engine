@@ -55,7 +55,7 @@ fn main() {
         let t = r.add_texture(rgba, pics.size, pics.size).expect("a picture");
         let mut mat = Material { texture: Some(t), ..toon(match s { Surface::Slate => [0.95, 1.40, 2.25], Surface::Stone => [1.0, 0.95, 0.88], _ => [1.0; 3] }) };
         if s.glows() {
-            mat.emissive = [0.95, 0.64, 0.30];
+            mat.emissive = [0.85, 0.62, 0.32];
             mat.emissive_map = Some(t);
         }
         if *s == Surface::Gold {

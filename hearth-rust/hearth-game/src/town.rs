@@ -59,7 +59,7 @@ impl Surface {
             Surface::Awning => 1.0,
             Surface::LitGlass => 1.6,
             Surface::Gold | Surface::Iron | Surface::Banner => 1.0,
-            Surface::PaleStone => 4.0,
+            Surface::PaleStone => 6.0,
         }
     }
     /// Whether it shines by its own light (its picture is also where it glows).
@@ -931,7 +931,7 @@ fn colour(s: Surface, u: f32, v: f32) -> [f32; 3] {
             }
             let id = hash2((a.floor() as i32).rem_euclid(n as i32 * 2), (c.floor() as i32).rem_euclid(n as i32 * 2), 91);
             let soft = 0.90 + (fbm(u, v, 92) - 0.5) * 0.35;
-            let c = if id < 0.45 { mix3([1.0, 0.76, 0.38], [1.0, 0.88, 0.58], id / 0.45) } else if id < 0.85 { mix3([0.98, 0.58, 0.22], [1.0, 0.72, 0.34], (id - 0.45) / 0.40) } else { [0.86, 0.42, 0.16] };
+            let c = if id < 0.6 { mix3([1.0, 0.84, 0.52], [1.0, 0.92, 0.70], id / 0.6) } else { mix3([1.0, 0.72, 0.38], [1.0, 0.82, 0.50], (id - 0.6) / 0.4) };
             [c[0] * soft, c[1] * soft, c[2] * soft]
         }
         Surface::Gold => {
@@ -976,22 +976,22 @@ fn colour(s: Surface, u: f32, v: f32) -> [f32; 3] {
         Surface::PaleStone => {
             // cut blocks 0.5 m high in courses, warm white: each its own tint (cream, rose, grey, honey), fine joints,
             // softly lit upper edges, long pale weather streaks over the whole
-            let rows = 8.0;
+            let rows = 12.0;
             let r = (v * rows).floor();
-            let cols = 4.0 + (hash2(r as i32, 0, 111) * 2.99).floor();
+            let cols = 6.0 + (hash2(r as i32, 0, 111) * 2.99).floor();
             let off = hash2(r as i32, 1, 112);
             let cu = (u * cols + off).rem_euclid(1.0);
             let cv = (v * rows).rem_euclid(1.0);
             let col = ((u * cols + off).floor() as i32).rem_euclid(cols as i32);
             let id = hash2(col, r as i32, 113);
             let tone = hash2(col, r as i32, 114);
-            let (dx, dy) = (cu.min(1.0 - cu) / cols * 4.0, cv.min(1.0 - cv) / rows * 4.0);
+            let (dx, dy) = (cu.min(1.0 - cu) / cols * 6.0, cv.min(1.0 - cv) / rows * 6.0);
             let wob = (noise(u, v, 64, 115) - 0.5) * 0.010;
             let d = dx.min(dy) + wob;
             if d < 0.012 {
                 return [0.70, 0.64, 0.57];
             }
-            let tint = if tone < 0.50 { [0.97, 0.93, 0.86] } else if tone < 0.68 { [0.97, 0.90, 0.80] } else if tone < 0.82 { [0.93, 0.92, 0.90] } else if tone < 0.94 { [0.96, 0.89, 0.84] } else { [0.91, 0.84, 0.74] };
+            let tint = if tone < 0.50 { [0.97, 0.93, 0.86] } else if tone < 0.68 { [0.97, 0.90, 0.80] } else if tone < 0.82 { [0.95, 0.93, 0.89] } else if tone < 0.94 { [0.96, 0.89, 0.84] } else { [0.94, 0.87, 0.77] };
             let lit = if cv < 0.12 { 0.035 } else if cv > 0.88 { -0.05 } else { 0.0 };
             let k = 0.93 + id * 0.09 + (fbm(u, v, 116) - 0.5) * 0.14 + (noise2(u, v, 24, 3, 117) - 0.5) * 0.06 + lit + (noise(u, v, 48, 118) - 0.5) * 0.05;
             [tint[0] * k, tint[1] * k, tint[2] * k]

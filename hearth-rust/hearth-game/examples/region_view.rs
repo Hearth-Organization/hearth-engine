@@ -269,6 +269,9 @@ struct View {
     /// x, y (feet) and feet above the ground.
     eye: [f64; 3],
     look: [f64; 3],
+    /// Instead: on a hill city's street, the ring (1 the highest) and the way round it (degrees; 0 east, -90 south),
+    /// looking along it (`look`'s last number: feet up at the far end; 180 more degrees to look back).
+    ring: Option<[f64; 2]>,
     /// Degrees across the picture's height.
     fov: f64,
 }
@@ -663,7 +666,11 @@ impl Land {
                 let bank = level + 1.1 + (dd - hw) * 0.012 + (fbm(x / 70.0, y / 70.0, 67, 2) as f64 - 0.5) * 0.5;
                 let w = 1.0 - smooth(hw, hw + plain, dd);
                 let out = (h + (bank - h) * w).max(level + 0.7 + (dd - hw).min(4.0) * 0.1);
-                h = if d < hw {
+                // (a hill city's own bank is a stone quay: a promenade a little over the water, its edge held by a wall)
+                let out = if self.quay(x, y) { out.max(level + 0.7 + 2.9 * smooth(hw - 4.0, hw - 1.0, d)) } else { out };
+                h = if self.quay(x, y) && d > hw - 4.0 {
+                    out
+                } else if d < hw {
                     let c = chan(d);
                     c + (out - c) * smooth(hw - (hw * 0.4).min(6.0), hw, d)
                 } else {
@@ -814,6 +821,14 @@ impl Land {
             }
         }
         h
+    }
+
+    /// Whether a spot is on the water side of a hill city's walls (its quay, where a river passes).
+    fn quay(&self, x: f64, y: f64) -> bool {
+        self.towns.iter().any(|t| t.crown > 0.0 && {
+            let (rho, a) = t.polar(x / FT, y / FT);
+            rho < 1.32 && a.sin() < -0.55
+        })
     }
 
     /// Where the planet bends away from the middle (metres down).
@@ -1513,8 +1528,10 @@ fn look(name: &str, time: &str) -> Look {
         // (the low gold light takes the blue out of green: cooler, paler greens to start from)
         lk.leaf = [[0.36, 0.50, 0.20], [0.42, 0.52, 0.22], [0.30, 0.46, 0.22]];
         for k in [0, 2, 3] {
-            lk.plants[k] = ([0.20, 0.28, 0.15], [0.56, 0.62, 0.36]);
+            lk.plants[k] = ([0.30, 0.38, 0.19], [0.70, 0.76, 0.42]);
         }
+        kinds[GRASS] = ([0.42, 0.48, 0.27], [0.30, 0.37, 0.19], [0.56, 0.60, 0.36]);
+        kinds[MEADOW] = ([0.47, 0.52, 0.31], [0.34, 0.41, 0.22], [0.64, 0.66, 0.44]);
         kinds[ROCK] = ([0.62, 0.58, 0.58], [0.38, 0.34, 0.40], [0.82, 0.78, 0.74]);
     }
     // evening anywhere: the continent's own sky and haze warmed, a low gold sun, violet shade
@@ -1865,6 +1882,14 @@ impl Ground {
             let green = ((fbm(x / 11.0, y / 11.0, 177, 3) - 0.46) * 5.0).clamp(0.0, 1.0);
             blend(w, GRASS, smooth(0.16, 0.34, slope) as f32 * 0.95);
             blend(w, ROCK, smooth(0.55, 0.85, slope) as f32 * (1.0 - green * 0.75));
+        }
+        if !walled && self.land.quay(x, y) {
+            for (l, r) in self.land.rivers.iter().filter(|(_, r)| !r.lava) {
+                let (d, s) = l.dist(x, y);
+                let t = s / l.len().max(1.0);
+                let hw = (r.width[0] + (r.width[1] - r.width[0]) * t) * FT / 2.0 * (0.9 + 0.2 * fbm(s / 300.0, 0.0, 61, 2) as f64);
+                blend(w, COBBLE, (1.0 - smooth(hw + 9.0, hw + 9.8, d)) as f32);
+            }
         }
         let fid = cov.field[at];
         // no fields up a cliff: the rock shows through where the ground is too steep to plough
@@ -2435,6 +2460,50 @@ fn main() {
             v += 2.0;
         }
     }
+    // a hill city's quay: its wall along the water, a rail and lamps on it, broken where a bridge lands
+    let mut lamps: Vec<Vec3> = Vec::new();
+    for t in land.towns.iter().filter(|t| t.crown > 0.0) {
+        for (l, river) in land.rivers.iter().filter(|(_, r)| !r.lava) {
+            let len = l.len();
+            let level = river.level * FT;
+            let bank = |s: f64| -> [f64; 2] {
+                let (p, dir) = l.at(s);
+                let hw = (river.width[0] + (river.width[1] - river.width[0]) * s / len) * FT / 2.0 * (0.9 + 0.2 * fbm(s / 300.0, 0.0, 61, 2) as f64);
+                // the side toward the town
+                let n = [-dir[1], dir[0]];
+                let side = ((t.at[0] * FT - p[0]) * n[0] + (t.at[1] * FT - p[1]) * n[1]).signum();
+                // (out over the water's edge: its thickness covers the bank behind it)
+                [p[0] + n[0] * side * (hw - 5.0), p[1] + n[1] * side * (hw - 5.0)]
+            };
+            let step = 14.0;
+            let mut s = 0.0;
+            let mut n = 0;
+            while s + step < len {
+                let (p, q) = (bank(s), bank(s + step));
+                s += step;
+                let mid = [(p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0];
+                if !land.quay(mid[0], mid[1]) || cov.road_dist(mid[0], mid[1]).0 - 12.0 < 7.0 {
+                    continue;
+                }
+                let z = (level + 3.6 - Land::drop(mid[0], mid[1])) as f32;
+                // (the wall faces the right hand of someone walking along it: the water)
+                let (dx, dy) = (q[0] - p[0], q[1] - p[1]);
+                let right = [dy, -dx];
+                let to_town = [t.at[0] * FT - mid[0], t.at[1] * FT - mid[1]];
+                let (a, b) = if right[0] * to_town[0] + right[1] * to_town[1] < 0.0 { (p, q) } else { (q, p) };
+                built.add(&hearth_game::grand::arcade_wall(Vec3::new(a[0] as f32, a[1] as f32, z), Vec3::new(b[0] as f32, b[1] as f32, z), 6.5), Mat4::IDENTITY);
+                n += 1;
+                if n % 3 == 0 {
+                    // a street lamp a little way in
+                    let inw = (to_town[0] * to_town[0] + to_town[1] * to_town[1]).sqrt();
+                    let c = [mid[0] + to_town[0] / inw * 7.5, mid[1] + to_town[1] / inw * 7.5];
+                    let at = Vec3::new(c[0] as f32, c[1] as f32, mz(c[0], c[1]));
+                    built.add(&hearth_game::grand::street_lamp(), Mat4::from_translation(at));
+                    lamps.push(at + Vec3::Z * hearth_game::grand::STREET_LAMP);
+                }
+            }
+        }
+    }
     // the house kinds: 64 townhouses, made once and placed many times
     let specs: Vec<hearth_game::town::HouseSpec> = (0..64u64).map(|k| hearth_game::town::HouseSpec::random(k * 7919 + 13)).collect();
     let stilts = land.f.houses == "stilt";
@@ -2744,7 +2813,6 @@ fn main() {
     }
     // bridges where the roads cross the rivers
     let mut bridges = 0;
-    let mut lamps: Vec<Vec3> = Vec::new();
     for (l, road, _) in &land.roads {
         for (rl, river) in &land.rivers {
             let len = l.len();
@@ -3793,7 +3861,7 @@ fn main() {
 
     // ---------------------------------------------------------------- the views
     let mut views: Vec<View> = land.f.views.clone();
-    views.push(View { name: "map".into(), eye: [0.0, 0.0, 0.0], look: [0.0, 0.0, 0.0], fov: 0.0 });
+    views.push(View { name: "map".into(), eye: [0.0, 0.0, 0.0], look: [0.0, 0.0, 0.0], ring: None, fov: 0.0 });
     for want in &wanted {
         let Some(v) = views.iter().find(|v| &v.name == want) else {
             eprintln!("no view called {want}");
@@ -3803,6 +3871,14 @@ fn main() {
             let hgt = half / (7.0f64).to_radians().tan();
             (Vec3::new(0.0, 0.0, hgt as f32), Vec3::new(0.0, 0.0, 0.0), 14.0f32, Vec3::Y)
         } else {
+            let mut v = v.clone();
+            if let (Some([k, deg]), Some(t)) = (v.ring, land.towns.iter().find(|t| t.crown > 0.0)) {
+                let (a, back) = (deg.rem_euclid(360.0).to_radians(), if v.look[0] < 0.0 { -1.0 } else { 1.0 });
+                let on = |a: f64| t.spot(t.edge(0.3 + 0.62 * k / (t.rings as f64 + 0.6), a), a);
+                let (e, f) = (on(a), on(a + 0.16 * back));
+                v.eye = [e[0], e[1], v.eye[2]];
+                v.look = [f[0], f[1], v.look[2]];
+            }
             let (ex, ey) = (v.eye[0] * FT, v.eye[1] * FT);
             let (tx, ty) = (v.look[0] * FT, v.look[1] * FT);
             // heights are over the ground, or over the water where there is water

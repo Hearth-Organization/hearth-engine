@@ -110,12 +110,12 @@ fn one_stone(b: &mut Builder, s: Surface, c: [Vec3; 8], k: f32) {
 
 /// Shrinks the pictures of everything added to `s` since vertex `from` to a small patch picked by `k`.
 fn one_tint(b: &mut Builder, s: Surface, from: usize, about: Vec3, k: f32) {
-    // the middle of one of the painted blocks (rows are an eighth of the pale stone's picture, a quarter of the grey's)
-    let rows = if s == Stone { 4.0 } else { 8.0 };
+    // the middle of one of the painted blocks (rows are a twelfth of the pale stone's picture, a quarter of the grey's)
+    let rows = if s == Stone { 4.0 } else { 12.0 };
     let at = [(k * 7.13).fract(), ((k * 31.7).fract() * rows).floor() / rows + 0.5 / rows];
     for v in &mut b.mesh(s).vertices[from..] {
         let p = Vec3::from(v.pos) - about;
-        v.uv = [at[0] + (p.x + p.y) * 0.022, at[1] - p.z * 0.022];
+        v.uv = [at[0] + (p.x + p.y) * 0.015, at[1] - p.z * 0.015];
     }
 }
 
@@ -512,9 +512,8 @@ fn ring_merlons(b: &mut Builder, c: Vec3, r: (f32, f32), h: f32, n: u32) {
     for i in 0..n {
         let a = i as f32 / n as f32 * TAU;
         let w = TAU / n as f32 * 0.30;
-        for (j, (a0, a1)) in [(a - w, a), (a, a + w)].into_iter().enumerate() {
+        for (a0, a1) in [(a - w, a), (a, a + w)] {
             let v = |a: f32, r: f32, z: f32| c + Vec3::new(a.cos() * r, a.sin() * r, z);
-            let _ = j;
             hexa(b, PaleStone, [v(a0, r.0, -0.05), v(a0, r.1, -0.05), v(a1, r.1, -0.05), v(a1, r.0, -0.05), v(a0, r.0, h), v(a0, r.1, h), v(a1, r.1, h), v(a1, r.0, h)]);
             let (ri, ro, rm) = (r.0 - 0.08, r.1 + 0.08, (r.0 + r.1) / 2.0);
             hexa(b, PaleStone, [v(a0 - 0.008, ri, h), v(a0 - 0.008, ro, h), v(a1 + 0.008, ro, h), v(a1 + 0.008, ri, h), v(a0, rm - 0.06, h + 0.3), v(a0, rm + 0.06, h + 0.3), v(a1, rm + 0.06, h + 0.3), v(a1, rm - 0.06, h + 0.3)]);
@@ -704,7 +703,7 @@ fn baluster(b: &mut Builder, c: Vec3, h: f32, segs: u32) {
     let r = h * 0.135;
     if segs < 6 {
         // (seen from the town below: the shape without its small beads)
-        let prof = [(r, 0.0), (r * 0.6, h * 0.14), (r, h * 0.36), (r * 0.42, h * 0.74), (r, h)];
+        let prof = [(r * 1.2, 0.0), (r * 0.7, h * 0.14), (r * 1.25, h * 0.36), (r * 0.55, h * 0.74), (r * 1.2, h)];
         return smooth_cone(b, PaleStone, c, &prof, segs, 1.0);
     }
     let prof = [(r, 0.0), (r, h * 0.09), (r * 0.5, h * 0.14), (r * 0.98, h * 0.34), (r * 0.80, h * 0.50), (r * 0.40, h * 0.74), (r * 0.72, h * 0.81), (r * 0.45, h * 0.86), (r, h * 0.91), (r, h)];
@@ -758,6 +757,22 @@ const LAMP: f32 = 1.9;
 
 fn bridge_post_top() -> f32 {
     POST * 1.12 + 1.15 * 0.12
+}
+
+/// How high a street lamp's light is (metres).
+pub const STREET_LAMP: f32 = 3.75;
+
+/// A street lamp: a turned iron post on a stone foot, two scrolled arms, a lantern on top.
+pub fn street_lamp() -> Building {
+    let mut b = Builder::new();
+    lathe(&mut b, PaleStone, Vec3::Z * -0.3, &[(0.34, 0.0), (0.34, 0.55), (0.26, 0.64), (0.0, 0.65)], 8, true);
+    lathe(&mut b, Iron, Vec3::Z * 0.3, &[(0.17, 0.0), (0.17, 0.12), (0.10, 0.24), (0.075, 0.5), (0.10, 0.8), (0.06, 0.95), (0.045, 2.5), (0.075, 2.62), (0.05, 2.74), (0.05, 2.95), (0.0, 2.96)], 12, false);
+    for s in [-1.0f32, 1.0] {
+        bar(&mut b, Iron, Vec3::new(0.0, 0.0, 2.62), Vec3::new(s * 0.36, 0.0, 2.82), 0.035);
+        bar(&mut b, Iron, Vec3::new(s * 0.36, 0.0, 2.82), Vec3::new(s * 0.30, 0.0, 2.96), 0.03);
+    }
+    lantern(&mut b, Vec3::Z * 3.22, 1.05);
+    b.finish()
 }
 
 /// Where `great_bridge`'s lanterns shine (the middle of each one's glass), both sides, from x = 0 to `len`.
@@ -1159,8 +1174,20 @@ pub fn great_gate(seed: u64) -> Building {
         let c = Vec3::new(side * tx, ty, 0.0);
         tower(b, c, tr, th, 17.5 + rnd(&mut s) * 0.4, Top::Walk, true, 40, &mut s);
         // arrow slits low down, turning round the tower
-        for k in 0..6 {
-            slit(b, &Fr::round(c, -FRAC_PI_2 + side * 0.25 + (k as f32 - 2.5) * 0.76, tr), 5.4);
+        for k in -2i32..=2 {
+            slit(b, &Fr::round(c, -FRAC_PI_2 + k as f32 * PI / 6.0, tr), 5.4);
+        }
+        // flat ribs up the shaft between the windows, joined under the walk by small round arches
+        let head = th - (tr * 0.55 + 2.6) - tr * 0.42;
+        for k in 0..12 {
+            let a = -FRAC_PI_2 + (k as f32 + 0.5) * PI / 6.0;
+            let f = Fr::round(c, a, tr);
+            fbox(b, PaleStone, &f, (-0.30, 0.30), (-0.2, 0.20), (th * 0.09, head + 0.1));
+            fbox(b, PaleStone, &f, (-0.42, 0.42), (-0.2, 0.30), (th * 0.09 + 0.3, th * 0.09 + 0.95));
+            for j in 0..3 {
+                let g = Fr::round(c, a + (j as f32 + 0.5) * PI / 18.0, tr);
+                band(b, PaleStone, &g, Hole { x: 0.0, sill: head - 0.95, spring: head - 0.50, r: 0.36, k: 1.0, segs: 8 }, 0.18, -0.2, 0.20);
+            }
         }
         // the long banner on each tower's front, a little turned to the road
         let f = Fr::round(c + Vec3::Z * 25.2, -FRAC_PI_2 - side * 0.10, tr + 0.25);
@@ -1415,7 +1442,6 @@ fn flyer(b: &mut Builder, f: &Fr, x0: f32, z0: f32, x1: f32, z1: f32, w: f32) {
         let k = (x - x0) / (x1 - x0);
         z0 + dz * 0.86 + (dz * 0.14 + 1.5) * k + 0.4
     };
-    let up = (Vec3::Z * (x1 - x0).abs() - f.u * (x1 - x0).signum() * dz * 0.2).normalize();
     for i in 0..n {
         let (p, q) = (under(i as f32 / n as f32), under((i + 1) as f32 / n as f32));
         for s in [-1.0f32, 1.0] {
@@ -1428,7 +1454,6 @@ fn flyer(b: &mut Builder, f: &Fr, x0: f32, z0: f32, x1: f32, z1: f32, w: f32) {
         let o = w / 2.0 + 0.12;
         hexa(b, PaleStone, [f.p(p.0, -o, top(p.0)), f.p(p.0, o, top(p.0)), f.p(q.0, o, top(q.0)), f.p(q.0, -o, top(q.0)), f.p(p.0, -o, top(p.0) + 0.3), f.p(p.0, o, top(p.0) + 0.3), f.p(q.0, o, top(q.0) + 0.3), f.p(q.0, -o, top(q.0) + 0.3)]);
     }
-    let _ = up;
 }
 
 /// A tall stepped buttress pier with a needle on it: `f` at the middle of its foot, `w` wide, standing out `d`,
@@ -1492,6 +1517,16 @@ fn hall(b: &mut Builder, f: &Fr, x: (f32, f32), half: f32, z: (f32, f32), rise: 
         }
     }
     pitched(b, f, x, half, z1, rise, 0.45, ends, Slate);
+    // its open ends: three tall lights and a small round one in the gable
+    for (e, xx, turn) in [(ends[0], x.0, -FRAC_PI_2), (ends[1], x.1, FRAC_PI_2)] {
+        if e {
+            let g = Fr::new(f.p(xx, 0.0, 0.0), f.ang() + turn);
+            for k in -1i32..=1 {
+                lancet(b, &g, k as f32 * half * 0.55, z0 + low + 1.3, half * 0.36, h - low - 2.4 + if k == 0 { 1.0 } else { 0.0 }, PaleStone);
+            }
+            rose_small(b, &g, 0.0, z1 + rise * 0.36, half * 0.20);
+        }
+    }
 }
 
 /// A gabled front for a hall's end, on the plane `f` (its middle at the foot): `half` wide each way, walls to `h`,
@@ -1801,6 +1836,9 @@ pub fn grand_castle(seed: u64) -> Building {
         lancet(b, &Fr::round(v(0.0, 43.0, 0.0), a, 9.35), 0.0, 24.0, 2.2, 15.5, PaleStone);
     }
     cone_roof(b, v(0.0, 43.0, 44.0), 10.0, 11.0, 32);
+    let rear = Fr::new(v(0.0, 45.0, 0.0), PI);
+    coping(b, &rear, 10.0, eaves - 0.2, eaves + 17.4, (-1.2, 0.5), 0.34);
+    round_window(b, &rear, 0.0, eaves + 7.6, 2.3, 8);
 
     // ---------------------------------------------------------------- the crossing tower and the golden spire
     crossing(b, v(0.0, 8.0, 0.0), 48.0);
