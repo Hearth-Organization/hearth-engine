@@ -5011,7 +5011,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         }
     }
     if !monsters.is_empty() && std::env::var("MONSTERS").as_deref() != Ok("0") {
-        match forms.clone().and_then(|f| monsters::Horde::gather(&mut r, &f, std::mem::take(&mut monsters))) {
+        match forms.clone().and_then(|f| monsters::Horde::gather(&mut r, &f, [path.parent().unwrap_or(std::path::Path::new(".")).join("monsters"), std::path::PathBuf::from(std::env::var("MONSTER_ART").unwrap_or_default())].iter().find(|p| p.is_dir()).map(|p| p.as_path()), std::mem::take(&mut monsters))) {
             Ok(h) => {
                 let (n, k) = h.count();
                 eprintln!("{n} monsters of {k} forms ({:.0} s)", t0.elapsed().as_secs_f32());

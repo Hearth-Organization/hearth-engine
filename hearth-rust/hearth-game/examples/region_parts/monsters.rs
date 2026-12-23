@@ -98,7 +98,8 @@ struct List {
 }
 
 impl Horde {
-    pub fn gather(r: &mut Renderer, forms: &[Form], want: Vec<Place>) -> Result<Horde, String> {
+    /// `art`: the folder of those made from their pictures (`<id>.glb`, `<id>-far.glb`); the rest are made here.
+    pub fn gather(r: &mut Renderer, forms: &[Form], art: Option<&std::path::Path>, want: Vec<Place>) -> Result<Horde, String> {
         let mut names: Vec<(String, Option<u32>)> = want.iter().map(Place::key).collect();
         names.sort_unstable();
         names.dedup();
@@ -116,7 +117,10 @@ impl Horde {
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(n) = names.get(i) else { break };
+                        let f = by[n.0.as_str()];
+                        let drawn = art.filter(|d| n.1.is_none() && d.join(format!("{}.glb", f.id)).exists()).and_then(|d| bestiary::art::load(&d.join(format!("{}.glb", f.id)), &d.join(format!("{}-far.glb", f.id)), f.size_ft).map_err(|e| eprintln!("{}: {e}", f.name)).ok());
                         *made[i].lock().unwrap() = Some(match n.1 {
+                            _ if drawn.is_some() => drawn.unwrap(),
                             Some(w) => (bestiary::wings(by[n.0.as_str()], w, 60), bestiary::wings(by[n.0.as_str()], w, 24)),
                             None => (bestiary::make(by[n.0.as_str()], 84), bestiary::make(by[n.0.as_str()], 26)),
                         });
@@ -130,8 +134,8 @@ impl Horde {
             let moves = CrowdDraw::Baked(r.add_baked_animation(&near.moves)?);
             let mut draw = |m: &bestiary::Monster, far: bool| -> Result<CrowdOf, String> {
                 let skin = r.add_texture(&m.skin, m.side, m.side)?;
-                let glow = r.add_texture(&m.glow, m.side, m.side)?;
-                let material = Material { color: [1.0; 4], texture: Some(skin), emissive: [0.9; 3], emissive_map: Some(glow), kind: MaterialKind::Toon, roughness: 0.85, double_sided: true, shade: Some([0.62, 0.58, 0.74]), ..Default::default() };
+                let glow = if m.glow.is_empty() { None } else { Some(r.add_texture(&m.glow, m.side, m.side)?) };
+                let material = Material { color: [1.0; 4], texture: Some(skin), emissive: if glow.is_some() { [0.9; 3] } else { [0.0; 3] }, emissive_map: glow, kind: MaterialKind::Toon, roughness: 0.85, double_sided: true, shade: Some([0.62, 0.58, 0.74]), ..Default::default() };
                 Ok(CrowdOf { mesh: r.add_mesh(&m.mesh)?, material, first: 0, count: 0, moves, far })
             };
             let draws = [draw(&near, false)?, draw(&far, true)?];
