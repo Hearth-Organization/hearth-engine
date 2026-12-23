@@ -54,7 +54,10 @@ fn limb(m: &mut MeshData, a: Vec3, b: Vec3, ra: f32, rb: f32) {
 
 /// A ball (a cluster's dark core), its normals pointing out.
 fn ball(m: &mut MeshData, c: Vec3, r: Vec3) {
-    let (rows, cols) = (6u32, 10u32);
+    ball_of(m, c, r, 6, 10);
+}
+
+fn ball_of(m: &mut MeshData, c: Vec3, r: Vec3, rows: u32, cols: u32) {
     let base = m.vertices.len() as u32;
     for i in 0..=rows {
         let th = i as f32 / rows as f32 * std::f32::consts::PI;
@@ -85,6 +88,28 @@ fn card(m: &mut MeshData, at: Vec3, n: Vec3, size: f32, spin: f32) {
         m.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: [uu, vv] });
     }
     m.indices.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+}
+
+/// The same tree for a few hundred feet off, about a quarter of the triangles: a third of the leaf cards, each
+/// bigger to cover as much, and plainer cores. No flecks (they're under a pixel by then).
+pub fn middle(t: &AnimeTree) -> AnimeTree {
+    let fewer = |m: &MeshData| {
+        let mut out = MeshData::default();
+        for q in m.vertices.chunks_exact(4).step_by(3) {
+            let c = q.iter().map(|v| Vec3::from(v.pos)).sum::<Vec3>() / 4.0;
+            let base = out.vertices.len() as u32;
+            out.vertices.extend(q.iter().map(|v| Vertex { pos: (c + (Vec3::from(v.pos) - c) * 1.55).into(), ..*v }));
+            out.indices.extend([base, base + 1, base + 2, base + 1, base + 3, base + 2]);
+        }
+        out
+    };
+    let mut cores = MeshData::default();
+    // (a core's own points: 7 rows of 11)
+    for b in t.cores.vertices.chunks_exact(77) {
+        let (lo, hi) = b.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), v| (lo.min(v.pos.into()), hi.max(v.pos.into())));
+        ball_of(&mut cores, (lo + hi) / 2.0, (hi - lo) / 2.0 * 1.12, 3, 6);
+    }
+    AnimeTree { bark: t.bark.clone(), cores, leaves: fewer(&t.leaves), shadow_leaves: fewer(&t.shadow_leaves), flecks: MeshData::default(), height: t.height }
 }
 
 /// A broadleaf tree about `height` metres tall (an oak, linden or chestnut of a town street or a forest).
@@ -209,6 +234,17 @@ pub fn leaf_picture(n: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_middle_tree_is_lighter_and_the_same_shape() {
+        let t = anime_tree(7, 10.0);
+        let m = middle(&t);
+        let count = |t: &AnimeTree| [&t.bark, &t.cores, &t.leaves, &t.shadow_leaves, &t.flecks].iter().map(|m| m.indices.len() / 3).sum::<usize>();
+        assert!(count(&m) * 3 < count(&t), "{} of {}", count(&m), count(&t));
+        let size = |m: &MeshData| m.vertices.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), v| (lo.min(v.pos.into()), hi.max(v.pos.into())));
+        let (a, b) = (size(&t.leaves), size(&m.leaves));
+        assert!((a.0 - b.0).abs().max_element() < 0.8 && (a.1 - b.1).abs().max_element() < 0.8, "{a:?} {b:?}");
+    }
 
     #[test]
     fn trees_are_whole_and_varied() {

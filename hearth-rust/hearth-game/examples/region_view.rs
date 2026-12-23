@@ -14,6 +14,9 @@ use hearth_render::{Camera, Fog, Instanced, Material, MaterialKind, MeshData, Ob
 use serde::Deserialize;
 use std::collections::HashMap;
 
+#[path = "region_parts/play.rs"]
+mod play;
+
 const FT: f64 = 0.3048;
 const R_M: f64 = 6_371_000.0;
 
@@ -2060,6 +2063,95 @@ impl hearth_render::vt::PageSource for Ground {
 
 // ------------------------------------------------------------------------------------------------ building
 
+/// What stands on the ground and how high it is, for the views and for walking about (its own copies, so a thread
+/// can grow the grass ahead of the player).
+#[derive(Clone)]
+struct Grower {
+    land: std::sync::Arc<Land>,
+    ground: std::sync::Arc<Ground>,
+    lk: std::sync::Arc<Look>,
+    occupied: std::sync::Arc<std::collections::HashSet<(i64, i64)>>,
+    /// The ground as it's drawn: heights every `step` metres, `n` + 1 a side.
+    heights: std::sync::Arc<Vec<f32>>,
+    n: usize,
+    step: f64,
+    half: f64,
+    /// The great bridges' decks: where each stands, how long and how wide.
+    decks: std::sync::Arc<Vec<(Mat4, f32, f32)>>,
+}
+
+impl Grower {
+    fn ground_at(&self, x: f64, y: f64) -> f32 {
+        let (gx, gy) = ((x + self.half) / self.step, (y + self.half) / self.step);
+        let (i, j) = (gx.floor().clamp(0.0, (self.n - 1) as f64) as usize, gy.floor().clamp(0.0, (self.n - 1) as f64) as usize);
+        let (fx, fy) = ((gx - i as f64).clamp(0.0, 1.0) as f32, (gy - j as f64).clamp(0.0, 1.0) as f32);
+        let c = |di: usize, dj: usize| self.heights[(j + dj) * (self.n + 1) + i + di];
+        let (za, zb, zc, zd) = (c(0, 0), c(1, 0), c(0, 1), c(1, 1));
+        if fx + fy <= 1.0 { za + (zb - za) * fx + (zc - za) * fy } else { zd + (zc - zd) * (1.0 - fx) + (zb - zd) * (1.0 - fy) }
+    }
+
+    /// Where feet stand: the ground as it's drawn, or a great bridge's deck.
+    fn stand(&self, x: f64, y: f64) -> f32 {
+        let mut z = self.ground_at(x, y);
+        for (at, len, wide) in self.decks.iter() {
+            let l = at.inverse().transform_point3(Vec3::new(x as f32, y as f32, at.w_axis.z));
+            if l.x >= 0.0 && l.x <= *len && l.y.abs() < wide / 2.0 {
+                z = z.max(at.transform_point3(Vec3::new(l.x, l.y, hearth_game::grand::hump(*len, l.x))).z);
+            }
+        }
+        z
+    }
+
+    /// The tuft growing at a spot (its kind and place), if any, for an eye `d` metres off.
+    fn tuft(&self, x: f64, y: f64, d: f32) -> Option<(usize, Mat4)> {
+        let (land, ground, lk) = (&*self.land, &*self.ground, &*self.lk);
+        let cov = land.cover.as_ref()?;
+        if self.occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) || land.water_level_near(x, y).map(|l| land.height(x, y) < l + 1.2).unwrap_or(false) || land.lava_heat(x, y) > 0.12 {
+            // (a bare strip of bank: no blades standing up through the water or its foam)
+            return None;
+        }
+        let mut w = ground.base_weights(x, y);
+        ground.cover(x, y, &mut w);
+        let grass = w[GRASS] + w[MEADOW] + w[SCRUB] * 0.6;
+        let (kind, amount, tall) = if w[WHEAT] > 0.5 { (1, w[WHEAT], 1.05) } else if w[CROP] > 0.5 { (2, w[CROP], 0.5) } else if w[GOLDEN] > grass.max(0.3) { (4, w[GOLDEN], 0.55) } else if w[MEADOW] > 0.45 && hash(x as i64, y as i64, 229) < 0.35 { (3, w[MEADOW], 0.5) } else { {
+            // open grass: knee-high here, ankle-high there, with drifts of flowers in it
+            let drift = fbm(x / 13.0, y / 13.0, 251, 3) + (fbm(x / 60.0, y / 60.0, 253, 2) - 0.5) * 0.5;
+            let low = 0.22 + 0.40 * fbm(x / 22.0, y / 22.0, 257, 2);
+            let bloom = !lk.desert && !lk.demon && drift > 0.52 && hash((x * 2.0) as i64, (y * 2.0) as i64, 229) < ((drift - 0.52) * 6.0).min(0.75);
+            (if bloom { 3 } else { 0 }, grass + w[LITTER] * 0.3, if bloom { low + 0.16 } else { low })
+        } };
+        // the desert's sand grows only a thin scatter of grass; fields and crops keep theirs
+        let amount = if kind == 0 || kind == 4 || (lk.desert && kind == 3) { amount * lk.tufts } else { amount };
+        // reed beds: tall and thick along a marsh's pools
+        let marsh = land.marshes.iter().find(|(sh, _)| sh.sdist(x, y) > -200.0).map(|(_, m)| m.level * FT);
+        let (kind, amount, tall) = match marsh {
+            Some(l) if land.height(x, y) < l + 1.3 => {
+                // thinner and shorter right at the water's edge, thick and tall a little way up the bank
+                let up = ((land.height(x, y) - l - 0.5) / 0.6).clamp(0.0, 1.0) as f32;
+                (if hash(x as i64, y as i64, 243) < 0.3 { 4 } else { 0 }, 0.35 + 0.5 * up, 0.7 + 0.9 * up + hash((x * 3.0) as i64, (y * 3.0) as i64, 247) * 0.9)
+            }
+            _ => (kind, amount, tall),
+        };
+        // short and thin along a road's edge, full height a few feet off it
+        let off = cov.road_dist(x, y).0 - 12.0;
+        let (amount, tall) = if kind != 1 && off < 2.6 {
+            if off < 0.22 {
+                return None;
+            }
+            let k = ((off - 0.22) / 2.4).clamp(0.0, 1.0) as f32;
+            (amount.max(0.5) * (0.45 + 0.55 * k), tall * (0.22 + 0.78 * k * k.sqrt()))
+        } else {
+            (amount, tall)
+        };
+        if hash((x * 7.0) as i64, (y * 7.0) as i64, 233) > amount * 1.15 {
+            return None;
+        }
+        let sc = (0.75 + hash((x * 3.0) as i64, (y * 3.0) as i64, 239) * 0.6) * (1.0 + d / 110.0 * 0.6);
+        let width = if kind == 1 { 0.55 } else { 0.6 } * sc;
+        Some((kind, Mat4::from_scale_rotation_translation(Vec3::new(width, width, tall * sc), Quat::from_rotation_z(hash((x * 5.0) as i64, (y * 5.0) as i64, 241) * 6.28), Vec3::new(x as f32, y as f32, self.ground_at(x, y) - 0.05))))
+    }
+}
+
 /// Everything built, one mesh per surface (each house, wall and tower moved into place and added in).
 #[derive(Default)]
 struct Built {
@@ -2225,7 +2317,7 @@ fn setts_picture(n: usize) -> Vec<u8> {
     px
 }
 
-fn tuft_mesh(n: [f32; 3]) -> MeshData {
+pub(crate) fn tuft_mesh(n: [f32; 3]) -> MeshData {
     let mut m = MeshData::default();
     for k in 0..3 {
         let a = k as f32 / 3.0 * std::f32::consts::PI;
@@ -2243,6 +2335,22 @@ fn tuft_mesh(n: [f32; 3]) -> MeshData {
 // ------------------------------------------------------------------------------------------------ main
 
 fn main() {
+    // PLAY=1: walk it yourself, in a window. PLAY_TEST=folder: the same with nobody at the controls, for pictures.
+    if let Ok(dir) = std::env::var("PLAY_TEST") {
+        play::test(std::path::Path::new(&dir));
+    } else if std::env::var("PLAY").is_ok() {
+        let settings = hearth_game::Settings { width: 1920, height: 1080, fullscreen: std::env::var("WINDOWED").is_err(), capture_mouse: true, sound: false, ..Default::default() };
+        if let Err(e) = hearth_game::run(hearth_game::Game::new("Neverdeep"), settings, |g, r, _| region(Some(r), Some(g))) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    } else {
+        region(None, None);
+    }
+}
+
+/// Builds the region and draws its views, or with a `game` sets it up to be walked in.
+fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>) {
     let args: Vec<String> = std::env::args().collect();
     let path = std::path::PathBuf::from(args.get(1).expect("the region's file"));
     let out = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "region".into()));
@@ -2443,7 +2551,14 @@ fn main() {
         }
         px
     };
-    let mut r = Renderer::headless(w, ht).expect("a graphics card (or lavapipe)");
+    let mut own;
+    let mut r: &mut Renderer = match given {
+        Some(r) => r,
+        None => {
+            own = Renderer::headless(w, ht).expect("a graphics card (or lavapipe)");
+            &mut own
+        }
+    };
     let toon = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], roughness: 0.9, kind: MaterialKind::Toon, ink: false, ..Material::default() };
     let near_tex = r.add_texture(&picture(half, 2048), 2048, 2048).expect("near ground");
     let far_tex = r.add_texture(&picture(far_half, 2048), 2048, 2048).expect("far ground");
@@ -3038,6 +3153,18 @@ fn main() {
         }
         mats.insert(*surf, m);
     }
+    if game.is_some() {
+        let mut n: Vec<(String, usize)> = built.parts.iter().map(|(k, m)| (format!("{k:?}"), m.indices.len() / 3)).chain(built.tinted.iter().map(|(k, _, m)| (format!("{k:?} tinted"), m.indices.len() / 3))).collect();
+        n.sort_by_key(|k| std::cmp::Reverse(k.1));
+        eprintln!("built: {:?} all {}", &n[..n.len().min(14)], n.iter().map(|k| k.1).sum::<usize>());
+    }
+    let on_foot = |x: f64, y: f64| decks.iter().fold(mz(x, y), |z, (at, len, wide)| {
+        let l = at.inverse().transform_point3(Vec3::new(x as f32, y as f32, at.w_axis.z));
+        // (the rail stands a little out from the deck)
+        if l.x >= -3.0 && l.x <= *len + 3.0 && l.y.abs() < wide / 2.0 + 1.5 { z.max(at.transform_point3(Vec3::new(l.x, l.y, hearth_game::grand::hump(*len, l.x))).z) } else { z }
+    });
+    let solids = game.is_some().then(|| play::solids(&built, &land, &mz, &on_foot)).unwrap_or_default();
+    let (mut city, mut count) = (Vec::new(), Default::default());
     for (surf, mesh) in &built.parts {
         if mesh.indices.is_empty() {
             continue;
@@ -3050,6 +3177,10 @@ fn main() {
             m.color = [1.0, 0.72, 0.38, 1.0];
             m.emissive = [1.5, 0.72, 0.22];
         }
+        if game.is_some() {
+            play::blocks(&mut r, mesh, matches!(surf, Surface::Frame | Surface::Timber), m, &mut city, &mut count);
+            continue;
+        }
         objs.push(Object { mesh: r.add_mesh(mesh).unwrap(), transform: Mat4::IDENTITY, material: m });
     }
     // shutters and awnings by colour: merge those of one colour
@@ -3061,7 +3192,14 @@ fn main() {
     for ((s, tint), m) in &by_tint {
         let mut mat = mats[s].clone();
         mat.color = [tint[0] as f32 / 1000.0, tint[1] as f32 / 1000.0, tint[2] as f32 / 1000.0, 1.0];
+        if game.is_some() {
+            play::blocks(&mut r, m, false, mat, &mut city, &mut count);
+            continue;
+        }
         objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: mat });
+    }
+    if game.is_some() {
+        eprintln!("the city in {} squares, triangles near to far {count:?} ({:.0} s)", city.len(), t0.elapsed().as_secs_f32());
     }
 
     if !float_rock.indices.is_empty() {
@@ -3358,13 +3496,14 @@ fn main() {
         }
     }
     let mut instanced = Vec::new();
-    let near_reach = 520.0;
+    // (played: whole trees only close by, lighter ones out to where the plain crowns begin)
+    let near_reach = if game.is_some() { 80.0 } else { 520.0 };
     for (i, places) in broad_places.iter().enumerate() {
         if places.is_empty() {
             continue;
         }
         let set = r.add_instances(places).unwrap();
-        instanced.push(Instanced { mesh: if i == 0 { crown } else { crown_b }, material: leaf_far(lk.leaf[i]), set, max_distance: 9000.0, min_distance: near_reach, crowd: None });
+        instanced.push(Instanced { mesh: if i == 0 { crown } else { crown_b }, material: leaf_far(lk.leaf[i]), set, max_distance: 9000.0, min_distance: 520.0, crowd: None });
     }
     if !pine_places.is_empty() {
         let set = r.add_instances(&pine_places).unwrap();
@@ -3400,8 +3539,30 @@ fn main() {
     let leaf_tex = r.add_texture(&hearth_game::anime_trees::leaf_picture(256), 256, 256).unwrap();
     let variants: Vec<[hearth_render::MeshId; 5]> = (0..6u64).map(|k| {
         let t = hearth_game::anime_trees::anime_tree(k * 31 + 7, 1.0);
+        if game.is_some() {
+            eprintln!("a tree: {:?} triangles", [&t.bark, &t.cores, &t.leaves, &t.flecks, &t.shadow_leaves].map(|m| m.indices.len() / 3));
+        }
         [r.add_mesh(&t.bark).unwrap(), r.add_mesh(&t.cores).unwrap(), r.add_mesh(&t.leaves).unwrap(), r.add_mesh(&t.flecks).unwrap(), r.add_mesh(&t.shadow_leaves).unwrap()]
     }).collect();
+    if game.is_some() {
+        for k in 0..6usize {
+            let places: Vec<Mat4> = trees.iter().filter(|t| !(t.pine || t.palm || t.dead || t.blood) && t.k % 6 == k).map(|t| Mat4::from_scale_rotation_translation(Vec3::splat(t.size), Quat::from_rotation_z(t.k as f32 * 1.7), t.p)).collect();
+            if places.is_empty() {
+                continue;
+            }
+            let t = hearth_game::anime_trees::middle(&hearth_game::anime_trees::anime_tree(k as u64 * 31 + 7, 1.0));
+            let set = r.add_instances(&places).unwrap();
+            let leaf = |c: [f32; 3], shade: [f32; 3]| Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: Some(shade), ..toon(c) };
+            for (m, material) in [
+                (&t.bark, Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) }),
+                (&t.cores, Material { shade: Some([0.55, 0.65, 0.85]), ..toon(lk.leaf_dark) }),
+                (&t.leaves, leaf(lk.leaf[k % 3], [0.18, 0.32, 0.58])),
+                (&t.shadow_leaves, leaf(lk.leaf_dark, [0.6, 0.7, 0.85])),
+            ] {
+                instanced.push(Instanced { mesh: r.add_mesh(m).unwrap(), material, set, max_distance: 520.0, min_distance: near_reach, crowd: None });
+            }
+        }
+    }
     // the water: each river in short reaches, each lake, the sea
     let mut waters = Vec::new();
     for (l, river) in land.rivers.iter().filter(|(_, r)| !r.lava) {
@@ -4032,17 +4193,8 @@ fn main() {
     // ---------------------------------------------------------------- the views
     let mut views: Vec<View> = land.f.views.clone();
     views.push(View { name: "map".into(), eye: [0.0, 0.0, 0.0], look: [0.0, 0.0, 0.0], ring: None, walk: Vec::new(), from: 0.0, fov: 0.0 });
-    // where feet stand: the ground as it's drawn, or a great bridge's deck
-    let stand = |x: f64, y: f64| -> f32 {
-        let mut z = mz(x, y);
-        for (at, len, wide) in &decks {
-            let l = at.inverse().transform_point3(Vec3::new(x as f32, y as f32, at.w_axis.z));
-            if l.x >= 0.0 && l.x <= *len && l.y.abs() < wide / 2.0 {
-                z = z.max(at.transform_point3(Vec3::new(l.x, l.y, hearth_game::grand::hump(*len, l.x))).z);
-            }
-        }
-        z
-    };
+    let grower = Grower { land: land.clone(), ground: ground.clone(), lk: lk.clone(), occupied: std::sync::Arc::new(std::mem::take(&mut occupied)), heights: std::sync::Arc::new(near_h.clone()), n: near_n, step: near_step, half, decks: std::sync::Arc::new(decks.clone()) };
+    let stand = |x: f64, y: f64| grower.stand(x, y);
     // `d` metres along a walk: where (on the ground), and which way (radians)
     let along = |walk: &[[f64; 2]], d: f64| -> (Vec3, f32) {
         let at = |d: f64| -> [f64; 2] {
@@ -4066,6 +4218,33 @@ fn main() {
         let mut eye = p - ahead * 3.9 + left * 0.6 + Vec3::Z * 1.85;
         eye.z = eye.z.max(stand(eye.x as f64, eye.y as f64) + 0.5);
         (eye, p + ahead * 7.0 + left * 0.5 + Vec3::Z * 1.75)
+    };
+    // the trees near an eye, whole (bark, leaves, flecks); further off they're the instanced crowns
+    let near_trees = {
+        let (variants, lk) = (variants.clone(), lk.clone());
+        move |eye: Vec3, out: &mut Vec<Object>| -> usize {
+        let mut near = 0;
+        for t in &trees {
+            if t.pine || t.palm || t.p.distance(eye) > near_reach {
+                continue;
+            }
+            let [bark, cores, leaves, flecks, dark] = variants[t.k % variants.len()];
+            let tr = Mat4::from_scale_rotation_translation(Vec3::splat(t.size), Quat::from_rotation_z(t.k as f32 * 1.7), t.p);
+            let lit = if t.blood { lk.blood } else { lk.leaf[t.k % 3] };
+            let sh = Some([0.18, 0.32, 0.58]);
+            out.push(Object { mesh: bark, transform: tr, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) } });
+            if t.dead {
+                near += 1;
+                continue;
+            }
+            out.push(Object { mesh: cores, transform: tr, material: Material { shade: Some([0.55, 0.65, 0.85]), ..toon(lk.leaf_dark) } });
+            out.push(Object { mesh: leaves, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: sh, ..toon(lit) } });
+            out.push(Object { mesh: dark, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: Some([0.6, 0.7, 0.85]), ..toon(lk.leaf_dark) } });
+            out.push(Object { mesh: flecks, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: sh, ..toon(if t.blood { [lk.blood[0] * 1.3, lk.blood[1] * 2.0, lk.blood[2] * 1.5] } else { [0.56, 0.70, 0.22] }) } });
+            near += 1;
+        }
+        near
+        }
     };
     let mut hero = std::env::var("HERO").ok().map(|p| {
         let c: hearth_game::creator::Character = serde_json::from_str(&std::fs::read_to_string(&p).expect("the hero's file")).expect("the hero's file");
@@ -4193,33 +4372,14 @@ fn main() {
                 scene_objs.insert(0, Object { mesh: fine, transform: Mat4::IDENTITY, material: near_mat.clone() });
             }
         }
-        let mut near = 0;
-        for t in &trees {
-            if t.pine || t.palm || t.p.distance(eye) > near_reach || v.name == "map" {
-                continue;
-            }
-            let [bark, cores, leaves, flecks, dark] = variants[t.k % variants.len()];
-            let tr = Mat4::from_scale_rotation_translation(Vec3::splat(t.size), Quat::from_rotation_z(t.k as f32 * 1.7), t.p);
-            let lit = if t.blood { lk.blood } else { lk.leaf[t.k % 3] };
-            let sh = Some([0.18, 0.32, 0.58]);
-            scene_objs.push(Object { mesh: bark, transform: tr, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) } });
-            if t.dead {
-                near += 1;
-                continue;
-            }
-            scene_objs.push(Object { mesh: cores, transform: tr, material: Material { shade: Some([0.55, 0.65, 0.85]), ..toon(lk.leaf_dark) } });
-            scene_objs.push(Object { mesh: leaves, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: sh, ..toon(lit) } });
-            scene_objs.push(Object { mesh: dark, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: Some([0.6, 0.7, 0.85]), ..toon(lk.leaf_dark) } });
-            scene_objs.push(Object { mesh: flecks, transform: tr, material: Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: sh, ..toon(if t.blood { [lk.blood[0] * 1.3, lk.blood[1] * 2.0, lk.blood[2] * 1.5] } else { [0.56, 0.70, 0.22] }) } });
-            near += 1;
-        }
+        let near = if v.name == "map" || game.is_some() { 0 } else { near_trees(eye, &mut scene_objs) };
         let mut inst = instanced.clone();
         // grass, wheat, crops and flowers round the camera, by what the ground is at each spot
         if v.name != "map" {
             let mut sets: Vec<Vec<Mat4>> = vec![Vec::new(); 5];
             let fwd = Vec3::new(target.x - eye.x, target.y - eye.y, 0.0).normalize_or_zero();
             let ground_eye = gz(eye.x as f64, eye.y as f64);
-            let reach = if eye.z - ground_eye > 40.0 { 0.0 } else { 110.0f32 };
+            let reach = if eye.z - ground_eye > 40.0 || game.is_some() { 0.0 } else { 110.0f32 };
             let mut gy = -reach;
             while gy < reach {
                 let mut gx = -reach;
@@ -4234,49 +4394,9 @@ fn main() {
                         continue;
                     }
                     let (x, y) = ((px + jx * step) as f64, (py + jy * step) as f64);
-                    if occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) || land.water_level_near(x, y).map(|l| land.height(x, y) < l + 1.2).unwrap_or(false) || land.lava_heat(x, y) > 0.12 {
-                        // (a bare strip of bank: no blades standing up through the water or its foam)
-                        continue;
+                    if let Some((kind, at)) = grower.tuft(x, y, d) {
+                        sets[kind].push(at);
                     }
-                    let mut w = ground.base_weights(x, y);
-                    ground.cover(x, y, &mut w);
-                    let grass = w[GRASS] + w[MEADOW] + w[SCRUB] * 0.6;
-                    let (kind, amount, tall) = if w[WHEAT] > 0.5 { (1, w[WHEAT], 1.05) } else if w[CROP] > 0.5 { (2, w[CROP], 0.5) } else if w[GOLDEN] > grass.max(0.3) { (4, w[GOLDEN], 0.55) } else if w[MEADOW] > 0.45 && hash(x as i64, y as i64, 229) < 0.35 { (3, w[MEADOW], 0.5) } else { {
-                        // open grass: knee-high here, ankle-high there, with drifts of flowers in it
-                        let drift = fbm(x / 13.0, y / 13.0, 251, 3) + (fbm(x / 60.0, y / 60.0, 253, 2) - 0.5) * 0.5;
-                        let low = 0.22 + 0.40 * fbm(x / 22.0, y / 22.0, 257, 2);
-                        let bloom = !lk.desert && !lk.demon && drift > 0.52 && hash((x * 2.0) as i64, (y * 2.0) as i64, 229) < ((drift - 0.52) * 6.0).min(0.75);
-                        (if bloom { 3 } else { 0 }, grass + w[LITTER] * 0.3, if bloom { low + 0.16 } else { low })
-                    } };
-                    // the desert's sand grows only a thin scatter of grass; fields and crops keep theirs
-                    let amount = if kind == 0 || kind == 4 || (lk.desert && kind == 3) { amount * lk.tufts } else { amount };
-                    // reed beds: tall and thick along a marsh's pools
-                    let marsh = land.marshes.iter().find(|(sh, _)| sh.sdist(x, y) > -200.0).map(|(_, m)| m.level * FT);
-                    let (kind, amount, tall) = match marsh {
-                        Some(l) if land.height(x, y) < l + 1.3 => {
-                            // thinner and shorter right at the water's edge, thick and tall a little way up the bank
-                            let up = ((land.height(x, y) - l - 0.5) / 0.6).clamp(0.0, 1.0) as f32;
-                            (if hash(x as i64, y as i64, 243) < 0.3 { 4 } else { 0 }, 0.35 + 0.5 * up, 0.7 + 0.9 * up + hash((x * 3.0) as i64, (y * 3.0) as i64, 247) * 0.9)
-                        }
-                        _ => (kind, amount, tall),
-                    };
-                    // short and thin along a road's edge, full height a few feet off it
-                    let off = cov.road_dist(x, y).0 - 12.0;
-                    let (amount, tall) = if kind != 1 && off < 2.6 {
-                        if off < 0.22 {
-                            continue;
-                        }
-                        let k = ((off - 0.22) / 2.4).clamp(0.0, 1.0) as f32;
-                        (amount.max(0.5) * (0.45 + 0.55 * k), tall * (0.22 + 0.78 * k * k.sqrt()))
-                    } else {
-                        (amount, tall)
-                    };
-                    if hash((x * 7.0) as i64, (y * 7.0) as i64, 233) > amount * 1.15 {
-                        continue;
-                    }
-                    let sc = (0.75 + hash((x * 3.0) as i64, (y * 3.0) as i64, 239) * 0.6) * (1.0 + d / 110.0 * 0.6);
-                    let width = if kind == 1 { 0.55 } else { 0.6 } * sc;
-                    sets[kind].push(Mat4::from_scale_rotation_translation(Vec3::new(width, width, tall * sc), Quat::from_rotation_z(hash((x * 5.0) as i64, (y * 5.0) as i64, 241) * 6.28), Vec3::new(x as f32, y as f32, mz(x, y) - 0.05)));
                 }
                 gy += if gy.abs() < 30.0 { 0.42 } else if gy.abs() < 60.0 { 0.7 } else { 1.1 };
             }
@@ -4373,6 +4493,13 @@ fn main() {
             }
             scene.particles.push(hearth_render::ParticleBatch { particles: puffs, ..Default::default() });
         };
+        if let (Some(g), Some(h)) = (game.take(), hero.take()) {
+            let mut scene = scene;
+            pour(&mut r, &mut scene, &real_falls);
+            let (at, yaw) = along(&v.walk, v.from * FT);
+            play::start(g, h, at, yaw, scene, solids, grower, Box::new(near_trees), city, plant_mats);
+            return;
+        }
         // CLIP=frames,fps[,dx,dy,dz]: a clip instead of a still: <out>/<view>/0000.png ..., the scene's time running
         // and the camera gliding dx, dy, dz feet over the clip (eye and target together)
         if let Ok(c) = std::env::var("CLIP") {

@@ -3266,14 +3266,16 @@ impl Renderer {
         }
         v.cache.refresh_table();
         if v.sent != v.cache.table_version {
-            for (m, level) in v.cache.table.iter().enumerate() {
+            // (a table just made is sent whole: its first build says all of it changed)
+            for (m, [x0, y0, x1, y1]) in v.cache.take_changed() {
                 let n = (v.cache.pages >> m).max(1);
-                let bytes: Vec<u8> = level.iter().flatten().copied().collect();
+                let level = &v.cache.table[m as usize];
+                let bytes: Vec<u8> = (y0..y1).flat_map(|y| level[(y * n + x0) as usize..(y * n + x1) as usize].iter().flatten().copied()).collect();
                 self.queue.write_texture(
-                    wgpu::TexelCopyTextureInfo { texture: &v.table, mip_level: m as u32, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                    wgpu::TexelCopyTextureInfo { texture: &v.table, mip_level: m, origin: wgpu::Origin3d { x: x0, y: y0, z: 0 }, aspect: wgpu::TextureAspect::All },
                     &bytes,
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n * 4), rows_per_image: Some(n) },
-                    wgpu::Extent3d { width: n, height: n, depth_or_array_layers: 1 },
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some((x1 - x0) * 4), rows_per_image: Some(y1 - y0) },
+                    wgpu::Extent3d { width: x1 - x0, height: y1 - y0, depth_or_array_layers: 1 },
                 );
             }
             v.sent = v.cache.table_version;

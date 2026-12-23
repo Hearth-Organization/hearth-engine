@@ -276,10 +276,25 @@ pub(crate) fn world_matrix(w: &World, e: hearth_world::Entity) -> Mat4 {
     w.get::<GlobalTransform>(e).map(|g| g.0).or_else(|| w.get::<Transform>(e).map(|t| t.matrix())).unwrap_or(Mat4::IDENTITY)
 }
 
+/// A whole picture a game puts together itself (a region built from its design), drawn from the world's camera with
+/// the world's extra things (`MoreObjects`, `MoreSkinned`) in it: a world resource, instead of the world's own things.
+pub struct WholeScene(pub Scene);
+
 /// Fills `scene` from the world (call after `update_transforms`). The scene's lists are reused each frame.
 /// Returns what's wrong (no camera); the scene is still filled.
 pub fn extract(w: &World, scene: &mut Scene) -> Vec<String> {
     let mut problems = Vec::new();
+    if let Some(whole) = w.resource::<WholeScene>() {
+        scene.clone_from(&whole.0);
+        scene.time = w.resource::<hearth_world::Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
+        match crate::cameras::final_camera(w) {
+            Some(c) => scene.camera = c,
+            None => problems.push("there's no camera: give an entity a View".into()),
+        }
+        scene.objects.extend(w.resource::<MoreObjects>().iter().flat_map(|m| m.0.iter().cloned()));
+        scene.skinned.extend(w.resource::<MoreSkinned>().iter().flat_map(|m| m.0.iter().cloned()));
+        return problems;
+    }
     let env = w.resource::<Environment>().copied().unwrap_or_default();
     scene.sky = env.sky;
     scene.ambient = env.ambient;

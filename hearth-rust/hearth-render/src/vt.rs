@@ -124,6 +124,9 @@ pub struct VtCache {
     pub table_dirty: bool,
     /// Counts the page table's rebuilds (the renderer sends it to the card when this changes).
     pub table_version: u64,
+    /// Pages that came or went since the table was last made, and what of it changed since it was last sent.
+    changed: Vec<(u32, u32, u32)>,
+    boxes: Vec<Option<[u32; 4]>>,
     /// The cache's size in pages across.
     pub cache_pages: u32,
 }
@@ -159,7 +162,7 @@ impl VtCache {
         }
         let slots = (cache_pages * cache_pages) as usize;
         let table = (0..mips).map(|m| vec![[0, 0, 255, 0]; ((pages >> m).max(1) * (pages >> m).max(1)) as usize]).collect();
-        let mut c = VtCache { source, area, pages, mips, resident: HashMap::new(), slot_used: vec![0; slots], slot_page: vec![None; slots], ready: vec![false; slots], frame: 0, asked: HashSet::new(), to_load, loaded, uploads: VecDeque::new(), table, table_dirty: true, table_version: 0, cache_pages };
+        let mut c = VtCache { source, area, pages, mips, resident: HashMap::new(), slot_used: vec![0; slots], slot_page: vec![None; slots], ready: vec![false; slots], frame: 0, asked: HashSet::new(), to_load, loaded, uploads: VecDeque::new(), table, table_dirty: true, table_version: 0, changed: Vec::new(), boxes: vec![None; mips as usize], cache_pages };
         // the blurriest page, always there
         c.ask((mips - 1, 0, 0));
         c
@@ -221,6 +224,7 @@ impl VtCache {
             let Some(slot) = self.free_slot() else { continue };
             if let Some(old) = self.slot_page[slot as usize].take() {
                 self.resident.remove(&old);
+                self.changed.push(old);
             }
             self.slot_page[slot as usize] = Some(key);
             self.ready[slot as usize] = false;
@@ -306,6 +310,7 @@ impl VtCache {
     pub fn mark_uploaded(&mut self, slot: u32) {
         if let Some(r) = self.ready.get_mut(slot as usize) {
             *r = true;
+            self.changed.extend(self.slot_page[slot as usize]);
             self.table_dirty = true;
         }
     }
@@ -331,23 +336,61 @@ impl VtCache {
         (0..self.slot_page.len()).filter(|&k| self.slot_page[k].is_some_and(|p| p.0 != top) && self.slot_used[k] < self.frame).min_by_key(|&k| self.slot_used[k]).map(|k| k as u32)
     }
 
-    /// The page table: each page points at its own slot, or the best blurrier page loaded so far.
+    /// The page table: each page points at its own slot, or the best blurrier page loaded so far. All of it the first
+    /// time; after that only what the pages that came and went touch (a million entries every frame that ground
+    /// sharpened cost 20 ms).
     fn rebuild_table(&mut self) {
-        for m in (0..self.mips).rev() {
+        if self.table_version == 0 {
+            for m in (0..self.mips).rev() {
+                let n = (self.pages >> m).max(1);
+                for y in 0..n {
+                    for x in 0..n {
+                        self.table[m as usize][(y * n + x) as usize] = self.entry(m, x, y);
+                    }
+                }
+                self.boxes[m as usize] = Some([0, 0, n, n]);
+            }
+            self.changed.clear();
+        }
+        // the blurriest first: a finer page's stand-in is already right when it's looked at
+        let mut todo = std::mem::take(&mut self.changed);
+        todo.sort_unstable();
+        todo.dedup();
+        while let Some((m, x, y)) = todo.pop() {
             let n = (self.pages >> m).max(1);
-            for y in 0..n {
-                for x in 0..n {
-                    let entry = match self.resident.get(&(m, x, y)).filter(|&&slot| self.ready[slot as usize]) {
-                        Some(&slot) => [(slot % self.cache_pages) as u8, (slot / self.cache_pages) as u8, m as u8, 255],
-                        None if m + 1 < self.mips => self.table[(m + 1) as usize][((y / 2) * (n / 2).max(1) + x / 2) as usize],
-                        None => [0, 0, 255, 0],
-                    };
-                    self.table[m as usize][(y * n + x) as usize] = entry;
+            let entry = self.entry(m, x, y);
+            let slot = &mut self.table[m as usize][(y * n + x) as usize];
+            if *slot == entry {
+                continue;
+            }
+            *slot = entry;
+            let b = self.boxes[m as usize].get_or_insert([x, y, x + 1, y + 1]);
+            *b = [b[0].min(x), b[1].min(y), b[2].max(x + 1), b[3].max(y + 1)];
+            // the four finer pages under it that lean on it
+            if m > 0 {
+                let below = (self.pages >> (m - 1)).max(1);
+                for (cx, cy) in [(x * 2, y * 2), (x * 2 + 1, y * 2), (x * 2, y * 2 + 1), (x * 2 + 1, y * 2 + 1)] {
+                    if cx < below && cy < below {
+                        todo.push((m - 1, cx, cy));
+                    }
                 }
             }
         }
         self.table_dirty = false;
         self.table_version += 1;
+    }
+
+    fn entry(&self, m: u32, x: u32, y: u32) -> [u8; 4] {
+        match self.resident.get(&(m, x, y)).filter(|&&slot| self.ready[slot as usize]) {
+            Some(&slot) => [(slot % self.cache_pages) as u8, (slot / self.cache_pages) as u8, m as u8, 255],
+            None if m + 1 < self.mips => self.table[(m + 1) as usize][((y / 2) * ((self.pages >> m).max(1) / 2).max(1) + x / 2) as usize],
+            None => [0, 0, 255, 0],
+        }
+    }
+
+    /// The parts of the table that changed since this was last asked, one box a size: (size, [x0, y0, x1, y1]).
+    pub fn take_changed(&mut self) -> Vec<(u32, [u32; 4])> {
+        self.boxes.iter_mut().enumerate().filter_map(|(m, b)| b.take().map(|b| (m as u32, b))).collect()
     }
 }
 
@@ -365,6 +408,33 @@ mod tests {
             let c = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255], [255, 0, 255, 255], [0, 255, 255, 255], [128, 128, 128, 255]][mip.min(6) as usize];
             Some((0..PAGE * PAGE).flat_map(|_| c).collect())
         }
+    }
+
+    #[test]
+    fn the_table_kept_up_piece_by_piece_is_the_same_as_one_made_afresh() {
+        // a small cache, so pages are thrown out as the camera moves and turns
+        let mut c = VtCache::with_cache(Arc::new(Sizes(64)), VtArea { min: Vec2::ZERO, size: Vec2::splat(1600.0) }, 6);
+        for step in 0..60 {
+            let a = step as f32 * 0.7;
+            let eye = glam::Vec3::new(300.0 + step as f32 * 17.0, 800.0 + (a * 0.3).sin() * 400.0, 2.0);
+            for _ in 0..3 {
+                c.update_view(eye, Some(glam::Vec3::new(a.cos(), a.sin(), -0.1)), 1000.0);
+                while let Some((slot, _)) = c.uploads.pop_front() {
+                    c.mark_uploaded(slot);
+                }
+                c.refresh_table();
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            for m in (0..c.mips).rev() {
+                let n = (c.pages >> m).max(1);
+                for y in 0..n {
+                    for x in 0..n {
+                        assert_eq!(c.table[m as usize][(y * n + x) as usize], c.entry(m, x, y), "step {step}: size {m} at {x}, {y}");
+                    }
+                }
+            }
+        }
+        assert!(c.resident.len() > 20);
     }
 
     #[test]
