@@ -63,6 +63,8 @@ struct Object {
     prev_model: mat4x4<f32>, // where it was last frame (motion blur)
     kind: vec4<f32>,     // 0 standard, 1 enhanced, 2 skin, 3 eye, 4 hair, 5 glass, 6 toon, 7 cloth, 8 strands; clear coat; has an occlusion picture
     scatter: vec4<f32>,  // skin: the colour light comes out as
+    dye: vec4<f32>,      // the picture's own colour, and how it's dyed (0 not; Dye in lib.rs)
+    dye_to: vec4<f32>,   // the new colour, w -1; or a crowd: x which of the person's colours, w the first row of them
 };
 
 // Picture coordinates: the model's, or laid on in the world's metres along the way the surface faces.
@@ -541,10 +543,60 @@ fn hearth_surface(s: Surface) -> Surface {
 struct VIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) joints: vec4<u32>, @location(4) weights: vec4<f32>, @location(5) i0: vec4<f32>, @location(6) i1: vec4<f32>, @location(7) i2: vec4<f32>, @location(8) i3: vec4<f32> };
 fn copy_place(v: VIn) -> mat4x4<f32> {
     // A crowd copy keeps its animation (or its impostor picture) in the spare corners: read as zero here.
-    return mat4x4<f32>(vec4<f32>(v.i0.xyz, 0.0), vec4<f32>(v.i1.xyz, 0.0), vec4<f32>(v.i2.xyz, 0.0), v.i3);
+    return mat4x4<f32>(vec4<f32>(v.i0.xyz, 0.0), vec4<f32>(v.i1.xyz, 0.0), vec4<f32>(v.i2.xyz, 0.0), vec4<f32>(v.i3.xyz, 1.0));
 }
 struct Bones { m: array<mat4x4<f32>, 256> };
 @group(1) @binding(6) var<uniform> bones: Bones;
+
+// A picture's colour in the person's own colours: hair, eyes, skin and cloth of one picture worn in any colour, by
+// everyone in a crowd differently. A crowd's colours are rows under their baked clips: 8 for each person.
+const LUMA: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+fn dyed(tex: vec4<f32>, who: u32) -> vec3<f32> {
+    if (object.dye.w < 0.5) {
+        return tex.rgb;
+    }
+    var how = u32(object.dye.w + 0.5);
+    var to = object.dye_to.rgb;
+    var slot = u32(object.dye_to.x + 0.5);
+    if (how == 4u) {
+        // a far figure: each triangle's alpha says which colour (1: none), its picture's already set against it
+        slot = u32((1.0 - tex.a) * 255.0 / 16.0 + 0.5);
+        if (slot == 0u) {
+            return tex.rgb;
+        }
+        slot = slot - 1u;
+    }
+    if (object.dye_to.w > -0.5) {
+        if (who == 0u) {
+            return tex.rgb;
+        }
+        let wide = textureDimensions(anim_tex).x;
+        let at = (who - 1u) * 8u + slot;
+        to = textureLoad(anim_tex, vec2<i32>(i32(at % wide), i32(object.dye_to.w + 0.5) + i32(at / wide)), 0).rgb;
+    }
+    if (how == 4u) {
+        return to * tex.rgb * 2.5;
+    }
+    let was = max(object.dye.rgb, vec3<f32>(1.0e-3));
+    if (how == 2u) {
+        return tex.rgb * to / was;
+    }
+    let l = dot(tex.rgb, LUMA);
+    let r = l / max(dot(was, LUMA), 1.0e-3);
+    let to_l = dot(to, LUMA);
+    if (how == 1u) {
+        let base = to * r;
+        let over = min(max(to_l * r - 1.0, 0.0) / max(to_l, 0.05), 1.0);
+        return base + max(vec3<f32>(1.0) - base, vec3<f32>(0.0)) * over * 0.8;
+    }
+    // cloth: white linen, gold thread and leather stay as they are
+    let hi = max(tex.r, max(tex.g, tex.b));
+    let sat = (hi - min(tex.r, min(tex.g, tex.b))) / max(hi, 1.0e-3);
+    let white = smoothstep(0.42, 0.62, l) * (1.0 - smoothstep(0.25, 0.45, sat));
+    let g = tex.g / max(tex.r, 1.0e-3);
+    let gold = smoothstep(0.5, 0.65, sat) * smoothstep(0.28, 0.36, g) * (1.0 - smoothstep(0.8, 0.88, g)) * step(tex.b, tex.g) * smoothstep(0.05, 0.12, l);
+    return mix(to * clamp(r, 0.12, 2.4), tex.rgb, max(white, gold));
+}
 
 // Where a vertex's bones have moved it (or as it is, for things that don't bend).
 fn bone_matrix(j: vec4<u32>, w: vec4<f32>) -> mat4x4<f32> {
@@ -618,6 +670,8 @@ struct VOut {
     // where it is now and was last frame on screen (without jitter): its movement, for motion blur
     @location(3) now_clip: vec4<f32>,
     @location(4) was_clip: vec4<f32>,
+    // which person of a crowd this is, from 1 (their own colours, `dyed`)
+    @location(5) @interpolate(flat) who: u32,
 };
 
 @vertex
@@ -645,6 +699,7 @@ fn vs_main(v: VIn) -> VOut {
     o.clip = frame.view_proj * w;
     o.normal = wn;
     o.uv = impostor_uv(v);
+    o.who = u32(max(v.i3.w - 0.5, 0.0));
     o.now_clip = frame.plain_view_proj * w;
     let was = place * object.prev_model * b * vec4<f32>(v.pos, 1.0);
     o.was_clip = frame.prev_view_proj * vec4<f32>(was.xyz + (w.xyz - (place * object.model * b * vec4<f32>(v.pos, 1.0)).xyz), 1.0);
@@ -673,7 +728,7 @@ fn fs_prepass(i: VOut, @builtin(front_facing) facing: bool) -> Prepass {
     }
     // The surface's colour and how metal it is: metals colour their reflections, and light bouncing off walls
     // takes the colour of what it lands on.
-    o.tint = vec4<f32>(object.color.rgb * tex.rgb, metallic);
+    o.tint = vec4<f32>(object.color.rgb * dyed(tex, i.who), metallic);
     // how far it moved on screen since last frame (screen fractions, y down like the picture)
     let now = i.now_clip.xy / max(i.now_clip.w, 1.0e-4);
     let was = i.was_clip.xy / max(i.was_clip.w, 1.0e-4);
@@ -1217,7 +1272,7 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         n = bumped(n, i.world, suv, dp1, dp2, duv1, duv2, nm);
     }
     let v = normalize(frame.camera.xyz - i.world);
-    var albedo = object.color.rgb * tex.rgb;
+    var albedo = object.color.rgb * dyed(tex, i.who);
     // Painted detail (toon, `Material::painted_detail`): a picture stretched over a whole building blurs up close,
     // so where it's magnified it's sharpened against its neighbouring texels, and fine painted grain is laid on in the
     // world's metres by what the colour is (light plaster, dark timber, reddish sloping roof tiles).

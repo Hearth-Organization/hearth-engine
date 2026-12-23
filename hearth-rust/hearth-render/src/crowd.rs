@@ -50,11 +50,23 @@ pub struct BakedFrames {
     pub clips: Vec<BakedClip>,
     /// `rows() * bones` matrices: row r's bones are `matrices[r * bones..(r + 1) * bones]`.
     pub matrices: Vec<Mat4>,
+    /// Each person's own colours, `COLORS` for each one after the other (linear), for materials dyed by them
+    /// (`DyeTo::Person`); a copy says who it is with `of_person`.
+    pub colors: Vec<[f32; 3]>,
+}
+
+/// How many colours each person of a crowd has.
+pub const COLORS: usize = 8;
+
+/// This copy's place, worn by person `k` (whose colours are `BakedFrames::colors[k * COLORS..]`).
+pub fn of_person(mut place: Mat4, k: usize) -> Mat4 {
+    place.w_axis.w = (k + 2) as f32;
+    place
 }
 
 impl BakedFrames {
     pub fn new(bones: usize) -> BakedFrames {
-        BakedFrames { bones, clips: Vec::new(), matrices: Vec::new() }
+        BakedFrames { bones, clips: Vec::new(), matrices: Vec::new(), colors: Vec::new() }
     }
 
     /// Adds a clip's frames (each a matrix per bone); gives its number.
@@ -81,12 +93,17 @@ impl BakedFrames {
         self.matrices.len().checked_div(self.bones).unwrap_or(0) as u32
     }
 
+    /// Rows the people's colours take under them.
+    pub fn color_rows(&self) -> u32 {
+        (self.colors.len() as u32).div_ceil((self.bones as u32 * 3).max(1))
+    }
+
     /// Whether it fits a picture this card can hold (`max` texels a side), in plain words if not.
     pub fn check(&self, max: u32) -> Result<(), String> {
         if self.bones > MAX_BAKED_BONES || (self.bones * 3) as u32 > max {
             return Err(format!("a crowd's skeleton can have at most {} bones here; this one has {}", (max / 3).min(MAX_BAKED_BONES as u32), self.bones));
         }
-        if self.rows() > max {
+        if self.rows() + self.color_rows() > max {
             return Err(format!("{} baked frames is more than fit ({max}); bake fewer clips or at a lower rate", self.rows()));
         }
         if self.bones > 0 && !self.matrices.len().is_multiple_of(self.bones) {
@@ -106,7 +123,10 @@ impl BakedFrames {
                 out.push(m.row(r).to_array());
             }
         }
-        (out, (self.bones * 3) as u32, self.rows())
+        out.extend(self.colors.iter().map(|c| [c[0], c[1], c[2], 1.0]));
+        let rows = self.rows() + self.color_rows();
+        out.resize(rows as usize * self.bones * 3, [0.0; 4]);
+        (out, (self.bones * 3) as u32, rows)
     }
 
     /// What the card does for a copy (shader.wgsl `baked_skin`), on the processor: the clip's bones at `time`

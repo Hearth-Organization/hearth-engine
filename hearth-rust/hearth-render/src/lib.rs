@@ -34,7 +34,7 @@ pub mod vt;
 pub use compute::{ComputeId, ComputeRun};
 pub use gpu_particles::{GpuCollide, GpuEmitter};
 pub use instancing::{Instanced, InstancesId};
-pub use crowd::{BakedAnimId, BakedClip, BakedFrames, CrowdDraw};
+pub use crowd::{of_person, BakedAnimId, BakedClip, BakedFrames, CrowdDraw};
 pub use many_lights::LampShadows;
 pub use gi::GiVolume;
 pub use accum::MovieLens;
@@ -85,6 +85,36 @@ pub struct MeshData {
     /// moves it. Empty for meshes that don't bend.
     pub joints: Vec<[u8; 4]>,
     pub weights: Vec<[f32; 4]>,
+}
+
+/// How a picture takes a new colour.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DyeHow {
+    /// Its light and dark on the new colour (hair, eyes).
+    Tint = 1,
+    /// Moved by how far the new colour is from its own (skin: blush and warm shading stay).
+    Ratio = 2,
+    /// Like `Tint`, but white linen, gold thread and leather stay as they are.
+    Cloth = 3,
+    /// A far figure's (`hearth-game::figure`): each dot's alpha says which of the person's colours it takes.
+    Figure = 4,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DyeTo {
+    /// This colour (linear).
+    Color([f32; 3]),
+    /// This one of each person's own (`BakedFrames::colors`, `crowd::of_person`); worn by nobody in particular, the
+    /// picture's own colour.
+    Person(u8),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Dye {
+    pub how: DyeHow,
+    /// The picture's own colour (linear): what becomes the new one.
+    pub from: [f32; 3],
+    pub to: DyeTo,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -177,6 +207,8 @@ pub struct Material {
     /// Cloth, strands and skin: how much light comes through from behind (0 none, 1 thin linen, lace, fine hair).
     /// Toon with a `shade`: above 0 it's anime skin (a warm soft-edged shadow, a gentle roundness and sheen).
     pub through: f32,
+    /// Its picture worn in another colour, its light and dark kept.
+    pub dye: Option<Dye>,
 }
 
 /// A material shader (`Renderer::add_material_shader`).
@@ -250,7 +282,7 @@ impl MaterialKind {
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, no_shadow: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false, ink: true, painted_detail: 0.0, shade: None, through: 0.0 }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, no_shadow: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false, ink: true, painted_detail: 0.0, shade: None, through: 0.0, dye: None }
     }
 }
 
@@ -736,6 +768,9 @@ struct GpuObject {
     /// picture; the skin's scattered colour.
     kind: [f32; 4],
     scatter: [f32; 4],
+    /// The picture's own colour and how it's dyed; the new colour (or which of a person's, and their first row).
+    dye: [f32; 4],
+    dye_to: [f32; 4],
 }
 
 /// Virtual texturing on the card: the page cache (CPU side), the page slots' texture and the page table.
@@ -949,6 +984,8 @@ pub struct Renderer {
     no_anim: wgpu::TextureView,
     /// Crowds' baked animations (`add_baked_animation`).
     baked: HashMap<BakedAnimId, wgpu::TextureView>,
+    /// Where their people's own colours start, for those that have them.
+    color_rows: HashMap<BakedAnimId, u32>,
     sampler: wgpu::Sampler,
     next_mesh: u32,
     pub width: u32,
@@ -1281,7 +1318,7 @@ impl Renderer {
                 // an occlusion picture of its own
                 texture_entry(10, wgpu::TextureSampleType::Float { filterable: true }),
                 // a crowd's baked animation (crowd.rs): every clip's bones, read where the corners are
-                wgpu::BindGroupLayoutEntry { binding: 11, visibility: wgpu::ShaderStages::VERTEX, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
+                wgpu::BindGroupLayoutEntry { binding: 11, visibility: wgpu::ShaderStages::VERTEX_FRAGMENT, ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: false }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
             ],
         });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("hearth pbr"), bind_group_layouts: &[Some(&frame_layout), Some(&object_layout)], immediate_size: 0 });
@@ -1626,6 +1663,7 @@ impl Renderer {
             no_bones,
             no_anim,
             baked: HashMap::new(),
+            color_rows: HashMap::new(),
             sampler,
             next_mesh: 1,
             width,
@@ -2618,6 +2656,12 @@ impl Renderer {
                 (MaterialKind::Toon, Some(c)) => [c[0], c[1], c[2], if m.through > 0.0 { 3.0 } else { 2.0 }],
                 _ => [m.scatter[0], m.scatter[1], m.scatter[2], if m.displace && m.height_map.is_some() { 1.0 } else { 0.0 }],
             },
+            dye: m.dye.map(|d| [d.from[0], d.from[1], d.from[2], if matches!(d.to, DyeTo::Person(_)) { 0.0 } else { d.how as u32 as f32 }]).unwrap_or([0.0; 4]),
+            dye_to: match m.dye.map(|d| d.to) {
+                Some(DyeTo::Color(c)) => [c[0], c[1], c[2], -1.0],
+                Some(DyeTo::Person(k)) => [k as f32, 0.0, 0.0, 0.0],
+                None => [0.0, 0.0, 0.0, -1.0],
+            },
             ground_z: self.ground_now.map(|g| [g.heights[0], if g.height.is_some() { g.heights[1] } else { g.heights[0] }, 0.0, 0.0]).unwrap_or([0.0; 4]),
         }
     }
@@ -2703,6 +2747,13 @@ impl Renderer {
                 Some(CrowdDraw::Impostor) => 3.0,
                 None => data.params[3],
             };
+            // (a crowd's people each in their own colours: rows under their clips)
+            if let (Some(CrowdDraw::Baked(a)), Some(Dye { how, to: DyeTo::Person(_), .. })) = (crowd, m.dye) {
+                if let Some(first) = self.color_rows.get(&a) {
+                    data.dye[3] = how as u32 as f32;
+                    data.dye_to[3] = *first as f32;
+                }
+            }
             pool.data.extend_from_slice(bytemuck::bytes_of(&data));
             pool.data.resize((offset + pool.stride) as usize, 0);
             let anim = match crowd {
@@ -2957,12 +3008,16 @@ impl Renderer {
         frames.check(self.device.limits().max_texture_dimension_2d)?;
         let id = BakedAnimId(self.next_id());
         self.baked.insert(id, crowd::upload(&self.device, &self.queue, frames));
+        if !frames.colors.is_empty() {
+            self.color_rows.insert(id, frames.rows());
+        }
         self.kept.baked.insert(id.0, frames.clone());
         Ok(id)
     }
 
     pub fn remove_baked_animation(&mut self, id: BakedAnimId) {
         self.baked.remove(&id);
+        self.color_rows.remove(&id);
         self.kept.baked.remove(&id.0);
     }
 

@@ -158,8 +158,84 @@ pub fn remove_hair(file: &mut ModelFile) {
     }
 }
 
+/// Keeps only a character's hair in front (the fringe and the locks framing the face), or only what's behind: whole
+/// locks, by which side of the head they hang on. The painted scalp counts as behind.
+pub fn half(file: &mut ModelFile, front: bool) {
+    let Some(head) = head_of(file) else { return };
+    let world = rest_world(file);
+    let to_head = world[head].inverse();
+    let middle = head_box(file, head, &world).map(|(lo, hi)| (lo + hi) * 0.5).unwrap_or(Vec3::ZERO);
+    let materials: Vec<String> = file.materials.iter().map(|m| m.name.to_ascii_lowercase()).collect();
+    for mesh in &mut file.meshes {
+        for (data, mat) in &mut mesh.parts {
+            let Some(name) = mat.and_then(|m| materials.get(m)).filter(|n| is_hair_material(n)) else { continue };
+            if name.contains("hairback") {
+                if front {
+                    data.indices.clear();
+                }
+                continue;
+            }
+            // locks: corners joined by triangles, or standing at the same spot
+            let n = data.vertices.len();
+            let mut up: Vec<u32> = (0..n as u32).collect();
+            fn root(up: &mut [u32], mut i: u32) -> u32 {
+                while up[i as usize] != i {
+                    up[i as usize] = up[up[i as usize] as usize];
+                    i = up[i as usize];
+                }
+                i
+            }
+            let mut at: HashMap<[i32; 3], u32> = HashMap::new();
+            for t in data.indices.chunks_exact(3) {
+                for &i in t {
+                    let p = data.vertices[i as usize].pos.map(|x| (x * 20_000.0).round() as i32);
+                    let same = *at.entry(p).or_insert(i);
+                    let (a, b, c) = (root(&mut up, i), root(&mut up, same), root(&mut up, t[0]));
+                    up[a as usize] = c;
+                    up[b as usize] = c;
+                }
+            }
+            let mut sum: HashMap<u32, (Vec3, f32)> = HashMap::new();
+            for &i in &data.indices {
+                let k = root(&mut up, i);
+                let e = sum.entry(k).or_insert((Vec3::ZERO, 0.0));
+                e.0 += to_head.transform_point3(Vec3::from(data.vertices[i as usize].pos));
+                e.1 += 1.0;
+            }
+            let ahead: HashMap<u32, bool> = sum.into_iter().map(|(k, (p, n))| (k, (p / n).z > middle.z + 0.012)).collect();
+            let kept: Vec<u32> = data.indices.chunks_exact(3).filter(|t| ahead.get(&root(&mut up, t[0])) == Some(&front)).flatten().copied().collect();
+            data.indices = kept;
+        }
+    }
+    for mesh in &mut file.meshes {
+        let keep: Vec<bool> = mesh.parts.iter().map(|(d, m)| !d.indices.is_empty() || !m.and_then(|m| materials.get(m)).is_some_and(|n| is_hair_material(n))).collect();
+        if mesh.morphs.len() == keep.len() {
+            let mut k = keep.iter();
+            mesh.morphs.retain(|_| *k.next().unwrap());
+        }
+        let mut k = keep.iter();
+        mesh.parts.retain(|_| *k.next().unwrap());
+    }
+}
+
+/// A new head of hair from two hand-made ones: `front`'s fringe with `back`'s hair behind. Gives back `back`'s
+/// character wearing it, to take the hair from (`transplant`).
+pub fn mix(mut front: ModelFile, mut back: ModelFile) -> Result<ModelFile, String> {
+    half(&mut front, true);
+    half(&mut back, false);
+    for m in front.materials.iter_mut().filter(|m| is_hair_material(&m.name)) {
+        m.name = format!("Front_{}", m.name);
+    }
+    add(&mut back, &front, false)?;
+    Ok(back)
+}
+
 /// Puts the donor's hair on the base in place of the base's own: gives how many hair parts were moved.
 pub fn transplant(base: &mut ModelFile, donor: &ModelFile) -> Result<usize, String> {
+    add(base, donor, true)
+}
+
+fn add(base: &mut ModelFile, donor: &ModelFile, instead: bool) -> Result<usize, String> {
     let base_head = head_of(base).ok_or("the base has no head bone")?;
     let donor_head = head_of(donor).ok_or("the donor has no head bone")?;
     let base_world = rest_world(base);
@@ -192,7 +268,9 @@ pub fn transplant(base: &mut ModelFile, donor: &ModelFile) -> Result<usize, Stri
     if parts.is_empty() {
         return Err("the donor has no hair parts".into());
     }
-    remove_hair(base);
+    if instead {
+        remove_hair(base);
+    }
 
     // the donor's hair bones come across, under the base's head (or the bone matching their parent by name)
     let base_by_name: HashMap<String, usize> = base.nodes.iter().enumerate().map(|(i, n)| (n.name.clone(), i)).collect();

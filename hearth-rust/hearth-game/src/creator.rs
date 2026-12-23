@@ -211,6 +211,8 @@ const HEAD_AT: f32 = 1.36;
 
 struct Built {
     parts: Vec<(MeshId, Material, Vec<Mat4>)>,
+    /// Their materials' names, in small letters.
+    names: Vec<String>,
     /// Which of them are too small to see from across a room (lashes, brows, the eyes' lines and shine, the mouth).
     small: Vec<bool>,
     /// Their simpler versions for far off, finest first.
@@ -992,6 +994,10 @@ fn stand(r: &mut Renderer, file: ModelFile, hidden: &std::collections::BTreeSet<
     for t in unused {
         r.remove_texture(t);
     }
+    stood(r, up, hidden, look)
+}
+
+fn stood(r: &mut Renderer, up: crate::models::Uploaded, hidden: &std::collections::BTreeSet<String>, look: Look) -> Built {
     let file = &up.file;
     let upright = up.settings.upright().matrix();
     // each drawn part's node, in the order flat_parts walks them
@@ -1036,6 +1042,7 @@ fn stand(r: &mut Renderer, file: ModelFile, hidden: &std::collections::BTreeSet<
     let mut skins = Vec::new();
     let mut small = Vec::new();
     let mut simpler = Vec::new();
+    let mut names = Vec::new();
     let mut still_nodes = Vec::new();
     let mut parts = Vec::new();
     let mut still = Vec::new();
@@ -1124,6 +1131,7 @@ fn stand(r: &mut Renderer, file: ModelFile, hidden: &std::collections::BTreeSet<
                 skins.push(s);
                 simpler.push(up.simpler(k, pi).to_vec());
                 small.push(["lash", "brow", "eyeline", "highlight", "mouth"].iter().any(|w| name.contains(w)));
+                names.push(name.clone());
                 parts.push((m.mesh, mat, crate::vrm::bones(file, s, &world)));
             }
             None => {
@@ -1142,7 +1150,152 @@ fn stand(r: &mut Renderer, file: ModelFile, hidden: &std::collections::BTreeSet<
     light.images.clear();
     light.meshes.clear();
     let live = Live { wings, hips, chest, spine, file: light, rest, pose: locals, moved, springs, skins, still_nodes, time: 0.0, last_spin: None };
-    Built { parts, small, simpler, still, upright, gpu, live: Some(live), head }
+    Built { parts, names, small, simpler, still, upright, gpu, live: Some(live), head }
+}
+
+/// Which of a person's colours each kind of part is worn in, by its material's name in small letters (VRoid's names):
+/// skin, hair, eyes, the main cloth, the second, the bottoms', the shoes'.
+pub mod slot {
+    pub const SKIN: u8 = 0;
+    pub const HAIR: u8 = 1;
+    pub const EYES: u8 = 2;
+    pub const CLOTH: u8 = 3;
+    pub const SECOND: u8 = 4;
+    pub const BOTTOM: u8 = 5;
+    pub const SHOES: u8 = 6;
+    pub const HORNS: u8 = 7;
+}
+
+pub fn slot_of(name: &str) -> Option<(u8, hearth_render::DyeHow)> {
+    use hearth_render::DyeHow::*;
+    let is = |w: &str| name.contains(w);
+    Some(if is("iris") {
+        (slot::EYES, Tint)
+    } else if is("eyewhite") || is("highlight") || is("eyeline") || is("lash") || is("mouth") {
+        return None;
+    } else if is("horn") {
+        (slot::HORNS, Tint)
+    } else if is("hair") || is("brow") || is("extra_ear") || is("tail") && !is("tailcoat") {
+        (slot::HAIR, Tint)
+    } else if is("skin") {
+        (slot::SKIN, Ratio)
+    } else if is("shoe") {
+        (slot::SHOES, Cloth)
+    } else if is("bottom") {
+        (slot::BOTTOM, Cloth)
+    } else if is("tops") || is("onepiece") || is("dress") {
+        // (an outfit's cloths by number: a coat and what's under it in two colours)
+        let n = name.split("cloth_").nth(1).and_then(|t| t.get(..2)).and_then(|t| t.parse::<u32>().ok()).unwrap_or(1);
+        (if is("onepiece") == (n % 2 == 1) { slot::CLOTH } else { slot::SECOND }, Cloth)
+    } else {
+        return None;
+    })
+}
+
+/// How each of a model's materials (by name, small letters) takes a person's colours: its own colour now, and whose.
+pub fn dyes_of(file: &ModelFile) -> std::collections::HashMap<String, hearth_render::Dye> {
+    let mut seen: std::collections::HashMap<(usize, u8), [f32; 3]> = Default::default();
+    let mut out = std::collections::HashMap::new();
+    for m in &file.materials {
+        let name = m.name.to_ascii_lowercase();
+        let (Some((slot, how)), Some(t)) = (slot_of(&name), m.texture) else { continue };
+        let Some(img) = file.images.get(t) else { continue };
+        let from = *seen.entry((t, how as u8)).or_insert_with(|| own_color(img, how));
+        out.insert(name, hearth_render::Dye { how, from, to: hearth_render::DyeTo::Person(slot) });
+    }
+    out
+}
+
+/// How much of a cloth's colour stays when it's dyed: white linen, gold thread, leather (as shader.wgsl `dyed`).
+pub fn cloth_keeps(c: [f32; 3]) -> f32 {
+    let smooth = |a: f32, b: f32, x: f32| {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let (hi, lo) = (c[0].max(c[1]).max(c[2]), c[0].min(c[1]).min(c[2]));
+    let sat = (hi - lo) / hi.max(1e-3);
+    let white = smooth(0.42, 0.62, l) * (1.0 - smooth(0.25, 0.45, sat));
+    let g = c[1] / c[0].max(1e-3);
+    let gold = if c[2] <= c[1] { smooth(0.5, 0.65, sat) * smooth(0.28, 0.36, g) * (1.0 - smooth(0.8, 0.88, g)) * smooth(0.05, 0.12, l) } else { 0.0 };
+    white.max(gold)
+}
+
+/// A picture's own colour (linear): skin's in the light, cloth's without what stays undyed.
+fn own_color(img: &hearth_assets::Image, how: hearth_render::DyeHow) -> [f32; 3] {
+    let lin = |v: u8| (v as f32 / 255.0).powf(2.2);
+    let mut px: Vec<([f32; 3], f32)> = img.rgba.chunks_exact(4).step_by(7).filter(|p| p[3] > 128).map(|p| ([lin(p[0]), lin(p[1]), lin(p[2])], 1.0)).collect();
+    match how {
+        hearth_render::DyeHow::Ratio => {
+            px.sort_by(|a, b| (a.0[0] + a.0[1] * 3.0).total_cmp(&(b.0[0] + b.0[1] * 3.0)));
+            px.drain(..px.len() * 2 / 3);
+        }
+        hearth_render::DyeHow::Cloth => px.iter_mut().for_each(|(c, w)| *w = 1.0 - cloth_keeps(*c)),
+        _ => {}
+    }
+    let whole: f32 = px.iter().map(|p| p.1).sum::<f32>();
+    if whole < 1.0 {
+        return [0.5; 3];
+    }
+    [0, 1, 2].map(|k| px.iter().map(|(c, w)| c[k] * w).sum::<f32>() / whole)
+}
+
+/// The faces of people made from one base: every person's own, from one model's.
+pub struct Faces {
+    file: ModelFile,
+    /// (mesh, part) of each face part, and its material's name in small letters.
+    parts: Vec<(usize, usize, String)>,
+}
+
+impl Faces {
+    pub fn new(file: &ModelFile) -> Faces {
+        let mut f = file.clone();
+        f.images.clear();
+        let name = |m: Option<usize>| m.and_then(|m| f.materials.get(m)).map(|m| m.name.to_ascii_lowercase()).unwrap_or_default();
+        let mut parts = Vec::new();
+        for (k, m) in f.meshes.iter().enumerate() {
+            for (p, (_, mat)) in m.parts.iter().enumerate() {
+                let n = name(*mat);
+                if is_face(&n) {
+                    parts.push((k, p, n));
+                }
+            }
+        }
+        for (k, m) in f.meshes.iter_mut().enumerate() {
+            m.morphs.iter_mut().for_each(Vec::clear);
+            if !parts.iter().any(|q| q.0 == k) {
+                m.parts.clear();
+                m.morphs.clear();
+            }
+        }
+        Faces { file: f, parts }
+    }
+
+    /// Each face part's corners with this face, by its material's name.
+    pub fn shape(&self, f: &face::Face) -> Vec<(&str, Vec<hearth_render::Vertex>)> {
+        let mut file = self.file.clone();
+        face::apply(&mut file, f);
+        self.parts
+            .iter()
+            .map(|(k, p, name)| {
+                let mut v = std::mem::take(&mut file.meshes[*k].parts[*p].0.vertices);
+                if name.contains("skin") {
+                    crate::vrm::face_normals(&mut v, Vec3::Z);
+                }
+                (name.as_str(), v)
+            })
+            .collect()
+    }
+
+    /// The meshes of a face, to be shaped (`shape`) with `Renderer::update_mesh`.
+    pub fn meshes(&self, r: &mut Renderer) -> Result<Vec<(String, MeshId)>, String> {
+        self.parts.iter().map(|(k, p, name)| Ok((name.clone(), r.add_mesh(&self.file.meshes[*k].parts[*p].0)?))).collect()
+    }
+}
+
+/// Whether a part (by its material's name in small letters) is one of the face's.
+pub fn is_face(name: &str) -> bool {
+    !name.contains("hair") && ["face", "eye", "brow", "mouth", "iris", "lash", "highlight"].iter().any(|w| name.contains(w))
 }
 
 /// A look worn by a crowd (`Hero::for_crowds`).
@@ -1167,6 +1320,8 @@ pub struct CrowdPart {
     pub small: bool,
     /// Which of `CrowdLook::moves` bends it.
     pub moves: usize,
+    /// Its material's name, in small letters.
+    pub name: String,
 }
 
 /// A character from the creator out in the game: dressed and drawn as the creator draws her, standing, walking or
@@ -1193,7 +1348,11 @@ impl Hero {
     pub fn dressed(c: &Character, fine: bool) -> Result<ModelFile, String> {
         let read = |p: &Path| hearth_assets::load(p).map_err(|e| format!("{}: {e}", p.display()));
         let base = read(Path::new(&c.base))?;
-        let donor = c.hair.strip_prefix("file:").map(|p| read(Path::new(p))).transpose()?;
+        let donor = match c.hair.strip_prefix("mix:").and_then(|p| p.split_once('|')) {
+            // one's fringe with another's hair behind
+            Some((front, back)) => Some(hearth_charmaker::hair_parts::mix(read(Path::new(front))?, read(Path::new(back))?)?),
+            None => c.hair.strip_prefix("file:").map(|p| read(Path::new(p))).transpose()?,
+        };
         let mut outfits = Vec::new();
         for (piece, p) in outfit_parts(&c.outfit) {
             outfits.push((piece, Arc::new(read(&p)?)));
@@ -1209,6 +1368,46 @@ impl Hero {
         Hero::of(built)
     }
 
+    /// For a wardrobe many people share: pictures the same as another's are used again (`shared`), and every part that
+    /// can be worn in another colour is ready to be dyed one of a person's own (`dyes_of`).
+    pub fn for_wardrobe(r: &mut Renderer, file: ModelFile, shared: &mut crate::models::KeptPictures) -> Result<Hero, String> {
+        let dyes = dyes_of(&file);
+        let mut mine = shared.clone();
+        let (up, _notes, _others) = crate::models::upload_close(r, file, &mut mine);
+        shared.extend(mine);
+        let mut built = stood(r, up, &Default::default(), Look::Anime);
+        for ((_, material, _), name) in built.parts.iter_mut().zip(&built.names) {
+            material.dye = dyes.get(name).copied();
+        }
+        Hero::of(built)
+    }
+
+    /// Her parts in someone's own colours, size and face: `size` across and up (1 as made), `wear` which parts to draw
+    /// (by their materials' names in small letters) and in what mesh, if another than her own.
+    pub fn parts_worn(&self, at: Vec3, yaw: f32, far: f32, size: [f32; 2], colors: &[[f32; 3]; hearth_render::crowd::COLORS], wear: &dyn Fn(usize, &str) -> Option<MeshId>) -> Vec<SkinnedObject> {
+        let place = Mat4::from_translation(at) * Mat4::from_rotation_z(yaw + std::f32::consts::FRAC_PI_2) * Mat4::from_scale(Vec3::new(size[0], size[0], size[1])) * self.built.upright;
+        let mut out = Vec::new();
+        for (k, (_, material, bones)) in self.built.parts.iter().enumerate() {
+            if far >= 14.0 && self.built.small[k] {
+                continue;
+            }
+            let Some(mesh) = wear(k, &self.built.names[k]) else { continue };
+            let mut material = *material;
+            if let Some(hearth_render::Dye { to, .. }) = material.dye.as_mut() {
+                if let hearth_render::DyeTo::Person(slot) = *to {
+                    *to = hearth_render::DyeTo::Color(colors[slot as usize]);
+                }
+            }
+            out.push(SkinnedObject { object: hearth_render::Object { mesh, transform: place, material }, bones: bones.clone() });
+        }
+        out
+    }
+
+    /// Each bending part's mesh and material name (small letters).
+    pub fn part_names(&self) -> impl Iterator<Item = (MeshId, &str)> {
+        self.built.parts.iter().zip(&self.built.names).map(|((m, _, _), n)| (*m, n.as_str()))
+    }
+
     fn of(built: Built) -> Result<Hero, String> {
         let live = built.live.as_ref().ok_or("the character has no bones")?;
         let strides = crate::stride::Strides::new(&live.file, &live.rest)?;
@@ -1221,7 +1420,7 @@ impl Hero {
         let live = self.built.live.as_ref().ok_or("the character has no bones")?;
         let file = live.file.clone();
         let copy = Live { springs: crate::vrm::Springs::new(&live.file, &live.pose), rest: live.rest.clone(), pose: live.pose.clone(), moved: live.moved, skins: live.skins.clone(), still_nodes: live.still_nodes.clone(), hips: live.hips, chest: live.chest, spine: live.spine, wings: live.wings.clone(), time: begin * 40.0, last_spin: None, file };
-        let mut h = Hero::of(Built { parts: self.built.parts.clone(), small: self.built.small.clone(), simpler: self.built.simpler.clone(), still: self.built.still.clone(), upright: self.built.upright, gpu: Default::default(), live: Some(copy), head: self.built.head })?;
+        let mut h = Hero::of(Built { parts: self.built.parts.clone(), names: self.built.names.clone(), small: self.built.small.clone(), simpler: self.built.simpler.clone(), still: self.built.still.clone(), upright: self.built.upright, gpu: Default::default(), live: Some(copy), head: self.built.head })?;
         h.phase = begin;
         Ok(h)
     }
@@ -1274,7 +1473,7 @@ impl Hero {
             .parts
             .iter()
             .enumerate()
-            .map(|(i, (mesh, material, _))| CrowdPart { mesh: *mesh, simpler: h.built.simpler[i].clone(), material: *material, small: h.built.small[i], moves: different.iter().position(|s| *s == skins[i]).unwrap_or(0) })
+            .map(|(i, (mesh, material, _))| CrowdPart { mesh: *mesh, simpler: h.built.simpler[i].clone(), material: *material, small: h.built.small[i], moves: different.iter().position(|s| *s == skins[i]).unwrap_or(0), name: h.built.names[i].clone() })
             .collect();
         Ok(CrowdLook { skins: moves.iter().map(|m| m.0).collect(), moves: moves.into_iter().map(|(_, f)| f).collect(), parts, upright: self.built.upright, walk, length })
     }

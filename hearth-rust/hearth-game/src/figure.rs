@@ -3,7 +3,7 @@
 
 use glam::Vec3;
 use hearth_assets::{Image, ModelFile};
-use hearth_render::{BakedFrames, MeshData, Vertex};
+use hearth_render::{BakedFrames, DyeHow, DyeTo, MeshData, Vertex};
 use std::collections::HashMap;
 
 pub struct Figure {
@@ -20,7 +20,10 @@ fn linear(v: u8) -> f32 {
 
 /// Makes one from a finished character (in its resting shape): corners closer than `cell` metres become one. `skip`:
 /// parts to leave out, by their material's name in small letters (lashes and such).
+/// Parts that can be dyed keep only their light and dark, and their dots' alpha says which of the wearer's colours they
+/// take (`hearth_render::DyeHow::Figure`).
 pub fn figure(file: &ModelFile, cell: f32, skip: &dyn Fn(&str) -> bool) -> Option<Figure> {
+    let dyes = crate::creator::dyes_of(file);
     #[derive(Default)]
     struct Spot {
         pos: Vec3,
@@ -33,7 +36,7 @@ pub fn figure(file: &ModelFile, cell: f32, skip: &dyn Fn(&str) -> bool) -> Optio
     let mut by_cell: HashMap<([i32; 3], [i8; 3], usize), usize> = HashMap::new();
     let mut bones: Vec<(usize, usize)> = Vec::new();
     let mut bone_of: HashMap<(usize, usize), u8> = HashMap::new();
-    let mut tris: Vec<([usize; 3], [f32; 3])> = Vec::new();
+    let mut tris: Vec<([usize; 3], [f32; 3], u8)> = Vec::new();
     let mut had: std::collections::HashSet<[usize; 3]> = Default::default();
     for node in &file.nodes {
         let (Some(k), Some(skin)) = (node.mesh, node.skin) else { continue };
@@ -113,7 +116,16 @@ pub fn figure(file: &ModelFile, cell: f32, skip: &dyn Fn(&str) -> bool) -> Optio
                 let mut same = s;
                 same.sort_unstable();
                 if had.insert(same) {
-                    tris.push((s, [c[0] * m.color[0], c[1] * m.color[1], c[2] * m.color[2]]));
+                    let c = [c[0] * m.color[0], c[1] * m.color[1], c[2] * m.color[2]];
+                    let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+                    tris.push(match dyes.get(&m.name.to_ascii_lowercase()) {
+                        Some(d) if d.how != DyeHow::Cloth || crate::creator::cloth_keeps(c) < 0.5 => {
+                            let slot = if let DyeTo::Person(k) = d.to { k + 1 } else { 0 };
+                            let light = if d.how == DyeHow::Ratio { [0, 1, 2].map(|k| c[k] / d.from[k].max(1e-3)) } else { [(luma(c) / luma(d.from).max(1e-3)).clamp(0.12, 2.4); 3] };
+                            (s, light.map(|l| l / 2.5), slot)
+                        }
+                        _ => (s, c, 0),
+                    });
                 }
             }
         }
@@ -125,7 +137,8 @@ pub fn figure(file: &ModelFile, cell: f32, skip: &dyn Fn(&str) -> bool) -> Optio
     let height = (tris.len() as u32).div_ceil(width).next_power_of_two().max(1);
     let mut rgba = vec![255u8; (width * height * 4) as usize];
     let mut mesh = MeshData::default();
-    for (k, (s, c)) in tris.iter().enumerate() {
+    for (k, (s, c, slot)) in tris.iter().enumerate() {
+        rgba[k * 4 + 3] = 255 - 16 * slot;
         for a in 0..3 {
             rgba[k * 4 + a] = (c[a].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0).round() as u8;
         }

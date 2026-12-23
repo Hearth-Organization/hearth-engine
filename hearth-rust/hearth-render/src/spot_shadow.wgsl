@@ -16,7 +16,7 @@ struct Object {
 struct VIn { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) uv: vec2<f32>, @location(3) joints: vec4<u32>, @location(4) weights: vec4<f32>, @location(5) i0: vec4<f32>, @location(6) i1: vec4<f32>, @location(7) i2: vec4<f32>, @location(8) i3: vec4<f32> };
 fn copy_place(v: VIn) -> mat4x4<f32> {
     // A crowd copy keeps its animation (or its impostor picture) in the spare corners: read as zero here.
-    return mat4x4<f32>(vec4<f32>(v.i0.xyz, 0.0), vec4<f32>(v.i1.xyz, 0.0), vec4<f32>(v.i2.xyz, 0.0), v.i3);
+    return mat4x4<f32>(vec4<f32>(v.i0.xyz, 0.0), vec4<f32>(v.i1.xyz, 0.0), vec4<f32>(v.i2.xyz, 0.0), vec4<f32>(v.i3.xyz, 1.0));
 }
 struct Bones { m: array<mat4x4<f32>, 256> };
 @group(1) @binding(6) var<uniform> bones: Bones;

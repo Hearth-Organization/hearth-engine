@@ -4468,6 +4468,11 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 }
             }
         }
+        // (LINEUP=x,y in feet: forty of the town's people standing in rows there, to look at)
+        if let Some((x, y)) = std::env::var("LINEUP").ok().and_then(|v| v.split_once(',').and_then(|(a, b)| Some((a.parse::<f64>().ok()? * FT, b.parse::<f64>().ok()? * FT)))) {
+            let rows = (0..40).map(|k| people::Stand { at: on(x + ((k % 10) as f64 - 4.5) * 0.95 + (k / 10 % 2) as f64 * 0.47, y + (k / 10) as f64 * 1.5), yaw: -std::f32::consts::FRAC_PI_2, guard: false, floor: false });
+            standing.splice(0..0, rows);
+        }
         // the castles: the watch and the court on a palace's terraces, a pair of guards before any other's door
         for c in &land.castles {
             let (x, y) = (c.at[0] * FT, c.at[1] * FT);
@@ -4537,7 +4542,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             eprintln!("{}: {} homes, {living} people ({} of them the castle's); {} out at {hour:.0}:00, {} of them at market, at court and on watch", t.name, homes[ti], household[ti], out.max(busy[ti]), busy[ti]);
             strollers.push(out.saturating_sub(busy[ti]));
         }
-        match people::People::gather(&mut r, &f, &standing, std::mem::take(&mut rounds), streets, &strollers) {
+        match people::People::gather(&mut r, &f, &hearth_game::folk::land(&land.f.continent, &land.f.name), land.towns.first().map(|t| t.seed).unwrap_or(1), &standing, std::mem::take(&mut rounds), streets, &strollers) {
             Ok(p) => {
                 eprintln!("{} people are out ({:.0} s)", p.count(), t0.elapsed().as_secs_f32());
                 folk = p;
@@ -4858,7 +4863,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 if v.walk.len() < 2 {
                     scene.skinned.clear();
                 }
-                folk.draw(scene.camera.eye, scene.camera.target, &mut scene.skinned, &mut hers);
+                folk.draw(scene.camera.eye, scene.camera.target, &mut scene.skinned);
                 scene.instanced.truncate(n_inst);
                 folk.crowd(&mut r, scene.camera.eye, scene.camera.target, &mut scene.instanced);
                 pour(&mut r, &mut scene, &real_falls);
@@ -4889,7 +4894,9 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         for _ in 0..50 {
             folk.step(1.0 / 30.0, None, eye, &|p| stand(p.x as f64, p.y as f64) + 0.02);
         }
-        folk.draw(eye, target, &mut scene.skinned, &mut scene.objects);
+        folk.dress(&mut r, 1000);
+        folk.step(0.02, None, eye, &|p| stand(p.x as f64, p.y as f64) + 0.02);
+        folk.draw(eye, target, &mut scene.skinned);
         folk.crowd(&mut r, eye, target, &mut scene.instanced);
         let img = r.render(&scene).expect("a frame");
         let f = out.join(format!("{}.png", v.name));

@@ -364,7 +364,7 @@ fn system(w: &mut World) {
         let grower = &p.grower;
         p.folk.step(dt, Some(p.at), eye.0, &|q| grower.stand(q.x as f64, q.y as f64) + 0.03);
     }
-    p.folk.draw(eye.0, eye.1, &mut skinned, &mut still);
+    p.folk.draw(eye.0, eye.1, &mut skinned);
     // the grass round her
     let (cx, cy) = ((p.at.x / PLOT).floor() as i32, (p.at.y / PLOT).floor() as i32);
     let mut wanted: Vec<(i32, Plot)> = Vec::new();
@@ -486,7 +486,21 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
                 });
             });
         });
-    } else if t < 14.0 {
+        return;
+    }
+    // whoever she's looking at: their name and what they do
+    if let Some(who) = w.resource::<Play>().and_then(|p| p.folk.facing(p.at, p.yaw)) {
+        let (name, does) = (who.name.clone(), format!("{} {}", if who.people == hearth_game::folk::People::Human { "" } else { who.people.name() }, who.trade).trim().to_string());
+        egui::Area::new(egui::Id::new("who")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
+            egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new(name).size(26.0).color(egui::Color32::from_rgb(255, 240, 210)));
+                    ui.label(egui::RichText::new(does).size(17.0).color(egui::Color32::from_white_alpha(210)));
+                });
+            });
+        });
+    }
+    if t < 14.0 {
         let fade = ((14.0 - t) / 2.0).clamp(0.0, 1.0);
         egui::Area::new(egui::Id::new("controls")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -36.0]).show(&ctx, |ui| {
             ui.label(egui::RichText::new("WASD or left stick: run    Shift: sprint    C: walk    Space: jump    Mouse or right stick: look    Esc: menu").size(20.0).color(egui::Color32::from_white_alpha((fade * 235.0) as u8)).background_color(egui::Color32::from_black_alpha((fade * 110.0) as u8)));

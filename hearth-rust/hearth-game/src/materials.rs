@@ -236,6 +236,7 @@ impl MaterialCache {
             painted_detail: 0.0,
             shade: None,
             through: 0.0,
+            dye: None,
         }
     }
 
