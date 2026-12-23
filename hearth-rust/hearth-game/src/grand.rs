@@ -92,8 +92,13 @@ fn patch(b: &mut Builder, s: Surface, p: [Vec3; 4], n: [Vec3; 4], uv: [[f32; 2];
 
 /// Any six-sided block: its four bottom corners in a ring, then the four above them.
 fn hexa(b: &mut Builder, s: Surface, c: [Vec3; 8]) {
+    hexa_faces(b, s, c, false);
+}
+
+/// The same; `sunk` leaves out the first four corners' face, for a block whose foot is buried in what it stands on.
+fn hexa_faces(b: &mut Builder, s: Surface, c: [Vec3; 8], sunk: bool) {
     let mid = c.iter().fold(Vec3::ZERO, |a, p| a + *p) / 8.0;
-    for f in [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]] {
+    for f in [[0, 1, 2, 3], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]].into_iter().skip(sunk as usize) {
         let q = f.map(|i: usize| c[i]);
         let fm = (q[0] + q[1] + q[2] + q[3]) / 4.0;
         poly(b, s, &q, fm - mid);
@@ -104,7 +109,7 @@ fn hexa(b: &mut Builder, s: Surface, c: [Vec3; 8]) {
 /// (picked by `k`), so no painted joints run across it and each has its own tint.
 fn one_stone(b: &mut Builder, s: Surface, c: [Vec3; 8], k: f32) {
     let from = b.mesh(s).vertices.len();
-    hexa(b, s, c);
+    hexa_faces(b, s, c, true);
     one_tint(b, s, from, c[0], k);
 }
 
@@ -514,7 +519,7 @@ fn ring_merlons(b: &mut Builder, c: Vec3, r: (f32, f32), h: f32, n: u32) {
         let w = TAU / n as f32 * 0.30;
         for (a0, a1) in [(a - w, a), (a, a + w)] {
             let v = |a: f32, r: f32, z: f32| c + Vec3::new(a.cos() * r, a.sin() * r, z);
-            hexa(b, PaleStone, [v(a0, r.0, -0.05), v(a0, r.1, -0.05), v(a1, r.1, -0.05), v(a1, r.0, -0.05), v(a0, r.0, h), v(a0, r.1, h), v(a1, r.1, h), v(a1, r.0, h)]);
+            hexa_faces(b, PaleStone, [v(a0, r.0, -0.05), v(a0, r.1, -0.05), v(a1, r.1, -0.05), v(a1, r.0, -0.05), v(a0, r.0, h), v(a0, r.1, h), v(a1, r.1, h), v(a1, r.0, h)], true);
             let (ri, ro, rm) = (r.0 - 0.08, r.1 + 0.08, (r.0 + r.1) / 2.0);
             hexa(b, PaleStone, [v(a0 - 0.008, ri, h), v(a0 - 0.008, ro, h), v(a1 + 0.008, ro, h), v(a1 + 0.008, ri, h), v(a0, rm - 0.06, h + 0.3), v(a0, rm + 0.06, h + 0.3), v(a1, rm + 0.06, h + 0.3), v(a1, rm - 0.06, h + 0.3)]);
         }
@@ -1069,7 +1074,7 @@ fn arcade(b: &mut Builder, a: Vec3, c: Vec3, h: f32, bay: f32, edge: Edge, lit: 
         // the cornice on its brackets
         fbox(b, PaleStone, &f, (x0, x1), (-0.5, 0.34), (top - 0.42, top - 0.18));
         fbox(b, PaleStone, &f, (x0, x1), (-0.8, 0.52), (top - 0.18, top + 0.10));
-        let m = (bw / 0.9) as u32;
+        let m = (bw / 1.1) as u32;
         for j in 0..m {
             let x = x0 + (j as f32 + 0.5) * bw / m as f32;
             fbox(b, PaleStone, &f, (x - 0.16, x + 0.16), (-0.1, 0.30), (top - 0.80, top - 0.41));
@@ -1131,6 +1136,30 @@ pub fn arcade_wall(a: Vec3, c: Vec3, h: f32) -> Building {
 }
 
 // ------------------------------------------------------------------------------------------------ the gate
+
+/// A stretch of the great city's wall from `a` to `c` (its foot), `h` tall to the walk: tall blind arches between
+/// buttresses, lit windows here and there, a crenelled walk on brackets. It faces the right hand of someone walking
+/// from `a` to `c`; `flag` hangs a banner on its middle.
+pub fn city_wall(a: Vec3, c: Vec3, h: f32, flag: bool) -> Building {
+    let mut b = Builder::new();
+    let up = Vec3::Z * h;
+    arcade(&mut b, a + up, c + up, h, 9.0, Edge::Crenels, 3);
+    if flag {
+        let d = c - a;
+        let f = Fr::new((a + c) * 0.5 + Vec3::Z * (h - 0.9), d.y.atan2(d.x)).at(0.0, 1.25, 0.0);
+        banner(&mut b, &f, 2.2, h * 0.52, 0.4);
+    }
+    b.finish()
+}
+
+/// A round tower of the great city's wall, about 60 ft to its walk, with a tall slate cone; its foot at z = 0.
+pub fn city_tower(seed: u64) -> Building {
+    let mut b = Builder::new();
+    let mut s = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1;
+    let (h, cone) = (18.5 + rnd(&mut s) * 2.5, 11.5 + rnd(&mut s) * 2.0);
+    tower(&mut b, Vec3::ZERO, 4.7, h, cone, Top::Walk, true, 28, &mut s);
+    b.finish()
+}
 
 /// A lantern hung from an iron arm on a wall: `f` where the arm leaves the wall.
 fn hung_lantern(b: &mut Builder, f: &Fr, h: f32) {

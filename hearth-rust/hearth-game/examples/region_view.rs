@@ -1024,7 +1024,7 @@ fn load(path: &std::path::Path) -> Land {
             }
             dz += 0.5;
         }
-        notches.push(Notch { fall: k, lip, back: [-dir[0], -dir[1]], len: 140.0, hw: fall.width * FT / 2.0 * 0.75, level, lava: fall.lava, landing, foot: land.height(landing[0], landing[1]) });
+        notches.push(Notch { fall: k, lip, back: [-dir[0], -dir[1]], len: if land.terraces(a[0], a[1]).is_some_and(|t| t.1 > 0.9) { 26.0 } else { 140.0 }, hw: fall.width * FT / 2.0 * 0.75, level, lava: fall.lava, landing, foot: land.height(landing[0], landing[1]) });
     }
     land.notches = notches;
     // a waterfall that lands on dry ground digs itself a pool there
@@ -1034,7 +1034,8 @@ fn load(path: &std::path::Path) -> Land {
         if land.water_level_near(b[0], b[1]).is_none() {
             // a plunge pool dug right at the cliff's foot, where it lands (cut back into the rock's foot), its water
             // as high as the lowest ground round its open side
-            let r = (n.hw * 3.6).max(28.0);
+            let city = land.terraces(b[0], b[1]).is_some_and(|t| t.1 > 0.9);
+            let r = if city { n.hw * 1.7 } else { (n.hw * 3.6).max(28.0) };
             let out = [-n.back[0], -n.back[1]];
             let c = [b[0] + out[0] * r * 0.2, b[1] + out[1] * r * 0.2];
             let mut level = f64::MAX;
@@ -2504,6 +2505,15 @@ fn main() {
             }
         }
     }
+    // no house stands in a waterfall's pool or its stream
+    for &(c, r, _) in &land.pools {
+        claim(&mut occupied, Vec3::new(c[0] as f32, (c[1] - r * 1.2) as f32, 0.0), 0.0, (r * 2.4) as f32, (r * 2.4) as f32, false);
+    }
+    for (pts, _) in &land.streams {
+        for q in pts {
+            claim(&mut occupied, Vec3::new(q[0] as f32, q[1] as f32 - 5.0, 0.0), 0.0, 10.0, 10.0, false);
+        }
+    }
     // the house kinds: 64 townhouses, made once and placed many times
     let specs: Vec<hearth_game::town::HouseSpec> = (0..64u64).map(|k| hearth_game::town::HouseSpec::random(k * 7919 + 13)).collect();
     let stilts = land.f.houses == "stilt";
@@ -2562,6 +2572,10 @@ fn main() {
                     for k in 0..n {
                         let ((a, za), (c, zc)) = (at(k), at(k + 1));
                         let mid = (a + c) * 0.5;
+                        // (a gap where a waterfall comes over)
+                        if land.notches.iter().any(|n| ((n.lip[0] - mid.x as f64).powi(2) + (n.lip[1] - mid.y as f64).powi(2)).sqrt() < n.hw + 13.0) {
+                            continue;
+                        }
                         // (streets climb through in a gap)
                         if cov.road_dist(mid.x as f64, mid.y as f64).0 - 12.0 < 5.0 {
                             continue;
@@ -2688,7 +2702,7 @@ fn main() {
                 if !near_gate(mid) && !near_gate(a) && !near_gate(b) {
                     let pa = Vec3::new(a[0] as f32, a[1] as f32, 0.0);
                     let pb = Vec3::new(b[0] as f32, b[1] as f32, 0.0);
-                    let run = if lk.northern { hearth_game::landmarks::palisade_run(Vec3::ZERO, pb - pa, 6.5) } else { hearth_game::landmarks::wall_run(Vec3::ZERO, pb - pa, 11.0, -1.0) };
+                    let run = if lk.northern { hearth_game::landmarks::palisade_run(Vec3::ZERO, pb - pa, 6.5) } else if t.crown > 0.0 { hearth_game::grand::city_wall(Vec3::ZERO, pb - pa, 12.5, i % 2 == 0) } else { hearth_game::landmarks::wall_run(Vec3::ZERO, pb - pa, 11.0, -1.0) };
                     built.add(&run, Mat4::from_translation(pa + Vec3::Z * (za.min(zb))));
                 }
                 if !near_gate(a) {
@@ -2711,6 +2725,8 @@ fn main() {
                         let mut sd = (t.seed + i as u64) | 1;
                         hearth_game::landmarks::desert_tower(&mut b, Vec3::ZERO, 3.4, 15.0, &mut sd);
                         b.finish()
+                    } else if t.crown > 0.0 {
+                        hearth_game::grand::city_tower(t.seed + i as u64)
                     } else {
                         hearth_game::landmarks::wall_tower(t.seed + i as u64, 11.0)
                     };
