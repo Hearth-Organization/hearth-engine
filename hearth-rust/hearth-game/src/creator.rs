@@ -211,6 +211,8 @@ const HEAD_AT: f32 = 1.36;
 
 struct Built {
     parts: Vec<(MeshId, Material, Vec<Mat4>)>,
+    /// Which of them are too small to see from across a room (lashes, brows, the eyes' lines and shine, the mouth).
+    small: Vec<bool>,
     /// Parts that don't bend, each at its node's place.
     still: Vec<(MeshId, Material, Mat4)>,
     upright: Mat4,
@@ -979,6 +981,11 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
     if clay {
         claymate(&mut file);
     }
+    stand(r, file, hidden, look, pictures)
+}
+
+/// A finished character's model onto the graphics card, standing, ready to be moved and drawn.
+fn stand(r: &mut Renderer, file: ModelFile, hidden: &std::collections::BTreeSet<String>, look: Look, pictures: &mut crate::models::KeptPictures) -> Built {
     let (up, _notes, unused) = crate::models::upload_close(r, file, pictures);
     for t in unused {
         r.remove_texture(t);
@@ -1025,6 +1032,7 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
     }
     let flat = up.flat_parts();
     let mut skins = Vec::new();
+    let mut small = Vec::new();
     let mut still_nodes = Vec::new();
     let mut parts = Vec::new();
     let mut still = Vec::new();
@@ -1111,6 +1119,7 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
         match file.nodes[node].skin {
             Some(s) => {
                 skins.push(s);
+                small.push(["lash", "brow", "eyeline", "highlight", "mouth"].iter().any(|w| name.contains(w)));
                 parts.push((m.mesh, mat, crate::vrm::bones(file, s, &world)));
             }
             None => {
@@ -1120,12 +1129,16 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
         }
     }
     let bone = |name: &str| file.humanoid.iter().find(|(b, _)| b == name).map(|(_, n)| *n);
-    let mut light = file.clone();
-    light.images.clear();
     let wings: Vec<(usize, f32)> = [("J_Wing_L", 1.0f32), ("J_Wing_R", -1.0)].iter().filter_map(|(n, s)| file.nodes.iter().position(|x| x.name == *n).map(|i| (i, *s))).collect();
     let head = up.file.humanoid.iter().find(|(b, _)| b == "head").map(|&(_, n)| crate::vrm::world_matrices(&up.file, &rest)[n].w_axis.y).unwrap_or(HEAD_AT);
-    let live = Live { wings, hips: bone("hips"), chest: bone("upperChest").or(bone("chest")), spine: bone("spine"), file: light, rest, pose: locals, moved, springs, skins, still_nodes, time: 0.0, last_spin: None };
-    Built { parts, still, upright, gpu: up.gpu_ids(), live: Some(live), head }
+    let (hips, chest, spine) = (bone("hips"), bone("upperChest").or(bone("chest")), bone("spine"));
+    let gpu = up.gpu_ids();
+    // (only the bones and springs are needed from here: the pictures and shapes are on the graphics card)
+    let mut light = up.file;
+    light.images.clear();
+    light.meshes.clear();
+    let live = Live { wings, hips, chest, spine, file: light, rest, pose: locals, moved, springs, skins, still_nodes, time: 0.0, last_spin: None };
+    Built { parts, small, still, upright, gpu, live: Some(live), head }
 }
 
 /// A character from the creator out in the game: dressed and drawn as the creator draws her, standing, walking or
@@ -1144,6 +1157,12 @@ pub struct Hero {
 impl Hero {
     /// `c`'s paths are read as they are (`file:/…/hair.vrm`, `file:/…/outfit.vrm`).
     pub fn new(r: &mut Renderer, c: &Character) -> Result<Hero, String> {
+        Hero::from_model(r, Hero::dressed(c, true)?, c)
+    }
+
+    /// The character made and dressed, before anything goes on the graphics card (so many can be made at once, on
+    /// threads). `fine`: limbs and clothes rounded for close up; without, a person in a crowd.
+    pub fn dressed(c: &Character, fine: bool) -> Result<ModelFile, String> {
         let read = |p: &Path| hearth_assets::load(p).map_err(|e| format!("{}: {e}", p.display()));
         let base = read(Path::new(&c.base))?;
         let donor = c.hair.strip_prefix("file:").map(|p| read(Path::new(p))).transpose()?;
@@ -1151,11 +1170,32 @@ impl Hero {
         for (piece, p) in outfit_parts(&c.outfit) {
             outfits.push((piece, Arc::new(read(&p)?)));
         }
-        let mut pictures = Default::default();
-        let built = build(r, base, &shape::Body::from_spec(&c.body), &face::Face::from_spec(&c.face), &c.hair, &colors::Colors::from_spec(&c.colors), &hearth_charmaker::makeup::Makeup::from_spec(&c.makeup), &hearth_charmaker::extras::Extras::from_spec(&c.extras), &c.hidden.iter().cloned().collect(), donor.as_ref(), &outfits, None, Look::Anime, false, &mut pictures);
+        let mut file = assemble(base, &shape::Body::from_spec(&c.body), &face::Face::from_spec(&c.face), &c.hair, &colors::Colors::from_spec(&c.colors), &hearth_charmaker::makeup::Makeup::from_spec(&c.makeup), &hearth_charmaker::extras::Extras::from_spec(&c.extras), donor.as_ref(), &outfits, None);
+        hearth_charmaker::outfits::tuck_feet(&mut file, &|name| !c.hidden.contains(&name.to_string()));
+        hearth_charmaker::refine::round_out(&mut file, if fine { 2 } else { 0 });
+        Ok(file)
+    }
+
+    pub fn from_model(r: &mut Renderer, file: ModelFile, c: &Character) -> Result<Hero, String> {
+        let built = stand(r, file, &c.hidden.iter().cloned().collect(), Look::Anime, &mut Default::default());
+        Hero::of(built)
+    }
+
+    fn of(built: Built) -> Result<Hero, String> {
         let live = built.live.as_ref().ok_or("the character has no bones")?;
         let strides = crate::stride::Strides::new(&live.file, &live.rest)?;
         Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false })
+    }
+
+    /// Someone else who looks the same, moving on their own (one more person in a crowd: nothing new on the
+    /// graphics card). `begin`: how far into the breathing and the walk's loop they start (0 to 1).
+    pub fn twin(&self, begin: f32) -> Result<Hero, String> {
+        let live = self.built.live.as_ref().ok_or("the character has no bones")?;
+        let file = live.file.clone();
+        let copy = Live { springs: crate::vrm::Springs::new(&live.file, &live.pose), rest: live.rest.clone(), pose: live.pose.clone(), moved: live.moved, skins: live.skins.clone(), still_nodes: live.still_nodes.clone(), hips: live.hips, chest: live.chest, spine: live.spine, wings: live.wings.clone(), time: begin * 40.0, last_spin: None, file };
+        let mut h = Hero::of(Built { parts: self.built.parts.clone(), small: self.built.small.clone(), still: self.built.still.clone(), upright: self.built.upright, gpu: Default::default(), live: Some(copy), head: self.built.head })?;
+        h.phase = begin;
+        Ok(h)
     }
 
     /// How fast she goes at an easy walk, and at a run (metres a second).
@@ -1232,10 +1272,15 @@ impl Hero {
 
     /// Her parts to draw, standing at `at` (her feet) and facing `yaw` (radians; 0 along +x).
     pub fn parts(&self, at: Vec3, yaw: f32) -> (Vec<SkinnedObject>, Vec<hearth_render::Object>) {
+        self.parts_from(at, yaw, 0.0)
+    }
+
+    /// The same as seen from `far` metres: past 14 the parts too small to see are left out.
+    pub fn parts_from(&self, at: Vec3, yaw: f32, far: f32) -> (Vec<SkinnedObject>, Vec<hearth_render::Object>) {
         // (stood upright she faces -y: a quarter turn puts her along +x)
         let place = Mat4::from_translation(at) * Mat4::from_rotation_z(yaw + std::f32::consts::FRAC_PI_2) * self.built.upright;
         (
-            self.built.parts.iter().map(|(mesh, material, bones)| SkinnedObject { object: hearth_render::Object { mesh: *mesh, transform: place, material: *material }, bones: bones.clone() }).collect(),
+            self.built.parts.iter().zip(&self.built.small).filter(|(_, small)| far < 14.0 || !**small).map(|((mesh, material, bones), _)| SkinnedObject { object: hearth_render::Object { mesh: *mesh, transform: place, material: *material }, bones: bones.clone() }).collect(),
             self.built.still.iter().map(|(mesh, material, to)| hearth_render::Object { mesh: *mesh, transform: place * *to, material: *material }).collect(),
         )
     }

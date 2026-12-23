@@ -16,6 +16,8 @@ use std::collections::HashMap;
 
 #[path = "region_parts/play.rs"]
 mod play;
+#[path = "region_parts/people.rs"]
+mod people;
 
 const FT: f64 = 0.3048;
 const R_M: f64 = 6_371_000.0;
@@ -3148,6 +3150,9 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
     // one side and carts the other, strings of flags over it all.
     let mut goods = hearth_game::market::Goods::default();
     let mut stall_lights: Vec<Vec3> = Vec::new();
+    // where people stand (and which way they face) and walk
+    let mut standing: Vec<(Vec3, f32)> = Vec::new();
+    let mut rounds: Vec<(Vec<Vec3>, usize)> = Vec::new();
     {
         use hearth_game::market as mk;
         const DYES: [[u8; 3]; 6] = [[196, 48, 56], [240, 196, 72], [52, 96, 176], [240, 234, 220], [78, 146, 92], [150, 84, 168]];
@@ -3185,6 +3190,14 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 built.add_tinted(&made.wood, at, cloth, cloth);
                 made.goods.add_to(&mut goods, at);
                 stall_lights.push(at.transform_point3(mk::LIGHT));
+                // its seller, and at some a buyer or two
+                let face = (way[1].atan2(way[0]) + r(3) * 0.09) as f32;
+                standing.push((at.transform_point3(Vec3::new(r(21) as f32 * 1.2, 0.22, 0.0)), face));
+                for (k, x) in [(22u64, -0.7f32), (23, 0.75)] {
+                    if r(k) > 0.12 {
+                        standing.push((at.transform_point3(Vec3::new(x + r(k + 5) as f32 * 0.4, -1.72, 0.0)), face + std::f32::consts::PI));
+                    }
+                }
                 // something standing in the gap beside it
                 let mut beside = mk::Goods::default();
                 match (hash(seed as i64, 13, 887) * 6.0) as u32 {
@@ -3219,6 +3232,18 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 mk::barrel(&mut goods, ground(x - 1.0, y + 0.4), None);
                 mk::sacks(&mut goods, ground(x + 0.2, y - 1.3));
             }
+            // walks: round the stalls each side (both ways), and up and down the street through the gate
+            for side in [-1.0f64, 1.0] {
+                for (off, turned) in [(0.0, false), (0.75, true)] {
+                    let (a, b, e) = (street + 1.25 + off * 0.2, street + 7.85 + off, hd - 1.15 + off * 0.3);
+                    let mut p = vec![ground(side * a, -e), ground(side * a, e), ground(side * b, e), ground(side * b, -e)];
+                    if turned {
+                        p.reverse();
+                    }
+                    rounds.push((p, 5));
+                }
+            }
+            rounds.push((vec![ground(2.4, -hd - 34.0), ground(2.4, hd + 45.0), ground(-2.4, hd + 45.0), ground(-2.4, -hd - 34.0)], 9));
             // poles along the street, flags across it and from pole to pole
             let mut poles = hearth_game::town::Builder::new();
             let tops: Vec<[Vec3; 2]> = [-0.96f64, -0.32, 0.32, 0.96]
@@ -4380,6 +4405,13 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         eprintln!("{} is dressed ({:.0} s)", c.name, t0.elapsed().as_secs_f32());
         h
     });
+    let mut folk = match std::env::var("PEOPLE") {
+        Ok(f) if !standing.is_empty() => people::People::gather(&mut r, &f, &standing, &rounds).unwrap_or_else(|e| {
+            eprintln!("no townspeople: {e}");
+            Default::default()
+        }),
+        _ => people::People::default(),
+    };
     for want in &wanted {
         let Some(v) = views.iter().find(|v| &v.name == want) else {
             eprintln!("no view called {want}");
@@ -4625,7 +4657,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             let mut scene = scene;
             pour(&mut r, &mut scene, &real_falls);
             let (at, yaw) = along(&v.walk, v.from * FT);
-            play::start(g, h, at, yaw, scene, solids, grower, Box::new(near_trees), city, plant_mats);
+            play::start(g, h, std::mem::take(&mut folk), at, yaw, scene, solids, grower, Box::new(near_trees), city, plant_mats);
             return;
         }
         // CLIP=frames,fps[,dx,dy,dz]: a clip instead of a still: <out>/<view>/0000.png ..., the scene's time running
@@ -4688,6 +4720,11 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                         }
                     }
                 }
+                folk.step(1.0 / fps as f32, None, scene.camera.eye, &|p| stand(p.x as f64, p.y as f64) + 0.02);
+                if v.walk.len() < 2 {
+                    scene.skinned.clear();
+                }
+                folk.draw(scene.camera.eye, scene.camera.target, &mut scene.skinned, &mut hers);
                 pour(&mut r, &mut scene, &real_falls);
                 scene.objects.extend(hers);
                 for _ in 0..6 {
@@ -4713,6 +4750,10 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             scene.skinned = skinned;
             scene.objects.extend(still);
         }
+        for _ in 0..50 {
+            folk.step(1.0 / 30.0, None, eye, &|p| stand(p.x as f64, p.y as f64) + 0.02);
+        }
+        folk.draw(eye, target, &mut scene.skinned, &mut scene.objects);
         let img = r.render(&scene).expect("a frame");
         let f = out.join(format!("{}.png", v.name));
         image::save_buffer(&f, &img, w, ht, image::ColorType::Rgba8).expect("saving");

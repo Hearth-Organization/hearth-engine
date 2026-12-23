@@ -761,6 +761,10 @@ struct ObjectPool {
     stride: u64,
     data: Vec<u8>,
     groups: HashMap<GroupKey, wgpu::BindGroup>,
+    /// The bending things' skeletons, written again each frame (one for all the parts that share a pose), and the
+    /// bindings for each set of pictures with each of them.
+    skeletons: Vec<wgpu::Buffer>,
+    skinned_groups: HashMap<(GroupKey, usize), wgpu::BindGroup>,
 }
 
 /// A material's pictures and the ground's: what a binding depends on (besides the shared buffer).
@@ -2133,6 +2137,7 @@ impl Renderer {
     pub fn remove_texture(&mut self, id: TextureId) {
         // bindings made for it would keep the picture alive on the card
         self.object_pool.lock().unwrap_or_else(|e| e.into_inner()).groups.retain(|k, _| !k.0.contains(&Some(id)));
+        self.object_pool.lock().unwrap_or_else(|e| e.into_inner()).skinned_groups.retain(|k, _| !k.0 .0.contains(&Some(id)));
         self.textures.remove(&id);
         self.video_textures.remove(&id);
         self.kept.textures.remove(&id.0);
@@ -2615,7 +2620,7 @@ impl Renderer {
 
     /// A thing's binding: its pictures, and `buffer` (its numbers at the offset it's drawn with; bones for a skinned
     /// one).
-    fn object_group_with(&self, buffer: &wgpu::Buffer, m: &Material, bones: Option<&[Mat4]>, anim: Option<BakedAnimId>) -> Result<wgpu::BindGroup, String> {
+    fn object_group_with(&self, buffer: &wgpu::Buffer, m: &Material, bones: Option<&wgpu::Buffer>, anim: Option<BakedAnimId>) -> Result<wgpu::BindGroup, String> {
         let anim_view = match anim {
             Some(a) => self.baked.get(&a).ok_or_else(|| format!("a crowd uses baked animation {a:?}, which isn't on the graphics card"))?,
             None => &self.no_anim,
@@ -2634,15 +2639,7 @@ impl Renderer {
         let occlusion = get(m.occlusion_map, "white")?;
         let ground_color = get(self.ground_now.map(|g| g.color), "white")?;
         let ground_height = get(self.ground_now.and_then(|g| g.height), "white")?;
-        let bone_buffer = bones.map(|b| {
-            let mut data = vec![Mat4::IDENTITY; MAX_BONES];
-            for (d, m) in data.iter_mut().zip(b.iter().take(MAX_BONES)) {
-                *d = *m;
-            }
-            let flat: Vec<f32> = data.iter().flat_map(|m| m.to_cols_array()).collect();
-            self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("bones"), contents: bytemuck::cast_slice(&flat), usage: wgpu::BufferUsages::UNIFORM })
-        });
-        let bones_binding = bone_buffer.as_ref().unwrap_or(&self.no_bones).as_entire_binding();
+        let bones_binding = bones.unwrap_or(&self.no_bones).as_entire_binding();
         Ok(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("object"),
             layout: &self.object_layout,
@@ -2672,15 +2669,19 @@ impl Renderer {
         let align = self.device.limits().min_uniform_buffer_offset_alignment.max(1) as u64;
         let size = std::mem::size_of::<GpuObject>() as u64;
         pool.stride = size.div_ceil(align) * align;
-        let wanted = (scene.objects.len() + scene.details.len() + scene.instanced.len()) as u64;
+        let wanted = (scene.objects.len() + scene.skinned.len() + scene.details.len() + scene.instanced.len()) as u64;
         if pool.buffer.is_none() || pool.capacity < wanted.max(1) {
             let capacity = wanted.max(256).next_power_of_two();
             pool.buffer = Some(self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("objects"), size: capacity * pool.stride, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
             pool.capacity = capacity;
             pool.groups.clear();
+            pool.skinned_groups.clear();
         }
         if pool.groups.len() > 8192 {
             pool.groups.clear();
+        }
+        if pool.skinned_groups.len() > 16384 {
+            pool.skinned_groups.clear();
         }
         pool.data.clear();
         let buffer = pool.buffer.clone().expect("made above");
@@ -2733,13 +2734,39 @@ impl Renderer {
             let (group, offset) = place(&mut pool, &o.transform, &prev, &o.material, None)?;
             items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: ball(&o.transform, mesh.bounds) });
         }
+        let mut posed: Vec<(&[Mat4], usize)> = Vec::new();
         for s in &scene.skinned {
             let o = &s.object;
             let mesh = self.meshes.get(&o.mesh).ok_or_else(|| format!("a thing in the scene uses mesh {:?}, which isn't on the graphics card", o.mesh))?;
-            // skinned: a buffer of its own (its bones change every frame)
-            let own = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("skinned object"), contents: bytemuck::bytes_of(&self.object_data(&o.transform, &o.transform, &o.material, Some(&s.bones))), usage: wgpu::BufferUsages::UNIFORM });
-            let group = self.object_group_with(&own, &o.material, Some(&s.bones), None)?;
-            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset: 0, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: None });
+            // its skeleton: the same buffer as another part's that has the same pose (a character's parts mostly do;
+            // they come one after another)
+            let skeleton = match posed.iter().rev().take(24).find(|(b, _)| *b == s.bones.as_slice()) {
+                Some((_, k)) => *k,
+                None => {
+                    let k = posed.len();
+                    if pool.skeletons.len() == k {
+                        pool.skeletons.push(self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("skeleton"), size: (MAX_BONES * std::mem::size_of::<Mat4>()) as u64, usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false }));
+                    }
+                    self.queue.write_buffer(&pool.skeletons[k], 0, bytemuck::cast_slice(&s.bones[..s.bones.len().min(MAX_BONES)]));
+                    posed.push((s.bones.as_slice(), k));
+                    k
+                }
+            };
+            let offset = pool.data.len() as u64;
+            pool.data.extend_from_slice(bytemuck::bytes_of(&self.object_data(&o.transform, &o.transform, &o.material, Some(&s.bones))));
+            let room = (offset + pool.stride) as usize;
+            pool.data.resize(room, 0);
+            let key = (self.group_key(&o.material, None), skeleton);
+            let group = match pool.skinned_groups.get(&key) {
+                Some(g) => g.clone(),
+                None => {
+                    let g = self.object_group_with(&buffer, &o.material, Some(&pool.skeletons[skeleton]), None)?;
+                    pool.skinned_groups.insert(key, g.clone());
+                    g
+                }
+            };
+            let offset = offset as u32;
+            items.push(Item { vb: mesh.vertices.clone(), skin: mesh.skin.clone(), ib: mesh.indices.clone(), count: mesh.count, group, offset, two_sided: o.material.double_sided, no_shadow: o.material.no_shadow, far_copies: false, opaque: o.material.color[3] >= 0.999, far: far(&o.transform, mesh.bounds), places: self.one_place.clone(), copies: 1, culled: None, near_culled: None, shader: o.material.shader, ball: None });
         }
         // Detail models: the pieces for this camera (full detail near, far fewer triangles far away), picked on the
         // graphics card (cut_details) or, as the fallback, here.

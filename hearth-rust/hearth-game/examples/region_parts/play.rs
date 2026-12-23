@@ -1,6 +1,7 @@
 //! Walking the region yourself: the hero, the camera behind her, solid walls and ground, and grass and trees that
 //! follow her as she goes.
 
+use crate::people::People;
 use crate::{append, tuft_mesh, Built, Grower, Land, FT};
 use glam::{Mat4, Vec3};
 use hearth_game::cameras::{Cameras, Orbit};
@@ -165,6 +166,7 @@ type Plot = (i32, i32, u8);
 
 struct Play {
     hero: Hero,
+    folk: People,
     walker: Entity,
     /// What the camera looks at.
     seen: Entity,
@@ -188,7 +190,7 @@ struct Play {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn start(g: &mut Game, hero: Hero, at: Vec3, yaw: f32, scene: Scene, (verts, tris): (Vec<Vec3>, Vec<[u32; 3]>), grower: Grower, near_trees: NearTrees, city: Vec<Block>, mats: Vec<Material>) {
+pub fn start(g: &mut Game, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: Scene, (verts, tris): (Vec<Vec3>, Vec<[u32; 3]>), grower: Grower, near_trees: NearTrees, city: Vec<Block>, mats: Vec<Material>) {
     let w = &mut g.world;
     if !tris.is_empty() {
         let e = w.spawn_named("the city", Transform::default());
@@ -252,7 +254,7 @@ pub fn start(g: &mut Game, hero: Hero, at: Vec3, yaw: f32, scene: Scene, (verts,
         w.insert_resource(RendererJobs::default());
     }
     w.insert_resource(WholeScene(scene));
-    w.insert_resource(Play { hero, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false });
+    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -322,6 +324,7 @@ fn system(w: &mut World) {
     }
     let turn = (p.yaw - before) / dt;
     let going = Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0) * p.speed;
+    let going = if p.speed > 0.05 { p.folk.round(p.at, going) } else { going };
     // she won't wade in over her waist
     let next = p.at + going * 0.25;
     let deep = p.grower.land.water_level_near(next.x as f64, next.y as f64).is_some_and(|l| (l - Land::drop(next.x as f64, next.y as f64)) as f32 > p.grower.stand(next.x as f64, next.y as f64) + 0.9);
@@ -354,7 +357,13 @@ fn system(w: &mut World) {
         // the camera looks past her shoulder
         t.translation = p.at + right * 0.42;
     }
-    let (skinned, mut still) = p.hero.parts(p.at, p.yaw);
+    let (mut skinned, mut still) = p.hero.parts(p.at, p.yaw);
+    let eye = hearth_game::cameras::final_camera(w).map(|c| (c.eye, c.target)).unwrap_or((p.at, p.at + right));
+    {
+        let grower = &p.grower;
+        p.folk.step(dt, Some(p.at), eye.0, &|q| grower.stand(q.x as f64, q.y as f64) + 0.03);
+    }
+    p.folk.draw(eye.0, eye.1, &mut skinned, &mut still);
     // the grass round her
     let (cx, cy) = ((p.at.x / PLOT).floor() as i32, (p.at.y / PLOT).floor() as i32);
     let mut wanted: Vec<(i32, Plot)> = Vec::new();
