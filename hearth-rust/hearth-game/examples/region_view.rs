@@ -234,7 +234,20 @@ struct Wild {
 }
 
 impl LairSpot {
+    /// How far round it the earth is worn, meters.
+    fn worn(&self) -> f64 {
+        26.0 * self.size.max(if self.kind.starts_with("egg:") { 0.02 } else { 0.5 }).sqrt()
+    }
+
     fn made(&self) -> Option<hearth_game::lairs::Lair> {
+        // (or something hidden: `egg:lone-door`)
+        if let Some(e) = self.kind.strip_prefix("egg:") {
+            let made = hearth_game::lairs::eggs::egg(e, self.seed);
+            if made.is_none() {
+                eprintln!("{}: no egg is called {e:?}", self.name);
+            }
+            return made;
+        }
         let kind = hearth_game::lairs::Kind::named(&self.kind);
         if kind.is_none() {
             eprintln!("{}: no lair is called {:?}", self.name, self.kind);
@@ -395,6 +408,8 @@ struct RegionFile {
     castles: Vec<Castle>,
     things: Vec<Thing>,
     lairs: Vec<LairSpot>,
+    /// Hidden things for those who look; they settle after the lairs, the same way.
+    eggs: Vec<LairSpot>,
     wilds: Vec<Wild>,
     dunes: Vec<Dunes>,
     /// Stones floating in the sky (Aurelan's).
@@ -1209,6 +1224,7 @@ fn load(path: &std::path::Path) -> Land {
     land.streams = streams;
     // the lairs settle: out from where each is wanted, the nearest level dry ground with room for it
     let mut spots = land.f.lairs.clone();
+    spots.append(&mut land.f.eggs);
     for (k, l) in spots.iter_mut().enumerate() {
         let Some(made) = l.made() else { continue };
         let r = made.radius as f64 * 1.25;
@@ -1331,7 +1347,7 @@ fn make_cover(land: &Land, half: f64) -> Cover {
         let base = next;
         next += 5000;
         fill(&mut cov, sh, |cov, at, x, y| {
-            if sh.sdist(x, y) < 6.0 || land.f.lairs.iter().any(|l| ((x - l.at[0] * FT).powi(2) + (y - l.at[1] * FT).powi(2)).sqrt() < 31.0 * l.size.max(0.5).sqrt()) {
+            if sh.sdist(x, y) < 6.0 || land.f.lairs.iter().any(|l| ((x - l.at[0] * FT).powi(2) + (y - l.at[1] * FT).powi(2)).sqrt() < l.worn() * 1.2) {
                 return;
             }
             // the fields: long strips in bands turned to the rows' angle, each band's strips their own lengths, the
@@ -2094,7 +2110,7 @@ impl Ground {
             blend(w, k, inner * 0.97 * (1.0 - steep));
         }
         for l in &self.land.f.lairs {
-            let d = ((x - l.at[0] * FT).powi(2) + (y - l.at[1] * FT).powi(2)).sqrt() / (26.0 * l.size.max(0.5).sqrt());
+            let d = ((x - l.at[0] * FT).powi(2) + (y - l.at[1] * FT).powi(2)).sqrt() / l.worn();
             if d < 1.0 {
                 let worn = smooth(1.0, 0.45, d) as f32 * (0.55 + 0.9 * fbm(x / 7.0, y / 7.0, 179, 3)).min(1.0);
                 blend(w, DIRT, worn * 0.9);

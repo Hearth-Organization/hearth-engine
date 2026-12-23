@@ -2,6 +2,8 @@
 //! rings, demon pits, wrecks, pools and dragons' hoards. Each is built whole from its seed, with the places its own
 //! stand, sit and sleep.
 
+pub mod eggs;
+
 use crate::grand::{bar, poly, rnd};
 use crate::landmarks::{dome, mine_mouth, wreck};
 use crate::town::{Builder, Building, Surface};

@@ -47,6 +47,15 @@ fn main() {
             tints = made.tints;
             (made.building, 0.0, vec![("front", v(-q * 1.1, -q * 2.7, q * 1.15), v(0.0, 0.0, 1.0), 40.0), ("near", v(-q * 0.15, -q * 1.5, 2.6), v(0.0, 0.0, 2.4), 60.0)])
         }
+        // something hidden: `egg:lone-door`
+        e if e.strip_prefix("egg:").is_some_and(|n| hearth_game::lairs::eggs::egg(n, 3).is_some()) => {
+            let made = hearth_game::lairs::eggs::egg(&e[4..], 3).unwrap();
+            let q = made.radius.max(3.0);
+            let h = made.building.parts.iter().flat_map(|(_, m)| &m.vertices).map(|v| v.pos[2]).fold(0.0f32, f32::max);
+            tints = made.tints;
+            let far = (q * 2.1).max(h * 1.35);
+            (made.building, 0.0, vec![("front", v(-far * 0.45, -far, h * 0.55 + 1.2), v(0.0, 0.0, h * 0.42), 46.0)])
+        }
         "arcade" => (grand::arcade_wall(v(-45.0, 0.0, 14.0), v(20.0, 0.0, 14.0), 14.0), 0.0, vec![("front", v(-30.0, -40.0, 8.0), v(-8.0, 0.0, 7.0), 50.0), ("back", v(20.0, 40.0, 24.0), v(-8.0, 0.0, 7.0), 50.0)]),
         _ => (
             grand::grand_castle(5),
