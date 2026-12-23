@@ -752,7 +752,7 @@ fn post(b: &mut Builder, c: Vec3, ang: f32, w: f32, h: f32) -> f32 {
 // ------------------------------------------------------------------------------------------------ the bridge
 
 /// The deck's gentle hump: how high its top is at `x`.
-fn hump(len: f32, x: f32) -> f32 {
+pub fn hump(len: f32, x: f32) -> f32 {
     let t = 2.0 * x / len - 1.0;
     (len * 0.012).min(1.5) * (1.0 - t * t)
 }
@@ -1161,15 +1161,6 @@ pub fn city_tower(seed: u64) -> Building {
     b.finish()
 }
 
-/// A lantern hung from an iron arm on a wall: `f` where the arm leaves the wall.
-fn hung_lantern(b: &mut Builder, f: &Fr, h: f32) {
-    let out = h * 0.62;
-    bar(b, Iron, f.p(0.0, -0.2, 0.0), f.p(0.0, out + 0.1, 0.0), h * 0.05);
-    bar(b, Iron, f.p(0.0, -0.05, -h * 0.55), f.p(0.0, out * 0.75, -0.02), h * 0.035);
-    fbox(b, Iron, f, (-h * 0.07, h * 0.07), (-0.05, 0.06), (-h * 0.62, h * 0.12));
-    lantern(b, f.p(0.0, out, -h * 1.03), h);
-}
-
 /// An arrow slit: a dark cross in a dressed stone frame.
 fn slit(b: &mut Builder, f: &Fr, z: f32) {
     fbox(b, PaleStone, f, (-0.42, 0.42), (-0.25, 0.10), (z - 0.25, z + 2.25));
@@ -1221,8 +1212,6 @@ pub fn great_gate(seed: u64) -> Building {
         // the long banner on each tower's front, a little turned to the road
         let f = Fr::round(c + Vec3::Z * 25.2, -FRAC_PI_2 - side * 0.10, tr + 0.25);
         banner(b, &f, 3.3, 9.6, side * 1.3);
-        // lanterns on iron arms either side of the arch
-        hung_lantern(b, &Fr::round(c + Vec3::Z * 8.2, -FRAC_PI_2 - side * 0.72, tr + 0.02), 2.3);
         // and standing on posts by the road, before and behind
         for (y, h) in [(-7.4f32, 2.5f32), (12.6, 2.5)] {
             let p = Vec3::new(side * 6.4, y, 0.0);

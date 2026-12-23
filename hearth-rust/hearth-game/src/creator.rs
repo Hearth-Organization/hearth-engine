@@ -1128,6 +1128,113 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
     Built { parts, still, upright, gpu: up.gpu_ids(), live: Some(live), head }
 }
 
+/// A character from the creator out in the game: dressed and drawn as the creator draws her, standing, walking or
+/// running, her hair, clothes and body swinging as she goes.
+pub struct Hero {
+    built: Built,
+    strides: crate::stride::Strides,
+    /// How far through the walk's loop (0 to 1), and how much of the pose is the walk (0 standing).
+    phase: f32,
+    going: f32,
+    /// How much of the walk is a run.
+    running: f32,
+    settled: bool,
+}
+
+impl Hero {
+    /// `c`'s paths are read as they are (`file:/…/hair.vrm`, `file:/…/outfit.vrm`).
+    pub fn new(r: &mut Renderer, c: &Character) -> Result<Hero, String> {
+        let read = |p: &Path| hearth_assets::load(p).map_err(|e| format!("{}: {e}", p.display()));
+        let base = read(Path::new(&c.base))?;
+        let donor = c.hair.strip_prefix("file:").map(|p| read(Path::new(p))).transpose()?;
+        let mut outfits = Vec::new();
+        for (piece, p) in outfit_parts(&c.outfit) {
+            outfits.push((piece, Arc::new(read(&p)?)));
+        }
+        let mut pictures = Default::default();
+        let built = build(r, base, &shape::Body::from_spec(&c.body), &face::Face::from_spec(&c.face), &c.hair, &colors::Colors::from_spec(&c.colors), &hearth_charmaker::makeup::Makeup::from_spec(&c.makeup), &hearth_charmaker::extras::Extras::from_spec(&c.extras), &c.hidden.iter().cloned().collect(), donor.as_ref(), &outfits, None, Look::Anime, false, &mut pictures);
+        let live = built.live.as_ref().ok_or("the character has no bones")?;
+        let strides = crate::stride::Strides::new(&live.file, &live.rest)?;
+        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false })
+    }
+
+    /// How fast she goes at an easy walk, and at a run (metres a second).
+    pub fn speeds(&self) -> (f32, f32) {
+        (self.strides.speed(false), self.strides.speed(true))
+    }
+
+    /// Moves her on by `dt` seconds, going ahead at `speed` (metres a second) and turning at `turn` (radians a
+    /// second, + left): her steps match the ground she covers.
+    pub fn step(&mut self, dt: f32, speed: f32, turn: f32) {
+        let Some(live) = self.built.live.as_mut() else { return };
+        live.time += dt;
+        let t = live.time;
+        let (walk, run) = (self.strides.speed(false), self.strides.speed(true));
+        let ease = |now: f32, want: f32, rate: f32| now + (want - now) * (1.0 - (-rate * dt).exp());
+        self.running = ease(self.running, ((speed - walk * 1.35) / (run - walk * 1.35)).clamp(0.0, 1.0), 7.0);
+        self.going = ease(self.going, (speed / (walk * 0.5)).clamp(0.0, 1.0), 9.0);
+        let length = self.strides.length(false) * (1.0 - self.running) + self.strides.length(true) * self.running;
+        self.phase = (self.phase + speed * dt / length.max(0.1)).rem_euclid(1.0);
+        // standing: breathing and a slow sway
+        let mut l = live.pose.clone();
+        if let Some(n) = live.chest {
+            l[n] *= Quat::from_rotation_x(0.022 * (t * 1.5).sin());
+        }
+        if let Some(n) = live.spine {
+            l[n] *= Quat::from_rotation_z(0.012 * (t * 0.55).sin());
+        }
+        let mut moved = live.moved;
+        if self.going > 0.002 {
+            let (mut w, at) = self.strides.pose(&live.file, &live.rest, false, self.phase);
+            let mut place = at.1;
+            if self.running > 0.002 {
+                let (r, to) = self.strides.pose(&live.file, &live.rest, true, self.phase);
+                for (a, b) in w.iter_mut().zip(&r) {
+                    *a = a.slerp(*b, self.running);
+                }
+                place = place.lerp(to.1, self.running);
+            }
+            crate::retarget::relax_hands(&live.file, &live.rest, &mut w);
+            for (a, b) in l.iter_mut().zip(&w) {
+                *a = a.slerp(*b, self.going);
+            }
+            let from = moved.map(|m| m.1).unwrap_or(place);
+            moved = Some((at.0, from.lerp(place, self.going)));
+        }
+        // leaning into a turn
+        if let Some(n) = live.hips {
+            l[n] = Quat::from_rotation_z((turn * speed * 0.02).clamp(-0.14, 0.14)) * l[n];
+        }
+        crate::vrm::apply_constraints(&live.file, &live.rest, &mut l, moved);
+        // the air she moves through, and a breeze
+        let gust = 0.6 + 0.4 * (t * 0.7).sin() * (t * 1.9 + 1.0).sin();
+        live.springs.set_wind(Vec3::new(0.35 * (t * 0.4).sin() - turn * 0.08, 0.02, -0.5 * gust - speed * 0.35) * 0.18);
+        if !self.settled {
+            self.settled = true;
+            for _ in 0..60 {
+                live.springs.step_moved(&live.file, &mut l.clone(), moved, 1.0 / 30.0);
+            }
+        }
+        let now = live.springs.step_moved(&live.file, &mut l, moved, dt);
+        for (part, &s) in self.built.parts.iter_mut().zip(&live.skins) {
+            part.2 = crate::vrm::bones(&live.file, s, &now);
+        }
+        for (part, &n) in self.built.still.iter_mut().zip(&live.still_nodes) {
+            part.2 = now[n];
+        }
+    }
+
+    /// Her parts to draw, standing at `at` (her feet) and facing `yaw` (radians; 0 along +x).
+    pub fn parts(&self, at: Vec3, yaw: f32) -> (Vec<SkinnedObject>, Vec<hearth_render::Object>) {
+        // (stood upright she faces -y: a quarter turn puts her along +x)
+        let place = Mat4::from_translation(at) * Mat4::from_rotation_z(yaw + std::f32::consts::FRAC_PI_2) * self.built.upright;
+        (
+            self.built.parts.iter().map(|(mesh, material, bones)| SkinnedObject { object: hearth_render::Object { mesh: *mesh, transform: place, material: *material }, bones: bones.clone() }).collect(),
+            self.built.still.iter().map(|(mesh, material, to)| hearth_render::Object { mesh: *mesh, transform: place * *to, material: *material }).collect(),
+        )
+    }
+}
+
 /// The creator's screen: tabs of sliders and choices on the left, the turntable's buttons along the bottom.
 #[path = "creator_look.rs"]
 mod look;

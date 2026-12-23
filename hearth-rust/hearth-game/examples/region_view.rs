@@ -272,6 +272,11 @@ struct View {
     /// Instead: on a hill city's street, the ring (1 the highest) and the way round it (degrees; 0 east, -90 south),
     /// looking along it (`look`'s last number: feet up at the far end; 180 more degrees to look back).
     ring: Option<[f64; 2]>,
+    /// Instead: behind the hero (HERO=character.json, from the creator) as she walks this way: points (x, y feet),
+    /// the camera over her shoulder as in the game.
+    walk: Vec<[f64; 2]>,
+    /// Feet along `walk` she's gone when the picture's taken (or the clip starts).
+    from: f64,
     /// Degrees across the picture's height.
     fov: f64,
 }
@@ -2166,6 +2171,60 @@ fn plants_picture(kind: usize, n: usize, colours: ([f32; 3], [f32; 3])) -> Vec<u
 }
 
 /// A tuft: three crossed upright cards 1 wide and 1 tall, lit as if facing up (so a field of them shades as one).
+/// A street's paving as anime paints it: rows of rounded setts, each its own shade, a light upper edge, dark joints.
+/// Repeats every picture (10.5 ft).
+fn setts_picture(n: usize) -> Vec<u8> {
+    const ROWS: i64 = 13;
+    let rows = ROWS as f64;
+    let mut px = vec![255u8; n * n * 4];
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = (x as f64 / n as f64, y as f64 / n as f64);
+            // (joints wander a little)
+            let wob = |k: u64| ((u * std::f64::consts::TAU * 3.0 + k as f64).sin() * (v * std::f64::consts::TAU * 4.0 + k as f64 * 1.7).cos()) * 0.0035;
+            let (u, v) = (u + wob(1), v + wob(2));
+            let row = (v * rows).floor();
+            let fy = v * rows - row;
+            let r = (row as i64).rem_euclid(ROWS);
+            // seven to nine stones in a row, each row's own widths
+            let count = 7 + (hash(r, 3, 821) * 2.99) as i64;
+            let along = (u + hash(r, 5, 823) as f64).rem_euclid(1.0) * count as f64;
+            let at = |i: i64| i as f64 + if i.rem_euclid(count) == 0 { 0.0 } else { (hash(i.rem_euclid(count), r, 827) as f64 - 0.5) * 0.36 };
+            let mut i = along.floor() as i64;
+            if along < at(i) {
+                i -= 1;
+            } else if along >= at(i + 1) {
+                i += 1;
+            }
+            let (a, b) = (at(i), at(i + 1));
+            // metres from the stone's edges, its corners rounded
+            let (wide, tall) = ((b - a) / count as f64 * 3.2, 3.2 / rows);
+            let (px_, py) = ((along - (a + b) / 2.0) / count as f64 * 3.2, (fy - 0.5) * tall);
+            let round = 0.055;
+            let (qx, qy) = (px_.abs() - (wide / 2.0 - 0.012 - round), py.abs() - (tall / 2.0 - 0.012 - round));
+            let inside = -((qx.max(0.0).powi(2) + qy.max(0.0).powi(2)).sqrt() + qx.max(qy).min(0.0) - round);
+            let id = i.rem_euclid(count);
+            let shade = 0.84 + 0.26 * hash(id, r, 829);
+            let warm = hash(id, r, 831) - 0.5;
+            let grit = ((hash((x / 5) as i64, (y / 5) as i64, 833) - 0.5) * 0.025 + ((u * 40.0 + hash(id, r, 835) as f64 * 9.0).sin() * (v * 34.0).cos()) as f32 * 0.018) as f32;
+            let mut c = [0.70 * shade + warm * 0.05, 0.665 * shade, 0.62 * shade - warm * 0.05];
+            let d = inside as f32;
+            if d < 0.024 {
+                // the worn edge: lit on the upper side, shaded on the lower
+                let k = (1.0 - d.max(0.0) / 0.024) * if py > 0.0 { -0.16 } else { 0.10 };
+                c = c.map(|v| v * (1.0 + k));
+            }
+            let joint = smooth(-0.003, 0.004, inside) as f32;
+            let dark = [0.33, 0.30, 0.27];
+            let o = (y * n + x) * 4;
+            for ch in 0..3 {
+                px[o + ch] = ((dark[ch] + (c[ch] + grit - dark[ch]) * joint).clamp(0.0, 1.0) * 255.0) as u8;
+            }
+        }
+    }
+    px
+}
+
 fn tuft_mesh(n: [f32; 3]) -> MeshData {
     let mut m = MeshData::default();
     for k in 0..3 {
@@ -2831,6 +2890,7 @@ fn main() {
     }
     // bridges where the roads cross the rivers
     let mut bridges = 0;
+    let mut decks: Vec<(Mat4, f32, f32)> = Vec::new();
     for (l, road, _) in &land.roads {
         for (rl, river) in &land.rivers {
             let len = l.len();
@@ -2865,6 +2925,7 @@ fn main() {
                         let at = Mat4::from_translation(Vec3::new(a[0] as f32, a[1] as f32, za)) * Mat4::from_rotation_z((b[1] - a[1]).atan2(b[0] - a[0]) as f32) * Mat4::from_rotation_y(-((zb - za) / len).atan());
                         built.add(&hearth_game::grand::great_bridge(len, wide, deck - z, arches), at);
                         lamps.extend(hearth_game::grand::great_bridge_lanterns(len, wide, arches).into_iter().map(|p| at.transform_point3(p)));
+                        decks.push((at, len, wide));
                         bridges += 1;
                         prev = Some(wet);
                         s += 1.0;
@@ -2878,7 +2939,88 @@ fn main() {
             }
         }
     }
+    // A hill city's streets seen from a walker's height: their own sharp paving a hair over the ground's picture of
+    // it, between kerb stones.
+    let mut paving = MeshData::default();
+    {
+        let kerb = hearth_render::shapes::cube();
+        let on_deck = |x: f64, y: f64| decks.iter().any(|(at, len, wide)| {
+            let l = at.inverse().transform_point3(Vec3::new(x as f32, y as f32, at.w_axis.z));
+            l.x > 1.3 && l.x < *len - 1.3 && l.y.abs() < wide / 2.0
+        });
+        for t in land.towns.iter().filter(|t| t.crown > 0.0) {
+            for (rk, (l, road, _)) in land.roads.iter().enumerate() {
+                if road.kind == "dirt" {
+                    continue;
+                }
+                let hw = road.width * FT / 2.0;
+                let lift = 0.03 + (rk % 5) as f32 * 0.005;
+                let here = |s: f64| {
+                    let (p, dir) = l.at(s);
+                    let near = ((p[0] - t.at[0] * FT).powi(2) + (p[1] - t.at[1] * FT).powi(2)).sqrt() < t.radius * FT * 1.9;
+                    let dry = land.water_level_near(p[0], p[1]).map(|w| land.height(p[0], p[1]) > w + 0.3).unwrap_or(true);
+                    (near && dry && !on_deck(p[0], p[1])).then_some((p, dir))
+                };
+                const ACROSS: usize = 8;
+                let mut before = false;
+                let mut s = 0.0;
+                while s <= l.len() {
+                    let Some((p, dir)) = here(s) else {
+                        before = false;
+                        s += 0.8;
+                        continue;
+                    };
+                    let row = paving.vertices.len() as u32;
+                    for k in 0..=ACROSS {
+                        let o = (k as f64 / ACROSS as f64 * 2.0 - 1.0) * (hw + 0.02);
+                        let (x, y) = (p[0] - dir[1] * o, p[1] + dir[0] * o);
+                        paving.vertices.push(Vertex { pos: [x as f32, y as f32, mz(x, y).max(gz(x, y)) + lift], normal: [0.0, 0.0, 1.0], uv: [(o / 3.2) as f32, (s / 3.2) as f32] });
+                    }
+                    if before {
+                        let n = ACROSS as u32 + 1;
+                        for k in 0..ACROSS as u32 {
+                            let (a, b, c, d) = (row - n + k, row - n + k + 1, row + k, row + k + 1);
+                            // (across is to the left of the way along: this order faces up)
+                            paving.indices.extend([a, c, b, b, c, d]);
+                        }
+                    }
+                    before = true;
+                    s += 0.8;
+                }
+                let mut s = 0.6;
+                let mut i = 0i64;
+                while s < l.len() {
+                    i += 1;
+                    let long = 0.95 + 0.35 * hash(i, rk as i64, 811) as f64;
+                    if let Some((p, dir)) = here(s) {
+                        for side in [-1.0f64, 1.0] {
+                            let o = side * (hw + 0.14);
+                            let (x, y) = (p[0] - dir[1] * o, p[1] + dir[0] * o);
+                            // broken where another street comes in
+                            let open = land.roads.iter().enumerate().any(|(k2, (l2, r2, _))| k2 != rk && l2.dist(x, y).0 < r2.width * FT / 2.0 + 0.3);
+                            if open || on_deck(x, y) {
+                                continue;
+                            }
+                            let (a, b) = ((x - dir[0] * long / 2.0, y - dir[1] * long / 2.0), (x + dir[0] * long / 2.0, y + dir[1] * long / 2.0));
+                            let (za, zb) = (mz(a.0, a.1).max(gz(a.0, a.1)), mz(b.0, b.1).max(gz(b.0, b.1)));
+                            let up = 0.02 + 0.03 * hash(i, (side as i64) * 7 + rk as i64, 813);
+                            let m = Mat4::from_translation(Vec3::new(x as f32, y as f32, (za + zb) / 2.0 + up)) * Mat4::from_rotation_z(dir[1].atan2(dir[0]) as f32) * Mat4::from_rotation_y(-((zb - za) / long as f32).atan()) * Mat4::from_scale(Vec3::new(long as f32 - 0.03, 0.30, 0.24));
+                            append(built.parts.entry(Surface::PaleStone).or_default(), &kerb, m);
+                        }
+                    }
+                    s += long;
+                }
+            }
+        }
+        eprintln!("streets paved: {} ({:.0} s)", paving.vertices.len(), t0.elapsed().as_secs_f32());
+    }
     eprintln!("{house_count} houses, {bridges} bridges ({:.0} s)", t0.elapsed().as_secs_f32());
+    if !paving.indices.is_empty() {
+        let pic = r.add_texture(&setts_picture(1024), 1024, 1024).unwrap();
+        let mesh = r.add_mesh(&paving).unwrap();
+        // (the ground's own cobbles' colour round it)
+        objs.push(Object { mesh, transform: Mat4::IDENTITY, material: Material { texture: Some(pic), no_shadow: true, shade: Some([0.62, 0.60, 0.74]), ..toon([0.92, 0.90, 0.88]) } });
+    }
     let tpics = hearth_game::town::Pictures::make(1024);
     let mut mats = HashMap::new();
     for (surf, rgba) in &tpics.pictures {
@@ -3889,7 +4031,48 @@ fn main() {
 
     // ---------------------------------------------------------------- the views
     let mut views: Vec<View> = land.f.views.clone();
-    views.push(View { name: "map".into(), eye: [0.0, 0.0, 0.0], look: [0.0, 0.0, 0.0], ring: None, fov: 0.0 });
+    views.push(View { name: "map".into(), eye: [0.0, 0.0, 0.0], look: [0.0, 0.0, 0.0], ring: None, walk: Vec::new(), from: 0.0, fov: 0.0 });
+    // where feet stand: the ground as it's drawn, or a great bridge's deck
+    let stand = |x: f64, y: f64| -> f32 {
+        let mut z = mz(x, y);
+        for (at, len, wide) in &decks {
+            let l = at.inverse().transform_point3(Vec3::new(x as f32, y as f32, at.w_axis.z));
+            if l.x >= 0.0 && l.x <= *len && l.y.abs() < wide / 2.0 {
+                z = z.max(at.transform_point3(Vec3::new(l.x, l.y, hearth_game::grand::hump(*len, l.x))).z);
+            }
+        }
+        z
+    };
+    // `d` metres along a walk: where (on the ground), and which way (radians)
+    let along = |walk: &[[f64; 2]], d: f64| -> (Vec3, f32) {
+        let at = |d: f64| -> [f64; 2] {
+            let mut left = d.max(0.0);
+            for w in walk.windows(2) {
+                let (a, b) = ([w[0][0] * FT, w[0][1] * FT], [w[1][0] * FT, w[1][1] * FT]);
+                let n = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt().max(0.01);
+                if left <= n {
+                    return [a[0] + (b[0] - a[0]) * left / n, a[1] + (b[1] - a[1]) * left / n];
+                }
+                left -= n;
+            }
+            walk.last().map(|p| [p[0] * FT, p[1] * FT]).unwrap_or_default()
+        };
+        let (p, a, b) = (at(d), at((d - 0.8).max(0.0)), at(d + 0.8));
+        (Vec3::new(p[0] as f32, p[1] as f32, stand(p[0], p[1])), (b[1] - a[1]).atan2(b[0] - a[0]) as f32)
+    };
+    // the game's camera: behind her and a little to her left, looking past her shoulder
+    let behind = |p: Vec3, yaw: f32| -> (Vec3, Vec3) {
+        let (ahead, left) = (Vec3::new(yaw.cos(), yaw.sin(), 0.0), Vec3::new(-yaw.sin(), yaw.cos(), 0.0));
+        let mut eye = p - ahead * 3.9 + left * 0.6 + Vec3::Z * 1.85;
+        eye.z = eye.z.max(stand(eye.x as f64, eye.y as f64) + 0.5);
+        (eye, p + ahead * 7.0 + left * 0.5 + Vec3::Z * 1.75)
+    };
+    let mut hero = std::env::var("HERO").ok().map(|p| {
+        let c: hearth_game::creator::Character = serde_json::from_str(&std::fs::read_to_string(&p).expect("the hero's file")).expect("the hero's file");
+        let h = hearth_game::creator::Hero::new(&mut r, &c).expect("the hero");
+        eprintln!("{} is dressed ({:.0} s)", c.name, t0.elapsed().as_secs_f32());
+        h
+    });
     for want in &wanted {
         let Some(v) = views.iter().find(|v| &v.name == want) else {
             eprintln!("no view called {want}");
@@ -3915,6 +4098,7 @@ fn main() {
             let tz = top(tx, ty) + (v.look[2] * FT) as f32;
             (Vec3::new(ex as f32, ey as f32, ez), Vec3::new(tx as f32, ty as f32, tz), if v.fov > 0.0 { v.fov as f32 } else { 55.0 }, Vec3::Z)
         };
+        let (eye, target) = if v.walk.len() > 1 { let (p, yaw) = along(&v.walk, v.from * FT); behind(p, yaw) } else { (eye, target) };
         let mut scene_objs = objs.clone();
         if v.name == "map" {
             // straight down over the whole region: the ground's own picture (the streamed pages are for up close)
@@ -4076,6 +4260,17 @@ fn main() {
                         }
                         _ => (kind, amount, tall),
                     };
+                    // short and thin along a road's edge, full height a few feet off it
+                    let off = cov.road_dist(x, y).0 - 12.0;
+                    let (amount, tall) = if kind != 1 && off < 2.6 {
+                        if off < 0.22 {
+                            continue;
+                        }
+                        let k = ((off - 0.22) / 2.4).clamp(0.0, 1.0) as f32;
+                        (amount.max(0.5) * (0.45 + 0.55 * k), tall * (0.22 + 0.78 * k * k.sqrt()))
+                    } else {
+                        (amount, tall)
+                    };
                     if hash((x * 7.0) as i64, (y * 7.0) as i64, 233) > amount * 1.15 {
                         continue;
                     }
@@ -4187,6 +4382,7 @@ fn main() {
             let dir = out.join(&v.name);
             std::fs::create_dir_all(&dir).expect("the clip's folder");
             let mut scene = scene;
+            let mut gone = 0.0f64;
             let start = t0.elapsed().as_secs_f32();
             for k in 0..frames {
                 let f = if frames > 1 { k as f32 / (frames - 1) as f32 } else { 0.0 };
@@ -4194,6 +4390,23 @@ fn main() {
                 let e = f * f * (3.0 - 2.0 * f);
                 scene.camera.eye = eye + glide * e;
                 scene.camera.target = target + glide * e;
+                let mut hers = Vec::new();
+                if let (Some(h), true) = (hero.as_mut(), v.walk.len() > 1) {
+                    // RUN=seconds: she breaks into a run then
+                    let run = std::env::var("RUN").ok().and_then(|x| x.parse::<f32>().ok()).unwrap_or(f32::MAX);
+                    let (slow, fast) = h.speeds();
+                    let speed = slow + (fast - slow) * ((k as f32 / fps as f32 - run) / 0.7).clamp(0.0, 1.0);
+                    gone += if k == 0 { 0.0 } else { (speed / fps as f32) as f64 };
+                    let d = v.from * FT + gone;
+                    let (p, yaw) = along(&v.walk, d);
+                    for _ in 0..if k == 0 { 45 } else { 1 } {
+                        h.step(1.0 / fps as f32, speed, 0.0);
+                    }
+                    let (skinned, still) = h.parts(p, yaw);
+                    scene.skinned = skinned;
+                    hers = still;
+                    (scene.camera.eye, scene.camera.target) = behind(p, yaw);
+                }
                 scene.time = k as f32 / fps as f32;
                 scene.particles = mist_particles(&mists, scene.time);
                 // STORM=n: a storm in the hills: the falls swell to n times over the first half and sink back
@@ -4221,6 +4434,7 @@ fn main() {
                     }
                 }
                 pour(&mut r, &mut scene, &real_falls);
+                scene.objects.extend(hers);
                 for _ in 0..6 {
                     r.stream_virtual_texture(&scene.camera);
                 }
@@ -4235,6 +4449,15 @@ fn main() {
         }
         let mut scene = scene;
         pour(&mut r, &mut scene, &real_falls);
+        if let (Some(h), true) = (hero.as_mut(), v.walk.len() > 1) {
+            let (p, yaw) = along(&v.walk, v.from * FT);
+            for _ in 0..70 {
+                h.step(1.0 / 30.0, h.speeds().0, 0.0);
+            }
+            let (skinned, still) = h.parts(p, yaw);
+            scene.skinned = skinned;
+            scene.objects.extend(still);
+        }
         let img = r.render(&scene).expect("a frame");
         let f = out.join(format!("{}.png", v.name));
         image::save_buffer(&f, &img, w, ht, image::ColorType::Rgba8).expect("saving");

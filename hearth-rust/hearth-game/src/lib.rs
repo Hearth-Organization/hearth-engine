@@ -70,6 +70,7 @@ pub mod lua;
 pub mod barrier;
 pub mod states;
 pub mod streaming;
+pub mod stride;
 pub mod stains;
 pub mod terrain;
 pub mod terrain_cuts;
