@@ -204,6 +204,9 @@ pub struct Creator {
 }
 
 /// The model as last built: its parts on the graphics card, each with its bones in the creator's pose.
+/// Where the first base's head sits, which the camera's places below were set for (metres).
+const HEAD_AT: f32 = 1.36;
+
 struct Built {
     parts: Vec<(MeshId, Material, Vec<Mat4>)>,
     /// Parts that don't bend, each at its node's place.
@@ -213,6 +216,8 @@ struct Built {
     gpu: (Vec<MeshId>, Vec<hearth_render::TextureId>),
     /// What keeps her alive on the turntable: breathing, a little sway, and the hair, clothes and body swinging.
     live: Option<Live>,
+    /// How high her head sits (metres), so the camera fits any height.
+    head: f32,
 }
 
 /// The model's bones and springs, moved every frame (pictures left out: only the bones are needed).
@@ -250,7 +255,7 @@ impl Look {
     /// The scene's finishing for this look (lines, tone, glow, shading from all round).
     pub fn post(self) -> hearth_render::Post {
         match self {
-            Look::Anime => hearth_render::Post { ink: 2.2, flat_tone: true, bloom: 0.1, bloom_threshold: 0.75, light_wash: 0.0, saturation: 1.12, contrast: 1.08, warmth: 0.04, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..hearth_render::Post::default() },
+            Look::Anime => hearth_render::Post { ink: 2.2, flat_tone: true, bloom: 0.06, bloom_threshold: 0.85, light_wash: 0.0, saturation: 1.12, contrast: 1.08, warmth: 0.02, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..hearth_render::Post::default() },
             Look::Mix => hearth_render::Post { ink: 2.0, flat_tone: false, bloom: 0.12, bloom_threshold: 0.85, light_wash: 0.0, saturation: 1.08, contrast: 1.08, warmth: 0.04, vignette: 0.15, ao: 0.6, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..hearth_render::Post::default() },
             Look::Realistic => hearth_render::Post { ink: 0.0, flat_tone: false, bloom: 0.14, bloom_threshold: 0.9, light_wash: 0.0, saturation: 1.02, contrast: 1.1, warmth: 0.02, vignette: 0.25, ao: 1.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..hearth_render::Post::default() },
         }
@@ -600,14 +605,14 @@ pub fn open(world: &mut World, base: &Path) -> Result<(), String> {
     }
     if let Some(env) = world.resource_mut::<crate::Environment>() {
         env.ambient = [0.32, 0.34, 0.42];
-        env.sky = Some(hearth_render::Sky { zenith: [0.16, 0.18, 0.28], horizon: [0.42, 0.40, 0.52], ground: [0.12, 0.12, 0.16], physical: false, stars: 0.0, clouds: 0.0, moon: 0.0 });
+        env.sky = Some(hearth_render::Sky { zenith: [0.050, 0.055, 0.105], horizon: [0.150, 0.130, 0.225], ground: [0.030, 0.030, 0.045], physical: false, stars: 0.0, clouds: 0.0, moon: 0.0 });
         env.fog = None;
         env.shadows = true;
         env.post = hearth_render::Post { ink: 2.2, flat_tone: true, bloom: 0.08, bloom_threshold: 0.8, light_wash: 0.0, saturation: 1.12, contrast: 1.08, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..hearth_render::Post::default() };
     }
     // a sun shines along its own -z: tipped forward, it lights her front from above and a little to her right
     let sun = world.spawn_named("Creator sun", Transform { rotation: Quat::from_rotation_z(0.45) * Quat::from_rotation_x(0.8), ..Transform::default() });
-    world.insert(sun, crate::SunLight { intensity: 3.0, ..crate::SunLight::default() });
+    world.insert(sun, crate::SunLight { intensity: 2.9, color: [1.0, 0.975, 0.95], ..crate::SunLight::default() });
     let cam = world.spawn_named("Creator camera", Transform::default());
     world.insert(cam, crate::View { fov: 30.0, near: 0.05, far: 200.0 });
     world.insert(cam, CreatorCamera);
@@ -806,6 +811,11 @@ pub fn system(world: &mut World) {
     // a portrait (Hearth Forge's pictures, taller than wide) stands closer, so she fills it
     let (far_eye, far_target) = if centred { (Vec3::new(0.0, -3.05, 0.95), Vec3::new(0.0, 0.0, 0.86)) } else { (Vec3::new(fx, -3.7, 1.0), Vec3::new(fx, 0.0, 0.84)) };
     let (near_eye, near_target) = (Vec3::new(nx, -1.25, 1.45), Vec3::new(nx, 0.0, 1.42));
+    // (a tall build: stand back and look higher, so the top of her hair stays in the picture)
+    let head = world.resource::<Creator>().and_then(|c| c.built.as_ref()).map_or(HEAD_AT, |b| b.head);
+    let tall = (head / HEAD_AT).max(1.0);
+    let (far_eye, far_target) = (far_eye * Vec3::new(1.0, tall, tall), far_target * Vec3::new(1.0, 1.0, tall));
+    let (near_eye, near_target) = (near_eye + Vec3::Z * (head - HEAD_AT), near_target + Vec3::Z * (head - HEAD_AT));
     let t = zoom * zoom * (3.0 - 2.0 * zoom);
     let (eye, target) = (far_eye.lerp(near_eye, t), far_target.lerp(near_target, t));
     let d = (target - eye).normalize();
@@ -958,6 +968,9 @@ pub fn held_parts(spec: &str) -> Option<(PathBuf, glam::Vec3)> {
 
 fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)], held: Option<(Arc<ModelFile>, glam::Vec3)>, look: Look, clay: bool) -> Built {
     let mut file = assemble(base, body, fc, hr, cl, makeup, extras, donor, outfits, held.as_ref().map(|(m, g)| (m.as_ref(), *g)));
+    // finer than the base: anatomy painted into the skin, limbs and clothes rounded
+    hearth_charmaker::refine::paint_anatomy(&mut file, 2048, 1.0);
+    hearth_charmaker::refine::round_out(&mut file, 2);
     if clay {
         claymate(&mut file);
     }
@@ -1051,6 +1064,12 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
                 } else {
                     [0.7, 0.68, 0.8]
                 });
+                if is("skin") {
+                    mat.through = 1.0;
+                    mat.shade = Some([0.90, 0.70, 0.70]);
+                }
+                // (lashes, brows and eyes lie a hair off the face: their shadows ran down the cheeks in streaks)
+                mat.no_shadow |= face_part && !is("body");
             }
             Look::Realistic => {
                 mat.ink = false;
@@ -1096,8 +1115,9 @@ fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face,
     let mut light = file.clone();
     light.images.clear();
     let wings: Vec<(usize, f32)> = [("J_Wing_L", 1.0f32), ("J_Wing_R", -1.0)].iter().filter_map(|(n, s)| file.nodes.iter().position(|x| x.name == *n).map(|i| (i, *s))).collect();
+    let head = up.file.humanoid.iter().find(|(b, _)| b == "head").map(|&(_, n)| crate::vrm::world_matrices(&up.file, &rest)[n].w_axis.y).unwrap_or(HEAD_AT);
     let live = Live { wings, hips: bone("hips"), chest: bone("upperChest").or(bone("chest")), spine: bone("spine"), file: light, rest, pose: locals, moved, springs, skins, still_nodes, time: 0.0, last_spin: None };
-    Built { parts, still, upright, gpu: up.gpu_ids(), live: Some(live) }
+    Built { parts, still, upright, gpu: up.gpu_ids(), live: Some(live), head }
 }
 
 /// The creator's screen: tabs of sliders and choices on the left, the turntable's buttons along the bottom.

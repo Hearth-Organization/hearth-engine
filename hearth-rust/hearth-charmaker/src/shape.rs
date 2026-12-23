@@ -76,13 +76,15 @@ impl Default for Body {
 }
 
 /// The presets by name, in the creator's order.
-pub const PRESETS: &[&str] = &["tall", "petite", "slender", "athletic", "warrior", "curvy", "heavy"];
+pub const PRESETS: &[&str] = &["hero", "tall", "petite", "slender", "athletic", "warrior", "curvy", "heavy"];
 
 impl Body {
     /// Some starting points (the creator's presets).
     pub fn preset(name: &str) -> Body {
         let b = Body::default();
         match name {
+            // (a grown-up lead: seven and a half heads tall, long legs, a small head, shoulders that carry armour)
+            "hero" => Body { height: 1.08, head: 0.9, neck: 1.05, legs: 1.12, shoulders: 1.07, waist: 0.94, hips: 1.05, thighs: 1.06, calves: 1.04, muscle: 1.06, ..b },
             "tall" => Body { height: 1.1, legs: 1.08, neck: 1.05, head: 0.95, ..b },
             "petite" => Body { height: 0.93, shoulders: 0.94, arm_thickness: 0.94, weight: 0.95, ..b },
             "warrior" => Body { height: 1.05, shoulders: 1.16, muscle: 1.3, upper_arm_size: 1.12, forearm_size: 1.08, neck_width: 1.12, thighs: 1.12, waist: 0.97, ..b },
@@ -336,7 +338,7 @@ fn top_down(file: &ModelFile) -> Vec<usize> {
     order
 }
 
-fn world_of(file: &ModelFile, rot: &[Quat]) -> Vec<Mat4> {
+pub(crate) fn world_of(file: &ModelFile, rot: &[Quat]) -> Vec<Mat4> {
     let mut world = vec![Mat4::IDENTITY; file.nodes.len()];
     let mut todo: Vec<(usize, Mat4)> = file.roots.iter().map(|&r| (r, Mat4::IDENTITY)).collect();
     while let Some((i, p)) = todo.pop() {

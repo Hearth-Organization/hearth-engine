@@ -31,7 +31,7 @@ fn vs_full(@builtin(vertex_index) i: u32) -> Out {
 fn clear_way(p: vec3<f32>, dir: vec3<f32>, far: f32) -> f32 {
     var rq: ray_query;
     // 4: stop at the first thing hit (any hit means shadow).
-    rayQueryInitialize(&rq, scene, RayDesc(4u, 0xFFu, 0.001, far, p, dir));
+    rayQueryInitialize(&rq, scene, RayDesc(4u, 0x01u, 0.001, far, p, dir));
     rayQueryProceed(&rq);
     let hit = rayQueryGetCommittedIntersection(&rq);
     return select(1.0, 0.0, hit.kind != RAY_QUERY_INTERSECTION_NONE);

@@ -29,6 +29,7 @@ pub mod studio;
 pub mod strands;
 pub mod born;
 pub mod portrait;
+pub mod refine;
 
 /// What the character looks like. All sizes in metres; the "factor" settings scale around 1.0.
 #[derive(Clone, Debug)]

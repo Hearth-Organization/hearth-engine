@@ -214,6 +214,7 @@ fn main() {
     let shot = args.get(3).cloned().unwrap_or_else(|| "front".into());
     // expressions to show (VRM: happy, angry, sad, surprised, relaxed, blink, aa...), "name" or "name:strength", comma-separated
     let expr = args.get(4).cloned().unwrap_or_default();
+    let studio = ["stand", "bust", "legs"].contains(&shot.as_str());
     let court = shot == "courtyard" || shot == "face" || shot.starts_with("clip");
     let (w, h) = if shot == "clipv" { (720u32, 1280u32) } else { (1280u32, 720u32) };
     // SIZE=WxH for big stills (e.g. 1800x2700 for a tall, sharp picture of one character)
@@ -345,10 +346,19 @@ fn main() {
     if let Ok(p) = std::env::var("COLORS") {
         hearth_charmaker::colors::apply(&mut file, &hearth_charmaker::colors::Colors::preset(&p));
     }
-    let file = match std::env::var("SHAPE") {
+    // (FINE=0: the base's own flat skin and boxy limbs, to compare)
+    let fine = std::env::var("FINE").map(|v| v != "0").unwrap_or(true);
+    if fine {
+        let size = std::env::var("SKIN").ok().and_then(|v| v.parse().ok()).unwrap_or(4096);
+        println!("anatomy painted: {}", hearth_charmaker::refine::paint_anatomy(&mut file, size, 1.0));
+    }
+    let mut file = match std::env::var("SHAPE") {
         Ok(p) => hearth_charmaker::shape::reshape(&file, &hearth_charmaker::shape::Body::from_spec(&p)),
         Err(_) => file,
     };
+    if fine {
+        hearth_charmaker::refine::round_out(&mut file, 2);
+    }
     let (up, notes) = hearth_game::models::upload(&mut r, file);
     for n in notes {
         println!("model: {n}");
@@ -512,6 +522,16 @@ fn main() {
         }
         mat.roughness = mat.roughness.max(0.35);
         mat.metallic = 0.0;
+        if fine {
+            let (k, pi) = part_of[i];
+            let name = file.meshes[k].parts[pi].1.and_then(|m| file.materials.get(m)).map(|m| m.name.to_ascii_lowercase()).unwrap_or_default();
+            if name.contains("skin") {
+                mat.through = 1.0;
+                mat.shade = Some([0.90, 0.70, 0.70]);
+            }
+            // (lashes, brows and eyes lie a hair off the face: their shadows ran down the cheeks in streaks)
+            mat.no_shadow |= ["lash", "brow", "line", "iris", "highlight", "white", "mouth", "face"].iter().any(|w| name.contains(w));
+        }
         mat.clear_coat = if hair_part.get(i).copied().unwrap_or(false) && std::env::var("SHINE").map(|v| v != "0").unwrap_or(true) { 1.0 } else { 0.0 };
         let skin = part_node.get(i).and_then(|&n| file.nodes[n].skin).and_then(|k| file.skins.get(k));
         match skin {
@@ -525,6 +545,9 @@ fn main() {
     }
 
     let (eye, target, sun_dir, sun_col, sun_k, zen, hor) = match shot.as_str() {
+        "stand" => (Vec3::new(1.5, -6.6, 1.25), Vec3::new(0.0, 0.0, 0.93), Vec3::new(-0.42, 0.62, -0.62), [1.0, 0.97, 0.92], 3.0, [0.10, 0.12, 0.20], [0.42, 0.44, 0.56]),
+        "bust" => (Vec3::new(0.55, -2.3, 1.55), Vec3::new(0.0, 0.0, 1.42), Vec3::new(-0.42, 0.62, -0.62), [1.0, 0.97, 0.92], 3.0, [0.10, 0.12, 0.20], [0.42, 0.44, 0.56]),
+        "legs" => (Vec3::new(0.8, -2.8, 0.75), Vec3::new(0.0, 0.0, 0.48), Vec3::new(-0.42, 0.62, -0.62), [1.0, 0.97, 0.92], 3.0, [0.10, 0.12, 0.20], [0.42, 0.44, 0.56]),
         "side" => (Vec3::new(-3.4, -2.2, 1.4), Vec3::new(0.0, 0.5, 1.0), Vec3::new(0.5, 0.4, -0.55), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
         "low" => (Vec3::new(0.6, -2.6, 0.35), Vec3::new(0.0, 0.0, 1.25), Vec3::new(-0.5, 0.6, -0.6), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
         "evening" => (Vec3::new(1.4, -3.6, 1.3), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.8, 0.5, -0.18), [1.0, 0.62, 0.32], 2.8, [0.22, 0.20, 0.55], [1.0, 0.60, 0.38]),
@@ -535,21 +558,32 @@ fn main() {
         _ => (Vec3::new(1.2, -3.8, 1.35), Vec3::new(0.0, 0.0, 1.0), Vec3::new(-0.45, 0.55, -0.6), [1.0, 0.96, 0.88], 3.2, [0.04, 0.38, 0.85], [0.72, 0.92, 1.0]),
     };
     let base = Scene {
-        camera: Camera { eye, target, fov: if let Some(f) = std::env::var("FOV").ok().and_then(|v| v.parse::<f32>().ok()) { f } else if shot == "courtyard" { 48.0 } else if shot == "face" { 30.0 } else if shot == "clip" { 36.0 } else if shot == "clipv" { 52.0 } else { 42.0 }, far: 2000.0, ..Camera::default() },
+        camera: Camera { eye, target, fov: if let Some(f) = std::env::var("FOV").ok().and_then(|v| v.parse::<f32>().ok()) { f } else if shot == "stand" { 17.0 } else if shot == "bust" { 20.0 } else if shot == "legs" { 22.0 } else if shot == "courtyard" { 48.0 } else if shot == "face" { 30.0 } else if shot == "clip" { 36.0 } else if shot == "clipv" { 52.0 } else { 42.0 }, far: 2000.0, ..Camera::default() },
         sun: Some(Sun { direction: sun_dir, color: sun_col, intensity: sun_k }),
         ambient: [0.25, 0.30, 0.40],
-        sky: Some(Sky { zenith: zen, horizon: hor, ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: 0.6, moon: 0.0 }),
+        sky: Some(Sky { zenith: zen, horizon: hor, ground: [0.2, 0.3, 0.15], physical: false, stars: 0.0, clouds: if studio { 0.0 } else { 0.6 }, moon: 0.0 }),
         fog: Some(Fog { color: [hor[0] * 0.9, hor[1] * 0.9, hor[2]], density: 0.006, height_falloff: 0.05, base_height: 0.0, max: 0.6, sun_glow: 0.2 }),
         shadows: true,
         exposure: 1.0,
         ..Scene::default()
     };
 
+    if studio {
+        // (a plain gray room: just the figure)
+        objs.retain(|o| o.1);
+        let floor = r.add_mesh(&shapes::plane(60.0)).unwrap();
+        objs.push((Object { mesh: floor, transform: Mat4::IDENTITY, material: toon_bg([0.20, 0.21, 0.27]) }, false));
+    }
     // The anime look.
     let mut anime = base.clone();
     anime.objects = objs.iter().map(|(o, _)| o.clone()).collect();
     anime.skinned = skinned.clone();
     anime.post = Post { ink: 2.2, flat_tone: true, bloom: 0.08, bloom_threshold: 0.8, light_wash: 0.3, light_wash_from: 20.0, saturation: 1.12, contrast: 1.08, ao: 0.0, reflections: 0.0, bounce: 0.0, smooth_edges: true, ..Post::default() };
+    if studio {
+        anime.post.light_wash = 0.0;
+        anime.post.bloom = 0.04;
+        anime.fog = None;
+    }
     if shot.starts_with("clip") {
         // Six seconds: she turns side to side so her hair and skirt swing, blinks, talks, then smiles.
         let fps = 30u32;

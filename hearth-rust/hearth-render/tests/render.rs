@@ -2123,3 +2123,39 @@ fn gpu_smoke_is_sorted_and_darkened_in_the_shade() {
     assert!(n > e + 20_000, "and the unsorted: {n}");
     assert!(s.saturating_sub(e) * 10 < u.saturating_sub(e) * 8, "in the roof's shadow it's darker: {} shaded vs {} not", s.saturating_sub(e), u.saturating_sub(e));
 }
+
+/// A thing marked to cast no shadow casts none, by shadow map or by traced rays (the rays used to take everything: an
+/// anime character's lashes striped her cheeks on cards with ray tracing).
+#[test]
+fn a_thing_that_casts_no_shadow_casts_none_either_way() {
+    let (w, h) = (320, 240);
+    let Ok(mut r) = Renderer::headless(w, h) else {
+        assert!(std::env::var_os("HEARTH_NEED_GPU").is_none(), "no graphics");
+        return;
+    };
+    let floor = r.add_mesh(&shapes::plane(14.0)).unwrap();
+    let ball = r.add_mesh(&shapes::sphere(24, 36)).unwrap();
+    let mut scene = Scene {
+        camera: Camera { eye: Vec3::new(0.0, -7.0, 3.0), target: Vec3::new(0.0, 0.0, 0.4), ..Camera::default() },
+        sun: Some(Sun { direction: Vec3::new(0.6, -0.5, -1.0), color: [1.0; 3], intensity: 3.0 }),
+        ..Scene::default()
+    };
+    scene.post.ao = 0.0;
+    scene.post.bounce = 0.0;
+    scene.post.reflections = 0.0;
+    scene.objects.push(Object { mesh: floor, transform: Mat4::IDENTITY, material: Material { color: [0.8, 0.8, 0.8, 1.0], roughness: 1.0, ..Material::default() } });
+    scene.objects.push(Object { mesh: ball, transform: Mat4::from_translation(Vec3::new(-1.2, 0.0, 1.0)), material: Material::default() });
+    let to_sun = Vec3::new(-0.6, 0.5, 1.0);
+    let spot = Vec3::new(-1.2, 0.0, 1.0) - to_sun;
+    let (x, y) = on_screen(&scene, w, h, Vec3::new(spot.x, spot.y, 0.0));
+    // (nine frames: the far shadow view is only drawn again every eighth when nothing in view has moved)
+    let mut look = |scene: &Scene| (0..9).map(|_| r.render(scene).unwrap()).last().unwrap();
+    for traced in [true, false] {
+        scene.ray_tracing = traced;
+        scene.objects[1].material.no_shadow = false;
+        let dark = bright(pixel(&look(&scene), w, x, y));
+        scene.objects[1].material.no_shadow = true;
+        let lit = bright(pixel(&look(&scene), w, x, y));
+        assert!(lit > dark * 2, "traced {traced}: {dark} in shadow, {lit} without");
+    }
+}

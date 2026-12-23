@@ -1419,7 +1419,9 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
             let vis = smoothstep(0.35, 0.65, sun_visible(i.world, n, i.clip.xy));
             // cut-out leaves and grass: shaded as one mass by their shape, their own small shadows only a hint
             let soft = select(vis, 0.7 + 0.3 * vis, object.motion.y > 0.0);
-            lit = smoothstep(0.0, 0.05, ndl) * soft;
+            // (anime skin: a softer edge that turns a little further round, and no hard teeth from its own small shadows)
+            let skin_here = object.scatter.w > 2.5;
+            lit = select(smoothstep(0.0, 0.05, ndl) * soft, smoothstep(-0.06, 0.16, ndl) * smoothstep(0.15, 0.85, vis), skin_here);
         }
         var flat_sky = frame.ambient.rgb;
         if (frame.sky_zenith.w > 0.5) {
@@ -1434,7 +1436,17 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
             // the model's own painted shadow colour (a VRM's MToon shade colour)
             let fill = albedo * flat_sky * 0.12;
             let shade_tone = albedo * object.scatter.rgb * (sun / PI * 0.82) * mix(1.0, open, 0.4) + fill;
-            c += mix(shade_tone, lit_tone + fill, lit);
+            if (object.scatter.w > 2.5) {
+                // painted skin: round, not flat (the lit side brightens toward the light, the shade toward the sky);
+                // warm where light turns to shade, as blood shows there; a soft sheen where it faces between eye and sun
+                let round_lit = albedo / PI * sun * (0.90 + 0.12 * smoothstep(0.1, 0.95, ndl));
+                let round_shade = shade_tone * (0.93 + 0.12 * smoothstep(-0.4, 0.8, n.z)) + albedo * flat_sky * 0.05;
+                c += mix(round_shade, round_lit + fill, lit);
+                c += albedo * vec3<f32>(1.0, 0.30, 0.20) * sun / PI * lit * (1.0 - lit) * 0.42;
+                c += sun / PI * smoothstep(0.90, 1.0, dot(n, normalize(v + l))) * lit * 0.055;
+            } else {
+                c += mix(shade_tone, lit_tone + fill, lit);
+            }
         } else {
             c += albedo * flat_sky * shadow_tint * mix(1.0, open, 0.6) * 0.62;
             c += lit_tone * lit;

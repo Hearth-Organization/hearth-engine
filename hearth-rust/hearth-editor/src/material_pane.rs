@@ -230,12 +230,12 @@ impl Editor {
             Some((_, id, _)) => {
                 let id = *id;
                 let t = renderer.picture_copy_target(size[0], size[1]);
-                egui_renderer.update_egui_texture_from_wgpu_texture(renderer.device(), &t.create_view(&wgpu::TextureViewDescriptor::default()), wgpu::FilterMode::Linear, id);
+                egui_renderer.update_egui_texture_from_wgpu_texture(renderer.device(), &hearth_render::Renderer::interface_view(&t), wgpu::FilterMode::Linear, id);
                 pane.picture = Some((t, id, size));
             }
             None => {
                 let t = renderer.picture_copy_target(size[0], size[1]);
-                let id = egui_renderer.register_native_texture(renderer.device(), &t.create_view(&wgpu::TextureViewDescriptor::default()), wgpu::FilterMode::Linear);
+                let id = egui_renderer.register_native_texture(renderer.device(), &hearth_render::Renderer::interface_view(&t), wgpu::FilterMode::Linear);
                 pane.picture = Some((t, id, size));
             }
         }

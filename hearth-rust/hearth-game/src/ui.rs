@@ -122,7 +122,7 @@ impl Shooter {
             view_formats: &[],
         });
         let view = target.create_view(&Default::default());
-        let picture = renderer.picture().create_view(&Default::default());
+        let picture = hearth_render::Renderer::interface_view(renderer.picture());
         let picture_id = egui_r.register_native_texture(renderer.device(), &picture, wgpu::FilterMode::Linear);
         Shooter { ctx, egui_r, target, view, picture_id, scene: hearth_render::Scene::default(), size }
     }
@@ -151,5 +151,28 @@ impl Shooter {
             renderer.queue().submit(Some(encoder.finish()));
         }
         renderer.read_rgba(&self.target)
+    }
+}
+
+#[cfg(test)]
+mod shooter_tests {
+    /// A picture with the interface over it has the same colours as the picture alone (it came out far too dark once:
+    /// made linear twice).
+    #[test]
+    fn a_screenshot_keeps_the_scenes_colours() {
+        let Ok(mut r) = hearth_render::Renderer::headless(64, 64) else { return };
+        let mut game = crate::Game::new("colours");
+        if let Some(env) = game.world.resource_mut::<crate::Environment>() {
+            env.sky = None;
+            env.clear = [0.5, 0.2, 0.05, 1.0];
+        }
+        let mut shooter = super::Shooter::new(&mut r);
+        let shot = shooter.shoot(&mut game, &mut r, 2).unwrap();
+        let t = r.picture();
+        let alone = r.read_rgba(t).unwrap();
+        let at = (32 * 64 + 32) * 4;
+        for k in 0..3 {
+            assert!((i32::from(shot[at + k]) - i32::from(alone[at + k])).abs() <= 2, "{:?} should be {:?}", &shot[at..at + 3], &alone[at..at + 3]);
+        }
     }
 }

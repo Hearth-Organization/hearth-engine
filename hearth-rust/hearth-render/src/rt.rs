@@ -152,18 +152,19 @@ impl RayTracing {
     /// Traces the sun's and the nearest lamps' shadows for this frame into `out` (1 lit, 0 shadowed), and with
     /// `light`, reflections and bounced light into its pictures.
     #[allow(clippy::too_many_arguments)]
-    pub fn sun_shadows(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, placed: &[(&wgpu::Blas, Mat4)], depth: &wgpu::Texture, surface: &wgpu::Texture, view_proj: Mat4, to_sun: Option<Vec3>, lamps: &[Option<Vec3>], out: &wgpu::TextureView, light: Option<&TracedLight>) {
+    /// (`placed`'s last: whether it casts a shadow. Shadow rays look for the first bit of a thing's mask, the rest for any.)
+    pub fn sun_shadows(&self, device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::CommandEncoder, placed: &[(&wgpu::Blas, Mat4, bool)], depth: &wgpu::Texture, surface: &wgpu::Texture, view_proj: Mat4, to_sun: Option<Vec3>, lamps: &[Option<Vec3>], out: &wgpu::TextureView, light: Option<&TracedLight>) {
         let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
             label: Some("scene rays"),
             max_instances: placed.len().max(1) as u32,
             flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
             update_mode: wgpu::AccelerationStructureUpdateMode::Build,
         });
-        for (k, (blas, m)) in placed.iter().enumerate() {
+        for (k, (blas, m, casts)) in placed.iter().enumerate() {
             // Rows of the 3 x 4 placement.
             let rows: [f32; 12] = m.transpose().to_cols_array()[..12].try_into().unwrap_or([0.0; 12]);
             // its number is its custom data: the shader looks its colour up with it
-            tlas[k] = Some(wgpu::TlasInstance::new(blas, rows, k as u32, 0xff));
+            tlas[k] = Some(wgpu::TlasInstance::new(blas, rows, k as u32, if *casts { 0xff } else { 0xfe }));
         }
         encoder.build_acceleration_structures(std::iter::empty(), std::iter::once(&tlas));
         let sun = to_sun.map(|d| d.normalize_or(Vec3::Z).extend(1.0)).unwrap_or(glam::Vec4::ZERO);

@@ -184,16 +184,29 @@ fn fs_lens(i: Out) -> @location(0) vec4<f32> {
                 let fh = f32(textureDimensions(depth_tex).y);
                 let reach = fh * 0.04 / max(dc, 0.2);
                 // only under an edge of something else (a jump in depth on the way up), never the face's own curve
+                // (measured from the nearest thing met so far: a mouth or an eye is a dip, and the lip or lid past it is
+                // still the same face; and it must go on for a way: lashes and thin threads cast nothing worth painting)
+                // three columns side by side, so a shadow's edge is smooth where hair ends in points
+                let beside = max(i32(round(fh * 0.0012 / max(dc, 0.2) * 1.2)), 1);
                 var under = 0.0;
-                var prev = dc;
-                for (var k = 1; k <= 16; k++) {
-                    let q = px - vec2<i32>(0, i32(round(reach * f32(k) / 16.0)));
-                    let d = dist_at(q);
-                    if (prev - d > 0.008 && dc - d < 0.09) {
-                        under = 1.0;
+                for (var c = -1; c <= 1; c++) {
+                    let from_px = px + vec2<i32>(c * beside, 0);
+                    var nearest = dc;
+                    for (var k = 1; k <= 16; k++) {
+                        let q = from_px - vec2<i32>(0, i32(round(reach * f32(k) / 16.0)));
+                        let d = dist_at(q);
+                        if (nearest - d > 0.008 && dc - d < 0.09) {
+                            let on = dist_at(q - vec2<i32>(0, i32(round(reach * 0.22))));
+                            let further = dist_at(q - vec2<i32>(0, i32(round(reach * 0.40))));
+                            if (min(on, further) < d + 0.001 || dc - min(on, further) > 0.016) {
+                                under += 1.0 / 3.0;
+                                break;
+                            }
+                        }
+                        nearest = min(nearest, d);
                     }
-                    prev = d;
                 }
+                under = smoothstep(0.2, 0.8, under);
                 // a warm, rosy shadow tone (as painted on anime skin), never grey
                 col = mix(col, col * vec3<f32>(0.9, 0.74, 0.76), under * (1.0 - smoothstep(3.0, 6.0, dc)));
             }

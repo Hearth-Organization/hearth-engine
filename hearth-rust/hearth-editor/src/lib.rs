@@ -1260,7 +1260,7 @@ impl Editor {
     /// Keeps egui's copy of the renderer's picture up to date (call before `ui` each frame).
     pub fn sync_view_texture(&mut self, egui_renderer: &mut egui_wgpu::Renderer, renderer: &mut Renderer) {
         let size = [renderer.width, renderer.height];
-        let view = renderer.picture().create_view(&wgpu::TextureViewDescriptor::default());
+        let view = hearth_render::Renderer::interface_view(renderer.picture());
         match self.view_texture {
             None => {
                 let id = egui_renderer.register_native_texture(renderer.device(), &view, wgpu::FilterMode::Linear);

@@ -53,6 +53,8 @@ use wgpu::util::DeviceExt;
 /// hundreds of ceiling lights in the chunks round the player; 64 covers the ones that light what's in view.
 pub const MAX_LIGHTS: usize = 64;
 const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// How an interface reads the picture: its bytes as they are (egui turns them linear itself).
+const INTERFACE: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const HDR: wgpu::TextureFormat = post::HDR;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// How far each pixel moved since last frame (screen fractions): per-object motion blur.
@@ -173,6 +175,7 @@ pub struct Material {
     /// Studio) give it; none: the scene's own cool shadow tone.
     pub shade: Option<[f32; 3]>,
     /// Cloth, strands and skin: how much light comes through from behind (0 none, 1 thin linen, lace, fine hair).
+    /// Toon with a `shade`: above 0 it's anime skin (a warm soft-edged shadow, a gentle roundness and sheen).
     pub through: f32,
 }
 
@@ -1097,7 +1100,7 @@ fn color_target(device: &wgpu::Device, width: u32, height: u32) -> wgpu::Texture
         dimension: wgpu::TextureDimension::D2,
         format: COLOR,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
+        view_formats: &[INTERFACE],
     })
 }
 
@@ -2599,7 +2602,7 @@ impl Renderer {
             prev_model: prev.to_cols_array_2d(),
             kind: [m.kind as u32 as f32, if m.kind == MaterialKind::Toon { if m.ink { 1.0 } else { 0.0 } } else { m.clear_coat.clamp(0.0, 1.0) }, if m.occlusion_map.is_some() { 1.0 } else { 0.0 }, if m.virtual_texture { 1.0 } else { 0.0 }],
             scatter: match (m.kind, m.shade) {
-                (MaterialKind::Toon, Some(c)) => [c[0], c[1], c[2], 2.0],
+                (MaterialKind::Toon, Some(c)) => [c[0], c[1], c[2], if m.through > 0.0 { 3.0 } else { 2.0 }],
                 _ => [m.scatter[0], m.scatter[1], m.scatter[2], if m.displace && m.height_map.is_some() { 1.0 } else { 0.0 }],
             },
             ground_z: self.ground_now.map(|g| [g.heights[0], if g.height.is_some() { g.heights[1] } else { g.heights[0] }, 0.0, 0.0]).unwrap_or([0.0; 4]),
@@ -3516,14 +3519,18 @@ impl Renderer {
         if let (Some(rtx), true, true) = (&self.rt, scene.ray_tracing, shadows_traced || light_traced) {
             // bending characters as their bones hold them this frame (their resting shape if that can't be made)
             let bent: Vec<Option<rt::MeshBlas>> = scene.skinned.iter().map(|s| self.rt_bent(s)).collect();
-            let things: Vec<TracedThing> = scene
+            let mut things: Vec<TracedThing> = scene
                 .objects
                 .iter()
-                .filter_map(|o| self.rt_meshes.get(&o.mesh).map(|b| (&b.blas, o.transform, traced_look(&o.material))))
-                .chain(scene.skinned.iter().zip(&bent).filter_map(|(s, b)| b.as_ref().or_else(|| self.rt_meshes.get(&s.object.mesh)).map(|b| (&b.blas, s.object.transform, traced_look(&s.object.material)))))
-                .chain(scene.details.iter().filter_map(|d| self.rt_details.get(&d.detail).map(|b| (&b.blas, d.transform, traced_look(&d.material)))))
+                .filter_map(|o| self.rt_meshes.get(&o.mesh).map(|b| (&b.blas, o.transform, traced_look(&o.material), !o.material.no_shadow)))
+                .chain(scene.skinned.iter().zip(&bent).filter_map(|(s, b)| b.as_ref().or_else(|| self.rt_meshes.get(&s.object.mesh)).map(|b| (&b.blas, s.object.transform, traced_look(&s.object.material), !s.object.material.no_shadow))))
+                .chain(scene.details.iter().filter_map(|d| self.rt_details.get(&d.detail).map(|b| (&b.blas, d.transform, traced_look(&d.material), !d.material.no_shadow))))
                 .collect();
-            let placed: Vec<(&wgpu::Blas, Mat4)> = things.iter().map(|t| (t.0, t.1)).collect();
+            // (only shadows traced: what casts none needn't be there at all)
+            if !light_traced {
+                things.retain(|t| t.3);
+            }
+            let placed: Vec<(&wgpu::Blas, Mat4, bool)> = things.iter().map(|t| (t.0, t.1, t.3)).collect();
             let looks: Vec<([f32; 3], [f32; 3])> = things.iter().map(|t| t.2).collect();
             let vp = scene.camera.view_proj(self.width as f32 / self.height.max(1) as f32);
             let out = self.rt_shadow.create_view(&wgpu::TextureViewDescriptor::default());
@@ -3836,6 +3843,12 @@ impl Renderer {
         &self.color
     }
 
+    /// How to show the picture (or a copy of it) in an interface: egui takes a texture's bytes as they are, so the usual
+    /// view, which makes them linear on the way, came out much too dark there.
+    pub fn interface_view(picture: &wgpu::Texture) -> wgpu::TextureView {
+        picture.create_view(&wgpu::TextureViewDescriptor { format: Some(INTERFACE), usage: Some(wgpu::TextureUsages::TEXTURE_BINDING), ..Default::default() })
+    }
+
     /// A texture the picture can be copied into (`copy_picture_to`) and shown in an interface: the editor's split
     /// views each keep one, drawn in turn with their own camera.
     pub fn picture_copy_target(&self, width: u32, height: u32) -> wgpu::Texture {
@@ -3847,7 +3860,7 @@ impl Renderer {
             dimension: wgpu::TextureDimension::D2,
             format: COLOR,
             usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
+            view_formats: &[INTERFACE],
         })
     }
 
@@ -3963,8 +3976,8 @@ pub fn bend_points(m: &MeshData, bones: &[Mat4]) -> Vec<[f32; 3]> {
         .collect()
 }
 
-/// A thing in the rays: its triangles, where it is, and its look (`traced_look`).
-type TracedThing<'a> = (&'a wgpu::Blas, Mat4, ([f32; 3], [f32; 3]));
+/// A thing in the rays: its triangles, where it is, its look (`traced_look`), and whether it casts a shadow.
+type TracedThing<'a> = (&'a wgpu::Blas, Mat4, ([f32; 3], [f32; 3]), bool);
 
 /// What a ray tracing ray sees of a thing: its colour (rgb, a metal shows its own colour) and what it gives off.
 fn traced_look(m: &Material) -> ([f32; 3], [f32; 3]) {

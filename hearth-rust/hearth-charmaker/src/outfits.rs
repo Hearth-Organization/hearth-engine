@@ -271,6 +271,31 @@ pub fn transplant_with(base: &mut ModelFile, donor: &ModelFile, take: &dyn Fn(&s
     Ok(count)
 }
 
+/// The points of a garment where the cloth itself is: an outfit's sheet often goes on, painted see-through, across a
+/// neckline, a cut-out or bare arms, and skin there must stay.
+fn solid_points(data: &hearth_render::MeshData, picture: Option<&hearth_assets::Image>) -> Vec<usize> {
+    let mut state = vec![0u8; data.vertices.len()]; // 1: used, 2: next to a see-through place
+    let alpha = |u: f32, v: f32| match picture {
+        Some(i) if i.width > 0 && i.height > 0 => {
+            let at = |t: f32, n: u32| ((t.rem_euclid(1.0) * n as f32) as u32).min(n - 1) as usize;
+            i.rgba[(at(v, i.height) * i.width as usize + at(u, i.width)) * 4 + 3]
+        }
+        _ => 255,
+    };
+    for t in data.indices.chunks_exact(3) {
+        let uv = [0, 1, 2].map(|k| data.vertices[t[k] as usize].uv);
+        let clear = (0..=4).any(|a| (0..=4 - a).any(|b| {
+            let w = [a as f32 / 4.0, b as f32 / 4.0, (4 - a - b) as f32 / 4.0];
+            let of = |k: usize| uv[0][k] * w[0] + uv[1][k] * w[1] + uv[2][k] * w[2];
+            alpha(of(0), of(1)) < 200
+        }));
+        for &i in t {
+            state[i as usize] |= if clear { 3 } else { 1 };
+        }
+    }
+    (0..state.len()).filter(|&k| state[k] == 1).collect()
+}
+
 /// Hides the body's skin where clothes cover it (the way games do), so it can't poke through tight clothes when the
 /// body sliders or the physics move it: a skin triangle goes when all its corners have clothing just outside them.
 /// Gives how many triangles were hidden.
@@ -287,9 +312,8 @@ pub fn hide_covered_skin(file: &mut ModelFile) -> usize {
             if !is_clothing(&n) || n.contains("shoe") || n.contains("accessory") {
                 continue;
             }
-            let used = crate::drawn(data);
-            for (v, _) in data.vertices.iter().zip(&used).filter(|(_, u)| **u) {
-                let p = Vec3::from(v.pos);
+            for k in solid_points(data, mat.and_then(|m| file.materials.get(m)).and_then(|m| m.texture).and_then(|t| file.images.get(t))) {
+                let p = Vec3::from(data.vertices[k].pos);
                 grid.entry(key(p)).or_default().push(p);
             }
         }
@@ -569,6 +593,17 @@ mod tests {
         assert_eq!(piece_of("N00_000_00_Accessory_Tie_00_CLOTH (Instance)"), "neck");
         assert_eq!(piece_of("N00_000_00_Accessory_CatEar_00_CLOTH (Instance)"), "head");
         assert_eq!(piece_of("N00_000_00_Legwear_00_CLOTH (Instance)"), "legs");
+    }
+
+    #[test]
+    fn see_through_cloth_does_not_hide_skin() {
+        // a strip of cloth, its right half painted see-through
+        let at = |x: f32, y: f32| hearth_render::Vertex { pos: [x, y, 0.0], normal: [0.0, 0.0, 1.0], uv: [x, y] };
+        let data = hearth_render::MeshData { vertices: (0..=8).flat_map(|k| [at(k as f32 / 8.0, 0.1), at(k as f32 / 8.0, 0.9)]).collect(), indices: (0..8u32).flat_map(|k| [k * 2, k * 2 + 2, k * 2 + 1, k * 2 + 1, k * 2 + 2, k * 2 + 3]).collect(), ..Default::default() };
+        let picture = hearth_assets::Image { rgba: (0..64).flat_map(|k| [255, 255, 255, if k % 8 < 4 { 255 } else { 0 }]).collect(), width: 8, height: 8 };
+        let solid: Vec<f32> = solid_points(&data, Some(&picture)).into_iter().map(|k| data.vertices[k].pos[0]).collect();
+        assert!(!solid.is_empty() && solid.iter().all(|x| *x < 0.5), "{solid:?}");
+        assert_eq!(solid_points(&data, None).len(), data.vertices.len());
     }
 
     #[test]
