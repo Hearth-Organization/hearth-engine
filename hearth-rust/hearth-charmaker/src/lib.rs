@@ -8,6 +8,7 @@
 
 use glam::{Vec3, Vec4};
 
+mod fit;
 pub mod vrm;
 pub mod shape;
 pub mod face;

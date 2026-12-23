@@ -123,6 +123,8 @@ pub fn transplant_with(base: &mut ModelFile, donor: &ModelFile, take: &dyn Fn(&s
         };
     }
 
+    let fit = crate::fit::BodyFit::between(base, donor, &shift);
+
     // the base's own outfit goes
     let cloth_mats: Vec<bool> = base.materials.iter().map(|m| replace && is_clothing(&m.name)).collect();
     for mesh in base.meshes.iter_mut() {
@@ -188,6 +190,7 @@ pub fn transplant_with(base: &mut ModelFile, donor: &ModelFile, take: &dyn Fn(&s
     let mut image_of: HashMap<usize, usize> = HashMap::new();
     let mut material_of: HashMap<usize, usize> = HashMap::new();
     let mut new_parts = Vec::new();
+    let mut fitted = Vec::new();
     for &(k, pi, ni) in &pieces {
         let (data, mat) = &donor.meshes[k].parts[pi];
         let skin = &donor.skins[donor.nodes[ni].skin.unwrap_or(0)];
@@ -209,6 +212,14 @@ pub fn transplant_with(base: &mut ModelFile, donor: &ModelFile, take: &dyn Fn(&s
             v.pos = (Vec3::from(v.pos) + offset).into();
             data.joints[i] = mapped;
         }
+        // (shoes keep their own shape: the foot is fitted to them, `tuck_feet`; ears and hats sit on the head)
+        let fits = !matches!(mat.and_then(|m| donor.materials.get(m)).map(|m| piece_of(&m.name)), Some("feet" | "head"));
+        if fits {
+            for v in &mut data.vertices {
+                v.pos = (Vec3::from(v.pos) + fit.at(v.pos.into())).into();
+            }
+        }
+        fitted.push(fits);
         let new_mat = mat.map(|m| {
             *material_of.entry(m).or_insert_with(|| {
                 let mut copy = donor.materials[m].clone();
@@ -230,6 +241,8 @@ pub fn transplant_with(base: &mut ModelFile, donor: &ModelFile, take: &dyn Fn(&s
         });
         new_parts.push((data, new_mat));
     }
+    let mut cloth: Vec<&mut hearth_render::MeshData> = new_parts.iter_mut().zip(&fitted).filter(|(_, fits)| **fits).map(|((d, _), _)| d).collect();
+    fit.ease_out(&mut cloth);
     if joints.len() > 255 {
         return Err(format!("the outfit bends with {} bones, more than 255", joints.len()));
     }
@@ -271,10 +284,9 @@ pub fn transplant_with(base: &mut ModelFile, donor: &ModelFile, take: &dyn Fn(&s
     Ok(count)
 }
 
-/// The points of a garment where the cloth itself is: an outfit's sheet often goes on, painted see-through, across a
-/// neckline, a cut-out or bare arms, and skin there must stay.
-fn solid_points(data: &hearth_render::MeshData, picture: Option<&hearth_assets::Image>) -> Vec<usize> {
-    let mut state = vec![0u8; data.vertices.len()]; // 1: used, 2: next to a see-through place
+/// A garment's triangles where the cloth itself is all over: an outfit's sheet often goes on, painted see-through, across
+/// a neckline, a cut-out, bare arms, or between a shoe's ribbons, and skin there must stay.
+fn solid_triangles(data: &hearth_render::MeshData, picture: Option<&hearth_assets::Image>) -> Vec<bool> {
     let alpha = |u: f32, v: f32| match picture {
         Some(i) if i.width > 0 && i.height > 0 => {
             let at = |t: f32, n: u32| ((t.rem_euclid(1.0) * n as f32) as u32).min(n - 1) as usize;
@@ -282,18 +294,33 @@ fn solid_points(data: &hearth_render::MeshData, picture: Option<&hearth_assets::
         }
         _ => 255,
     };
-    for t in data.indices.chunks_exact(3) {
-        let uv = [0, 1, 2].map(|k| data.vertices[t[k] as usize].uv);
-        let clear = (0..=4).any(|a| (0..=4 - a).any(|b| {
-            let w = [a as f32 / 4.0, b as f32 / 4.0, (4 - a - b) as f32 / 4.0];
-            let of = |k: usize| uv[0][k] * w[0] + uv[1][k] * w[1] + uv[2][k] * w[2];
-            alpha(of(0), of(1)) < 200
-        }));
+    data.indices
+        .chunks_exact(3)
+        .map(|t| {
+            let uv = [0, 1, 2].map(|k| data.vertices[t[k] as usize].uv);
+            (0..=4).all(|a| (0..=4 - a).all(|b| {
+                let w = [a as f32 / 4.0, b as f32 / 4.0, (4 - a - b) as f32 / 4.0];
+                let of = |k: usize| uv[0][k] * w[0] + uv[1][k] * w[1] + uv[2][k] * w[2];
+                alpha(of(0), of(1)) >= 200
+            }))
+        })
+        .collect()
+}
+
+/// The points of a garment with solid cloth all round them.
+fn solid_points(data: &hearth_render::MeshData, picture: Option<&hearth_assets::Image>) -> Vec<usize> {
+    let mut state = vec![0u8; data.vertices.len()]; // 1: used, 2: next to a see-through place
+    for (t, solid) in data.indices.chunks_exact(3).zip(solid_triangles(data, picture)) {
         for &i in t {
-            state[i as usize] |= if clear { 3 } else { 1 };
+            state[i as usize] |= if solid { 1 } else { 3 };
         }
     }
     (0..state.len()).filter(|&k| state[k] == 1).collect()
+}
+
+/// The colour picture a part is painted with.
+fn picture_of(file: &ModelFile, material: Option<usize>) -> Option<&hearth_assets::Image> {
+    file.images.get(file.materials.get(material?)?.texture?)
 }
 
 /// Hides the body's skin where clothes cover it (the way games do), so it can't poke through tight clothes when the
@@ -312,7 +339,7 @@ pub fn hide_covered_skin(file: &mut ModelFile) -> usize {
             if !is_clothing(&n) || n.contains("shoe") || n.contains("accessory") {
                 continue;
             }
-            for k in solid_points(data, mat.and_then(|m| file.materials.get(m)).and_then(|m| m.texture).and_then(|t| file.images.get(t))) {
+            for k in solid_points(data, picture_of(file, *mat)) {
                 let p = Vec3::from(data.vertices[k].pos);
                 grid.entry(key(p)).or_default().push(p);
             }
@@ -385,7 +412,8 @@ pub fn tuck_feet(file: &mut ModelFile, worn: &dyn Fn(&str) -> bool) -> usize {
                 continue;
             }
             // (all over each triangle: a shoe's are often bigger than the skin's)
-            for t in data.indices.chunks_exact(3) {
+            // (and only where it's solid: ribbons up a bare shin cover nothing)
+            for (t, _) in data.indices.chunks_exact(3).zip(solid_triangles(data, picture_of(file, *mat))).filter(|(_, solid)| *solid) {
                 let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(data.vertices[t[k] as usize].pos));
                 let n = ((a.distance(b).max(b.distance(c)).max(c.distance(a)) / 0.008).ceil() as usize).clamp(1, 24);
                 for i in 0..=n {

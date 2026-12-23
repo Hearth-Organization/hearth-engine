@@ -176,6 +176,39 @@ pub enum LightAsset {
     Lamp { color: [f32; 3], intensity: f32, range: f32, cone: Option<[f32; 2]> },
 }
 
+/// The most bones that can move one mesh (each point says which by one byte).
+const BONES: usize = 256;
+
+/// For each mesh that names a bone past the 256th: the bones its points really use. A character's body, face and hair
+/// share one long list (an outfit with a tail and ears went past 256, and its whole body was gone), but each uses only
+/// some of it. If one uses more even so, those that move it most.
+fn short_bone_lists(doc: &gltf::Document, buffers: &[gltf::buffer::Data]) -> std::collections::BTreeMap<usize, Vec<u16>> {
+    let mut out = std::collections::BTreeMap::new();
+    for mesh in doc.meshes() {
+        let mut pull: std::collections::BTreeMap<u16, f32> = Default::default();
+        let mut past = false;
+        for prim in mesh.primitives() {
+            let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+            if let (Some(j), Some(w)) = (reader.read_joints(0), reader.read_weights(0)) {
+                for (j, w) in j.into_u16().zip(w.into_f32()) {
+                    past |= j.iter().any(|b| *b as usize >= BONES);
+                    for (b, w) in j.into_iter().zip(w).filter(|(_, w)| *w > 0.0) {
+                        *pull.entry(b).or_default() += w;
+                    }
+                }
+            }
+        }
+        if past {
+            let mut most: Vec<(u16, f32)> = pull.into_iter().collect();
+            most.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let mut list: Vec<u16> = most.into_iter().take(BONES).map(|x| x.0).collect();
+            list.sort_unstable();
+            out.insert(mesh.index(), list);
+        }
+    }
+    out
+}
+
 /// A skeleton: which nodes are its bones, and each bone's inverse bind matrix (from the bone to the mesh at rest).
 #[derive(Clone, Debug, Default)]
 pub struct SkinAsset {
@@ -680,6 +713,7 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
             toon,
         });
     }
+    let short = short_bone_lists(doc, buffers);
     for mesh in doc.meshes() {
         let name = mesh.name().unwrap_or("").to_string();
         let mut asset = MeshAsset { name: name.clone(), parts: Vec::new(), morphs: Vec::new() };
@@ -722,11 +756,24 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
             let mut weights: Vec<[f32; 4]> = Vec::new();
             if let (Some(j), Some(w)) = (reader.read_joints(0), reader.read_weights(0)) {
                 let j: Vec<[u16; 4]> = j.into_u16().collect();
-                if j.iter().flatten().any(|&b| b as usize >= 256) {
-                    out.notes.push(format!("mesh \"{name}\" part {k} has more than 256 bones; it's drawn without bending"));
+                weights = w.into_f32().collect();
+                if let Some(list) = short.get(&mesh.index()) {
+                    // (its own list of bones: each point's bones by their place in it, one left out weighing nothing)
+                    let place: std::collections::HashMap<u16, u8> = list.iter().enumerate().map(|(n, b)| (*b, n as u8)).collect();
+                    joints = j.iter().zip(&mut weights).map(|(b, w)| {
+                        let at = [0, 1, 2, 3].map(|i| place.get(&b[i]).copied().unwrap_or_else(|| { w[i] = 0.0; 0 }));
+                        let sum: f32 = w.iter().sum();
+                        if sum > 0.0 {
+                            *w = w.map(|x| x / sum);
+                        } else {
+                            w[0] = 1.0;
+                        }
+                        at
+                    }).collect();
                 } else {
                     joints = j.iter().map(|b| b.map(|x| x as u8)).collect();
-                    weights = w.into_f32().collect();
+                }
+                {
                     if joints.len() != vertices.len() || weights.len() != vertices.len() {
                         joints.clear();
                         weights.clear();
@@ -780,6 +827,21 @@ fn read(doc: &gltf::Document, buffers: &[gltf::buffer::Data], images: &[Option<g
         let mut inverse_bind: Vec<glam::Mat4> = reader.read_inverse_bind_matrices().map(|m| m.map(|c| glam::Mat4::from_cols_array_2d(&c)).collect()).unwrap_or_default();
         inverse_bind.resize(joints.len(), glam::Mat4::IDENTITY);
         out.skins.push(SkinAsset { joints, inverse_bind });
+    }
+    // meshes with a list of bones of their own: a skin of just those
+    for (mesh, list) in &short {
+        for n in 0..out.nodes.len() {
+            if out.nodes[n].mesh != Some(*mesh) {
+                continue;
+            }
+            let Some(whole) = out.nodes[n].skin.and_then(|s| out.skins.get(s)) else { continue };
+            let pick: Vec<usize> = list.iter().map(|b| *b as usize).filter(|b| *b < whole.joints.len()).collect();
+            if pick.len() == list.len() {
+                let own = SkinAsset { joints: pick.iter().map(|b| whole.joints[*b]).collect(), inverse_bind: pick.iter().map(|b| whole.inverse_bind[*b]).collect() };
+                out.skins.push(own);
+                out.nodes[n].skin = Some(out.skins.len() - 1);
+            }
+        }
     }
     for (a, anim) in doc.animations().enumerate() {
         let mut clip = AnimationAsset { name: anim.name().map(str::to_string).unwrap_or_else(|| format!("Clip {a}")), ..AnimationAsset::default() };

@@ -51,3 +51,41 @@ fn a_skinned_model_reads_with_its_bones_and_clip() {
     assert!((q.angle_between(glam::Quat::IDENTITY) - std::f32::consts::FRAC_PI_4).abs() < 1e-3);
     assert_eq!(AnimationAsset::sample(ch, 7.0), ch.values[1], "past the end it holds the last key");
 }
+
+/// An outfit with a tail and ears went past 256 bones, and its whole body was gone: each mesh gets just the bones it uses.
+#[test]
+fn a_mesh_that_uses_bones_past_the_256th_still_bends() {
+    let mut bytes = Vec::new();
+    for p in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+        p.iter().for_each(|x| bytes.extend(x.to_le_bytes()));
+    }
+    for j in [[2u16, 0, 0, 0], [270, 0, 0, 0], [2, 270, 0, 0]] {
+        j.iter().for_each(|x| bytes.extend(x.to_le_bytes()));
+    }
+    for w in [[1.0f32, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.5, 0.5, 0.0, 0.0]] {
+        w.iter().for_each(|x| bytes.extend(x.to_le_bytes()));
+    }
+    // (base64, as a glTF holds its numbers)
+    let letters = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let coded: String = bytes.chunks(3).flat_map(|c| [c[0] >> 2, (c[0] & 3) << 4 | c[1] >> 4, (c[1] & 15) << 2 | c[2] >> 6, c[2] & 63]).map(|k| letters[k as usize] as char).collect();
+    let bones = 280;
+    let nodes: Vec<String> = std::iter::once(r#"{"mesh":0,"skin":0}"#.to_string()).chain((0..bones).map(|k| format!(r#"{{"name":"b{k}"}}"#))).collect();
+    let joints: Vec<String> = (1..=bones).map(|k| k.to_string()).collect();
+    let all: Vec<String> = (0..=bones).map(|k| k.to_string()).collect();
+    let text = format!(
+        r#"{{"asset":{{"version":"2.0"}},"scene":0,"scenes":[{{"nodes":[{}]}}],"nodes":[{}],"skins":[{{"joints":[{}]}}],
+        "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0,"JOINTS_0":1,"WEIGHTS_0":2}}}}]}}],
+        "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]}},
+        {{"bufferView":1,"componentType":5123,"count":3,"type":"VEC4"}},{{"bufferView":2,"componentType":5126,"count":3,"type":"VEC4"}}],
+        "bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}},{{"buffer":0,"byteOffset":36,"byteLength":24}},{{"buffer":0,"byteOffset":60,"byteLength":48}}],
+        "buffers":[{{"byteLength":108,"uri":"data:application/octet-stream;base64,{}"}}]}}"#,
+        all.join(","), nodes.join(","), joints.join(","), coded
+    );
+    let m = from_bytes(text.as_bytes()).unwrap();
+    let (data, _) = &m.meshes[0].parts[0];
+    let skin = &m.skins[m.nodes[0].skin.unwrap()];
+    let bone = |v: usize, c: usize| m.nodes[skin.joints[data.joints[v][c] as usize]].name.as_str();
+    assert_eq!((bone(0, 0), bone(1, 0), bone(2, 0), bone(2, 1)), ("b2", "b270", "b2", "b270"));
+    assert_eq!(data.weights[2], [0.5, 0.5, 0.0, 0.0]);
+    assert!(skin.joints.len() <= 256);
+}
