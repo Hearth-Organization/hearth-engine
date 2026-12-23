@@ -11,7 +11,7 @@ use hearth_render::Vertex;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use Surface::{Banner, Door, Glass, Gold, Iron, LitGlass, PaleStone, Slate, Stone};
 
-fn rnd(seed: &mut u64) -> f32 {
+pub(crate) fn rnd(seed: &mut u64) -> f32 {
     *seed ^= *seed << 13;
     *seed ^= *seed >> 7;
     *seed ^= *seed << 17;
@@ -24,22 +24,22 @@ fn rnd(seed: &mut u64) -> f32 {
 /// A place to build from: `o`, with `u` running along a wall to the right as seen from outside, `n` straight out
 /// of it, and z up.
 #[derive(Clone, Copy)]
-struct Fr {
-    o: Vec3,
-    u: Vec3,
-    n: Vec3,
+pub(crate) struct Fr {
+    pub(crate) o: Vec3,
+    pub(crate) u: Vec3,
+    pub(crate) n: Vec3,
 }
 
 impl Fr {
     /// `ang` 0 faces -Y (u is +X); it turns with the counter-clockwise angle.
-    fn new(o: Vec3, ang: f32) -> Fr {
+    pub(crate) fn new(o: Vec3, ang: f32) -> Fr {
         Fr { o, u: Vec3::new(ang.cos(), ang.sin(), 0.0), n: Vec3::new(ang.sin(), -ang.cos(), 0.0) }
     }
     /// Facing outward from a round wall's middle at compass angle `a`, `r` out.
     fn round(c: Vec3, a: f32, r: f32) -> Fr {
         Fr::new(c + Vec3::new(a.cos(), a.sin(), 0.0) * r, a + FRAC_PI_2)
     }
-    fn p(&self, x: f32, d: f32, z: f32) -> Vec3 {
+    pub(crate) fn p(&self, x: f32, d: f32, z: f32) -> Vec3 {
         self.o + self.u * x + self.n * d + Vec3::Z * z
     }
     fn at(&self, x: f32, d: f32, z: f32) -> Fr {
@@ -52,7 +52,7 @@ impl Fr {
 
 /// A flat piece with any number of corners (convex), facing `want`; its picture by the metre, upright on walls and
 /// running down roofs, so neighbouring pieces line up.
-fn poly(b: &mut Builder, s: Surface, pts: &[Vec3], want: Vec3) {
+pub(crate) fn poly(b: &mut Builder, s: Surface, pts: &[Vec3], want: Vec3) {
     let mut n = Vec3::ZERO;
     for i in 1..pts.len() - 1 {
         n += (pts[i] - pts[0]).cross(pts[i + 1] - pts[0]);
@@ -77,7 +77,7 @@ fn poly(b: &mut Builder, s: Surface, pts: &[Vec3], want: Vec3) {
 }
 
 /// A four-cornered piece of a curved surface with its own normals and picture coordinates (in metres).
-fn patch(b: &mut Builder, s: Surface, p: [Vec3; 4], n: [Vec3; 4], uv: [[f32; 2]; 4]) {
+pub(crate) fn patch(b: &mut Builder, s: Surface, p: [Vec3; 4], n: [Vec3; 4], uv: [[f32; 2]; 4]) {
     let tile = s.tile();
     let face = (p[2] - p[0]).cross(p[3] - p[1]);
     let flip = face.dot(n[0] + n[1] + n[2] + n[3]) < 0.0;
@@ -125,13 +125,13 @@ fn one_tint(b: &mut Builder, s: Surface, from: usize, about: Vec3, k: f32) {
 }
 
 /// A box on a wall's own directions: along x0..x1, out d0..d1, up z0..z1.
-fn fbox(b: &mut Builder, s: Surface, f: &Fr, x: (f32, f32), d: (f32, f32), z: (f32, f32)) {
+pub(crate) fn fbox(b: &mut Builder, s: Surface, f: &Fr, x: (f32, f32), d: (f32, f32), z: (f32, f32)) {
     let c = f.p((x.0 + x.1) / 2.0, (d.0 + d.1) / 2.0, (z.0 + z.1) / 2.0);
     b.boxr(s, c, Vec3::new((x.1 - x.0).abs(), (d.1 - d.0).abs(), (z.1 - z.0).abs()), Quat::from_rotation_z(f.ang()));
 }
 
 /// A straight square bar from `p` to `q`, `w` thick.
-fn bar(b: &mut Builder, s: Surface, p: Vec3, q: Vec3, w: f32) {
+pub(crate) fn bar(b: &mut Builder, s: Surface, p: Vec3, q: Vec3, w: f32) {
     let d = (q - p).normalize();
     let side = if d.z.abs() > 0.98 { Vec3::X } else { Vec3::Z.cross(d).normalize() } * (w / 2.0);
     let up = d.cross(side).normalize() * (w / 2.0);
@@ -685,7 +685,7 @@ const LANTERN_LIGHT: f32 = 0.50;
 
 /// A lantern standing on `c`, `h` tall: a black iron foot, a six-sided cage tapering down, glowing glass in it, a
 /// little roof, a ring and a point.
-fn lantern(b: &mut Builder, c: Vec3, h: f32) {
+pub(crate) fn lantern(b: &mut Builder, c: Vec3, h: f32) {
     let r = h * 0.21;
     lathe(b, Iron, c, &[(r * 1.05, -0.02), (r * 1.05, h * 0.05), (r * 0.55, h * 0.09), (r * 0.40, h * 0.17), (r * 0.80, h * 0.22), (r * 0.80, h * 0.26), (0.0, h * 0.27)], 6, true);
     let (z0, z1, r0, r1) = (h * 0.26, h * 0.70, r * 0.62, r * 0.98);

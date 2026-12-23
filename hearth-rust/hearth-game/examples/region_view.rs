@@ -158,7 +158,17 @@ struct Town {
     foot: f64,
     /// Where a hill city's top stands from its middle (feet): its hill leans that way, steep there, long on the other.
     lean: [f64; 2],
+    /// Its market squares, beside a street that runs along y through their middle.
+    markets: Vec<Market>,
     seed: u64,
+}
+
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Market {
+    at: [f64; 2],
+    /// Feet across and along the street.
+    size: [f64; 2],
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -2639,6 +2649,11 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
     }
     // a hill city's quay: its wall along the water, a rail and lamps on it, broken where a bridge lands
     let mut lamps: Vec<Vec3> = Vec::new();
+    // the market squares, kept clear of houses, trees and grass
+    for m in land.towns.iter().flat_map(|t| &t.markets) {
+        let (w, d) = (m.size[0] * FT, m.size[1] * FT);
+        claim(&mut occupied, Vec3::new((m.at[0] * FT) as f32, (m.at[1] * FT - d / 2.0) as f32, 0.0), 0.0, w as f32, d as f32, false);
+    }
     for t in land.towns.iter().filter(|t| t.crown > 0.0) {
         for (l, river) in land.rivers.iter().filter(|(_, r)| !r.lava) {
             let len = l.len();
@@ -3112,7 +3127,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                             let o = side * (hw + 0.14);
                             let (x, y) = (p[0] - dir[1] * o, p[1] + dir[0] * o);
                             // broken where another street comes in
-                            let open = land.roads.iter().enumerate().any(|(k2, (l2, r2, _))| k2 != rk && l2.dist(x, y).0 < r2.width * FT / 2.0 + 0.3);
+                            let open = land.towns.iter().flat_map(|t| &t.markets).any(|m| (x - m.at[0] * FT).abs() < m.size[0] * FT / 2.0 && (y - m.at[1] * FT).abs() < m.size[1] * FT / 2.0) || land.roads.iter().enumerate().any(|(k2, (l2, r2, _))| k2 != rk && l2.dist(x, y).0 < r2.width * FT / 2.0 + 0.3);
                             if open || on_deck(x, y) {
                                 continue;
                             }
@@ -3128,6 +3143,114 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             }
         }
         eprintln!("streets paved: {} ({:.0} s)", paving.vertices.len(), t0.elapsed().as_secs_f32());
+    }
+    // The markets: a paved square either side of the street, rows of stalls back to back with lanes between, a well
+    // one side and carts the other, strings of flags over it all.
+    let mut goods = hearth_game::market::Goods::default();
+    let mut stall_lights: Vec<Vec3> = Vec::new();
+    {
+        use hearth_game::market as mk;
+        const DYES: [[u8; 3]; 6] = [[196, 48, 56], [240, 196, 72], [52, 96, 176], [240, 234, 220], [78, 146, 92], [150, 84, 168]];
+        const CLOTHS: [[f32; 3]; 6] = [[0.62, 0.16, 0.16], [0.60, 0.44, 0.13], [0.15, 0.29, 0.52], [0.18, 0.42, 0.25], [0.44, 0.20, 0.46], [0.66, 0.33, 0.13]];
+        for m in land.towns.iter().flat_map(|t| &t.markets) {
+            let (cx, cy, hw, hd) = (m.at[0] * FT, m.at[1] * FT, m.size[0] * FT / 2.0, m.size[1] * FT / 2.0);
+            let street = land.roads.iter().filter(|(l, _, _)| l.dist(cx, cy).0 < 3.0).map(|(_, r, _)| r.width * FT / 2.0).fold(0.0, f64::max).max(2.5);
+            // the paving
+            let (nx, ny) = ((hw * 2.0).ceil() as usize, (hd * 2.0).ceil() as usize);
+            let base = paving.vertices.len() as u32;
+            for j in 0..=ny {
+                for i in 0..=nx {
+                    let (x, y) = (cx - hw + hw * 2.0 * i as f64 / nx as f64, cy - hd + hd * 2.0 * j as f64 / ny as f64);
+                    paving.vertices.push(Vertex { pos: [x as f32, y as f32, mz(x, y).max(gz(x, y)) + 0.022], normal: [0.0, 0.0, 1.0], uv: [((x - cx) / 3.2) as f32, (y / 3.2) as f32] });
+                }
+            }
+            for j in 0..ny as u32 {
+                for i in 0..nx as u32 {
+                    let a = base + j * (nx as u32 + 1) + i;
+                    let c = a + nx as u32 + 1;
+                    paving.indices.extend([a, a + 1, c, a + 1, c + 1, c]);
+                }
+            }
+            let mut seed = 500u64;
+            let mut place = |x: f64, y: f64, way: [f64; 2]| {
+                seed += 1;
+                let r = |k: u64| hash(seed as i64, k as i64, 877) as f64 - 0.5;
+                let (x, y) = (cx + x + r(1) * 0.3, cy + y + r(2) * 0.3);
+                // (a stall's front is its -Y)
+                let turn = way[0].atan2(-way[1]) + r(3) * 0.09;
+                let at = Mat4::from_translation(Vec3::new(x as f32, y as f32, mz(x, y).max(gz(x, y)) + 0.02)) * Mat4::from_rotation_z(turn as f32);
+                let sells = mk::Sells::ALL[(seed as usize * 5 + (hash(seed as i64, 9, 881) * 3.0) as usize) % 8];
+                let made = mk::stall(seed * 13, sells);
+                let cloth = CLOTHS[(hash(seed as i64, 11, 883) * 5.99) as usize];
+                built.add_tinted(&made.wood, at, cloth, cloth);
+                made.goods.add_to(&mut goods, at);
+                stall_lights.push(at.transform_point3(mk::LIGHT));
+                // something standing in the gap beside it
+                let mut beside = mk::Goods::default();
+                match (hash(seed as i64, 13, 887) * 6.0) as u32 {
+                    0 => mk::barrel(&mut beside, Vec3::new(2.0, 0.1, 0.0), Some([206, 44, 38])),
+                    1 => mk::sacks(&mut beside, Vec3::new(1.85, 0.0, 0.0)),
+                    2 => mk::barrel(&mut beside, Vec3::new(2.0, 0.35, 0.0), None),
+                    _ => {}
+                }
+                beside.add_to(&mut goods, at);
+            };
+            for side in [-1.0f64, 1.0] {
+                for k in 0..5 {
+                    let y = (k as f64 - 2.0) * hd * 2.0 / 5.3;
+                    for (row, off, out) in [(0, 2.9, -1.0), (1, 5.2, 1.0), (2, 11.2, -1.0), (3, 13.5, 1.0)] {
+                        // (a way through the first rows, in the middle)
+                        if row < 2 && k == 2 || street + off + 1.5 > hw {
+                            continue;
+                        }
+                        place(side * (street + off), y, [side * out, 0.0]);
+                    }
+                }
+            }
+            let ground = |x: f64, y: f64| Vec3::new((cx + x) as f32, (cy + y) as f32, mz(cx + x, cy + y).max(gz(cx + x, cy + y)) + 0.02);
+            built.add(&hearth_game::landmarks::fountain(0.42), Mat4::from_translation(ground(-(hw - 4.4), 0.0)));
+            for (x, y, turn) in [(hw - 4.6, -5.0, 0.7f32), (hw - 4.2, 5.5, 2.5), (-(hw - 3.6), 8.0, -2.2)] {
+                let mut g = mk::Goods::default();
+                mk::cart(&mut g);
+                g.add_to(&mut goods, Mat4::from_translation(ground(x, y)) * Mat4::from_rotation_z(turn));
+            }
+            for (k, (x, y)) in [(hw - 2.0, 0.0), (hw - 3.0, 9.0), (-(hw - 1.6), -8.0), (-(hw - 5.0), -9.5)].into_iter().enumerate() {
+                mk::crates(&mut goods, k as u64 + 3, ground(x, y));
+                mk::barrel(&mut goods, ground(x - 1.0, y + 0.4), None);
+                mk::sacks(&mut goods, ground(x + 0.2, y - 1.3));
+            }
+            // poles along the street, flags across it and from pole to pole
+            let mut poles = hearth_game::town::Builder::new();
+            let tops: Vec<[Vec3; 2]> = [-0.96f64, -0.32, 0.32, 0.96]
+                .iter()
+                .map(|f| {
+                    [-1.0f64, 1.0].map(|side| {
+                        let p = ground(side * (street + 0.75), f * hd);
+                        poles.cyl(Surface::Timber, p - Vec3::Z * 0.4, 0.075, 6.2, 10, true);
+                        poles.cone(Surface::Gold, p + Vec3::Z * 5.8, 0.13, 0.34, 10);
+                        p + Vec3::Z * 5.6
+                    })
+                })
+                .collect();
+            built.add(&poles.finish(), Mat4::IDENTITY);
+            for (k, t) in tops.iter().enumerate() {
+                mk::flags(&mut goods, t[0], t[1], &DYES);
+                if let Some(n) = tops.get(k + 1) {
+                    mk::flags(&mut goods, t[0], n[1], &DYES);
+                    for side in 0..2 {
+                        mk::flags(&mut goods, t[side], n[side], &DYES);
+                    }
+                }
+                for (side, s) in [-1.0f64, 1.0].into_iter().enumerate() {
+                    let far = ground(s * (street + 16.5), ([-0.96, -0.32, 0.32, 0.96][k]) * hd) + Vec3::Z * 4.6;
+                    let mut pole = hearth_game::town::Builder::new();
+                    pole.cyl(Surface::Timber, far - Vec3::Z * 5.0, 0.07, 5.2, 10, true);
+                    built.add(&pole.finish(), Mat4::IDENTITY);
+                    mk::flags(&mut goods, t[side], far, &DYES);
+                }
+            }
+        }
+        eprintln!("the market: {} stalls, {} triangles of goods in {} colours", stall_lights.len(), goods.0.values().map(|m| m.indices.len() / 3).sum::<usize>(), goods.0.len());
     }
     eprintln!("{house_count} houses, {bridges} bridges ({:.0} s)", t0.elapsed().as_secs_f32());
     if !paving.indices.is_empty() {
@@ -3202,6 +3325,10 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         eprintln!("the city in {} squares, triangles near to far {count:?} ({:.0} s)", city.len(), t0.elapsed().as_secs_f32());
     }
 
+    for (c, m) in &goods.0 {
+        let c = c.map(|v| (v as f32 / 255.0).powf(2.2));
+        objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: Material { shade: Some([0.62, 0.56, 0.72]), ..toon(c) } });
+    }
     if !float_rock.indices.is_empty() {
         // dark weathered rock (lit faces warm, shadowed ones a deep violet) under a rich green top
         objs.push(Object { mesh: r.add_mesh(&float_rock).unwrap(), transform: Mat4::IDENTITY, material: Material { shade: Some([0.30, 0.26, 0.46]), ..toon([0.34, 0.27, 0.30]) } });
@@ -3634,6 +3761,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
     // lamps along it so it lights the rock round it. The rivers' surface runs its uv along the flow, so it moves
     // downstream; the lakes only churn.
     let mut lights: Vec<hearth_render::PointLight> = lamps.iter().map(|p| hearth_render::PointLight { position: *p, color: [1.0, 0.66, 0.30], intensity: 26.0, range: 16.0, spot: None, shadows: false, size: 0.3, along: Vec3::ZERO, across: Vec3::ZERO }).collect();
+    lights.extend(stall_lights.iter().map(|p| hearth_render::PointLight { position: *p, color: [1.0, 0.62, 0.26], intensity: 5.0, range: 6.5, spot: None, shadows: false, size: 0.12, along: Vec3::ZERO, across: Vec3::ZERO }));
     {
         let mut rivers_m = MeshData::default();
         let mut lakes_m = MeshData::default();
