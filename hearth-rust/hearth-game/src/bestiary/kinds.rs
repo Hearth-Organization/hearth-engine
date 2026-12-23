@@ -655,6 +655,44 @@ pub(super) fn flyer(b: &mut Body, w: &mut Way, kind: u32) {
 
 /// The sculptor: which kind of body, how it's grown.
 pub(super) fn sculpt(b: &mut Body, w: &mut Way) {
+    shape(b, w);
+    let (st, folk) = (w.f.stage, w.f.body.contains("humanoid") || matches!(w.f.body.as_str(), "beast" | "small-beast" | "reptile" | "dragon" | "giant"));
+    if folk || st < 6 || b.bones.is_empty() || b.lumps.is_empty() {
+        return;
+    }
+    // the signs of a high form on those with no horns or plates to grow: shards that circle it, a halo, spines
+    let (lo, hi) = reach(&b.lumps);
+    let (c, half) = ((lo + hi) / 2.0, (hi - lo) / 2.0);
+    let r = half.x.max(half.y).clamp(0.12, 0.62);
+    let pick = (w.d.unit() * 2.99) as u32;
+    let n = 2 + (st / 4) as usize;
+    if pick != 1 {
+        for k in 0..n {
+            let a = k as f32 / n as f32 * TAU + 0.4;
+            let p = vec3(c.x + a.cos() * r * 1.22, c.y + a.sin() * r * 1.22, mix(lo.z.max(0.0), hi.z, 0.62) + 0.06 * (k as f32 * 2.3).sin());
+            let j = b.bone(Some(0), p);
+            b.slide(j, Z, 0.03, 0.03, k as f32 * 0.19, 1.0);
+            let long = mix(0.05, 0.11, w.t);
+            b.egg(j, if pick == 0 { GLOW } else { ACCENT }, p, vec3(long * 0.30, long * 0.30, long), Quat::from_rotation_z(a) * Quat::from_rotation_y(0.35));
+        }
+    }
+    if pick != 0 && st >= 9 {
+        // a halo over it, flames of light on its rim
+        let (z, q) = (hi.z + 0.06, (r * 0.55).clamp(0.08, 0.26));
+        let j = b.bone(Some(0), vec3(c.x, c.y, z));
+        b.slide(j, Z, 0.012, 0.012, 0.3, 1.0);
+        for k in 0..16 {
+            let at = |k: usize| { let a = k as f32 / 16.0 * TAU; vec3(c.x + a.cos() * q, c.y + a.sin() * q, z) };
+            b.bar(j, GLOW, at(k), at(k + 1), 0.008);
+            if st >= 13 && k % 2 == 0 {
+                let p = at(k);
+                b.horn(j, GLOW, p, p + Z * 0.03, p + Z * mix(0.05, 0.12, w.t), 0.012);
+            }
+        }
+    }
+}
+
+fn shape(b: &mut Body, w: &mut Way) {
     let (f, t) = (w.f, w.t);
     let st = f.stage;
     match f.body.as_str() {

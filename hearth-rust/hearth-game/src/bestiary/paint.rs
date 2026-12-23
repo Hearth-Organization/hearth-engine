@@ -195,6 +195,12 @@ impl Paint {
                 }
             }
         }
+        // (a line's later forms wander from its first colours, unless their name says what they are)
+        if !SAID.iter().any(|q| has(q.0)) && !matches!(f.family.as_str(), "beasts" | "undead" | "goblin-kin") {
+            let turn = hex([0x3aa0d8, 0xe08a28, 0x8a4ac8, 0x3ab878, 0xd84a7a, 0xe0c040, 0x4a58c8, 0xd8d0c0][(d.unit() * 7.99) as usize]);
+            mark = mark.lerp(turn, d.from(0.0, 0.35 + 0.65 * t));
+            main = main.lerp(turn, d.from(0.0, 0.10 + 0.22 * t));
+        }
         let mut lit = if f.body == "spirit" && (f.family == "spirits" || f.track == "Shrine") { 0.40 } else { 0.0 };
         let mut marks: f32 = if f.stage >= 14 { 1.0 } else if f.stage >= 9 { 0.55 } else { 0.0 };
         if has(&["glow", "rune", "spark", "electric", "lantern", "ember", "star", "eclipse", "arcane", "lava", "magma"]) || matches!(f.track.as_str(), "Flame" | "Golem" | "Current") && f.stage > 3 {

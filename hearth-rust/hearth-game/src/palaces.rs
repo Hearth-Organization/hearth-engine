@@ -309,19 +309,21 @@ pub enum Order {
     Wind,
     /// Ruhn Kar: a golden tent of stone.
     Khan,
+    /// Mirescale: a hall inside a dead leviathan's ribs, its skull the door.
+    Mire,
 }
 
 impl Order {
     pub fn named(name: &str) -> Option<Order> {
         use Order::*;
-        Some(match name { "varen" => Varen, "meridia" => Meridia, "silver" => Silver, "sun" => Sun, "crown" => Crown, "dune" => Dune, "coral" => Coral, "salt" => Salt, "moon" => Moon, "star" => Star, "ember" => Ember, "nyx" => Nyx, "jarl" => Jarl, "frost" => Frost, "khaz" => Khaz, "wind" => Wind, "khan" => Khan, _ => return None })
+        Some(match name { "varen" => Varen, "mire" => Mire, "meridia" => Meridia, "silver" => Silver, "sun" => Sun, "crown" => Crown, "dune" => Dune, "coral" => Coral, "salt" => Salt, "moon" => Moon, "star" => Star, "ember" => Ember, "nyx" => Nyx, "jarl" => Jarl, "frost" => Frost, "khaz" => Khaz, "wind" => Wind, "khan" => Khan, _ => return None })
     }
     /// How its city roofs its towers.
     pub fn way(self) -> Way {
         use Order::*;
-        match self { Varen | Silver => Way::Cone, Meridia => Way::Light, Sun | Khan => Way::Onion, Crown | Coral => Way::Dome, Dune | Salt | Khaz => Way::Fire, Moon | Star => Way::Spire, Ember | Nyx => Way::Horn, Jarl | Frost => Way::Hat, Wind => Way::Tiers }
+        match self { Varen | Silver => Way::Cone, Meridia => Way::Light, Sun | Khan => Way::Onion, Crown | Coral => Way::Dome, Dune | Salt | Khaz => Way::Fire, Moon | Star => Way::Spire, Ember | Nyx => Way::Horn, Jarl | Frost => Way::Hat, Wind | Mire => Way::Tiers }
     }
-    pub const ALL: [Order; 17] = [Order::Varen, Order::Meridia, Order::Silver, Order::Sun, Order::Crown, Order::Dune, Order::Coral, Order::Salt, Order::Moon, Order::Star, Order::Ember, Order::Nyx, Order::Jarl, Order::Frost, Order::Khaz, Order::Wind, Order::Khan];
+    pub const ALL: [Order; 18] = [Order::Varen, Order::Mire, Order::Meridia, Order::Silver, Order::Sun, Order::Crown, Order::Dune, Order::Coral, Order::Salt, Order::Moon, Order::Star, Order::Ember, Order::Nyx, Order::Jarl, Order::Frost, Order::Khaz, Order::Wind, Order::Khan];
 }
 
 /// The city's gate, in its own way.
@@ -476,6 +478,79 @@ fn body(b: &mut Builder, o: Order, s: &mut u64) {
                 round_dome(b, v(sd * 46.0, 14.0, t + 7.3), 6.8, 5.0, 28);
             }
             whorl(b, v(0.0, 47.0, t), 8.0, 66.0);
+        }
+        Order::Mire => {
+            // the hall, long and low, its lamps showing between the bones
+            block(b, v(-15.0, 2.0, t), v(15.0, 52.0, t + 13.0), 2, true);
+            for k in 0..3 {
+                eaves(b, v(0.0, 12.0 + k as f32 * 15.0, t + 13.0), 11.0, 2.4, 6.5, 8);
+                lathe(b, LitGlass, v(0.0, 12.0 + k as f32 * 15.0, t + 19.0), &[(1.7, 0.0), (1.7, 2.6), (0.0, 3.4)], 8, true);
+            }
+            let bone = |b: &mut Builder, line: &[Vec3], r0: f32, r1: f32| {
+                let n = line.len() - 1;
+                for (k, w) in line.windows(2).enumerate() {
+                    bar(b, PaleStone, w[0], w[1], mix(r0, r1, k as f32 / n as f32));
+                }
+            };
+            // the spine, rising from the neck and curling down to the tail, a spur on every joint
+            let spine = |u: f32| v(0.0, mix(0.0, 56.0, u), t + 27.0 + 15.0 * (u * PI * 0.95 + 0.12).sin());
+            for k in 0..22 {
+                let (p, q) = (spine(k as f32 / 22.0), spine((k + 1) as f32 / 22.0));
+                bar(b, PaleStone, p, q, 1.5);
+                lathe(b, PaleStone, p - Vec3::Z * 1.5, &[(0.0, 0.0), (1.9, 0.5), (1.9, 2.4), (0.6, 3.2), (0.0, 6.6)], 8, false);
+            }
+            // the ribs, out and round and in at the foot
+            for k in 0..9 {
+                let u = 0.06 + k as f32 * 0.105;
+                let top = spine(u);
+                let wide = 16.0 + 12.0 * (u * PI).sin();
+                for sd in [-1.0f32, 1.0] {
+                    let line: Vec<Vec3> = (0..=11).map(|i| {
+                        let w = i as f32 / 11.0;
+                        let a = w * PI * 0.86;
+                        v(sd * wide * a.sin().powf(0.8), top.y - 3.0 * (w * PI).sin(), top.z - (top.z - t + 1.0) * (1.0 - (a * 1.163).cos()) / 2.0)
+                    }).collect();
+                    bone(b, &line, 1.9, 0.9);
+                }
+            }
+            // the skull at the front, jaws open over the steps: the way in
+            let c = v(0.0, -6.0, t + 17.0);
+            lathe(b, PaleStone, c - Vec3::Z * 6.0, &[(0.0, 0.0), (8.0, 0.4), (11.5, 3.0), (12.5, 7.0), (11.4, 11.0), (8.0, 14.4), (3.5, 16.2), (0.0, 16.6)], 20, true);
+            for sd in [-1.0f32, 1.0] {
+                // eyes, still lit, under heavy brows
+                let e = Fr::round(c, -FRAC_PI_2 + sd * 0.52, 12.35);
+                let ring: Vec<Vec3> = (0..12).map(|i| e.p((i as f32 / 12.0 * TAU).cos() * 2.7, 0.05, 2.6 + (i as f32 / 12.0 * TAU).sin() * 2.1)).collect();
+                for i in 1..11 {
+                    poly(b, LitGlass, &[ring[0], ring[i], ring[i + 1]], e.n);
+                }
+                bone(b, &[e.p(-3.6, 0.3, 4.4), e.p(0.0, 1.5, 5.8), e.p(3.8, 0.3, 4.2)], 1.5, 1.2);
+                // the upper jaw, long and tapering, teeth down it
+                let jaw: Vec<Vec3> = (0..=8).map(|i| { let w = i as f32 / 8.0; v(sd * mix(9.0, 2.0, w * w), mix(-10.0, -34.0, w), t + mix(13.5, 11.5, w)) }).collect();
+                bone(b, &jaw, 3.0, 1.7);
+                for (i, p) in jaw.iter().enumerate().skip(1) {
+                    let long = if i == 6 { 5.6 } else { 3.2 };
+                    lathe(b, PaleStone, *p - Vec3::Z * long, &[(0.0, 0.0), (0.45, long * 0.5), (0.72, long)], 6, true);
+                }
+                // the lower one, lying along the stairs
+                let low: Vec<Vec3> = (0..=8).map(|i| { let w = i as f32 / 8.0; v(sd * mix(11.5, 7.0, w * w), mix(-6.0, -31.0, w), t + 0.6 + 6.0 * (1.0 - w).powi(3)) }).collect();
+                bone(b, &low, 1.9, 1.3);
+                for p in low.iter().skip(2) {
+                    lathe(b, PaleStone, *p + Vec3::Z * 0.6, &[(0.62, 0.0), (0.40, 1.2), (0.0, 2.7)], 6, true);
+                }
+                // horns swept back from the brow
+                let h: Vec<Vec3> = (0..=8).map(|i| { let w = i as f32 / 8.0; c + v(sd * (8.0 + 15.0 * w), 2.0 + 13.0 * w * w, 7.0 + 17.0 * w - 3.0 * w * w) }).collect();
+                bone(b, &h, 2.4, 0.5);
+            }
+            // (the snout's top joins them)
+            for i in 0..6 {
+                let w = i as f32 / 6.0;
+                bar(b, PaleStone, v(0.0, mix(-12.0, -31.0, w), t + mix(18.0, 13.0, w)), v(0.0, mix(-12.0, -31.0, w + 0.17), t + mix(18.0, 13.0, w + 0.17)), mix(4.6, 2.6, w));
+            }
+            // lantern towers in the marsh's own way at the four corners, the tallest behind
+            for (x, y, r, h) in [(-38.0f32, 4.0f32, 4.6f32, 24.0f32), (38.0, 4.0, 4.6, 28.0), (-36.0, 48.0, 5.2, 38.0), (36.0, 48.0, 5.8, 50.0)] {
+                tower(b, v(x, y, t), r, h, 16.0, Top::Plain, true, 24, s);
+            }
+            portal(b, &front.at(0.0, 2.2, 0.0), 4.4, 5.2, 3);
         }
         Order::Salt => {
             block(b, v(-30.0, -2.0, t), v(30.0, 46.0, t + 12.0), 1, false);
