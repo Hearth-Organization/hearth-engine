@@ -12,6 +12,7 @@ mod fit;
 pub mod vrm;
 pub mod shape;
 pub mod face;
+pub mod garments;
 pub mod sculpt;
 pub mod colors;
 pub mod hair;

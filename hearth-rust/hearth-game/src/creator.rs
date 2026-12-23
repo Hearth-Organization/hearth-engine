@@ -1363,6 +1363,26 @@ impl Hero {
         Ok(file)
     }
 
+    /// The character with the whole cut wardrobe on instead of an outfit (`hearth_charmaker::garments`: every garment a
+    /// part of its own, `names` or all of them), for people who each wear some of it. `c.outfit`: `skin:<file>|<file>`,
+    /// characters on the same body with the skin this one's own clothes hid.
+    pub fn with_wardrobe(c: &Character, man: bool, names: &[&str]) -> Result<ModelFile, String> {
+        let read = |p: &Path| hearth_assets::load(p).map_err(|e| format!("{}: {e}", p.display()));
+        let mut file = read(Path::new(&c.base))?;
+        if let Some(h) = c.hair.strip_prefix("file:") {
+            hearth_charmaker::hair_parts::transplant(&mut file, &read(Path::new(h))?)?;
+        }
+        for p in c.outfit.strip_prefix("skin:").into_iter().flat_map(|l| l.split('|')) {
+            hearth_charmaker::garments::whole_skin(&mut file, &read(Path::new(p))?);
+        }
+        hearth_charmaker::extras::apply(&mut file, &hearth_charmaker::extras::Extras::from_spec(&c.extras));
+        let mut file = shape::reshape(&file, &shape::Body::from_spec(&c.body));
+        if hearth_charmaker::garments::put_on(&mut file, man, names).is_empty() {
+            return Err("no clothes could be cut for this body".into());
+        }
+        Ok(file)
+    }
+
     pub fn from_model(r: &mut Renderer, file: ModelFile, c: &Character) -> Result<Hero, String> {
         let built = stand(r, file, &c.hidden.iter().cloned().collect(), Look::Anime, &mut Default::default());
         Hero::of(built)
