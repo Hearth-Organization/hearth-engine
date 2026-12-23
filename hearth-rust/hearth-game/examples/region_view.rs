@@ -1213,8 +1213,11 @@ fn load(path: &std::path::Path) -> Land {
         let Some(made) = l.made() else { continue };
         let r = made.radius as f64 * 1.25;
         let mut best = (f64::MAX, [l.at[0] * FT, l.at[1] * FT]);
-        for step in 0..900 {
+        for step in 0..9000 {
             let (a, d) = (step as f64 * 2.399, 9.0 * (step as f64).sqrt());
+            if d * 0.03 > best.0 {
+                break;
+            }
             let p = [l.at[0] * FT + a.cos() * d, l.at[1] * FT + a.sin() * d];
             let h = land.height(p[0], p[1]);
             let clear = land.towns.iter().all(|t| ((p[0] - t.at[0] * FT).powi(2) + (p[1] - t.at[1] * FT).powi(2)).sqrt() > t.radius * FT * 1.12 + r)
@@ -2042,7 +2045,7 @@ impl Ground {
             let d = ((x - t.at[0] * FT).powi(2) + (y - t.at[1] * FT).powi(2)).sqrt() / (t.radius * FT);
             if t.walls && d < 1.0 {
                 walled = true;
-                let pave = if d < 0.12 { 1.0 } else { ((fbm(x / 14.0, y / 14.0, 173, 3) - 0.35) * 3.0).clamp(0.0, 1.0) };
+                let pave = if self.look.northern { 0.0 } else if d < 0.12 { 1.0 } else { ((fbm(x / 14.0, y / 14.0, 173, 3) - 0.35) * 3.0).clamp(0.0, 1.0) };
                 // (in the north, snow between the houses)
                 blend(w, if self.look.northern { SNOW } else { TRACK }, 0.9 * (1.0 - pave));
                 blend(w, COBBLE, 0.9 * pave);
@@ -2849,7 +2852,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             let again = (i / made.spots.len()) as f32;
             let p = at.transform_point3(p) + Vec3::new((i as f32 * 2.4).cos(), (i as f32 * 2.4).sin(), 0.0) * again * 1.8;
             let floor = p.z - at.w_axis.z > 0.1;
-            monsters.push(monsters::Place { form: name.to_string(), at: p, yaw: yaw + turn, range: if floor || i * 3 < n { 0.0 } else { made.radius * 0.35 }, floor });
+            monsters.push(monsters::Place { range: if floor || i * 3 < n { 0.0 } else { made.radius * 0.35 }, floor, ..monsters::Place::new(name, p, yaw + turn) });
         }
     }
     for w in &land.f.wilds {
@@ -2862,7 +2865,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                     let (x, y) = (w.at[0] * FT + a.cos() * d, w.at[1] * FT + a.sin() * d);
                     let z = gz(x, y);
                     if land.water_level_near(x, y).is_none_or(|l| land.height(x, y) > l + 0.4) {
-                        monsters.push(monsters::Place { form: name.clone(), at: Vec3::new(x as f32, y as f32, z), yaw: a as f32 * 3.0, range: (w.radius * FT * 0.25).min(45.0) as f32, floor: false });
+                        monsters.push(monsters::Place { range: (w.radius * FT * 0.25).min(45.0) as f32, ..monsters::Place::new(name, Vec3::new(x as f32, y as f32, z), a as f32 * 3.0) });
                         break;
                     }
                 }
@@ -4798,6 +4801,12 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
     // Every town's people: counted from its homes, as many out as the hour has. A castle's household besides: a great
     // palace has some 420 living in it (the watch, the court, the kitchens and stables), a hold or a keep 90 to its size.
     let mut folk = people::People::default();
+    let forms = {
+        // (the list of forms: MONSTERS=file, or beside the regions, or the game's own place for it)
+        let near = path.parent().unwrap_or(std::path::Path::new("."));
+        let file = std::env::var("MONSTERS").map(std::path::PathBuf::from).ok().or_else(|| [near.join("monsters.json"), near.join("../../monsters.json")].into_iter().find(|p| p.exists()));
+        file.ok_or("no list of monsters".to_string()).and_then(|f| monsters::forms(&f))
+    };
     if let Ok(f) = std::env::var("PEOPLE") {
         let hour = match land.f.time.as_str() { "evening" => 19.0, "sunset" => 18.0, "night" => 23.0, "morning" => 8.0, _ => 13.0 };
         let on = |x: f64, y: f64| Vec3::new(x as f32, y as f32, stand(x, y) + 0.03);
@@ -4892,7 +4901,9 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             eprintln!("{}: {} homes, {living} people ({} of them the castle's); {} out at {hour:.0}:00, {} of them at market, at court and on watch", t.name, homes[ti], household[ti], out.max(busy[ti]), busy[ti]);
             strollers.push(out.saturating_sub(busy[ti]));
         }
-        match people::People::gather(&mut r, &f, &land.f.continent, &hearth_game::folk::land(&land.f.continent, &land.f.name), land.towns.first().map(|t| t.seed).unwrap_or(1), &standing, std::mem::take(&mut rounds), streets, &strollers) {
+        // (monsters that have grown into people are dressed with everyone else)
+        let strangers = forms.as_ref().map(|f| monsters::people_among(f, &mut monsters)).unwrap_or_default();
+        match people::People::gather(&mut r, &f, &land.f.continent, &hearth_game::folk::land(&land.f.continent, &land.f.name), land.towns.first().map(|t| t.seed).unwrap_or(1), &standing, std::mem::take(&mut rounds), streets, &strollers, &strangers) {
             Ok(p) => {
                 eprintln!("{} people are out ({:.0} s)", p.count(), t0.elapsed().as_secs_f32());
                 folk = p;
@@ -4901,10 +4912,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         }
     }
     if !monsters.is_empty() && std::env::var("MONSTERS").as_deref() != Ok("0") {
-        // (the list of forms: MONSTERS=file, or beside the regions, or the game's own place for it)
-        let near = path.parent().unwrap_or(std::path::Path::new("."));
-        let file = std::env::var("MONSTERS").map(std::path::PathBuf::from).ok().or_else(|| [near.join("monsters.json"), near.join("../../monsters.json")].into_iter().find(|p| p.exists()));
-        match file.ok_or("no list of monsters".to_string()).and_then(|f| monsters::Horde::gather(&mut r, &f, std::mem::take(&mut monsters))) {
+        match forms.clone().and_then(|f| monsters::Horde::gather(&mut r, &f, std::mem::take(&mut monsters))) {
             Ok(h) => {
                 let (n, k) = h.count();
                 eprintln!("{n} monsters of {k} forms ({:.0} s)", t0.elapsed().as_secs_f32());

@@ -54,6 +54,16 @@ struct Make {
     fires: Vec<Vec3>,
 }
 
+/// The last `n` corners of a mesh all take their colour from one spot of the picture, `off` from the usual one.
+fn plain(m: &mut hearth_render::MeshData, n: usize, off: f32) {
+    let from = m.vertices.len() - n;
+    m.vertices[from..].iter_mut().for_each(|v| v.uv = [SPOT[0] + off, SPOT[1] + off * 0.7]);
+}
+/// A spot in the middle of a stone, a tile or a pane, away from the lines between them.
+const SPOT: [f32; 2] = [0.375, 0.125];
+/// The brightest of a lit window: flames are all this.
+const PANE: [f32; 2] = [0.75, 0.6875];
+
 fn round(a: f32, r: f32) -> Vec3 {
     vec3(a.cos() * r, a.sin() * r, 0.0)
 }
@@ -90,6 +100,9 @@ impl Make {
                             m = -m;
                         }
                         self.b.tri(s, a, q, e, m.normalize_or(Vec3::Z));
+                        // (one spot of its picture to a face: each a shade of its own, no courses of masonry on it)
+                        let k = (a.x * 91.7 + a.y * 57.3 + a.z * 33.1).fract().abs() - 0.5;
+                        plain(self.b.mesh(s), 3, k * 0.06);
                     }
                 }
             }
@@ -150,6 +163,7 @@ impl Make {
     fn skull(&mut self, c: Vec3, r: f32, yaw: f32, horned: bool) {
         let s = Surface::PaleStone;
         let (f, side) = (round(yaw, 1.0), round(yaw + FRAC_PI_2, 1.0));
+        let was = self.b.mesh(s).vertices.len();
         dome(&mut self.b, s, c, r, 0.95, 10);
         self.b.cyl(s, c - Vec3::Z * r * 0.55, r * 0.90, r * 0.56, 10, false);
         self.b.boxr(s, c + f * r * 0.55 - Vec3::Z * r * 0.72, vec3(r * 0.8, r * 0.9, r * 0.5), Quat::from_rotation_z(yaw));
@@ -161,16 +175,21 @@ impl Make {
                 bar(&mut self.b, s, q, e, r * 0.20);
             }
         }
+        let m = self.b.mesh(s);
+        let n = m.vertices.len() - was;
+        plain(m, n, 0.0);
     }
 
     /// Tongues of flame.
     fn flame(&mut self, c: Vec3, r: f32, h: f32) {
+        let was = self.b.mesh(Surface::LitGlass).vertices.len();
         for k in 0..6 {
             let a = k as f32 * 2.4;
             let q = if k == 0 { 0.0 } else { r * 0.55 };
             let (x, tall) = (self.r(0.55, 0.85), if k == 0 { h } else { h * self.r(0.45, 0.8) });
             self.b.cone(Surface::LitGlass, c + round(a, q), r * x, tall, 6);
         }
+        self.b.mesh(Surface::LitGlass).vertices[was..].iter_mut().for_each(|v| v.uv = PANE);
     }
 
     fn torch(&mut self, p: Vec3, h: f32) {
@@ -447,7 +466,11 @@ impl Make {
         self.b.cyl(Surface::Frame, c - Vec3::Z * 0.3, h * 0.12, h * 0.8 + 0.3, 12, false);
         self.b.cone(Surface::Frame, c - Vec3::Z * 0.1, h * 0.19, h * 0.4, 12);
         let top = c + Vec3::Z * h * 0.74;
+        let was = self.b.mesh(s).vertices.len();
         dome(&mut self.b, s, top, r, 0.62, 22);
+        let m = self.b.mesh(s);
+        let n = m.vertices.len() - was;
+        plain(m, n, 0.0);
         // its gills
         for k in 0..18 {
             let a = k as f32 / 18.0 * TAU;
@@ -900,6 +923,10 @@ pub fn lair(kind: Kind, seed: u64, size: f32) -> Lair {
             r
         }
     };
+    if matches!(kind, Kind::Pit | Kind::Ruin) {
+        // (what burns there is one light, not a window)
+        m.b.mesh(Surface::LitGlass).vertices.iter_mut().for_each(|v| v.uv = PANE);
+    }
     Lair { building: m.b.finish(), tints: tints.into_iter().collect(), spots: m.spots, fires: m.fires, radius }
 }
 
@@ -931,6 +958,19 @@ impl Make {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_one_spot_is_no_line_between_stones() {
+        let p = crate::town::Pictures::make(256);
+        for (s, rgba) in &p.pictures {
+            let at = |u: f32, v: f32| { let (x, y) = ((u.rem_euclid(1.0) * p.size as f32) as usize, (v.rem_euclid(1.0) * p.size as f32) as usize); let o = (y * p.size as usize + x) * 4; rgba[o] as f32 + rgba[o + 1] as f32 + rgba[o + 2] as f32 };
+            let mean = (0..4096).map(|i| at((i % 64) as f32 / 64.0, (i / 64) as f32 / 64.0)).sum::<f32>() / 4096.0;
+            let here = if *s == Surface::LitGlass { at(PANE[0], PANE[1]) } else { at(SPOT[0], SPOT[1]) };
+            if matches!(s, Surface::Stone | Surface::LitGlass | Surface::PaleStone | Surface::Terracotta | Surface::Slate) {
+                assert!(here > mean * 0.85, "{s:?}: the spot is dark");
+            }
+        }
+    }
 
     #[test]
     fn every_lair_is_whole_with_room_for_its_own() {

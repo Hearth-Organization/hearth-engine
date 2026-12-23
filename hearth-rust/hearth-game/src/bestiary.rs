@@ -8,7 +8,10 @@
 mod folk;
 mod kinds;
 mod paint;
+mod person;
 mod small;
+
+pub use person::{Like, person, wings};
 
 use glam::{Mat4, Quat, UVec3, Vec2, Vec3, vec3};
 use hearth_render::{BakedFrames, MeshData, Vertex};

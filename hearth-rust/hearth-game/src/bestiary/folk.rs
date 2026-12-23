@@ -484,6 +484,7 @@ pub(super) fn folk(w: &Way) -> Two {
         "Kin" | "Pack" | "Tails" | "Shrine" | "Moonhop" => Two { head: 0.18, broad: 0.15, legs: 0.44, arms: 0.45, hunch: 0.2, limb: 0.045, wears: wears.max(2), holds: or(2), face: Face::Fox, ..PERSON },
         "Sky" => Two { head: 0.19, broad: 0.10, belly: 0.085, legs: 0.44, arms: 0.36, hunch: 0.2, limb: 0.034, wears: wears.max(2), face: Face::Bird, ..PERSON },
         "Horn" | "Blade" | "Hive" | "Silk" | "Dust" | "Colony" | "Stinger" | "Shell" => Two { broad: 0.15, belly: 0.09, legs: 0.44, arms: 0.45, limb: 0.042, wears: wears.max(2), holds: or(arms), face: Face::Bug, ..PERSON },
+        "Gravemage" | "Bone" => Two { broad: 0.125, belly: 0.08, legs: 0.48, arms: 0.45, hunch: 0.15, limb: 0.046, wears: 4, holds: 5, bony: true, face: Face::Skull, ..PERSON },
         "Earth" => Two { head: 0.12, broad: 0.22, belly: 0.15, legs: 0.34, arms: 0.52, hunch: 0.4, limb: 0.068, wears: 0, rocky: true, face: Face::Hollow, ..PERSON },
         _ => Two { wears: if magic || t > 0.5 && t < 0.7 { 4 } else { wears.max(2) }, holds: or(arms.max(2)), ..PERSON },
     };
