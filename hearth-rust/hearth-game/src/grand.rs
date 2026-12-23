@@ -368,7 +368,7 @@ fn lancet(b: &mut Builder, f: &Fr, x: f32, z: f32, w: f32, h: f32, trim: Surface
 /// A gold finial: a stem, a ball, a ring under it and a long point; `h` tall.
 fn finial(b: &mut Builder, c: Vec3, h: f32) {
     let w = h * 0.085;
-    lathe(b, Gold, c, &[(w * 0.75, -h * 0.06), (w * 0.45, h * 0.1), (w * 0.45, h * 0.2), (w * 0.95, h * 0.22), (w * 0.95, h * 0.25), (w * 0.5, h * 0.27), (w * 1.0, h * 0.33), (w * 1.35, h * 0.39), (w * 1.0, h * 0.45), (w * 0.35, h * 0.5), (w * 0.22, h * 0.7), (0.0, h)], if h > 2.5 { 8 } else { 5 }, false);
+    lathe(b, Gold, c, &[(w * 0.75, -h * 0.06), (w * 0.45, h * 0.1), (w * 0.45, h * 0.2), (w * 0.95, h * 0.22), (w * 0.95, h * 0.25), (w * 0.5, h * 0.27), (w * 1.0, h * 0.33), (w * 1.35, h * 0.39), (w * 1.0, h * 0.45), (w * 0.35, h * 0.5), (w * 0.22, h * 0.7), (0.0, h)], if h > 3.5 { 8 } else { 5 }, false);
 }
 
 /// The slate cone on a round tower: a flared foot, a steep curve to the point, boards under its eaves and a gold
@@ -451,7 +451,7 @@ fn pitched(b: &mut Builder, f: &Fr, x: (f32, f32), half: f32, z: f32, rise: f32,
     }
     let top = z + rise + 0.25;
     fbox(b, Gold, f, (xa, xb), (-0.16, 0.16), (top - 0.25, top + 0.14));
-    let n = ((xb - xa) / 1.3) as u32;
+    let n = ((xb - xa) / 1.7) as u32;
     for i in 0..=n {
         let p = f.p(xa + 0.1 + (xb - xa - 0.2) * i as f32 / n.max(1) as f32, 0.0, top + 0.1);
         lathe(b, Gold, p, &[(0.13, 0.0), (0.05, 0.35), (0.12, 0.5), (0.0, 0.95)], 4, true);
@@ -1075,7 +1075,7 @@ fn arcade(b: &mut Builder, a: Vec3, c: Vec3, h: f32, bay: f32, edge: Edge, lit: 
             fbox(b, PaleStone, &f, (x - 0.16, x + 0.16), (-0.1, 0.30), (top - 0.80, top - 0.41));
         }
         match edge {
-            Edge::Balusters => balustrade(b, f.p(x0 + 0.42, 0.05, top + 0.1), f.p(x1 - 0.42, 0.05, top + 0.1), 1.15, 0.72, 5),
+            Edge::Balusters => balustrade(b, f.p(x0 + 0.42, 0.05, top + 0.1), f.p(x1 - 0.42, 0.05, top + 0.1), 1.15, 0.85, 5),
             Edge::Crenels => {
                 fbox(b, PaleStone, &f, (x0, x1), (-0.15, 0.42), (top + 0.1, top + 1.0));
                 let m = (bw / 1.9).round().max(1.0) as u32;
@@ -1498,7 +1498,7 @@ fn hall(b: &mut Builder, f: &Fr, x: (f32, f32), half: f32, z: (f32, f32), rise: 
             }
             lancet(b, &g, m, z0 + low + 1.3, bw * 0.46, h - low - 2.6, PaleStone);
             // small blind arches under the cornice
-            let n = (bw / 0.9) as u32;
+            let n = (bw / 1.2) as u32;
             for j in 0..n {
                 let xx = m - bw / 2.0 + (j as f32 + 0.5) * bw / n as f32;
                 fbox(b, PaleStone, &g, (xx - 0.14, xx + 0.14), (-0.1, 0.30), (z1 - 1.1, z1 - 0.65));
@@ -1564,7 +1564,7 @@ fn rose_small(b: &mut Builder, f: &Fr, x: f32, z: f32, r: f32) {
     ring(b, Gold, f, x, z, (r * 0.90, r * 0.99), (0.0, 0.26), segs);
     for k in 0..6 {
         let a = (k as f32 + 0.5) / 6.0 * TAU;
-        ring(b, Gold, f, x + a.cos() * r * 0.58, z + a.sin() * r * 0.58, (r * 0.22, r * 0.29), (0.05, 0.18), 10);
+        ring(b, Gold, f, x + a.cos() * r * 0.58, z + a.sin() * r * 0.58, (r * 0.22, r * 0.29), (0.05, 0.18), 8);
     }
     ring(b, Gold, f, x, z, (r * 0.18, r * 0.27), (0.05, 0.2), 10);
 }
