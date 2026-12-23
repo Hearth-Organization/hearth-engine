@@ -213,6 +213,8 @@ struct Built {
     parts: Vec<(MeshId, Material, Vec<Mat4>)>,
     /// Which of them are too small to see from across a room (lashes, brows, the eyes' lines and shine, the mouth).
     small: Vec<bool>,
+    /// Their simpler versions for far off, finest first.
+    simpler: Vec<Vec<MeshId>>,
     /// Parts that don't bend, each at its node's place.
     still: Vec<(MeshId, Material, Mat4)>,
     upright: Mat4,
@@ -1033,6 +1035,7 @@ fn stand(r: &mut Renderer, file: ModelFile, hidden: &std::collections::BTreeSet<
     let flat = up.flat_parts();
     let mut skins = Vec::new();
     let mut small = Vec::new();
+    let mut simpler = Vec::new();
     let mut still_nodes = Vec::new();
     let mut parts = Vec::new();
     let mut still = Vec::new();
@@ -1119,6 +1122,7 @@ fn stand(r: &mut Renderer, file: ModelFile, hidden: &std::collections::BTreeSet<
         match file.nodes[node].skin {
             Some(s) => {
                 skins.push(s);
+                simpler.push(up.simpler(k, pi).to_vec());
                 small.push(["lash", "brow", "eyeline", "highlight", "mouth"].iter().any(|w| name.contains(w)));
                 parts.push((m.mesh, mat, crate::vrm::bones(file, s, &world)));
             }
@@ -1138,7 +1142,31 @@ fn stand(r: &mut Renderer, file: ModelFile, hidden: &std::collections::BTreeSet<
     light.images.clear();
     light.meshes.clear();
     let live = Live { wings, hips, chest, spine, file: light, rest, pose: locals, moved, springs, skins, still_nodes, time: 0.0, last_spin: None };
-    Built { parts, small, still, upright, gpu, live: Some(live), head }
+    Built { parts, small, simpler, still, upright, gpu, live: Some(live), head }
+}
+
+/// A look worn by a crowd (`Hero::for_crowds`).
+pub struct CrowdLook {
+    /// Clip 0 stands, clip 1 walks (the same rows in each): one for each skeleton its parts use.
+    pub moves: Vec<hearth_render::BakedFrames>,
+    /// Which of the character's skins each is for.
+    pub skins: Vec<usize>,
+    pub parts: Vec<CrowdPart>,
+    pub upright: Mat4,
+    /// The walk's speed (metres a second) and how far one loop goes.
+    pub walk: f32,
+    pub length: f32,
+}
+
+pub struct CrowdPart {
+    pub mesh: MeshId,
+    /// Simpler versions, finest first.
+    pub simpler: Vec<MeshId>,
+    pub material: Material,
+    /// Too small to see from across a room.
+    pub small: bool,
+    /// Which of `CrowdLook::moves` bends it.
+    pub moves: usize,
 }
 
 /// A character from the creator out in the game: dressed and drawn as the creator draws her, standing, walking or
@@ -1193,9 +1221,75 @@ impl Hero {
         let live = self.built.live.as_ref().ok_or("the character has no bones")?;
         let file = live.file.clone();
         let copy = Live { springs: crate::vrm::Springs::new(&live.file, &live.pose), rest: live.rest.clone(), pose: live.pose.clone(), moved: live.moved, skins: live.skins.clone(), still_nodes: live.still_nodes.clone(), hips: live.hips, chest: live.chest, spine: live.spine, wings: live.wings.clone(), time: begin * 40.0, last_spin: None, file };
-        let mut h = Hero::of(Built { parts: self.built.parts.clone(), small: self.built.small.clone(), still: self.built.still.clone(), upright: self.built.upright, gpu: Default::default(), live: Some(copy), head: self.built.head })?;
+        let mut h = Hero::of(Built { parts: self.built.parts.clone(), small: self.built.small.clone(), simpler: self.built.simpler.clone(), still: self.built.still.clone(), upright: self.built.upright, gpu: Default::default(), live: Some(copy), head: self.built.head })?;
         h.phase = begin;
         Ok(h)
+    }
+
+    /// This look as a crowd wears it: its walk and its way of standing recorded bone by bone, so the graphics card can
+    /// play them on any number of people by itself.
+    pub fn for_crowds(&self) -> Result<CrowdLook, String> {
+        let mut h = self.twin(0.0)?;
+        let skins = h.built.live.as_ref().map(|l| l.skins.clone()).ok_or("the character has no bones")?;
+        let (walk, _) = h.speeds();
+        let length = h.strides.length(false);
+        let mut different = skins.clone();
+        different.sort_unstable();
+        different.dedup();
+        let one = |s: usize| skins.iter().position(|x| *x == s).unwrap_or(0);
+        let mut record = |h: &mut Hero, frames: usize, dt: f32, speed: f32| -> Vec<Vec<Vec<Mat4>>> {
+            let mut out = vec![Vec::with_capacity(frames); different.len()];
+            for _ in 0..frames {
+                for (o, s) in out.iter_mut().zip(&different) {
+                    o.push(h.built.parts[one(*s)].2.clone());
+                }
+                h.step(dt, speed, 0.0);
+            }
+            out
+        };
+        // standing: a whole breath
+        let fps = hearth_render::crowd::BAKE_FPS;
+        for _ in 0..60 {
+            h.step(1.0 / 30.0, 0.0, 0.0);
+        }
+        let breath = (std::f32::consts::TAU / 1.5 * fps).round() as usize;
+        let still = record(&mut h, breath, 1.0 / fps, 0.0);
+        // walking: a whole loop, after a few to get the hair and clothes swinging
+        let steps = (length / walk * fps).round().max(2.0) as usize;
+        let dt = length / walk / steps as f32;
+        h.phase = 0.0;
+        for _ in 0..steps * 4 {
+            h.step(dt, walk, 0.0);
+        }
+        let going = record(&mut h, steps, dt, walk);
+        let mut moves = Vec::new();
+        for ((s, a), b) in different.iter().zip(still).zip(going) {
+            let mut f = hearth_render::BakedFrames::new(a[0].len());
+            f.push_clip("stand", a)?;
+            f.push_clip("walk", b)?;
+            moves.push((*s, f));
+        }
+        let parts = h
+            .built
+            .parts
+            .iter()
+            .enumerate()
+            .map(|(i, (mesh, material, _))| CrowdPart { mesh: *mesh, simpler: h.built.simpler[i].clone(), material: *material, small: h.built.small[i], moves: different.iter().position(|s| *s == skins[i]).unwrap_or(0) })
+            .collect();
+        Ok(CrowdLook { skins: moves.iter().map(|m| m.0).collect(), moves: moves.into_iter().map(|(_, f)| f).collect(), parts, upright: self.built.upright, walk, length })
+    }
+
+    /// Takes over from a crowd's copy: `phase` through the walk's loop, walking or standing.
+    pub fn take_over(&mut self, phase: f32, walking: bool) {
+        self.phase = phase;
+        self.going = if walking { 1.0 } else { 0.0 };
+        self.running = 0.0;
+        self.settled = false;
+    }
+
+    /// How far through the walk's loop (0 to 1).
+    pub fn phase(&self) -> f32 {
+        self.phase
     }
 
     /// How fast she goes at an easy walk, and at a run (metres a second).

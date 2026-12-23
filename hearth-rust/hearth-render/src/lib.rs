@@ -1042,10 +1042,18 @@ pub fn mirror_height(scene: &Scene) -> Option<f32> {
         let d = (glam::Vec2::new(eye.x, eye.y) - w.center.truncate()).abs() - glam::Vec2::from(w.size) * 0.5;
         d.max(glam::Vec2::ZERO).length()
     };
+    // Water out of the picture, or a small stretch of it far off, isn't worth drawing everything twice for. (The
+    // picture taken as wide as the widest screens; its waves are allowed for.)
+    let planes = instancing::frustum_planes(scene.camera.view_proj(2.4));
+    let in_sight = |w: &Water| {
+        let half = Vec3::new(w.size[0] * 0.5, w.size[1] * 0.5, w.waves + 0.5);
+        let seen = planes.iter().all(|p| p.truncate().dot(w.center) + p.truncate().abs().dot(half) + p.w >= 0.0);
+        seen && (away(w) < 450.0 || away(w) < (w.size[0] * w.size[1]).sqrt() * 3.0)
+    };
     scene
         .water
         .iter()
-        .filter(|w| w.planar && eye.z > w.center.z + 0.05)
+        .filter(|w| w.planar && eye.z > w.center.z + 0.05 && in_sight(w))
         .min_by(|a, b| (away(a) - (a.size[0] * a.size[1]).sqrt() * 1e-3).total_cmp(&(away(b) - (b.size[0] * b.size[1]).sqrt() * 1e-3)))
         .map(|w| w.center.z)
 }

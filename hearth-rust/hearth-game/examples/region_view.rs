@@ -2730,6 +2730,8 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         specs.iter().map(hearth_game::town::house).collect()
     };
     let mut house_count = 0;
+    let mut homes: Vec<usize> = vec![0; land.towns.len()];
+    let mut posts: Vec<([f64; 2], f64)> = Vec::new();
     for t in &land.towns {
         let (cx, cy) = (t.at[0] * FT, t.at[1] * FT);
         let rad = t.radius * FT;
@@ -2852,6 +2854,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                             built.add_tinted(&houses[k], tr, spec.shutter_tint, spec.awning_tint);
                         }
                         house_count += 1;
+                        homes[land.towns.iter().position(|q| std::ptr::eq(q, t)).unwrap_or(0)] += 1;
                     }
                     }
                     s += spec.width as f64 + gap;
@@ -2925,6 +2928,9 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                     };
                     built.add(&tower, Mat4::from_translation(Vec3::new(a[0] as f32, a[1] as f32, za)));
                 }
+            }
+            if t.crown > 0.0 {
+                posts.extend(gates.iter().map(|(g, a)| (*g, *a)));
             }
             for (g, ang) in &gates {
                 let z = gz(g[0], g[1]);
@@ -3151,7 +3157,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
     let mut goods = hearth_game::market::Goods::default();
     let mut stall_lights: Vec<Vec3> = Vec::new();
     // where people stand (and which way they face) and walk
-    let mut standing: Vec<(Vec3, f32)> = Vec::new();
+    let mut standing: Vec<people::Stand> = Vec::new();
     let mut rounds: Vec<(Vec<Vec3>, usize)> = Vec::new();
     {
         use hearth_game::market as mk;
@@ -3192,10 +3198,10 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 stall_lights.push(at.transform_point3(mk::LIGHT));
                 // its seller, and at some a buyer or two
                 let face = (way[1].atan2(way[0]) + r(3) * 0.09) as f32;
-                standing.push((at.transform_point3(Vec3::new(r(21) as f32 * 1.2, 0.22, 0.0)), face));
+                standing.push(people::Stand { at: at.transform_point3(Vec3::new(r(21) as f32 * 1.2, 0.22, 0.0)), yaw: face, guard: false });
                 for (k, x) in [(22u64, -0.7f32), (23, 0.75)] {
                     if r(k) > 0.12 {
-                        standing.push((at.transform_point3(Vec3::new(x + r(k + 5) as f32 * 0.4, -1.72, 0.0)), face + std::f32::consts::PI));
+                        standing.push(people::Stand { at: at.transform_point3(Vec3::new(x + r(k + 5) as f32 * 0.4, -1.72, 0.0)), yaw: face + std::f32::consts::PI, guard: false });
                     }
                 }
                 // something standing in the gap beside it
@@ -4405,13 +4411,61 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         eprintln!("{} is dressed ({:.0} s)", c.name, t0.elapsed().as_secs_f32());
         h
     });
-    let mut folk = match std::env::var("PEOPLE") {
-        Ok(f) if !standing.is_empty() => people::People::gather(&mut r, &f, &standing, &rounds).unwrap_or_else(|e| {
-            eprintln!("no townspeople: {e}");
-            Default::default()
-        }),
-        _ => people::People::default(),
-    };
+    // The town's people: counted from its homes, as many out as the hour has.
+    let mut folk = people::People::default();
+    if let (Ok(f), Some((ti, t))) = (std::env::var("PEOPLE"), land.towns.iter().enumerate().find(|(_, t)| t.crown > 0.0)) {
+        let hour = match land.f.time.as_str() { "evening" => 19.0, "sunset" => 18.0, "night" => 23.0, "morning" => 8.0, _ => 13.0 };
+        let castle: usize = land.castles.iter().filter(|c| ((c.at[0] - t.at[0]).powi(2) + (c.at[1] - t.at[1]).powi(2)).sqrt() < t.radius).map(|c| if c.grand { 420 } else { 90 }).sum();
+        let living = (homes[ti] as f32 * people::IN_A_HOME) as usize + castle;
+        let out = (living as f32 * people::out_of_doors(hour)) as usize;
+        let on = |x: f64, y: f64| Vec3::new(x as f32, y as f32, stand(x, y) + 0.03);
+        // the watch: two each side of every gate, a pair at each end of the great bridges, the castle's gate
+        for (g, a) in &posts {
+            let (ax, ay) = (a.cos(), a.sin());
+            for (along, side) in [(8.5, 4.6), (8.5, -4.6), (-8.5, 4.6), (-8.5, -4.6)] {
+                let p = on(g[0] + ax * along - ay * side, g[1] + ay * along + ax * side);
+                standing.push(people::Stand { at: p, yaw: ((ay * along) as f32).atan2((ax * along) as f32), guard: true });
+            }
+        }
+        for (at, len, wide) in &decks {
+            for (x, way) in [(1.6f32, -1.0f32), (len - 1.6, 1.0)] {
+                for side in [-1.0f32, 1.0] {
+                    let p = at.transform_point3(Vec3::new(x, side * (wide / 2.0 - 1.2), 0.0));
+                    let on_way = at.transform_vector3(Vec3::X * way);
+                    standing.push(people::Stand { at: on(p.x as f64, p.y as f64), yaw: on_way.y.atan2(on_way.x), guard: true });
+                }
+            }
+        }
+        let streets: Vec<people::Street> = land
+            .roads
+            .iter()
+            .filter(|(_, r, _)| r.kind != "dirt")
+            .filter_map(|(l, r, _)| {
+                // (the part in the town and a little way out of its gates)
+                let mut line = Vec::new();
+                let mut s = 0.0;
+                while s <= l.len() {
+                    let (p, _) = l.at(s);
+                    let off = ((p[0] - t.at[0] * FT).powi(2) + (p[1] - t.at[1] * FT).powi(2)).sqrt();
+                    if off < t.radius * FT + 130.0 {
+                        line.push(glam::Vec2::new(p[0] as f32, p[1] as f32));
+                    } else if !line.is_empty() {
+                        break;
+                    }
+                    s += 2.0;
+                }
+                (line.len() > 6).then(|| people::Street::new(line, (r.width * FT) as f32))
+            })
+            .collect();
+        let busy = standing.len() + rounds.iter().map(|r| r.1).sum::<usize>();
+        match people::People::gather(&mut r, &f, &standing, std::mem::take(&mut rounds), streets, out.saturating_sub(busy)) {
+            Ok(p) => {
+                eprintln!("{}: {} homes, {living} people ({castle} of them the castle's); {} out at {hour:.0}:00, {busy} of them at the market and on watch ({:.0} s)", t.name, homes[ti], p.count(), t0.elapsed().as_secs_f32());
+                folk = p;
+            }
+            Err(e) => eprintln!("no townspeople: {e}"),
+        }
+    }
     for want in &wanted {
         let Some(v) = views.iter().find(|v| &v.name == want) else {
             eprintln!("no view called {want}");
@@ -4670,6 +4724,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             std::fs::create_dir_all(&dir).expect("the clip's folder");
             let mut scene = scene;
             let mut gone = 0.0f64;
+            let n_inst = scene.instanced.len();
             let start = t0.elapsed().as_secs_f32();
             for k in 0..frames {
                 let f = if frames > 1 { k as f32 / (frames - 1) as f32 } else { 0.0 };
@@ -4725,6 +4780,8 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                     scene.skinned.clear();
                 }
                 folk.draw(scene.camera.eye, scene.camera.target, &mut scene.skinned, &mut hers);
+                scene.instanced.truncate(n_inst);
+                folk.crowd(&mut r, scene.camera.eye, scene.camera.target, &mut scene.instanced);
                 pour(&mut r, &mut scene, &real_falls);
                 scene.objects.extend(hers);
                 for _ in 0..6 {
@@ -4754,6 +4811,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             folk.step(1.0 / 30.0, None, eye, &|p| stand(p.x as f64, p.y as f64) + 0.02);
         }
         folk.draw(eye, target, &mut scene.skinned, &mut scene.objects);
+        folk.crowd(&mut r, eye, target, &mut scene.instanced);
         let img = r.render(&scene).expect("a frame");
         let f = out.join(format!("{}.png", v.name));
         image::save_buffer(&f, &img, w, ht, image::ColorType::Rgba8).expect("saving");

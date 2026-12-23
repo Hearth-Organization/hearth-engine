@@ -180,6 +180,11 @@ impl Uploaded {
         (meshes, pictures)
     }
 
+    /// A part's simpler versions, finest first (for whoever draws the parts themselves).
+    pub fn simpler(&self, mesh: usize, part: usize) -> &[hearth_render::MeshId] {
+        self.lods.get(mesh).and_then(|l| l.get(part)).map(|(l, _)| l.as_slice()).unwrap_or_default()
+    }
+
     /// Every mesh part with its place inside the model (its node tree walked from the roots, upright as imported):
     /// for drawing it as copies (plants).
     pub fn flat_parts(&self) -> Vec<(Model, glam::Mat4)> {

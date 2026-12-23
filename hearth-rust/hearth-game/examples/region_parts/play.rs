@@ -179,6 +179,7 @@ struct Play {
     at: Vec3,
     /// The picture's things without the near trees, and where the eye was when they were last picked.
     things: usize,
+    copies: usize,
     picked: Option<Vec3>,
     /// The grass on the graphics card, what's being grown, and the one growing it.
     plots: HashMap<(i32, i32), (u8, Vec<Object>)>,
@@ -247,14 +248,14 @@ pub fn start(g: &mut Game, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: 
             }
         });
     }
-    let things = scene.objects.len();
+    let (things, copies) = (scene.objects.len(), scene.instanced.len());
     w.insert_resource(MoreObjects::default());
     w.insert_resource(MoreSkinned::default());
     if w.resource::<RendererJobs>().is_none() {
         w.insert_resource(RendererJobs::default());
     }
     w.insert_resource(WholeScene(scene));
-    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false });
+    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, copies, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -421,6 +422,17 @@ fn system(w: &mut World) {
     }
     if let Some(jobs) = w.resource_mut::<RendererJobs>() {
         jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
+            let view = hearth_game::cameras::final_camera(w).map(|c| (c.eye, c.target));
+            let Some(p) = w.resource_mut::<Play>() else { return };
+            if let Some((eye, target)) = view {
+                let mut crowd = Vec::new();
+                p.folk.crowd(r, eye, target, &mut crowd);
+                let copies = p.copies;
+                if let Some(s) = w.resource_mut::<WholeScene>() {
+                    s.0.instanced.truncate(copies);
+                    s.0.instanced.extend(crowd);
+                }
+            }
             let Some(p) = w.resource_mut::<Play>() else { return };
             for ((x, y, coarse), meshes) in fresh {
                 let made: Vec<Object> = meshes.into_iter().filter_map(|(k, m)| r.add_mesh(&m).ok().map(|id| Object { mesh: id, transform: Mat4::IDENTITY, material: p.mats[k] })).collect();

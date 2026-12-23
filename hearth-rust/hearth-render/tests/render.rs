@@ -1385,6 +1385,18 @@ fn water_shows_the_bottom_fading_with_depth_reflects_and_foams_in_the_shallows()
     let planar = r.render(&behind).unwrap();
     save_png(&dir.join("water-planar.png"), &planar, w, h).unwrap();
     assert!(hearth_render::mirror_height(&behind) == Some(0.0));
+    // turned away from the water, or with only a little of it far off: no second drawing of everything
+    let mut away = behind.clone();
+    let c = away.water[0].center;
+    away.camera.eye = c + Vec3::new(away.water[0].size[0] + 30.0, 0.0, 3.0);
+    away.camera.target = away.camera.eye + Vec3::X * 10.0;
+    assert!(hearth_render::mirror_height(&away).is_none());
+    away.camera.target = away.camera.eye - Vec3::X * 10.0;
+    assert!(hearth_render::mirror_height(&away).is_some());
+    away.water[0].size = [40.0, 40.0];
+    away.camera.eye = c + Vec3::new(900.0, 0.0, 3.0);
+    away.camera.target = c;
+    assert!(hearth_render::mirror_height(&away).is_none());
     assert!(sum(&planar, h / 2, h) > sum(&traced, h / 2, h) + 2000, "the wall behind shows in the water only with planar reflections: {} vs {}", sum(&planar, h / 2, h), sum(&traced, h / 2, h));
     // Foam along the shore: a line where a sloping beach comes up through the surface (drawn by how far it is to
     // the water's edge, so a flat shallow floor with no edge in sight has none).
