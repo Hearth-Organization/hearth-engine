@@ -11,6 +11,11 @@ use hearth_render::Vertex;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use Surface::{Banner, Door, Glass, Gold, Iron, LitGlass, PaleStone, Slate, Stone};
 
+#[path = "palaces.rs"]
+pub mod palaces;
+#[path = "harbor.rs"]
+pub mod harbor;
+
 pub(crate) fn rnd(seed: &mut u64) -> f32 {
     *seed ^= *seed << 13;
     *seed ^= *seed >> 7;
@@ -376,9 +381,16 @@ fn finial(b: &mut Builder, c: Vec3, h: f32) {
     lathe(b, Gold, c, &[(w * 0.75, -h * 0.06), (w * 0.45, h * 0.1), (w * 0.45, h * 0.2), (w * 0.95, h * 0.22), (w * 0.95, h * 0.25), (w * 0.5, h * 0.27), (w * 1.0, h * 0.33), (w * 1.35, h * 0.39), (w * 1.0, h * 0.45), (w * 0.35, h * 0.5), (w * 0.22, h * 0.7), (0.0, h)], if h > 3.5 { 8 } else { 5 }, false);
 }
 
-/// The slate cone on a round tower: a flared foot, a steep curve to the point, boards under its eaves and a gold
-/// finial. `r` is the eaves' radius.
+/// The roof on a round tower, in the way of the city it's in (`palaces::Way`). `r` is the eaves' radius.
 fn cone_roof(b: &mut Builder, c: Vec3, r: f32, h: f32, segs: u32) {
+    if palaces::crown(b, c, r, h, segs) {
+        return;
+    }
+    slate_cone(b, c, r, h, segs);
+}
+
+/// A slate cone: a flared foot, a steep curve to the point, boards under its eaves and a gold finial.
+fn slate_cone(b: &mut Builder, c: Vec3, r: f32, h: f32, segs: u32) {
     let n = 7;
     let line = |t: f32| (r * ((1.0 - t) * 0.76 + 0.24 * (1.0 - t).powi(5)), h * t);
     lathe(b, PaleStone, c, &[(r * 0.72, -0.05), (r * 0.98, -0.02)], segs, false);
@@ -1752,19 +1764,11 @@ pub fn grand_castle_folk() -> CastleFolk {
     f
 }
 
-/// The palace-cathedral of Varenhold: white and pale gold, on terraces of tall arches. It faces -Y and stands on
-/// z = 0, inside x -85..85 and y -60..60, its golden spire about 120 m up. In the middle a great front with a glowing
-/// rose window 16 m across over a deep doorway, flying buttresses, a lit crossing tower; to both sides halls, gabled
-/// wings and slender towers stepping down to the terraces' round corner towers. `seed` turns windows and varies the
-/// towers' heights a little.
-pub fn grand_castle(seed: u64) -> Building {
-    let mut b = Builder::new();
-    let b = &mut b;
-    let mut s = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1;
-    let (t1, t0, t2) = (11.0f32, 6.5f32, 20.0f32); // the middle, side and upper terraces' heights
+/// The terraces every palace stands on: the middle one (up the great stair, 11 m), the sides (6.5 m) and the upper one
+/// (20 m, from x -58 to 58 and y -20 to 55), their arches, balustrades and stairs.
+fn terraces(b: &mut Builder) {
+    let (t1, t0, t2) = (11.0f32, 6.5f32, 20.0f32);
     let v = Vec3::new;
-
-    // ---------------------------------------------------------------- the terraces
     let floor = |b: &mut Builder, x: (f32, f32), y: (f32, f32), z: f32| poly(b, Stone, &[v(x.0, y.0, z), v(x.1, y.0, z), v(x.1, y.1, z), v(x.0, y.1, z)], Vec3::Z);
     floor(b, (-42.0, 42.0), (-40.0, -19.0), t1);
     floor(b, (-80.0, 80.0), (-25.0, 50.0), t0);
@@ -1797,6 +1801,20 @@ pub fn grand_castle(seed: u64) -> Building {
     stairs(b, 8.0, (-36.0, -20.0), (t1, t2));
     b.boxa(PaleStone, v(-8.2, -20.0, t1 - 1.0), v(8.2, -16.0, t2 - 0.02));
     b.boxa(PaleStone, v(-10.2, -40.0, 0.0), v(10.2, -36.0, t1 - 0.02));
+}
+
+/// The palace-cathedral of Varenhold: white and pale gold, on terraces of tall arches. It faces -Y and stands on
+/// z = 0, inside x -85..85 and y -60..60, its golden spire about 120 m up. In the middle a great front with a glowing
+/// rose window 16 m across over a deep doorway, flying buttresses, a lit crossing tower; to both sides halls, gabled
+/// wings and slender towers stepping down to the terraces' round corner towers. `seed` turns windows and varies the
+/// towers' heights a little.
+pub fn grand_castle(seed: u64) -> Building {
+    let mut b = Builder::new();
+    let b = &mut b;
+    let mut s = seed.wrapping_mul(0x9E3779B97F4A7C15) | 1;
+    let (t0, t2) = (6.5f32, 20.0f32); // the side and upper terraces' heights
+    let v = Vec3::new;
+    terraces(b);
 
     // ---------------------------------------------------------------- the great front
     let f = Fr::new(v(0.0, -11.0, t2), 0.0);

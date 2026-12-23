@@ -156,8 +156,14 @@ struct Town {
     /// How far the middle stands over the walls (feet): a hill city, climbing in terraces with cliffs between them,
     /// a ring of streets on each, to the castle on top (0: the town lies flat).
     crown: f64,
-    /// The ground's height at a hill city's walls (feet).
-    foot: f64,
+    /// The ground's height at a hill city's walls (feet); left out, it's what the ground there is.
+    foot: Option<f64>,
+    /// Whose way it's built in (`palaces::Order`): its walls' towers and its gates.
+    order: String,
+    /// A stone harbour outside the walls, from one way round to another (degrees; -90 south): a quay on an arc round
+    /// the town, two sea walls closing a basin before it, jetties, ships, cranes and a great light. (The coast's
+    /// outline should run along the arc, `QUAY` of the town's radius out.)
+    harbor: Option<[f64; 2]>,
     /// Where a hill city's top stands from its middle (feet): its hill leans that way, steep there, long on the other.
     lean: [f64; 2],
     /// Its market squares, beside a street that runs along y through their middle.
@@ -183,6 +189,8 @@ struct Castle {
     facing: f64,
     /// A great palace instead of a walled castle.
     grand: bool,
+    /// Whose palace (`palaces::Order`): each city's own.
+    order: String,
     seed: u64,
 }
 
@@ -198,6 +206,29 @@ struct Thing {
 }
 
 impl Town {
+    fn order(&self) -> hearth_game::grand::palaces::Order {
+        hearth_game::grand::palaces::Order::named(&self.order).unwrap_or(hearth_game::grand::palaces::Order::Varen)
+    }
+
+    /// How much of a spot is its harbour's (0 to 1), and how far out it is (of the radius).
+    fn in_harbor(&self, x: f64, y: f64) -> Option<(f64, f64)> {
+        let [a0, a1] = self.harbor?;
+        let (dx, dy) = (x / FT - self.at[0], y / FT - self.at[1]);
+        let rho = (dx * dx + dy * dy).sqrt() / self.radius;
+        if !(0.9..2.1).contains(&rho) {
+            return None;
+        }
+        let a = dy.atan2(dx).to_degrees();
+        let w = smooth(a0 - 5.0, a0, a) * (1.0 - smooth(a1, a1 + 5.0, a)) * (1.0 - smooth(1.85, 2.1, rho));
+        (w > 0.0).then_some((w, rho))
+    }
+
+    /// A spot of its harbour, `rho` out toward `a` degrees (metres).
+    fn harbor_at(&self, rho: f64, a: f64) -> [f64; 2] {
+        let a = a.to_radians();
+        [(self.at[0] + a.cos() * rho * self.radius) * FT, (self.at[1] + a.sin() * rho * self.radius) * FT]
+    }
+
     /// A spot of a hill city: `rho` of the way out from its top to its walls, toward `a` (radians). Feet.
     fn spot(&self, rho: f64, a: f64) -> [f64; 2] {
         [self.at[0] + self.lean[0] * (1.0 - rho) + a.cos() * rho * self.radius, self.at[1] + self.lean[1] * (1.0 - rho) + a.sin() * rho * self.radius]
@@ -339,7 +370,13 @@ struct RegionFile {
     views: Vec<View>,
     /// day, evening, sunset.
     time: String,
+    /// The region's own colours for what its great buildings are made of ("PaleStone", "Slate", "Banner", "Gold"...).
+    tints: HashMap<String, [f32; 3]>,
 }
+
+/// How far out a harbour's quay stands, and its sea walls (of the town's radius).
+const QUAY: f64 = 1.10;
+const MOLE: f64 = 1.78;
 
 // ------------------------------------------------------------------------------------------------ noise
 
@@ -632,7 +669,7 @@ impl Land {
             up += part * (1.0 - smooth(edge - 0.012, edge + 0.018, f));
         }
         up += 0.08 * (1.0 - d.min(1.0));
-        let foot = t.foot * FT;
+        let foot = t.foot.unwrap_or(0.0) * FT;
         Some((foot + up * t.crown * FT, 1.0 - smooth(1.02, 1.5, d)))
     }
 
@@ -757,8 +794,19 @@ impl Land {
             } else if sd < if c.shore > 0.0 { c.shore * FT } else { 600.0 } {
                 let reach = if c.shore > 0.0 { c.shore * FT } else { 600.0 };
                 let shore = level + 0.4 + sd * 0.012;
-                let w = 1.0 - smooth(0.0, reach, sd);
+                // (a hill city climbs right from its quay)
+                let w = (1.0 - smooth(0.0, reach, sd)) * (1.0 - self.terraces(x, y).map(|t| t.1).unwrap_or(0.0));
                 h = h + (shore - h) * w;
+            }
+        }
+        // a harbour: a level quay, and deep water right up to its wall
+        for t in &self.towns {
+            let Some((w, rho)) = t.in_harbor(x, y) else { continue };
+            let level = self.coast.as_ref().map(|c| c.1.level).unwrap_or(0.0) * FT;
+            let edge = (rho - QUAY) * t.radius * FT;
+            if rho > 1.0 {
+                let want = level + 3.4 - 10.0 * smooth(-1.6, 0.4, edge);
+                h += (want - h) * w * smooth(1.0, 1.02, rho);
             }
         }
         // marshes: the ground eased down to just about the water, rising a little into reed beds and hummocks and
@@ -966,7 +1014,7 @@ fn load(path: &std::path::Path) -> Land {
     let dunes = f.dunes.iter().map(|d| (Shape::new(&d.outline), d.clone())).collect();
     let marshes = f.marshes.iter().map(|m| (Shape::new(&m.outline), m.clone())).collect();
     let mut towns = f.towns.clone();
-    let castles = f.castles.clone();
+    let mut castles = f.castles.clone();
     let mut roads: Vec<(Line, Road, Vec<f64>)> = f.roads.iter().map(|r| (Line::new(&r.points), r.clone(), Vec::new())).collect();
     // streets: rings inside the walled towns, and a street from the square out to each ring
     for t in &mut towns {
@@ -987,6 +1035,11 @@ fn load(path: &std::path::Path) -> Land {
             }).collect();
             roads.push((Line::new(&pts), Road { name: format!("{} ring {}", t.name, k + 1), points: pts, width: 22.0, kind: "street".into() }, Vec::new()));
         }
+        // a harbour's quay is a street too, wide enough for carts and cargo
+        if let Some([a0, a1]) = t.harbor {
+            let pts: Vec<[f64; 2]> = (0..=48).map(|k| { let a = (a0 + 0.5 + (a1 - a0 - 1.0) * k as f64 / 48.0).to_radians(); let q = (QUAY - 0.0265) * t.radius; [t.at[0] + a.cos() * q, t.at[1] + a.sin() * q] }).collect();
+            roads.push((Line::new(&pts), Road { name: "the Quay".into(), points: pts, width: 0.046 * t.radius, kind: "street".into() }, Vec::new()));
+        }
         if t.rings > 0 {
             let spokes = 6;
             for i in 0..spokes {
@@ -997,7 +1050,16 @@ fn load(path: &std::path::Path) -> Land {
             }
         }
     }
+    for c in castles.iter_mut() {
+        c.grand |= !c.order.is_empty();
+    }
     let mut land = Land { f, ridges, rivers, lakes, coast, islands, roads: Vec::new(), towns, castles, woods, farms, dunes, marshes, cover: None, pads: Vec::new(), pools: Vec::new(), streams: Vec::new(), notches: Vec::new() };
+    for k in 0..land.towns.len() {
+        if land.towns[k].crown > 0.0 && land.towns[k].foot.is_none() {
+            let at = land.towns[k].at;
+            land.towns[k].foot = Some(land.raw(at[0] * FT, at[1] * FT) / FT);
+        }
+    }
     // pads: towns sit on their middle's ground; castles on theirs
     let mut pads = Vec::new();
     for t in land.towns.iter().filter(|t| t.crown <= 0.0) {
@@ -2197,6 +2259,12 @@ impl Built {
     }
 }
 
+/// A temple in the way of the land.
+fn own_temple(lk: &Look, seed: u64, size: f32) -> Building {
+    use hearth_game::landmarks as l;
+    if lk.steppe { l::standing_stones(seed, 10.0 * size) } else if lk.tropical { l::island_temple(seed, size) } else if lk.demon { l::demon_temple(seed, size) } else if lk.northern { l::stave_hall(seed, size) } else if lk.elven { l::elf_temple(seed, size) } else if lk.desert { l::domed_temple(seed, size) } else { l::temple(seed, size) }
+}
+
 fn append(dst: &mut MeshData, m: &MeshData, t: Mat4) {
     let base = dst.vertices.len() as u32;
     let nm = Mat4::from_quat(Quat::from_mat4(&t));
@@ -2636,8 +2704,8 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         let k = c.size.max(0.3) as f32;
         let rot = (c.facing as f32).to_radians();
         let z = gz(x, y);
-        let keep = if lk.steppe { hearth_game::landmarks::khan_court(c.seed + 1, k) } else if lk.northern { hearth_game::landmarks::jarls_hall(c.seed + 1, k) } else if lk.elven { hearth_game::landmarks::elf_palace(c.seed + 1, k) } else if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else if lk.tropical { hearth_game::landmarks::island_fort(c.seed + 1, k) } else if lk.demon { hearth_game::landmarks::demon_castle(c.seed + 1, k) } else if c.grand { hearth_game::grand::grand_castle(c.seed + 1) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
-        built.add(&keep, Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.3)) * Mat4::from_rotation_z(rot) * Mat4::from_scale(Vec3::splat(if c.grand { k } else { 1.0 })));
+        let keep = if let Some(o) = hearth_game::grand::palaces::Order::named(&c.order) { hearth_game::grand::palaces::palace(o, c.seed + 1) } else if lk.steppe { hearth_game::landmarks::khan_court(c.seed + 1, k) } else if lk.northern { hearth_game::landmarks::jarls_hall(c.seed + 1, k) } else if lk.elven { hearth_game::landmarks::elf_palace(c.seed + 1, k) } else if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else if lk.tropical { hearth_game::landmarks::island_fort(c.seed + 1, k) } else if lk.demon { hearth_game::landmarks::demon_castle(c.seed + 1, k) } else if c.grand { hearth_game::grand::grand_castle(c.seed + 1) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
+        built.add_tinted(&keep, Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.3)) * Mat4::from_rotation_z(rot) * Mat4::from_scale(Vec3::splat(if c.grand { k } else { 1.0 })), if c.grand { [0.16, 0.36, 0.13] } else { [1.0; 3] }, [0.93, 0.90, 0.82]);
         let half_c = if c.grand { 92.0 } else { 80.0 } * k;
         let mut v = -half_c;
         while v < half_c {
@@ -2741,7 +2809,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             let size = if t.kind == "capital" { 1.6 } else if village { 0.8 } else { 1.1 };
             let (x, y) = (cx + 28.0 * size, cy + 6.0);
             let rot = (hash(t.seed as i64, 1, 3) * 4.0).floor() * std::f32::consts::FRAC_PI_2;
-            let temple = if lk.steppe { hearth_game::landmarks::standing_stones(t.seed, 10.0 * size as f32) } else if lk.tropical { hearth_game::landmarks::island_temple(t.seed, size as f32) } else if lk.demon { hearth_game::landmarks::demon_temple(t.seed, size as f32) } else if lk.northern { hearth_game::landmarks::stave_hall(t.seed, size as f32) } else if lk.elven { hearth_game::landmarks::elf_temple(t.seed, size as f32) } else if lk.desert { hearth_game::landmarks::domed_temple(t.seed, size as f32) } else { hearth_game::landmarks::temple(t.seed, size as f32) };
+            let temple = own_temple(&lk, t.seed, size as f32);
             built.add(&temple, Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.4)) * Mat4::from_rotation_z(rot));
             claim(&mut occupied, Vec3::new(x as f32, y as f32 - 14.0, 0.0), 0.0, 30.0 * size as f32, 52.0 * size as f32, false);
             // the square itself stays open, with a fountain in it
@@ -2790,8 +2858,109 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 let k = *size as f32;
                 // (its long side along the terrace)
                 let rot = rot + std::f32::consts::FRAC_PI_2;
-                built.add(&hearth_game::landmarks::temple(t.seed + 40 + i as u64, k), Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.8)) * Mat4::from_rotation_z(rot));
+                built.add(&own_temple(&lk, t.seed + 40 + i as u64, k * if lk.steppe { 0.8 } else { 1.0 }), Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.8)) * Mat4::from_rotation_z(rot));
                 claim(&mut occupied, Vec3::new(x as f32, y as f32, 0.0), rot, 14.0 * k, 32.0 * k, false);
+            }
+        }
+        if t.crown > 0.0 {
+            let top = [t.at[0] + t.lean[0], t.at[1] + t.lean[1]];
+            if !land.castles.iter().any(|c| ((c.at[0] - top[0]).powi(2) + (c.at[1] - top[1]).powi(2)).sqrt() < t.radius * 0.3) {
+                let (x, y) = (top[0] * FT, top[1] * FT);
+                built.add(&own_temple(&lk, t.seed + 90, 2.4), Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.6)));
+                claim(&mut occupied, Vec3::new(x as f32, y as f32 - 40.0, 0.0), 0.0, 60.0, 90.0, false);
+            }
+        }
+        if let Some([a0, a1]) = t.harbor {
+            use hearth_game::grand::harbor as hb;
+            let sea = land.coast.as_ref().map(|c| c.1.level).unwrap_or(0.0) * FT;
+            let v = |p: [f64; 2], up: f64| Vec3::new(p[0] as f32, p[1] as f32, (sea + up - Land::drop(p[0], p[1])) as f32);
+            let turn = |a: f64| (a as f32).to_radians();
+            // the quay's wall round the basin, lamps along it, cranes, cargo waiting
+            let n = ((a1 - a0).to_radians() * QUAY * t.radius * FT / 16.0).round().max(4.0) as usize;
+            let at = |k: f64| a0 + (a1 - a0) * k / n as f64;
+            for k in 0..n {
+                built.add(&hearth_game::grand::arcade_wall(v(t.harbor_at(QUAY, at(k as f64)), 3.45), v(t.harbor_at(QUAY, at(k as f64 + 1.0)), 3.45), 8.5), Mat4::IDENTITY);
+                let a = at(k as f64 + 0.5);
+                if k % 3 == 1 {
+                    let p = v(t.harbor_at(QUAY - 7.0 / (t.radius * FT), a), 3.4);
+                    built.add(&hearth_game::grand::street_lamp(), Mat4::from_translation(p));
+                    lamps.push(p + Vec3::Z * hearth_game::grand::STREET_LAMP);
+                }
+                if k % 7 == 3 {
+                    // (its jib out over the water: a crane's -Y is outward)
+                    let p = v(t.harbor_at(QUAY - 9.0 / (t.radius * FT), a), 3.4);
+                    built.add(&hb::crane(t.seed + k as u64), Mat4::from_translation(p) * Mat4::from_rotation_z(turn(a) + std::f32::consts::FRAC_PI_2));
+                }
+            }
+            // the sea walls: out from both ends, then round toward each other, a way in between
+            let gap = 11.0;
+            let mid = (a0 + a1) / 2.0 + (a1 - a0) * 0.12;
+            for (from, to) in [(a0, mid - gap), (a1, mid + gap)] {
+                let mut line = Vec::new();
+                for k in 0..=12 {
+                    line.push(t.harbor_at(QUAY + (MOLE - QUAY) * k as f64 / 12.0, from));
+                }
+                let m = ((to - from).abs() / 2.5).ceil() as usize;
+                for k in 1..=m {
+                    line.push(t.harbor_at(MOLE, from + (to - from) * k as f64 / m as f64));
+                }
+                for w in line.windows(2) {
+                    // (the parapet on the seaward side)
+                    let (p, q) = (w[0], w[1]);
+                    let out = |a: [f64; 2], b: [f64; 2]| { let (mx, my) = ((a[0] + b[0]) / 2.0 - t.harbor_at(1.42, mid)[0], (a[1] + b[1]) / 2.0 - t.harbor_at(1.42, mid)[1]); let (dx, dy) = (b[0] - a[0], b[1] - a[1]); dy * mx - dx * my > 0.0 };
+                    let (p, q) = if out(p, q) { (p, q) } else { (q, p) };
+                    built.add(&hb::sea_wall(v(p, 3.9), v(q, 3.9), 8.5, 13.0, true), Mat4::IDENTITY);
+                }
+                let head = line[line.len() - 1];
+                if from == a0 {
+                    built.add(&hb::great_light(t.seed), Mat4::from_translation(v(head, 3.9)));
+                    lamps.push(v(head, 3.9) + Vec3::Z * hb::GREAT_LIGHT);
+                } else {
+                    let tower = hearth_game::grand::palaces::in_the_way_of(hearth_game::grand::palaces::Way::Light, || hearth_game::grand::city_tower(t.seed + 5));
+                    built.add(&tower, Mat4::from_translation(v(head, 1.5)));
+                    lamps.push(v(head, 24.0));
+                }
+            }
+            // jetties, a tall ship moored at each side of every one
+            let jet = 5;
+            for k in 0..jet {
+                let a = a0 + (a1 - a0) * (k as f64 + 0.5) / jet as f64;
+                let long = 96.0;
+                let out = long / (t.radius * FT);
+                let (p, q) = (t.harbor_at(QUAY - 0.002, a), t.harbor_at(QUAY + out, a));
+                built.add(&hb::sea_wall(v(p, 3.3), v(q, 3.3), 6.5, 11.0, false), Mat4::IDENTITY);
+                for (j, side) in [-1.0f64, 1.0].into_iter().enumerate() {
+                    let seed = t.seed + (k * 2 + j) as u64;
+                    let ship = 40.0 + (seed % 5) as f64 * 5.0;
+                    let r = (a).to_radians();
+                    let mid = t.harbor_at(QUAY + out * 0.56, a);
+                    let off = 3.8 + ship * 0.125;
+                    let c = [mid[0] - r.sin() * off * side, mid[1] + r.cos() * off * side];
+                    let way = turn(a) + if (seed / 2) % 2 == 0 { 0.0 } else { std::f32::consts::PI };
+                    built.add_tinted(&hb::tall_ship(seed, ship as f32, false), Mat4::from_translation(v(c, 0.0)) * Mat4::from_rotation_z(way), [0.55, 0.16, 0.14], [0.93, 0.90, 0.82]);
+                }
+            }
+            // ships under sail, coming in and going out
+            for (k, (rho, a, way)) in [(2.35, mid, 100.0f64), (2.9, mid - 16.0, -75.0), (3.5, mid + 14.0, 60.0), (2.7, mid + 30.0, 170.0), (4.4, mid - 6.0, 95.0)].into_iter().enumerate() {
+                let sail = [[0.95, 0.92, 0.84], [0.80, 0.22, 0.18], [0.95, 0.92, 0.84], [0.22, 0.40, 0.62], [0.90, 0.72, 0.30]][(k + t.seed as usize) % 5];
+                built.add_tinted(&hb::tall_ship(t.seed + 40 + k as u64, 48.0 + k as f32 * 3.0, true), Mat4::from_translation(v(t.harbor_at(rho, a), 0.0)) * Mat4::from_rotation_z(turn(a + way)), [0.55, 0.16, 0.14], sail);
+            }
+            // merchants' houses under the wall, their fronts to the water
+            let mut s = a0 + 1.0;
+            let mut k = 0u64;
+            while s < a1 - 1.0 {
+                k += 1;
+                let i = (hash(k as i64, t.seed as i64, 31) * 63.0) as usize;
+                let wd = specs[i].width as f64 + 1.0;
+                let deg = (wd / (1.045 * t.radius * FT)).to_degrees();
+                let a = s + deg / 2.0;
+                let p = t.harbor_at(1.048, a);
+                let rot = turn(a) + std::f32::consts::FRAC_PI_2;
+                s += deg;
+                if land.roads.iter().any(|(l, r, _)| r.name != "the Quay" && l.dist(p[0], p[1]).0 < r.width * FT / 2.0 + 9.0) || !claim(&mut occupied, Vec3::new(p[0] as f32, p[1] as f32, 0.0), rot, wd as f32, specs[i].depth + 0.5, true) {
+                    continue;
+                }
+                built.add_tinted(&houses[i], Mat4::from_translation(v(p, 3.25)) * Mat4::from_rotation_z(rot), specs[i].shutter_tint, specs[i].awning_tint);
             }
         }
         // houses along every road and street inside the town, both sides, fronts to the road
@@ -2898,11 +3067,13 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 if !near_gate(mid) && !near_gate(a) && !near_gate(b) {
                     let pa = Vec3::new(a[0] as f32, a[1] as f32, 0.0);
                     let pb = Vec3::new(b[0] as f32, b[1] as f32, 0.0);
-                    let run = if lk.northern { hearth_game::landmarks::palisade_run(Vec3::ZERO, pb - pa, 6.5) } else if t.crown > 0.0 { hearth_game::grand::city_wall(Vec3::ZERO, pb - pa, 12.5, i % 2 == 0) } else { hearth_game::landmarks::wall_run(Vec3::ZERO, pb - pa, 11.0, -1.0) };
+                    let run = if t.crown > 0.0 && !t.order.is_empty() { hearth_game::grand::city_wall(Vec3::ZERO, pb - pa, 12.5, i % 2 == 0) } else if lk.northern { hearth_game::landmarks::palisade_run(Vec3::ZERO, pb - pa, 6.5) } else if t.crown > 0.0 { hearth_game::grand::city_wall(Vec3::ZERO, pb - pa, 12.5, i % 2 == 0) } else { hearth_game::landmarks::wall_run(Vec3::ZERO, pb - pa, 11.0, -1.0) };
                     built.add(&run, Mat4::from_translation(pa + Vec3::Z * (za.min(zb))));
                 }
                 if !near_gate(a) {
-                    let tower = if lk.steppe {
+                    let tower = if t.crown > 0.0 && !t.order.is_empty() {
+                        hearth_game::grand::palaces::wall_tower(t.order(), t.seed + i as u64)
+                    } else if lk.steppe {
                         let mut b = hearth_game::town::Builder::new();
                         let mut sd = (t.seed + i as u64) | 1;
                         hearth_game::landmarks::desert_tower(&mut b, Vec3::ZERO, 3.2, 12.0, &mut sd);
@@ -2937,7 +3108,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 let along = (*ang).sin() * out[1] + (*ang).cos() * out[0];
                 let a = if along > 0.0 { *ang } else { *ang + std::f64::consts::PI };
                 let rot = (a - std::f64::consts::FRAC_PI_2) as f32 + std::f32::consts::PI;
-                let gate = if lk.demon { hearth_game::landmarks::demon_gate(t.seed + 77) } else if lk.steppe { hearth_game::landmarks::desert_gate(t.seed + 77) } else if lk.northern { hearth_game::landmarks::palisade_gate(t.seed + 77) } else if lk.desert || lk.tropical { hearth_game::landmarks::desert_gate(t.seed + 77) } else if t.crown > 0.0 { hearth_game::grand::great_gate(t.seed + 77) } else { hearth_game::town::city_gate(t.seed + 77) };
+                let gate = if t.crown > 0.0 && !t.order.is_empty() { hearth_game::grand::palaces::gate(t.order(), t.seed + 77) } else if lk.demon { hearth_game::landmarks::demon_gate(t.seed + 77) } else if lk.steppe { hearth_game::landmarks::desert_gate(t.seed + 77) } else if lk.northern { hearth_game::landmarks::palisade_gate(t.seed + 77) } else if lk.desert || lk.tropical { hearth_game::landmarks::desert_gate(t.seed + 77) } else if t.crown > 0.0 { hearth_game::grand::great_gate(t.seed + 77) } else { hearth_game::town::city_gate(t.seed + 77) };
                 built.add(&gate, Mat4::from_translation(Vec3::new(g[0] as f32, g[1] as f32, z - 0.4)) * Mat4::from_rotation_z(rot) * Mat4::from_translation(Vec3::new(0.0, -4.5, 0.0)));
             }
         }
@@ -3315,6 +3486,31 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 }
             }
         }
+        // a harbour's quay: cargo waiting by the ships, dockers and sailors about it
+        for t in &land.towns {
+            let Some([a0, a1]) = t.harbor else { continue };
+            let m = 34;
+            for k in 0..m {
+                let a = a0 + 3.0 + (a1 - a0 - 6.0) * k as f64 / (m - 1) as f64;
+                let r = |j: i64| hash(k as i64, j, t.seed + 7) as f64;
+                let p = t.harbor_at(QUAY - (5.0 + 5.0 * r(1)) / (t.radius * FT), a);
+                let at = Vec3::new(p[0] as f32, p[1] as f32, mz(p[0], p[1]).max(gz(p[0], p[1])) + 0.02);
+                match (r(2) * 4.0) as u32 {
+                    0 => mk::crates(&mut goods, k as u64 + t.seed, at),
+                    1 => {
+                        for j in 0..4 {
+                            mk::barrel(&mut goods, at + Vec3::new((j % 2) as f32 * 0.8, (j / 2) as f32 * 0.8, 0.0), None);
+                        }
+                    }
+                    2 => { mk::sacks(&mut goods, at); mk::crates(&mut goods, k as u64 + 90, at + Vec3::new(1.6, 0.6, 0.0)); }
+                    _ => { let mut g = mk::Goods::default(); mk::cart(&mut g); g.add_to(&mut goods, Mat4::from_translation(at) * Mat4::from_rotation_z(r(3) as f32 * 6.0)); }
+                }
+                for j in 0..2 {
+                    let q = [p[0] + 2.2 * (r(5 + j) - 0.5) * 2.0, p[1] + 1.9 + r(8 + j)];
+                    standing.push(people::Stand { at: Vec3::new(q[0] as f32, q[1] as f32, mz(q[0], q[1]).max(gz(q[0], q[1])) + 0.03), yaw: (r(11 + j) * 6.28) as f32, guard: false, floor: false });
+                }
+            }
+        }
         eprintln!("the market: {} stalls, {} triangles of goods in {} colours", stall_lights.len(), goods.0.values().map(|m| m.indices.len() / 3).sum::<usize>(), goods.0.len());
     }
     eprintln!("{house_count} houses, {bridges} bridges ({:.0} s)", t0.elapsed().as_secs_f32());
@@ -3329,6 +3525,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
     for (surf, rgba) in &tpics.pictures {
         let t = r.add_texture(rgba, tpics.size, tpics.size).expect("a picture");
         let tint = match surf { Surface::Stone => lk.stone, Surface::Plaster => lk.plaster, Surface::Terracotta => lk.terracotta, Surface::Slate => lk.slate, Surface::Timber | Surface::Door => lk.timber, Surface::Frame => lk.frame, _ => [1.0, 1.0, 1.0] };
+        let tint = land.f.tints.get(&format!("{surf:?}")).copied().unwrap_or(tint);
         let mut m = Material { texture: Some(t), shade: Some([0.62, 0.64, 0.80]), roughness: if *surf == Surface::Glass { 0.3 } else { 0.9 }, ..toon(tint) };
         // what glows and shines on its own
         match surf {
