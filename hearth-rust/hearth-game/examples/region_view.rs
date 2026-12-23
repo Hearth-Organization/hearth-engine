@@ -18,6 +18,8 @@ use std::collections::HashMap;
 mod play;
 #[path = "region_parts/people.rs"]
 mod people;
+#[path = "region_parts/monsters.rs"]
+mod monsters;
 
 const FT: f64 = 0.3048;
 const R_M: f64 = 6_371_000.0;
@@ -205,6 +207,42 @@ struct Thing {
     seed: u64,
 }
 
+/// Where monsters live (`hearth_game::lairs`).
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct LairSpot {
+    name: String,
+    /// About where: it settles on the nearest level, dry ground clear of roads and towns.
+    at: [f64; 2],
+    /// `lairs::Kind`: stockade, warcamp, web...
+    kind: String,
+    size: f64,
+    /// Degrees: which way its way in faces (0 south).
+    facing: f64,
+    seed: u64,
+    /// Who lives in it: each form's name and how many.
+    folk: Vec<(String, u32)>,
+}
+
+/// Monsters out in the open: so many, roaming within `radius` feet.
+#[derive(Deserialize, Default, Clone)]
+#[serde(default)]
+struct Wild {
+    at: [f64; 2],
+    radius: f64,
+    folk: Vec<(String, u32)>,
+}
+
+impl LairSpot {
+    fn made(&self) -> Option<hearth_game::lairs::Lair> {
+        let kind = hearth_game::lairs::Kind::named(&self.kind);
+        if kind.is_none() {
+            eprintln!("{}: no lair is called {:?}", self.name, self.kind);
+        }
+        kind.map(|k| hearth_game::lairs::lair(k, self.seed + 3, self.size.max(0.5) as f32))
+    }
+}
+
 impl Town {
     fn order(&self) -> hearth_game::grand::palaces::Order {
         hearth_game::grand::palaces::Order::named(&self.order).unwrap_or(hearth_game::grand::palaces::Order::Varen)
@@ -323,6 +361,8 @@ struct View {
     walk: Vec<[f64; 2]>,
     /// Feet along `walk` she's gone when the picture's taken (or the clip starts).
     from: f64,
+    /// Instead: `eye` and `look` are from this lair's middle, its way in to the south.
+    lair: String,
     /// Degrees across the picture's height.
     fov: f64,
 }
@@ -354,6 +394,8 @@ struct RegionFile {
     towns: Vec<Town>,
     castles: Vec<Castle>,
     things: Vec<Thing>,
+    lairs: Vec<LairSpot>,
+    wilds: Vec<Wild>,
     dunes: Vec<Dunes>,
     /// Stones floating in the sky (Aurelan's).
     floating: Vec<Floating>,
@@ -1165,6 +1207,53 @@ fn load(path: &std::path::Path) -> Land {
     }
     land.pools = pools;
     land.streams = streams;
+    // the lairs settle: out from where each is wanted, the nearest level dry ground with room for it
+    let mut spots = land.f.lairs.clone();
+    for (k, l) in spots.iter_mut().enumerate() {
+        let Some(made) = l.made() else { continue };
+        let r = made.radius as f64 * 1.25;
+        let mut best = (f64::MAX, [l.at[0] * FT, l.at[1] * FT]);
+        for step in 0..900 {
+            let (a, d) = (step as f64 * 2.399, 9.0 * (step as f64).sqrt());
+            let p = [l.at[0] * FT + a.cos() * d, l.at[1] * FT + a.sin() * d];
+            let h = land.height(p[0], p[1]);
+            let clear = land.towns.iter().all(|t| ((p[0] - t.at[0] * FT).powi(2) + (p[1] - t.at[1] * FT).powi(2)).sqrt() > t.radius * FT * 1.12 + r)
+                && land.castles.iter().all(|c| ((p[0] - c.at[0] * FT).powi(2) + (p[1] - c.at[1] * FT).powi(2)).sqrt() > 100.0 + r)
+                && land.pads.iter().all(|(c, q, _, _)| ((p[0] - c[0]).powi(2) + (p[1] - c[1]).powi(2)).sqrt() > q + r)
+                && roads.iter().all(|(l, road, _)| !l.near_box(p[0], p[1], r + 40.0) || l.dist(p[0], p[1]).0 > r + road.width * FT)
+                && land.sea(p[0], p[1]).is_none_or(|(d, _)| d > r + 12.0);
+            if !clear {
+                continue;
+            }
+            let mut worst: f64 = 0.0;
+            let mut wet = false;
+            for i in 0..12 {
+                let b = i as f64 * 0.5236;
+                let q = [p[0] + b.cos() * r, p[1] + b.sin() * r];
+                let z = land.height(q[0], q[1]);
+                worst = worst.max((z - h).abs());
+                wet |= land.water_level_near(q[0], q[1]).is_some_and(|w| z.min(h) < w + 0.8);
+            }
+            if wet {
+                continue;
+            }
+            // (a little further for much flatter ground)
+            // (nor in a farmer's field, if there's wild ground near)
+            let cost = worst + d * 0.03 + if land.farms.iter().any(|(sh, _)| sh.inside(p[0], p[1])) { 45.0 } else { 0.0 };
+            if cost < best.0 {
+                best = (cost, p);
+            }
+        }
+        if best.0 == f64::MAX {
+            eprintln!("{}: no room for it near there", l.name);
+        }
+        if l.seed == 0 {
+            l.seed = l.name.bytes().fold(7u64 + k as u64, |a, b| a.wrapping_mul(31).wrapping_add(b as u64)) % 1_000_000;
+        }
+        l.at = [best.1[0] / FT, best.1[1] / FT];
+        land.pads.push((best.1, made.radius as f64 * 1.12, land.height(best.1[0], best.1[1]), 0.0));
+    }
+    land.f.lairs = spots;
     // the roads' even slopes: the ground every 20 m along, smoothed over 300 m
     let mut done = Vec::new();
     for (l, r, _) in &roads {
@@ -1239,7 +1328,7 @@ fn make_cover(land: &Land, half: f64) -> Cover {
         let base = next;
         next += 5000;
         fill(&mut cov, sh, |cov, at, x, y| {
-            if sh.sdist(x, y) < 6.0 {
+            if sh.sdist(x, y) < 6.0 || land.f.lairs.iter().any(|l| ((x - l.at[0] * FT).powi(2) + (y - l.at[1] * FT).powi(2)).sqrt() < 31.0 * l.size.max(0.5).sqrt()) {
                 return;
             }
             // the fields: long strips in bands turned to the rows' angle, each band's strips their own lengths, the
@@ -1954,7 +2043,8 @@ impl Ground {
             if t.walls && d < 1.0 {
                 walled = true;
                 let pave = if d < 0.12 { 1.0 } else { ((fbm(x / 14.0, y / 14.0, 173, 3) - 0.35) * 3.0).clamp(0.0, 1.0) };
-                blend(w, TRACK, 0.9 * (1.0 - pave));
+                // (in the north, snow between the houses)
+                blend(w, if self.look.northern { SNOW } else { TRACK }, 0.9 * (1.0 - pave));
                 blend(w, COBBLE, 0.9 * pave);
             } else if !t.walls && d < 0.45 {
                 blend(w, DIRT, (0.55 * (1.0 - d / 0.45)) as f32);
@@ -1965,7 +2055,7 @@ impl Ground {
             let (hx, hy) = (l.height(x + 3.0, y) - l.height(x - 3.0, y), l.height(x, y + 3.0) - l.height(x, y - 3.0));
             let slope = (hx * hx + hy * hy).sqrt() / 6.0;
             let green = ((fbm(x / 11.0, y / 11.0, 177, 3) - 0.46) * 5.0).clamp(0.0, 1.0);
-            blend(w, GRASS, smooth(0.16, 0.34, slope) as f32 * 0.95);
+            blend(w, if self.look.northern { SNOW } else { GRASS }, smooth(0.16, 0.34, slope) as f32 * 0.95);
             blend(w, ROCK, smooth(0.55, 0.85, slope) as f32 * (1.0 - green * 0.75));
         }
         if !walled && self.land.quay(x, y) {
@@ -1999,6 +2089,13 @@ impl Ground {
             };
             angle = farm.map(|(_, a)| a.angle as f32).unwrap_or(0.0) + if hash(fid as i64, 5, 99) < 0.3 { 90.0 } else { 0.0 };
             blend(w, k, inner * 0.97 * (1.0 - steep));
+        }
+        for l in &self.land.f.lairs {
+            let d = ((x - l.at[0] * FT).powi(2) + (y - l.at[1] * FT).powi(2)).sqrt() / (26.0 * l.size.max(0.5).sqrt());
+            if d < 1.0 {
+                let worn = smooth(1.0, 0.45, d) as f32 * (0.55 + 0.9 * fbm(x / 7.0, y / 7.0, 179, 3)).min(1.0);
+                blend(w, DIRT, worn * 0.9);
+            }
         }
         let (d, rk) = cov.road_dist(x, y);
         let edge_d = d - 12.0;
@@ -2715,6 +2812,62 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 u += 2.0;
             }
             v += 2.0;
+        }
+    }
+    // the monsters' lairs
+    let mut monsters: Vec<monsters::Place> = Vec::new();
+    for l in &land.f.lairs {
+        let Some(made) = l.made() else { continue };
+        let (x, y) = (l.at[0] * FT, l.at[1] * FT);
+        let turn = (l.facing as f32).to_radians();
+        let at = Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y))) * Mat4::from_rotation_z(turn);
+        for (s, m) in &made.building.parts {
+            match made.tints.iter().find(|t| t.0 == *s) {
+                Some((_, c)) => {
+                    let mut mm = MeshData::default();
+                    append(&mut mm, m, at);
+                    built.tinted.push((*s, *c, mm));
+                }
+                None => append(built.parts.entry(*s).or_default(), m, at),
+            }
+        }
+        let reach = (made.radius / 2.0).ceil() as i64 + 1;
+        for i in -reach..=reach {
+            for j in -reach..=reach {
+                if i * i + j * j <= reach * reach {
+                    occupied.insert((((x / 2.0).floor()) as i64 + i, ((y / 2.0).floor()) as i64 + j));
+                }
+            }
+        }
+        // its own: the biggest in the middle, the rest at the lair's places, the last of them wandering
+        let mut own: Vec<&str> = l.folk.iter().flat_map(|(n, c)| std::iter::repeat_n(n.as_str(), *c as usize)).collect();
+        own.reverse();
+        let n = own.len();
+        for (i, name) in own.into_iter().enumerate() {
+            let k = i * 7 % made.spots.len();
+            let (p, yaw) = made.spots[if made.spots.len().is_multiple_of(7) { i % made.spots.len() } else { k }];
+            let again = (i / made.spots.len()) as f32;
+            let p = at.transform_point3(p) + Vec3::new((i as f32 * 2.4).cos(), (i as f32 * 2.4).sin(), 0.0) * again * 1.8;
+            let floor = p.z - at.w_axis.z > 0.1;
+            monsters.push(monsters::Place { form: name.to_string(), at: p, yaw: yaw + turn, range: if floor || i * 3 < n { 0.0 } else { made.radius * 0.35 }, floor });
+        }
+    }
+    for w in &land.f.wilds {
+        let mut i = 0;
+        for (name, count) in &w.folk {
+            for _ in 0..*count {
+                // (somewhere dry within reach)
+                for go in 0..12 {
+                    let (a, d) = (hash(i, go, 311) as f64 * std::f64::consts::TAU, hash(i, go, 313).sqrt() as f64 * w.radius * FT);
+                    let (x, y) = (w.at[0] * FT + a.cos() * d, w.at[1] * FT + a.sin() * d);
+                    let z = gz(x, y);
+                    if land.water_level_near(x, y).is_none_or(|l| land.height(x, y) > l + 0.4) {
+                        monsters.push(monsters::Place { form: name.clone(), at: Vec3::new(x as f32, y as f32, z), yaw: a as f32 * 3.0, range: (w.radius * FT * 0.25).min(45.0) as f32, floor: false });
+                        break;
+                    }
+                }
+                i += 1;
+            }
         }
     }
     // a hill city's quay: its wall along the water, a rail and lamps on it, broken where a bridge lands
@@ -3652,7 +3805,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                     if rho > 1.035 {
                         let grove = fbm(x / 38.0, y / 38.0, 261, 2);
                         if grove > 0.47 && hash(x as i64, y as i64, 9) < 0.42 && !on_road(x, y, 14.0) {
-                            trees.push(Tree { p: Vec3::new(x as f32, y as f32, mz(x, y) - 0.4), size: 6.0 + hash(x as i64, y as i64, 17) * 5.0, pine: hash(x as i64, y as i64, 19) < 0.18, palm: false, giant: false, k: (hash(x as i64, y as i64, 13) * 997.0) as usize, dead: false, blood: false });
+                            trees.push(Tree { p: Vec3::new(x as f32, y as f32, mz(x, y) - 0.4), size: 6.0 + hash(x as i64, y as i64, 17) * 5.0, pine: hash(x as i64, y as i64, 19) < if lk.northern { 0.94 } else if lk.desert { 0.0 } else { 0.18 }, palm: lk.desert && hash(x as i64, y as i64, 19) < 0.85, giant: false, k: (hash(x as i64, y as i64, 13) * 997.0) as usize, dead: false, blood: false });
                         }
                         continue;
                     }
@@ -3664,7 +3817,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                     let p = if slope > 1.5 { 0.10 } else if slope > 0.3 { 0.62 } else { 0.10 };
                     if hash(x as i64, y as i64, 9) < p {
                         let size = if slope > 0.3 { 5.0 } else { 6.5 } + hash(x as i64, y as i64, 17) * 4.5;
-                        trees.push(Tree { p: Vec3::new(x as f32, y as f32, mz(x, y) - 0.5), size, pine: hash(x as i64, y as i64, 19) < 0.12, palm: false, giant: false, k: (hash(x as i64, y as i64, 13) * 997.0) as usize, dead: false, blood: false });
+                        trees.push(Tree { p: Vec3::new(x as f32, y as f32, mz(x, y) - 0.5), size, pine: hash(x as i64, y as i64, 19) < if lk.northern { 0.94 } else if lk.desert { 0.0 } else { 0.12 }, palm: lk.desert && hash(x as i64, y as i64, 19) < 0.85, giant: false, k: (hash(x as i64, y as i64, 13) * 997.0) as usize, dead: false, blood: false });
                     }
                     continue;
                 }
@@ -4582,7 +4735,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
 
     // ---------------------------------------------------------------- the views
     let mut views: Vec<View> = land.f.views.clone();
-    views.push(View { name: "map".into(), eye: [0.0, 0.0, 0.0], look: [0.0, 0.0, 0.0], ring: None, walk: Vec::new(), from: 0.0, fov: 0.0 });
+    views.push(View { name: "map".into(), lair: String::new(), eye: [0.0, 0.0, 0.0], look: [0.0, 0.0, 0.0], ring: None, walk: Vec::new(), from: 0.0, fov: 0.0 });
     let grower = Grower { land: land.clone(), ground: ground.clone(), lk: lk.clone(), occupied: std::sync::Arc::new(std::mem::take(&mut occupied)), heights: std::sync::Arc::new(near_h.clone()), n: near_n, step: near_step, half, decks: std::sync::Arc::new(decks.clone()) };
     let stand = |x: f64, y: f64| grower.stand(x, y);
     // `d` metres along a walk: where (on the ground), and which way (radians)
@@ -4747,6 +4900,19 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             Err(e) => eprintln!("no townspeople: {e}"),
         }
     }
+    if !monsters.is_empty() && std::env::var("MONSTERS").as_deref() != Ok("0") {
+        // (the list of forms: MONSTERS=file, or beside the regions, or the game's own place for it)
+        let near = path.parent().unwrap_or(std::path::Path::new("."));
+        let file = std::env::var("MONSTERS").map(std::path::PathBuf::from).ok().or_else(|| [near.join("monsters.json"), near.join("../../monsters.json")].into_iter().find(|p| p.exists()));
+        match file.ok_or("no list of monsters".to_string()).and_then(|f| monsters::Horde::gather(&mut r, &f, std::mem::take(&mut monsters))) {
+            Ok(h) => {
+                let (n, k) = h.count();
+                eprintln!("{n} monsters of {k} forms ({:.0} s)", t0.elapsed().as_secs_f32());
+                folk.horde = h;
+            }
+            Err(e) => eprintln!("no monsters: {e}"),
+        }
+    }
     for want in &wanted {
         let Some(v) = views.iter().find(|v| &v.name == want) else {
             eprintln!("no view called {want}");
@@ -4757,6 +4923,12 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             (Vec3::new(0.0, 0.0, hgt as f32), Vec3::new(0.0, 0.0, 0.0), 14.0f32, Vec3::Y)
         } else {
             let mut v = v.clone();
+            if let Some(l) = land.f.lairs.iter().find(|l| !v.lair.is_empty() && l.name == v.lair) {
+                let (s, c) = l.facing.to_radians().sin_cos();
+                for p in [&mut v.eye, &mut v.look] {
+                    (p[0], p[1]) = (l.at[0] + p[0] * c - p[1] * s, l.at[1] + p[0] * s + p[1] * c);
+                }
+            }
             if let (Some([k, deg]), Some(t)) = (v.ring, land.towns.iter().find(|t| t.crown > 0.0)) {
                 let (a, back) = (deg.rem_euclid(360.0).to_radians(), if v.look[0] < 0.0 { -1.0 } else { 1.0 });
                 let on = |a: f64| t.spot(t.edge(0.3 + 0.62 * k / (t.rings as f64 + 0.6), a), a);

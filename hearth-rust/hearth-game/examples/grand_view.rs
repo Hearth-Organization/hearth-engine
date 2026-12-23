@@ -21,6 +21,7 @@ fn main() {
     type Views = Vec<(&'static str, Vec3, Vec3, f32)>;
     let v = Vec3::new;
     let mut lamps: Vec<Vec3> = Vec::new();
+    let mut tints: Vec<(Surface, [f32; 3])> = Vec::new();
     let (b, ground, views): (Building, f32, Views) = match what.as_str() {
         "bridge" => {
             lamps = grand::great_bridge_lanterns(130.0, 11.0, 6);
@@ -39,6 +40,13 @@ fn main() {
             0.0,
             vec![("front", v(-60.0, -235.0, 22.0), v(0.0, 0.0, 46.0), 38.0), ("below", v(-34.0, -112.0, 6.0), v(2.0, 0.0, 42.0), 60.0), ("right", v(190.0, -150.0, 90.0), v(0.0, 0.0, 40.0), 38.0)],
         ),
+        // a monsters' lair: `lair:warcamp`
+        l if l.strip_prefix("lair:").and_then(hearth_game::lairs::Kind::named).is_some() => {
+            let made = hearth_game::lairs::lair(hearth_game::lairs::Kind::named(&l[5..]).unwrap(), 5, 1.0);
+            let q = made.radius;
+            tints = made.tints;
+            (made.building, 0.0, vec![("front", v(-q * 1.1, -q * 2.7, q * 1.15), v(0.0, 0.0, 1.0), 40.0), ("near", v(-q * 0.15, -q * 1.5, 2.6), v(0.0, 0.0, 2.4), 60.0)])
+        }
         "arcade" => (grand::arcade_wall(v(-45.0, 0.0, 14.0), v(20.0, 0.0, 14.0), 14.0), 0.0, vec![("front", v(-30.0, -40.0, 8.0), v(-8.0, 0.0, 7.0), 50.0), ("back", v(20.0, 40.0, 24.0), v(-8.0, 0.0, 7.0), 50.0)]),
         _ => (
             grand::grand_castle(5),
@@ -61,7 +69,7 @@ fn main() {
     for (s, m) in &b.parts {
         let rgba = &pics.pictures.iter().find(|(k, _)| k == s).expect("its picture").1;
         let t = r.add_texture(rgba, pics.size, pics.size).expect("a picture");
-        let mut mat = Material { texture: Some(t), ..toon(match s { Surface::Slate => [0.95, 1.40, 2.25], Surface::Stone => [1.0, 0.95, 0.88], _ => [1.0; 3] }) };
+        let mut mat = Material { texture: Some(t), ..toon(if let Some(t) = tints.iter().find(|t| t.0 == *s) { t.1 } else { match s { Surface::Slate => [0.95, 1.40, 2.25], Surface::Stone => [1.0, 0.95, 0.88], _ => [1.0; 3] } }) };
         if s.glows() {
             mat.emissive = [0.85, 0.62, 0.32];
             mat.emissive_map = Some(t);
@@ -94,7 +102,7 @@ fn main() {
             ..Scene::default()
         };
         let img = r.render(&scene).expect("a frame");
-        let f = out.join(format!("{what}-{name}.png"));
+        let f = out.join(format!("{}-{name}.png", what.replace(':', "-")));
         image::save_buffer(&f, &img, w, h, image::ColorType::Rgba8).expect("saving");
         println!("saved {}", f.display());
     }

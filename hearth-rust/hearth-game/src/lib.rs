@@ -82,6 +82,7 @@ pub mod terrain_cuts;
 pub mod interiors;
 pub mod anime_trees;
 pub mod town;
+pub mod lairs;
 pub mod landmarks;
 pub mod grand;
 pub mod trees;

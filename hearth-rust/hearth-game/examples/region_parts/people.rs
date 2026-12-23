@@ -239,6 +239,8 @@ pub struct People {
     rounds: Vec<Vec<Vec3>>,
     /// Those who've come near and are about to be whole: (who, kind, which of its).
     wait: Vec<(usize, usize, usize)>,
+    /// The land's monsters.
+    pub horde: super::monsters::Horde,
 }
 
 fn along(round: &[Vec3], d: f32) -> Vec3 {
@@ -259,11 +261,11 @@ fn long(round: &[Vec3]) -> f32 {
     (0..round.len()).map(|i| round[i].distance(round[(i + 1) % round.len()])).sum()
 }
 
-fn turn_to(now: f32, want: f32, k: f32) -> f32 {
+pub fn turn_to(now: f32, want: f32, k: f32) -> f32 {
     now + ((want - now + PI).rem_euclid(TAU) - PI) * k
 }
 
-fn rnd(k: usize, salt: u64) -> f32 {
+pub fn rnd(k: usize, salt: u64) -> f32 {
     let mut h = (k as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ salt.wrapping_mul(0xD6E8_FEB8_6659_FD93);
     h = (h ^ (h >> 32)).wrapping_mul(0xD6E8_FEB8_6659_FD93);
     ((h ^ (h >> 32)) & 0xFFFFFF) as f32 / 16_777_216.0
@@ -495,6 +497,7 @@ impl People {
     /// Everyone moves on by `dt`, wherever they are; those near the eye look out for each other and for the `player`,
     /// and stand on `ground`.
     pub fn step(&mut self, dt: f32, player: Option<Vec3>, eye: Vec3, ground: &dyn Fn(Vec3) -> f32) {
+        self.horde.step(dt, player, eye, ground);
         let close: Vec<(usize, Vec3)> = self.all.iter().enumerate().filter(|(_, p)| p.at.truncate().distance(eye.truncate()) < FINE).map(|(k, p)| (k, p.at)).collect();
         for (k, p) in self.all.iter_mut().enumerate() {
             let off = p.at.truncate().distance(eye.truncate());
@@ -692,6 +695,7 @@ impl People {
                 out.draws.extend(draws.iter().map(|d| CrowdOf { first, count: places.len() as u32, ..*d }));
             }
         }
+        self.horde.crowd(eye, target, out);
     }
 
     /// Whoever `at` is facing (`yaw`), close enough to talk to: their name, and what they do.
