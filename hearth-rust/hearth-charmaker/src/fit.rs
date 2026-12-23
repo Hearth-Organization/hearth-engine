@@ -21,12 +21,39 @@ fn body_points(file: &ModelFile) -> Vec<(usize, usize, usize)> {
     out
 }
 
+/// Half the body's thickness under each spot, up to 1.2 inches.
+fn depths(body: &[(Vec3, Vec3)]) -> Vec<f32> {
+    const MOST: f32 = 0.03;
+    const CELL: f32 = 2.0 * MOST;
+    let key = |p: Vec3| (p / CELL).floor().as_ivec3();
+    let mut grid: HashMap<glam::IVec3, Vec<(Vec3, Vec3)>> = HashMap::new();
+    for (p, n) in body {
+        grid.entry(key(*p)).or_default().push((*p, *n));
+    }
+    body.iter()
+        .map(|(p, n)| {
+            let c = key(*p);
+            (0..27)
+                .filter_map(|k| grid.get(&(c + glam::ivec3(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1))))
+                .flatten()
+                .filter_map(|(q, m)| {
+                    let down = (*p - *q).dot(*n);
+                    (down > 0.002 && n.dot(*m) < -0.3 && (*q - *p + *n * down).length() < 0.01).then_some(down * 0.5)
+                })
+                .fold(MOST, f32::min)
+        })
+        .collect()
+}
+
 /// How a body differs from the one an outfit was cut for.
 pub struct BodyFit {
     /// where the outfit's own body is (its bones already on the new body's), and how far the new body is from there
     moves: Vec<(Vec3, Vec3)>,
     /// the new body: where, and the outward way
     body: Vec<(Vec3, Vec3)>,
+    /// how deep under each of those spots cloth still belongs to that side (a finger or wrist is thin: past its
+    /// middle, it's the far side of the glove or sleeve)
+    deep: Vec<f32>,
 }
 
 impl BodyFit {
@@ -41,7 +68,7 @@ impl BodyFit {
             let by: Vec3 = (0..4).map(|c| skin.joints.get(j[c] as usize).and_then(|n| shift.get(*n)).copied().unwrap_or(Vec3::ZERO) * w[c]).sum();
             there.insert(key(data.vertices[vi].uv), Vec3::from(data.vertices[vi].pos) + by);
         }
-        let mut fit = Self { moves: Vec::new(), body: Vec::new() };
+        let mut fit = Self { moves: Vec::new(), body: Vec::new(), deep: Vec::new() };
         for (mi, pi, vi) in body_points(base) {
             let v = &base.meshes[mi].parts[pi].0.vertices[vi];
             let p = Vec3::from(v.pos);
@@ -53,6 +80,7 @@ impl BodyFit {
             }
             fit.body.push((p, Vec3::from(v.normal).normalize_or_zero()));
         }
+        fit.deep = depths(&fit.body);
         fit
     }
 
@@ -94,13 +122,13 @@ impl BodyFit {
             grid.entry(key(v.pos.into())).or_default().push(v.pos.into());
         }
         let mut out: HashMap<glam::IVec3, Vec<(Vec3, Vec3)>> = HashMap::new();
-        for (p, n) in &self.body {
+        for ((p, n), deep) in self.body.iter().zip(&self.deep) {
             let need = around(key(*p))
                 .filter_map(|c| grid.get(&c))
                 .flatten()
                 .filter_map(|q| {
                     let up = (*q - *p).dot(*n);
-                    (up > -0.03 && up < 0.003 && (*q - *p - *n * up).length() < 0.008).then_some(0.003 - up)
+                    (up > -deep && up < 0.003 && (*q - *p - *n * up).length() < 0.008).then_some(0.003 - up)
                 })
                 .fold(0.0, f32::max);
             out.entry(key(*p)).or_default().push((*p, *n * need));
@@ -175,6 +203,33 @@ mod tests {
                 assert!(u.pos[2] > skin, "{what}: skin comes through at {:?} (skin {skin})", u.pos);
                 assert!(o.pos[2] > u.pos[2], "{what}: the under-layer comes through at {:?}", o.pos);
             }
+        }
+    }
+
+    /// A sleeve's far side was taken for cloth stuck in a thin wrist and pushed out: cuffs flared and gloves crumpled.
+    #[test]
+    fn a_sleeve_round_a_thin_wrist_keeps_its_shape() {
+        let tube = |radius: f32| {
+            let mut d = MeshData::default();
+            for j in 0..=12u32 {
+                for i in 0..24u32 {
+                    let a = std::f32::consts::TAU * i as f32 / 24.0;
+                    let n = [a.cos(), 0.0, a.sin()];
+                    d.vertices.push(hearth_render::Vertex { pos: [n[0] * radius, j as f32 * 0.008, n[2] * radius], normal: n, uv: [i as f32 / 24.0, j as f32 / 12.0] });
+                    if j < 12 {
+                        let (p, q) = (j * 24 + i, j * 24 + (i + 1) % 24);
+                        d.indices.extend([p, q, q + 24, p, q + 24, p + 24]);
+                    }
+                }
+            }
+            d
+        };
+        let fit = BodyFit::between(&body(tube(0.01)), &ModelFile::default(), &[Vec3::ZERO]);
+        let mut sleeve = tube(0.0135);
+        let was = sleeve.clone();
+        fit.ease_out(&mut [&mut sleeve]);
+        for (a, b) in sleeve.vertices.iter().zip(&was.vertices) {
+            assert!(Vec3::from(a.pos).distance(b.pos.into()) < 0.002, "the sleeve moved from {:?} to {:?}", b.pos, a.pos);
         }
     }
 }

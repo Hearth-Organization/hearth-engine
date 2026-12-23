@@ -332,6 +332,7 @@ pub fn hide_covered_skin(file: &mut ModelFile) -> usize {
     let cell = 0.02f32;
     let key = |p: Vec3| ((p.x / cell).floor() as i32, (p.y / cell).floor() as i32, (p.z / cell).floor() as i32);
     let mut grid: HashMap<(i32, i32, i32), Vec<Vec3>> = HashMap::new();
+    let mut sheet: HashMap<(i32, i32, i32), Vec<Vec3>> = HashMap::new(); // all over the cloth, not just its points
     for mesh in &file.meshes {
         for (data, mat) in &mesh.parts {
             let n = lower(*mat, file);
@@ -343,8 +344,26 @@ pub fn hide_covered_skin(file: &mut ModelFile) -> usize {
                 let p = Vec3::from(data.vertices[k].pos);
                 grid.entry(key(p)).or_default().push(p);
             }
+            for (t, _) in data.indices.chunks_exact(3).zip(solid_triangles(data, picture_of(file, *mat))).filter(|(_, solid)| *solid) {
+                let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(data.vertices[t[k] as usize].pos));
+                let n = ((a.distance(b).max(b.distance(c)).max(c.distance(a)) / 0.006).ceil() as usize).clamp(1, 32);
+                for i in 0..=n {
+                    for j in 0..=n - i {
+                        let p = a + (b - a) * (i as f32 / n as f32) + (c - a) * (j as f32 / n as f32);
+                        sheet.entry(key(p)).or_default().push(p);
+                    }
+                }
+            }
         }
     }
+    // cloth lying right on the skin (or the skin a little through it): nothing can be seen under there
+    let tight = |p: Vec3, normal: Vec3| {
+        let (cx, cy, cz) = key(p);
+        (0..27).filter_map(|k| sheet.get(&(cx + k % 3 - 1, cy + k / 3 % 3 - 1, cz + k / 9 - 1))).flatten().any(|q| {
+            let up = (*q - p).dot(normal);
+            (-0.015..0.008).contains(&up) && (*q - p - normal * up).length_squared() < 0.006 * 0.006
+        })
+    };
     if grid.is_empty() {
         return 0;
     }
@@ -375,22 +394,29 @@ pub fn hide_covered_skin(file: &mut ModelFile) -> usize {
                 continue;
             }
             let data = &file.meshes[mi].parts[pi].0;
-            let mut is_covered = vec![None::<bool>; data.vertices.len()];
-            let mut keep = Vec::with_capacity(data.indices.len());
-            for tri in data.indices.chunks(3) {
-                if tri.len() < 3 {
-                    continue;
-                }
-                let all = tri.iter().all(|&i| {
-                    let i = i as usize;
-                    *is_covered[i].get_or_insert_with(|| covered(Vec3::from(data.vertices[i].pos), Vec3::from(data.vertices[i].normal)))
-                });
-                if all {
-                    hidden += 1;
-                } else {
-                    keep.extend_from_slice(tri);
-                }
+            let used = crate::drawn(data);
+            let spots: Vec<(Vec3, bool)> = data.vertices.iter().zip(&used).map(|(v, used)| (v.pos.into(), *used && covered(v.pos.into(), v.normal.into()))).collect();
+            // skin stays a way in from a loose cuff, hem or neckline: one can look in there
+            const IN: f32 = 0.03;
+            let cell = |p: Vec3| (p / IN).floor().as_ivec3();
+            let mut bare: HashMap<glam::IVec3, Vec<Vec3>> = HashMap::new();
+            for ((p, _), _) in spots.iter().zip(&used).filter(|((_, covered), used)| **used && !covered) {
+                bare.entry(cell(*p)).or_default().push(*p);
             }
+            // a spot or two with cloth nearly all round (a gap at a seam) is no opening: covered as what's round it
+            let near = |of: &HashMap<glam::IVec3, Vec<Vec3>>, p: Vec3, reach: f32| {
+                let c = cell(p);
+                (0..27).filter_map(|k| of.get(&(c + glam::ivec3(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1)))).flatten().filter(|q| q.distance_squared(p) < reach * reach).count()
+            };
+            let mut under: HashMap<glam::IVec3, Vec<Vec3>> = HashMap::new();
+            for (p, _) in spots.iter().filter(|(_, covered)| *covered) {
+                under.entry(cell(*p)).or_default().push(*p);
+            }
+            let open: HashMap<glam::IVec3, Vec<Vec3>> = bare.iter().map(|(c, l)| (*c, l.iter().copied().filter(|p| near(&bare, *p, IN) * 3 > near(&under, *p, IN)).collect())).collect();
+            let hide: Vec<bool> = spots.iter().zip(&data.vertices).map(|((p, _), v)| near(&open, *p, IN) == 0 || tight(*p, v.normal.into())).collect();
+            let was = data.indices.len();
+            let keep: Vec<u32> = data.indices.chunks_exact(3).filter(|t| !t.iter().all(|i| hide[*i as usize])).flatten().copied().collect();
+            hidden += (was - keep.len()) / 3;
             file.meshes[mi].parts[pi].0.indices = keep;
         }
     }
