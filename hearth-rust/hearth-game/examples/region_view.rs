@@ -1526,6 +1526,8 @@ fn look(name: &str, time: &str) -> Look {
         lk.sun = Sun { direction: Vec3::new(0.90, -0.36, -0.19).normalize(), color: [1.0, 0.66, 0.38], intensity: 3.6 };
         lk.ambient = [0.46, 0.38, 0.52];
         lk.water = [0.012, 0.10, 0.13];
+        // blue slate against the pink sky
+        lk.slate = [0.95, 1.35, 2.1];
         // (the low gold light takes the blue out of green: cooler, paler greens to start from)
         lk.leaf = [[0.36, 0.50, 0.20], [0.42, 0.52, 0.22], [0.30, 0.46, 0.22]];
         for k in [0, 2, 3] {
@@ -2882,7 +2884,17 @@ fn main() {
     for (surf, rgba) in &tpics.pictures {
         let t = r.add_texture(rgba, tpics.size, tpics.size).expect("a picture");
         let tint = match surf { Surface::Stone => lk.stone, Surface::Plaster => lk.plaster, Surface::Terracotta => lk.terracotta, Surface::Slate => lk.slate, Surface::Timber | Surface::Door => lk.timber, Surface::Frame => lk.frame, _ => [1.0, 1.0, 1.0] };
-        mats.insert(*surf, Material { texture: Some(t), shade: Some([0.62, 0.64, 0.80]), roughness: if *surf == Surface::Glass { 0.3 } else { 0.9 }, ..toon(tint) });
+        let mut m = Material { texture: Some(t), shade: Some([0.62, 0.64, 0.80]), roughness: if *surf == Surface::Glass { 0.3 } else { 0.9 }, ..toon(tint) };
+        // what glows and shines on its own
+        match surf {
+            Surface::LitGlass => {
+                m.emissive = if land.f.time == "day" { [0.35, 0.25, 0.12] } else { [1.25, 0.88, 0.44] };
+                m.emissive_map = Some(t);
+            }
+            Surface::Gold => m.emissive = [0.16, 0.11, 0.04],
+            _ => {}
+        }
+        mats.insert(*surf, m);
     }
     for (surf, mesh) in &built.parts {
         if mesh.indices.is_empty() {
