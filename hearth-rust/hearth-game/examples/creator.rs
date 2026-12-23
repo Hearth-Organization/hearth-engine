@@ -354,7 +354,9 @@ fn set(c: &mut creator::Creator, spec: &str) {
 /// vertical (9:16: the view above, the panel's top below).
 fn video(mut game: Game, base: &Path, out: &Path, custom: &[String]) {
     std::fs::create_dir_all(out).expect("the video folder");
-    let (w, h) = (1600u32, 900u32);
+    // CREATOR_VIDEO=1080x1920: only that size, the picture filling it (for a clip without the panels: one run each)
+    let only = std::env::var("CREATOR_VIDEO").ok().and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse::<u32>().ok()?, b.parse::<u32>().ok()?))));
+    let (w, h) = only.unwrap_or((1600u32, 900u32));
     let (vw, vh) = (1080u32, 1920u32);
     let mut r = hearth_render::Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
     creator::open(&mut game.world, base).expect("the base character");
@@ -394,7 +396,7 @@ fn video(mut game: Game, base: &Path, out: &Path, custom: &[String]) {
     };
     let (land_tmp, vert_tmp) = (out.join(".creator.part.mp4"), out.join(".creator-vertical.part.mp4"));
     let mut land = pipe(&land_tmp, (w, h));
-    let mut vert = pipe(&vert_tmp, (vw, vh));
+    let mut vert = only.is_none().then(|| pipe(&vert_tmp, (vw, vh)));
     let mut spin = 0.0f32;
     let mut facing = 0.0f32;
     let mut shooter = hearth_game::ui::Shooter::new(&mut r);
@@ -422,16 +424,22 @@ fn video(mut game: Game, base: &Path, out: &Path, custom: &[String]) {
             game.update.run(&mut game.world, 1.0 / fps as f32);
             let rgba = shooter.shoot(&mut game, &mut r, 1).expect("a frame");
             land.stdin.as_mut().unwrap().write_all(&rgba).expect("the landscape video");
-            vert.stdin.as_mut().unwrap().write_all(&vertical(&rgba, w, h, vw, vh)).expect("the vertical video");
+            if let Some(v) = &mut vert {
+                v.stdin.as_mut().unwrap().write_all(&vertical(&rgba, w, h, vw, vh)).expect("the vertical video");
+            }
         }
         println!("{spec}: {frames} frames");
     }
     drop(land.stdin.take());
-    drop(vert.stdin.take());
-    let ok = land.wait().map(|s| s.success()).unwrap_or(false) && vert.wait().map(|s| s.success()).unwrap_or(false);
+    if let Some(v) = &mut vert {
+        drop(v.stdin.take());
+    }
+    let ok = land.wait().map(|s| s.success()).unwrap_or(false) && vert.as_mut().is_none_or(|v| v.wait().map(|s| s.success()).unwrap_or(false));
     if ok {
         std::fs::rename(&land_tmp, out.join("creator.mp4")).expect("the landscape video");
-        std::fs::rename(&vert_tmp, out.join("creator-vertical.mp4")).expect("the vertical video");
+        if vert.is_some() {
+            std::fs::rename(&vert_tmp, out.join("creator-vertical.mp4")).expect("the vertical video");
+        }
         println!("saved {}", out.display());
     }
 }

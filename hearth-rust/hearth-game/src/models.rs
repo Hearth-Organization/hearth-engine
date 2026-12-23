@@ -275,14 +275,51 @@ fn detail_for(data: &hearth_render::MeshData) -> Option<Result<hearth_detail::De
 
 /// Puts a model's meshes and textures on the graphics card.
 pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String>) {
+    upload_with(renderer, file, true, send_picture)
+}
+
+/// Pictures already on the graphics card, by what's in them and what they're for.
+pub type KeptPictures = HashMap<(u64, u8), hearth_render::TextureId>;
+
+/// The same for a model only ever seen close up and made again often (the character creator's): no simpler copies for
+/// far away, and a picture that's already on the card (`kept`) is used again, not sent again. `kept` becomes the ones
+/// this model uses; those it no longer does are given back, to be let go.
+pub fn upload_close(renderer: &mut Renderer, file: ModelFile, kept: &mut KeptPictures) -> (Uploaded, Vec<String>, Vec<hearth_render::TextureId>) {
+    let had = std::mem::take(kept);
+    let (up, notes) = upload_with(renderer, file, false, |renderer, img, kind| {
+        let id = (contents(&img.rgba) ^ (u64::from(img.width) << 32 | u64::from(img.height)), kind);
+        if let Some(t) = kept.get(&id).or_else(|| had.get(&id)).copied() {
+            kept.insert(id, t);
+            return Ok(t);
+        }
+        let t = send_picture(renderer, img, kind)?;
+        kept.insert(id, t);
+        Ok(t)
+    });
+    let old = had.into_iter().filter(|(k, _)| !kept.contains_key(k)).map(|(_, t)| t).collect();
+    (up, notes, old)
+}
+
+/// A number for what's in a picture (the same pixels: the same number).
+fn contents(rgba: &[u8]) -> u64 {
+    let mut h = 0x9e37_79b9_7f4a_7c15u64 ^ rgba.len() as u64;
+    for c in rgba.as_chunks::<8>().0 {
+        h = (h ^ u64::from_le_bytes(*c)).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(29);
+    }
+    h ^ (h >> 32)
+}
+
+fn send_picture(renderer: &mut Renderer, img: &hearth_assets::Image, kind: u8) -> Result<hearth_render::TextureId, String> {
+    match data_kind(kind) {
+        Some(d) => renderer.add_data_texture(&img.rgba, img.width, img.height, d),
+        None => renderer.add_texture(&img.rgba, img.width, img.height),
+    }
+}
+
+fn upload_with(renderer: &mut Renderer, file: ModelFile, far: bool, mut picture: impl FnMut(&mut Renderer, &hearth_assets::Image, u8) -> Result<hearth_render::TextureId, String>) -> (Uploaded, Vec<String>) {
     let mut pictures = HashMap::new();
     for (i, kind) in pictures_used(&file) {
-        let img = &file.images[i];
-        let r = match data_kind(kind) {
-            Some(d) => renderer.add_data_texture(&img.rgba, img.width, img.height, d),
-            None => renderer.add_texture(&img.rgba, img.width, img.height),
-        };
-        pictures.insert((i, kind), r);
+        pictures.insert((i, kind), picture(renderer, &file.images[i], kind));
     }
     let mut parts: PartIds = Vec::new();
     let mut details: Details = Vec::new();
@@ -290,10 +327,10 @@ pub fn upload(renderer: &mut Renderer, file: ModelFile) -> (Uploaded, Vec<String
         let mut list = Vec::new();
         let mut dl = Vec::new();
         for (data, _) in &m.parts {
-            dl.push(detail_for(data).map(|r| r.and_then(|d| renderer.add_detail(d))));
+            dl.push(far.then(|| detail_for(data)).flatten().map(|r| r.and_then(|d| renderer.add_detail(d))));
             let r: Result<(hearth_render::MeshId, Vec<hearth_render::MeshId>, f32), String> = renderer.add_mesh(data).map(|id| {
                 // Its LODs, made now (skinned meshes keep their bones' weights).
-                let made: Vec<hearth_render::MeshId> = hearth_assets::lod::lods(data).iter().filter_map(|l| renderer.add_mesh(l).ok()).collect();
+                let made: Vec<hearth_render::MeshId> = if far { hearth_assets::lod::lods(data).iter().filter_map(|l| renderer.add_mesh(l).ok()).collect() } else { Vec::new() };
                 (id, made, size_of_mesh(data))
             });
             list.push(r);

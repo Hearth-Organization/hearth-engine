@@ -370,6 +370,51 @@ pub fn hide_covered_skin(file: &mut ModelFile) -> usize {
     hidden
 }
 
+/// Tucks the feet into borrowed shoes: they were made round another foot (flat, or on another heel), so heels, toes and
+/// shins came through them. Skin goes where the shoe is close by and reaches higher, so the instep over a low shoe and
+/// the leg over a boot stay. `worn` says which materials are on (shoes can be taken off, and then the foot is whole).
+/// The base's own shoes fit it, open toes and all: left alone. Gives how many triangles were tucked away.
+pub fn tuck_feet(file: &mut ModelFile, worn: &dyn Fn(&str) -> bool) -> usize {
+    const NEAR: f32 = 0.03;
+    let key = |p: Vec3| (p / NEAR).floor().as_ivec3();
+    let mut shoe: HashMap<glam::IVec3, Vec<Vec3>> = HashMap::new();
+    for mesh in file.meshes.iter().filter(|m| m.name == "Outfit (part)") {
+        for (data, mat) in &mesh.parts {
+            let Some(name) = mat.and_then(|m| file.materials.get(m)).map(|m| m.name.as_str()) else { continue };
+            if piece_of(name) != "feet" || !worn(name) {
+                continue;
+            }
+            // (all over each triangle: a shoe's are often bigger than the skin's)
+            for t in data.indices.chunks_exact(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(data.vertices[t[k] as usize].pos));
+                let n = ((a.distance(b).max(b.distance(c)).max(c.distance(a)) / 0.008).ceil() as usize).clamp(1, 24);
+                for i in 0..=n {
+                    for j in 0..=n - i {
+                        let p = a + (b - a) * (i as f32 / n as f32) + (c - a) * (j as f32 / n as f32);
+                        shoe.entry(key(p)).or_default().push(p);
+                    }
+                }
+            }
+        }
+    }
+    if shoe.is_empty() {
+        return 0;
+    }
+    let inside = |p: Vec3| {
+        let c = key(p);
+        (0..27).any(|k| shoe.get(&(c + glam::ivec3(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1))).is_some_and(|l| l.iter().any(|q| q.y > p.y + 0.006 && q.distance_squared(p) < NEAR * NEAR)))
+    };
+    let mut gone = 0;
+    let is_skin: Vec<bool> = file.materials.iter().map(|m| { let n = m.name.to_ascii_lowercase(); n.contains("body") && n.contains("skin") }).collect();
+    for (data, _) in file.meshes.iter_mut().flat_map(|m| &mut m.parts).filter(|p| p.1.is_some_and(|m| is_skin.get(m) == Some(&true))) {
+        let hide: Vec<bool> = data.vertices.iter().map(|v| inside(Vec3::from(v.pos))).collect();
+        let was = data.indices.len();
+        data.indices = data.indices.chunks_exact(3).filter(|t| !t.iter().all(|i| hide[*i as usize])).flatten().copied().collect();
+        gone += (was - data.indices.len()) / 3;
+    }
+    gone
+}
+
 /// Puts a costume from any VRM (not only VRoid: its bones are matched by their humanoid role, like hips or left upper
 /// leg) on the base in place of the base's own outfit. `wanted(mesh name, material name)` picks the costume's parts.
 /// The costume's own bones (wings, a tail, ribbons) come with it, with their swing. Gives how many parts were moved.
@@ -593,6 +638,30 @@ mod tests {
         assert_eq!(piece_of("N00_000_00_Accessory_Tie_00_CLOTH (Instance)"), "neck");
         assert_eq!(piece_of("N00_000_00_Accessory_CatEar_00_CLOTH (Instance)"), "head");
         assert_eq!(piece_of("N00_000_00_Legwear_00_CLOTH (Instance)"), "legs");
+    }
+
+    #[test]
+    fn a_borrowed_shoe_covers_the_foot_only_while_it_is_worn() {
+        use hearth_assets::MaterialAsset;
+        // a wall of skin a foot tall, and a shoe 4 inches tall just behind it (the skin pokes through)
+        let wall = |tall: f32, z: f32| {
+            let n = 20u32;
+            let vertices = (0..=n).flat_map(|k| [0.0f32, 0.02].map(|x| hearth_render::Vertex { pos: [x, tall * k as f32 / n as f32, z], normal: [0.0, 0.0, 1.0], uv: [0.0; 2] })).collect();
+            hearth_render::MeshData { vertices, indices: (0..n).flat_map(|k| [k * 2, k * 2 + 1, k * 2 + 2, k * 2 + 1, k * 2 + 3, k * 2 + 2]).collect(), ..Default::default() }
+        };
+        let named = |n: &str| MaterialAsset { name: n.into(), ..Default::default() };
+        let make = |mesh: &str| ModelFile {
+            meshes: vec![MeshAsset { name: "Body".into(), parts: vec![(wall(0.3, 0.0), Some(0))], morphs: vec![] }, MeshAsset { name: mesh.into(), parts: vec![(wall(0.1, -0.01), Some(1))], morphs: vec![] }],
+            materials: vec![named("Body_00_SKIN"), named("Shoes_01_CLOTH")],
+            ..Default::default()
+        };
+        let mut f = make("Outfit (part)");
+        assert!(tuck_feet(&mut f, &|_| true) > 0);
+        let skin = &f.meshes[0].parts[0].0;
+        let lowest = skin.indices.iter().map(|i| skin.vertices[*i as usize].pos[1]).fold(f32::MAX, f32::min);
+        assert!((0.05..0.1).contains(&lowest), "skin starts at {lowest}, the shoe ends at 0.1");
+        assert_eq!(tuck_feet(&mut make("Outfit (part)"), &|_| false), 0, "shoes off: the whole foot");
+        assert_eq!(tuck_feet(&mut make("Body"), &|_| true), 0, "her own shoes fit");
     }
 
     #[test]

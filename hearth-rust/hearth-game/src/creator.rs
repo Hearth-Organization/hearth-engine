@@ -157,6 +157,8 @@ pub struct Creator {
     /// Anime or realistic (rebuilds and changes the scene's finishing).
     pub look: Look,
     look_shown: Option<Look>,
+    /// Her pictures on the graphics card, kept from one change to the next.
+    pictures: crate::models::KeptPictures,
     /// Looking at the face instead of the whole body.
     pub close_up: bool,
     /// Where characters are saved.
@@ -296,6 +298,7 @@ impl Creator {
             still: false,
             look: Look::Anime,
             look_shown: None,
+            pictures: Default::default(),
             close_up: false,
             folder: PathBuf::from("characters"),
             said: String::new(),
@@ -682,15 +685,13 @@ pub fn system(world: &mut World) {
         let donor: Option<Arc<ModelFile>> = c.hair.strip_prefix("file:").and_then(|p| c.donors.get(Path::new(p)).cloned());
         let outfit: Vec<(String, Arc<ModelFile>)> = outfit_parts(&c.outfit).into_iter().filter_map(|(k, p)| c.donors.get(&p).cloned().map(|m| (k, m))).collect();
         let held: Option<(Arc<ModelFile>, glam::Vec3)> = held_parts(&c.held).and_then(|(p, g)| c.donors.get(&p).cloned().map(|m| (m, g)));
-        let (old, old_pictures) = c.built.as_ref().map(|b| b.gpu.clone()).unwrap_or_default();
+        let old = c.built.as_ref().map(|b| b.gpu.0.clone()).unwrap_or_default();
+        let mut pictures = std::mem::take(&mut c.pictures);
         if let Some(jobs) = world.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
-                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &extras, &hidden, donor.as_deref(), &outfit, held, look, clay);
+                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &extras, &hidden, donor.as_deref(), &outfit, held, look, clay, &mut pictures);
                 for m in old {
                     r.remove_mesh(m);
-                }
-                for t in old_pictures {
-                    r.remove_texture(t);
                 }
                 if std::env::var_os("HEARTH_CREATOR_MEM").is_some() {
                     let rss = std::fs::read_to_string("/proc/self/status").unwrap_or_default().lines().find(|l| l.starts_with("VmRSS")).unwrap_or("").to_string();
@@ -698,6 +699,7 @@ pub fn system(world: &mut World) {
                 }
                 if let Some(c) = w.resource_mut::<Creator>() {
                     c.built = Some(built);
+                    c.pictures = pictures;
                     c.building = false;
                     c.shown = 0;
                 }
@@ -768,8 +770,8 @@ pub fn system(world: &mut World) {
                 }
             }
             live.last_spin = Some(spin);
-            // bouncing on her toes: the hips go up and down
-            let moved = live.moved.map(|(n, at)| (n, at + Vec3::Y * bounce * (t * std::f32::consts::PI * 1.8).sin().abs()));
+            // bouncing on her toes: two hops, then she stands and everything settles
+            let moved = live.moved.map(|(n, at)| (n, at + Vec3::Y * bounce * if t % 2.222 < 1.111 { (t * std::f32::consts::PI * 1.8).sin().abs() } else { 0.0 }));
             let bones_now = live.springs.step_moved(&live.file, &mut l, moved, dt);
             if std::env::var_os("HEARTH_JIGGLE_DEBUG").is_some() {
                 let angle = |name: &str| live.file.nodes.iter().position(|n| n.name == name).map(|n| (l[n].angle_between(live.pose[n])).to_degrees()).unwrap_or(-1.0);
@@ -951,6 +953,9 @@ pub fn assemble(base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, 
     hearth_charmaker::makeup::apply(&mut file, makeup);
     hearth_charmaker::extras::apply(&mut file, extras);
     hearth_charmaker::jiggle::add(&mut file, body.bust_soft, body.butt_soft);
+    // (anatomy painted into the skin while the body is whole and in the base's own shape: the painting is then the same
+    // whatever the sliders and clothes, and only made once)
+    hearth_charmaker::refine::paint_anatomy(&mut file, 2048, 1.0);
     hearth_charmaker::outfits::hide_covered_skin(&mut file);
     if let Some((item, grip)) = held {
         hearth_charmaker::held::hold(&mut file, item, grip);
@@ -966,15 +971,18 @@ pub fn held_parts(spec: &str) -> Option<(PathBuf, glam::Vec3)> {
     Some((PathBuf::from(path), glam::Vec3::new(g.first().copied().unwrap_or(0.0), g.get(1).copied().unwrap_or(0.0), g.get(2).copied().unwrap_or(0.0))))
 }
 
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)], held: Option<(Arc<ModelFile>, glam::Vec3)>, look: Look, clay: bool) -> Built {
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)], held: Option<(Arc<ModelFile>, glam::Vec3)>, look: Look, clay: bool, pictures: &mut crate::models::KeptPictures) -> Built {
     let mut file = assemble(base, body, fc, hr, cl, makeup, extras, donor, outfits, held.as_ref().map(|(m, g)| (m.as_ref(), *g)));
-    // finer than the base: anatomy painted into the skin, limbs and clothes rounded
-    hearth_charmaker::refine::paint_anatomy(&mut file, 2048, 1.0);
+    hearth_charmaker::outfits::tuck_feet(&mut file, &|name| !hidden.contains(name));
+    // finer than the base: limbs and clothes rounded
     hearth_charmaker::refine::round_out(&mut file, 2);
     if clay {
         claymate(&mut file);
     }
-    let (up, _notes) = crate::models::upload(r, file);
+    let (up, _notes, unused) = crate::models::upload_close(r, file, pictures);
+    for t in unused {
+        r.remove_texture(t);
+    }
     let file = &up.file;
     let upright = up.settings.upright().matrix();
     // each drawn part's node, in the order flat_parts walks them

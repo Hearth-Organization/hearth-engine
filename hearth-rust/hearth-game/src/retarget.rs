@@ -547,7 +547,9 @@ pub fn relax_hands(file: &ModelFile, rest: &[Quat], locals: &mut [Quat]) {
         if !(finger || thumb) {
             continue;
         }
-        let amount = if thumb { 0.12 } else if name.ends_with("Proximal") { 0.28 } else { 0.22 };
+        // (a hand at rest closes more toward the little finger, and most at the middle joints)
+        let own = if name.contains("Index") { 0.62 } else if name.contains("Middle") { 0.92 } else if name.contains("Ring") { 1.16 } else { 1.38 };
+        let amount = if thumb { 0.12 } else if name.ends_with("Proximal") { 0.24 * own } else if name.ends_with("Intermediate") { 0.34 * own } else { 0.20 * own };
         // curl toward the palm: round the model's front-to-back axis, down on either side
         let axis = Vec3::Z;
         let curl = Quat::from_axis_angle(axis, if left { -amount } else { amount });

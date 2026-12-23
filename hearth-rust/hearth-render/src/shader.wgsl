@@ -1460,10 +1460,16 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         if (object.motion.z > 0.0) {
             let up = vec3<f32>(0.0, 0.0, 1.0);
             // a few wide strands, each its own length: a crisp zigzag edge, as it's painted
-            let strand = fract(sin(floor(suv.x * 36.0) * 12.9898) * 43758.547) - 0.5;
-            let hh = dot(n, normalize(v * 0.6 + up * 0.8));
-            let aa = max(fwidth(hh), 0.002);
-            let band = smoothstep(0.86 - aa, 0.86 + aa, hh + strand * 0.035) * (1.0 - smoothstep(0.925 - aa, 0.925 + aa, hh - strand * 0.02));
+            // (each strand's end comes to a point, and its neighbours' lengths run into each other: no square teeth)
+            let lane = suv.x * 30.0;
+            let own = fract(sin(floor(lane) * 12.9898) * 43758.547);
+            let point = 1.0 - abs(fract(lane) - 0.5) * 2.0;
+            let strand = (point - 0.5) * (0.45 + 0.55 * own);
+            let hh = dot(n, normalize(v * 0.75 + up * 0.55));
+            let aa = max(fwidth(hh) * 1.5, 0.006);
+            // (none on the very crown, where every strand meets: it made a star of splinters there; the ring goes round it)
+            let crown = 1.0 - smoothstep(0.66, 0.84, n.z);
+            let band = smoothstep(0.885 - aa, 0.885 + aa, hh + strand * 0.045) * (1.0 - smoothstep(0.945 - aa, 0.945 + aa, hh - strand * 0.028)) * crown;
             let shine = band * object.motion.z * (0.45 + 0.55 * lit);
             c += (albedo * 1.3 + vec3<f32>(0.12)) * sun / PI * shine * 0.9;
         }

@@ -115,9 +115,74 @@ struct Joint {
     catches_wind: f32,
 }
 
+/// Soft body (the chest, the rear), as VTuber rigs and games do it: a weight on a spring. It lags when she starts to
+/// move, swings past when she stops, and settles in a few smaller swings; it bounces up and down more than it sways, and
+/// stretches a little as it goes, keeping its volume. Each one has its own rhythm, so two never move as one.
+struct Soft {
+    node: usize,
+    parent: Option<usize>,
+    /// The way to its tip in its own space, and how far.
+    axis: Vec3,
+    length: f32,
+    rest: Quat,
+    /// The weight: where it is and how fast it goes (none yet: at rest where she stands).
+    at: Option<(Vec3, Vec3)>,
+    /// Where it hung last step.
+    hung: Vec3,
+    /// Swings a second, and how quickly they die away (1: no swing at all).
+    beat: f32,
+    damping: f32,
+    /// The furthest it goes, as a share of its length.
+    most: f32,
+}
+
+impl Soft {
+    /// `soft` 0 firm to 1 soft.
+    fn new(node: usize, parent: Option<usize>, axis: Vec3, length: f32, rest: Quat, soft: f32, own: f32) -> Soft {
+        // (a bigger one swings slower, as anything on a spring does)
+        let size = (0.07 / length.max(0.01)).sqrt().clamp(0.8, 1.25);
+        Soft { node, parent, axis, length, rest, at: None, hung: Vec3::ZERO, beat: (4.4 - 2.3 * soft) * size * own, damping: 0.40 - 0.22 * soft, most: 0.22 + 0.30 * soft }
+    }
+
+    /// Moves the weight on by `dt`, hung from `hang` now. Gives how far it is from there.
+    fn step(&mut self, hang: Vec3, dt: f32) -> Vec3 {
+        let (mut p, mut v) = self.at.unwrap_or((hang, Vec3::ZERO));
+        // (put somewhere else at once, not moved there: it goes along)
+        if self.at.is_none() || hang.distance(self.hung) > 0.5 {
+            (p, v, self.hung) = (hang, Vec3::ZERO, hang);
+        }
+        if dt > 0.0 {
+            // in small steps of time, so it swings the same at any frame rate
+            let n = (dt * 240.0).ceil().max(1.0);
+            let h = dt / n;
+            let carried = (hang - self.hung) / dt;
+            let w = std::f32::consts::TAU * self.beat;
+            for k in 1..=n as u32 {
+                let to = self.hung.lerp(hang, k as f32 / n);
+                v += ((to - p) * w * w + (carried - v) * 2.0 * self.damping * w) * h;
+                p += v * h;
+                // near its limit it meets more and more resistance, and never passes it
+                let off = p - to;
+                let far = off.length() / (self.most * self.length);
+                if far > 0.6 {
+                    let held = 0.6 + 0.4 * ((far - 0.6) / 0.4).tanh();
+                    p = to + off * (held / far);
+                    let out = off.normalize_or_zero();
+                    let past = (v - carried).dot(out).max(0.0);
+                    v -= out * past * ((far - 0.6) * 0.5).min(0.5);
+                }
+            }
+        }
+        self.hung = hang;
+        self.at = Some((p, v));
+        p - hang
+    }
+}
+
 /// The swinging hair and cloth of a VRM 1.0 model, stepped over time.
 pub struct Springs {
     joints: Vec<Joint>,
+    soft: Vec<Soft>,
     /// A breeze (model space, metres a second each second): `set_wind`.
     wind: Vec3,
 }
@@ -128,7 +193,23 @@ impl Springs {
         let parent = parents(file);
         let world = world_matrices(file, locals);
         let mut joints = Vec::new();
+        let mut soft = Vec::new();
         for chain in &file.springs {
+            // the chest and the rear: one weight each at the chain's tip, not a string of swinging joints
+            if let (Some(first), Some(last)) = (chain.joints.first(), chain.joints.last()) {
+                let body = file.nodes.get(first.node).is_some_and(|n| { let n = n.name.to_ascii_lowercase(); n.contains("bust") || n.contains("butt") });
+                if body && first.node != last.node && last.node < world.len() {
+                    let way = world[last.node].w_axis.truncate() - world[first.node].w_axis.truncate();
+                    let axis = world[first.node].to_scale_rotation_translation().1.inverse() * way.normalize_or_zero();
+                    if way.length() > 1.0e-4 {
+                        // (`hearth_charmaker::jiggle` gives how soft it is as its stiffness: 3 firm, 0.4 soft)
+                        let softness = ((3.0 - first.stiffness) / 2.6).clamp(0.0, 1.0);
+                        let own = if soft.len() % 2 == 0 { 1.0 } else { 0.94 };
+                        soft.push(Soft::new(first.node, parent[first.node], axis, way.length(), locals[first.node], softness, own));
+                    }
+                    continue;
+                }
+            }
             for pair in chain.joints.windows(2) {
                 let (j, next) = (pair[0], pair[1]);
                 let (Some(node), Some(child)) = (file.nodes.get(j.node), file.nodes.get(next.node)) else { continue };
@@ -159,7 +240,7 @@ impl Springs {
                 });
             }
         }
-        Springs { joints, wind: Vec3::ZERO }
+        Springs { joints, soft, wind: Vec3::ZERO }
     }
 
     /// A breeze on the hair (and a little on clothes), changed as often as wanted.
@@ -177,11 +258,11 @@ impl Springs {
 
     /// How many swinging joints the model has.
     pub fn len(&self) -> usize {
-        self.joints.len()
+        self.joints.len() + self.soft.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.joints.is_empty()
+        self.joints.is_empty() && self.soft.is_empty()
     }
 
     /// One step of `dt` seconds: the body's pose is in `locals` (the swinging joints' own rotations are replaced);
@@ -195,8 +276,41 @@ impl Springs {
         for j in &self.joints {
             locals[j.node] = j.rest;
         }
+        for s in &self.soft {
+            locals[s.node] = s.rest;
+        }
         let mut world = world_matrices_moved(file, locals, moved);
         let dt = dt.clamp(0.0, 0.05);
+        for s in &mut self.soft {
+            let pw = s.parent.map(|p| world[p]).unwrap_or(Mat4::IDENTITY);
+            let parent_turn = pw.to_scale_rotation_translation().1;
+            let node = &file.nodes[s.node];
+            let head = pw.transform_point3(node.translation);
+            let way = (parent_turn * s.rest * s.axis).normalize_or(Vec3::Z);
+            let off = s.step(head + way * s.length, dt);
+            // her own up, and across: it bounces freely, sways less, and goes in and out least
+            let up = (parent_turn * Vec3::Y).reject_from_normalized(way).normalize_or(Vec3::Y);
+            let across = way.cross(up);
+            let (rise, sway, reach) = (off.dot(up), off.dot(across) * 0.65, off.dot(way) * 0.45);
+            let to = way * (s.length + reach) + up * rise + across * sway;
+            // half of it is a turn of the bone, half the whole of it moving: a turn alone looks hinged
+            let swing = Quat::from_rotation_arc(way, to.normalize_or(way));
+            let turned = Quat::IDENTITY.slerp(swing, 0.62) * parent_turn * s.rest;
+            let slide = (up * rise + across * sway) * 0.38;
+            // longer along the way it's going, thinner across: the same amount of her
+            let long = 1.0 + (rise.abs() / s.length * 0.16 + reach / s.length * 0.5).clamp(-0.10, 0.12);
+            let thin = 1.0 / long.sqrt();
+            let shape = Mat4::from_quat(Quat::from_rotation_arc(Vec3::Y, way)) * Mat4::from_scale(Vec3::new(thin, long, thin)) * Mat4::from_quat(Quat::from_rotation_arc(Vec3::Y, way).inverse());
+            let local = parent_turn.inverse() * turned;
+            locals[s.node] = local;
+            let placed = pw * Mat4::from_scale_rotation_translation(node.scale, local, node.translation);
+            let m = Mat4::from_translation(head + slide) * shape * Mat4::from_translation(-head) * placed;
+            let mut todo: Vec<(usize, Mat4)> = vec![(s.node, m)];
+            while let Some((n, m)) = todo.pop() {
+                world[n] = m;
+                todo.extend(file.nodes[n].children.iter().map(|&c| { let nd = &file.nodes[c]; (c, m * Mat4::from_scale_rotation_translation(nd.scale, locals[c], nd.translation)) }));
+            }
+        }
         for j in &mut self.joints {
             let pw = j.parent.map(|p| world[p]).unwrap_or(Mat4::IDENTITY);
             let (_, parent_turn, _) = pw.to_scale_rotation_translation();
@@ -266,5 +380,49 @@ pub fn face_normals(vertices: &mut [hearth_render::Vertex], front: Vec3) {
         let out = (Vec3::from(v.pos) - centre).normalize_or(front);
         let own = Vec3::from(v.normal);
         v.normal = (out * 0.85 + own * 0.15).normalize_or(out).into();
+    }
+}
+
+#[cfg(test)]
+mod soft_tests {
+    use super::*;
+
+    /// She rises 4 inches in a tenth of a second and stops: how far off its place it is, each step, for two seconds.
+    fn hop(soft: f32, fps: f32) -> Vec<f32> {
+        let mut s = Soft::new(0, None, Vec3::Z, 0.07, Quat::IDENTITY, soft, 1.0);
+        s.step(Vec3::ZERO, 1.0 / fps);
+        (1..=(2.0 * fps) as u32).map(|k| s.step(Vec3::Y * (k as f32 / fps / 0.1).min(1.0) * 0.1, 1.0 / fps).y).collect()
+    }
+
+    #[test]
+    fn it_lags_swings_past_and_settles() {
+        for soft in [0.0, 0.5, 1.0] {
+            let y = hop(soft, 60.0);
+            assert!(y[..6].iter().any(|y| *y < -0.004), "it hangs back as she rises: {:?}", &y[..6]);
+            let past = y.iter().copied().fold(f32::MIN, f32::max);
+            assert!(past > 0.002, "it swings past when she stops ({past}) at softness {soft}");
+            assert!(y.iter().all(|y| y.abs() <= 0.07 * (0.22 + 0.30 * soft) + 1e-4), "never past its limit");
+            assert!(y[100..].iter().all(|y| y.abs() < 0.002), "still in two seconds at softness {soft}: {:?}", &y[100..]);
+        }
+        let swings = |soft: f32| hop(soft, 60.0).windows(2).filter(|w| w[0].signum() != w[1].signum() && w[0].abs() > 1e-5).count();
+        assert!(swings(1.0) >= 2, "{}", swings(1.0));
+        let most = |soft: f32| hop(soft, 60.0).iter().map(|y| y.abs()).fold(0.0, f32::max);
+        assert!(most(1.0) > most(0.0) * 1.4, "softer moves more");
+    }
+
+    #[test]
+    fn it_moves_the_same_at_any_frame_rate() {
+        let (slow, fast) = (hop(0.6, 30.0), hop(0.6, 120.0));
+        for (k, y) in slow.iter().enumerate() {
+            let same = fast[k * 4 + 3];
+            assert!((y - same).abs() < 0.004, "at {:.2} s: {y} at 30, {same} at 120", (k + 1) as f32 / 30.0);
+        }
+    }
+
+    #[test]
+    fn standing_still_or_put_elsewhere_it_rests() {
+        let mut s = Soft::new(0, None, Vec3::Z, 0.07, Quat::IDENTITY, 1.0, 1.0);
+        assert_eq!(s.step(Vec3::ONE, 0.016), Vec3::ZERO);
+        assert_eq!(s.step(Vec3::ONE * 9.0, 0.016), Vec3::ZERO);
     }
 }

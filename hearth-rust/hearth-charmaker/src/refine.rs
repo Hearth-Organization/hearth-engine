@@ -136,9 +136,24 @@ fn blend(ja: [u8; 4], wa: [f32; 4], jb: [u8; 4], wb: [f32; 4]) -> ([u8; 4], [f32
 
 /// Where the body's landmarks are at rest (its own space, Y up).
 struct Marks {
-    at: HashMap<String, Vec3>,
+    hips: Vec3,
+    neck: Vec3,
+    chest: Vec3,
+    head: Vec3,
+    sides: [Side; 2],
     /// Which way it faces along Z.
     front: f32,
+}
+
+struct Side {
+    arm: Vec3,
+    elbow: Vec3,
+    hand: Vec3,
+    hip: Vec3,
+    knee: Vec3,
+    foot: Vec3,
+    /// Each finger's three joints.
+    fingers: [[Vec3; 3]; 4],
 }
 
 impl Marks {
@@ -148,10 +163,13 @@ impl Marks {
         let at: HashMap<String, Vec3> = file.humanoid.iter().map(|(b, k)| (b.to_ascii_lowercase(), world[*k].w_axis.truncate())).collect();
         let (foot, toes) = (at.get("leftfoot")?, at.get("lefttoes")?);
         let front = (toes.z - foot.z).signum();
-        Some(Marks { at, front })
-    }
-    fn get(&self, b: &str) -> Vec3 {
-        self.at.get(b).copied().unwrap_or(Vec3::splat(99.0))
+        // (a bone it hasn't got is far away: nothing is painted for it)
+        let get = |b: &str| at.get(b).copied().unwrap_or(Vec3::splat(99.0));
+        let side = |s: &str| {
+            let b = |k: &str| get(&format!("{s}{k}"));
+            Side { arm: b("upperarm"), elbow: b("lowerarm"), hand: b("hand"), hip: b("upperleg"), knee: b("lowerleg"), foot: b("foot"), fingers: ["index", "middle", "ring", "little"].map(|f| ["proximal", "intermediate", "distal"].map(|j| b(&format!("{f}{j}")))) }
+        };
+        Some(Marks { hips: get("hips"), neck: get("neck"), chest: get("chest").max(get("upperchest").min(Vec3::splat(9.0))), head: get("head"), sides: [side("left"), side("right")], front })
     }
 }
 
@@ -170,41 +188,29 @@ pub fn paint_anatomy(file: &mut ModelFile, size: u32, strength: f32) -> bool {
     let Some(tex) = file.materials[material].texture else { return false };
     let mut img = bigger(&file.images[tex], size);
     let (w, h) = (img.width as usize, img.height as usize);
-    // (always from the picture as it was: a place two triangles both reach is still painted once)
-    let clean = img.rgba.clone();
-    let mut done = vec![false; w * h];
-    for (d, m) in file.meshes.iter().flat_map(|m| &m.parts) {
-        if *m != Some(material) {
-            continue;
-        }
-        for t in d.indices.chunks_exact(3) {
-            let v = [0, 1, 2].map(|k| d.vertices[t[k] as usize]);
-            let q = v.map(|v| Vec2::new(v.uv[0].rem_euclid(1.0001) * w as f32, v.uv[1].rem_euclid(1.0001) * h as f32) - 0.5);
-            let area = (q[1] - q[0]).perp_dot(q[2] - q[0]);
-            if area.abs() < 1e-9 {
-                continue;
-            }
-            let (lo, hi) = (q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]));
-            for y in (lo.y.floor().max(0.0) as usize)..=(hi.y.ceil() as usize).min(h - 1) {
-                for x in (lo.x.floor().max(0.0) as usize)..=(hi.x.ceil() as usize).min(w - 1) {
-                    let e = Vec2::new(x as f32, y as f32) - q[0];
-                    let (b, c) = (e.perp_dot(q[2] - q[0]) / area, (q[1] - q[0]).perp_dot(e) / area);
-                    // (a hair past the edge too, so seams have no unpainted rim)
-                    let slack = 1.5 / area.abs().sqrt().max(1.5);
-                    if b < -slack || c < -slack || b + c > 1.0 + slack || done[y * w + x] {
-                        continue;
-                    }
-                    done[y * w + x] = b >= 0.0 && c >= 0.0 && b + c <= 1.0;
-                    let mix = |f: fn(&Vertex) -> [f32; 3]| Vec3::from(f(&v[0])) * (1.0 - b - c) + Vec3::from(f(&v[1])) * b + Vec3::from(f(&v[2])) * c;
-                    let (shade, warm, light) = anatomy(mix(|v| v.pos), mix(|v| v.normal).normalize_or(Vec3::Y), &marks);
-                    let at = (y * w + x) * 4;
-                    let px = &mut img.rgba[at..][..3];
-                    for (k, (s, r)) in [(0.93, 1.0), (0.74, 0.84), (0.72, 0.83)].into_iter().enumerate() {
-                        let f = (1.0 + (s - 1.0) * (shade * strength).min(1.0)) * (1.0 + (r - 1.0) * (warm * strength).min(1.0)) * (1.0 + 0.05 * light * strength);
-                        px[k] = (clean[at + k] as f32 * f).min(255.0) as u8;
-                    }
-                }
-            }
+    let parts: Vec<&MeshData> = file.meshes.iter().flat_map(|m| &m.parts).filter(|(_, m)| *m == Some(material)).map(|p| &p.0).collect();
+    // the painting depends only on the body, not its colours: kept, so changing a colour or a slider doesn't wait for it
+    type Kept = (u64, std::sync::Arc<Vec<[u8; 3]>>);
+    static KEPT: std::sync::Mutex<Vec<Kept>> = std::sync::Mutex::new(Vec::new());
+    let mut id = (w as u64) << 32 | h as u64;
+    let mut stir = |x: u32| id = (id ^ u64::from(x)).wrapping_mul(0x0100_0000_01b3).rotate_left(23);
+    for d in &parts {
+        d.vertices.iter().for_each(|v| v.pos.iter().chain(&v.uv).for_each(|x| stir(x.to_bits())));
+        d.indices.iter().for_each(|i| stir(*i));
+    }
+    let found = KEPT.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|k| k.0 == id).map(|k| k.1.clone());
+    let layer = found.unwrap_or_else(|| {
+        let layer = std::sync::Arc::new(painting(&parts, w, h, &marks));
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        kept.truncate(2);
+        kept.insert(0, (id, layer.clone()));
+        layer
+    });
+    for (px, q) in img.rgba.chunks_exact_mut(4).zip(layer.iter()).filter(|(_, q)| **q != [0; 3]) {
+        let [shade, warm, light] = q.map(|x| f32::from(x) / 255.0 * strength);
+        for (k, (s, r)) in [(0.93, 1.0), (0.74, 0.84), (0.72, 0.83)].into_iter().enumerate() {
+            let f = (1.0 + (s - 1.0) * shade.min(1.0)) * (1.0 + (r - 1.0) * warm.min(1.0)) * (1.0 + 0.05 * light);
+            px[k] = (f32::from(px[k]) * f).min(255.0) as u8;
         }
     }
     file.images.push(img);
@@ -212,19 +218,66 @@ pub fn paint_anatomy(file: &mut ModelFile, size: u32, strength: f32) -> bool {
     true
 }
 
+/// The painting itself over a `w` by `h` picture: shade, warmth and light for each place on the body (0 to 255 each).
+fn painting(parts: &[&MeshData], w: usize, h: usize, marks: &Marks) -> Vec<[u8; 3]> {
+    // which place on the body each pixel shows (a hair past each edge too, so seams have no unpainted rim)
+    let mut on: Vec<(u32, u32, [f32; 2])> = vec![(u32::MAX, 0, [0.0; 2]); w * h];
+    let mut whole = vec![false; w * h];
+    for (pi, d) in parts.iter().enumerate() {
+        for (ti, t) in d.indices.chunks_exact(3).enumerate() {
+            let q = [0, 1, 2].map(|k| { let uv = d.vertices[t[k] as usize].uv; Vec2::new(uv[0].rem_euclid(1.0001) * w as f32, uv[1].rem_euclid(1.0001) * h as f32) - 0.5 });
+            let area = (q[1] - q[0]).perp_dot(q[2] - q[0]);
+            if area.abs() < 1e-9 {
+                continue;
+            }
+            let slack = 1.5 / area.abs().sqrt().max(1.5);
+            let (lo, hi) = (q[0].min(q[1]).min(q[2]), q[0].max(q[1]).max(q[2]));
+            for y in (lo.y.floor().max(0.0) as usize)..=(hi.y.ceil() as usize).min(h - 1) {
+                for x in (lo.x.floor().max(0.0) as usize)..=(hi.x.ceil() as usize).min(w - 1) {
+                    let e = Vec2::new(x as f32, y as f32) - q[0];
+                    let (b, c) = (e.perp_dot(q[2] - q[0]) / area, (q[1] - q[0]).perp_dot(e) / area);
+                    let k = y * w + x;
+                    if b < -slack || c < -slack || b + c > 1.0 + slack || whole[k] {
+                        continue;
+                    }
+                    whole[k] = b >= 0.0 && c >= 0.0 && b + c <= 1.0;
+                    on[k] = (ti as u32, pi as u32, [b, c]);
+                }
+            }
+        }
+    }
+    let mut out = vec![[0u8; 3]; w * h];
+    let rows = h.div_ceil(std::thread::available_parallelism().map_or(2, |x| x.get()) * 4) * w;
+    let jobs = std::sync::Mutex::new(out.chunks_mut(rows).zip(on.chunks(rows)));
+    std::thread::scope(|go| {
+        for _ in 0..std::thread::available_parallelism().map_or(2, |x| x.get()) {
+            go.spawn(|| loop {
+                let Some((out, on)) = jobs.lock().unwrap_or_else(|e| e.into_inner()).next() else { break };
+                for (out, (t, p, [b, c])) in out.iter_mut().zip(on).filter(|(_, o)| o.0 != u32::MAX) {
+                    let d = parts[*p as usize];
+                    let v = [0, 1, 2].map(|k| &d.vertices[d.indices[*t as usize * 3 + k] as usize]);
+                    let mix = |f: fn(&Vertex) -> [f32; 3]| Vec3::from(f(v[0])) * (1.0 - b - c) + Vec3::from(f(v[1])) * *b + Vec3::from(f(v[2])) * *c;
+                    let (shade, warm, light) = anatomy(mix(|v| v.pos), mix(|v| v.normal).normalize_or(Vec3::Y), marks);
+                    *out = [shade, warm, light].map(|x| (x.clamp(0.0, 1.0) * 255.0).round() as u8);
+                }
+            });
+        }
+    });
+    out
+}
+
 /// How much shade, warmth and light a cel artist would put at a place on the body (each 0 to 1).
 fn anatomy(p: Vec3, n: Vec3, m: &Marks) -> (f32, f32, f32) {
     let f = m.front;
     let ahead = n.z * f;
-    let (neck, chest, head) = (m.get("neck"), m.get("chest").max(m.get("upperchest").min(Vec3::splat(9.0))), m.get("head"));
-    let unit = neck.y - m.get("hips").y; // the trunk's length: everything is sized by it
+    let (neck, chest, head) = (m.neck, m.chest, m.head);
+    let unit = neck.y - m.hips.y; // the trunk's length: everything is sized by it
     let (mut shade, mut warm, mut light) = (0.0f32, 0.0f32, 0.0f32);
     let blob = |c: Vec3, r: f32| (-(p.distance(c) / r).powi(2)).exp();
     // one soft-edged stroke: darkest on its line, gone within `wide`, thinning at both ends
     let stroke = |a: Vec3, b: Vec3, wide: f32| { let (d, t) = line(p, a, b); (1.0 - smooth(0.0, wide, d)) * smooth(0.0, 0.18, t) * (1.0 - smooth(0.75, 1.0, t)) };
-    for side in ["left", "right"] {
-        let b = |k: &str| m.get(&format!("{side}{k}"));
-        let (arm, elbow, hand, knee, foot, hip) = (b("upperarm"), b("lowerarm"), b("hand"), b("lowerleg"), b("foot"), b("upperleg"));
+    for side in &m.sides {
+        let Side { arm, elbow, hand, hip, knee, foot, fingers } = *side;
         let out = arm.x.signum();
         // the collarbone: from the notch under the throat out and a little up to the shoulder, shade under, light on top
         let notch = Vec3::new(out * unit * 0.030, neck.y - unit * 0.035, p.z);
@@ -250,6 +303,19 @@ fn anatomy(p: Vec3, n: Vec3, m: &Marks) -> (f32, f32, f32) {
         warm += 0.55 * blob(elbow + Vec3::new(0.0, 0.0, -f * unit * 0.07), unit * 0.075);
         shade += 0.30 * (1.0 - smooth(0.0, unit * 0.010, (p.x - elbow.x).abs())) * smooth(0.55, 0.9, ahead) * (1.0 - smooth(unit * 0.03, unit * 0.09, (p.y - elbow.y).abs()));
         warm += 0.55 * blob(hand + (hand - elbow).normalize_or(Vec3::X) * unit * 0.20, unit * 0.09);
+        // each finger: warm at the knuckle and the tip, a fine line across its joints
+        for [a, c, d] in fingers {
+            if p.distance(c) > unit * 0.16 {
+                continue;
+            }
+            let way = (d - c).normalize_or(Vec3::X);
+            let tip = d + way * d.distance(c) * 0.95;
+            warm += 0.55 * blob(a, unit * 0.020) + 0.75 * blob(tip, unit * 0.022) + 0.30 * blob(c, unit * 0.014);
+            for j in [c, d] {
+                let off = p - j;
+                shade += 0.55 * (1.0 - smooth(0.0, unit * 0.0035, off.dot(way).abs())) * (1.0 - smooth(unit * 0.018, unit * 0.026, (off - way * off.dot(way)).length()));
+            }
+        }
         let cap = knee + Vec3::new(0.0, unit * 0.015, f * unit * 0.10);
         warm += 0.42 * blob(cap, unit * 0.105);
         light += 0.8 * blob(cap + Vec3::Y * unit * 0.015, unit * 0.045);
@@ -279,7 +345,7 @@ fn anatomy(p: Vec3, n: Vec3, m: &Marks) -> (f32, f32, f32) {
     // the hollow of the throat, the line down the middle of the waist, the spine
     shade += 0.75 * blob(Vec3::new(0.0, neck.y - unit * 0.045, p.z), unit * 0.022) * smooth(0.2, 0.6, ahead);
     let mid = |y0: f32, y1: f32| smooth(y0, y0 + unit * 0.05, p.y) * (1.0 - smooth(y1 - unit * 0.05, y1, p.y));
-    let hips = m.get("hips");
+    let hips = m.hips;
     shade += 0.24 * (1.0 - smooth(0.0, unit * 0.016, p.x.abs())) * mid(hips.y + unit * 0.24, hips.y + unit * 0.56) * smooth(0.5, 0.9, ahead);
     shade += 0.42 * (1.0 - smooth(0.0, unit * 0.022, p.x.abs())) * mid(hips.y + unit * 0.12, neck.y) * smooth(0.4, 0.9, -ahead);
     // under the jaw, the shade a head casts on its neck
