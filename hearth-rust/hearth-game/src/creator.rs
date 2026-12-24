@@ -1339,8 +1339,8 @@ pub struct Hero {
     /// How much of the walk is a run.
     running: f32,
     settled: bool,
-    /// Her blows, how far the blade reaches past her hand (metres; 0: nothing held), and where her hand was drawn.
-    pub swing: crate::swing::Swing,
+    /// Her moves from animation files (`learn`), how far the blade reaches past her hand (metres; 0: nothing held), and where her hand was drawn.
+    pub acting: Option<crate::moves::Acting>,
     blade: f32,
     hand: Option<(usize, Vec3, Mat4)>,
 }
@@ -1456,7 +1456,7 @@ impl Hero {
         let strides = crate::stride::Strides::new(&live.file, &live.rest)?;
         let world = crate::vrm::world_matrices(&live.file, &live.rest);
         let hand = live.file.humanoid.iter().find(|(b, _)| b == "rightHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
-        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, swing: Default::default(), blade: 0.0, hand })
+        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, blade: 0.0, hand })
     }
 
     /// Someone else who looks the same, moving on their own (one more person in a crowd: nothing new on the
@@ -1551,7 +1551,7 @@ impl Hero {
 
     /// How fast she goes at an easy walk, and at a run (metres a second).
     pub fn speeds(&self) -> (f32, f32) {
-        (self.strides.speed(false), self.strides.speed(true))
+        self.acting.as_ref().map(|a| a.speeds()).unwrap_or((self.strides.speed(false), self.strides.speed(true)))
     }
 
     /// Moves her on by `dt` seconds, going ahead at `speed` (metres a second) and turning at `turn` (radians a
@@ -1598,8 +1598,12 @@ impl Hero {
             let from = moved.map(|m| m.1).unwrap_or(place);
             moved = Some((at.0, from.lerp(place, self.going)));
         }
-        self.swing.step(dt);
-        self.swing.lay(&live.file, &live.rest, &mut l);
+        if let Some(a) = &mut self.acting {
+            let (pose, at) = a.step(dt, speed);
+            // (what the moves don't have, hair and skirts, keeps its own)
+            l = pose;
+            moved = Some((a.hips(), at));
+        }
         // leaning into a turn
         if let Some(n) = live.hips {
             l[n] = Quat::from_rotation_z((turn * speed * 0.02).clamp(-0.14, 0.14)) * l[n];
@@ -1633,6 +1637,15 @@ impl Hero {
         for (part, &n) in self.built.still.iter_mut().zip(&live.still_nodes) {
             part.2 = now[n];
         }
+    }
+
+    /// Learns to move from these animation files (`moves`): from then on every pose is theirs.
+    pub fn learn(&mut self, files: &[impl AsRef<Path>]) -> Result<(), String> {
+        let live = self.built.live.as_ref().ok_or("the character has no bones")?;
+        let palm = self.hand.map(|h| h.1).unwrap_or(Vec3::ZERO);
+        let moves = crate::moves::Moves::load(files, &live.file, &live.rest, palm + Vec3::Z * self.blade.max(0.6))?;
+        self.acting = Some(crate::moves::Acting::new(moves));
+        Ok(())
     }
 
     /// The blade she holds, from near the guard to its point, as she stands at `at` facing `yaw`.

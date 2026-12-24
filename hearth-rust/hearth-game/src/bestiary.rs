@@ -48,6 +48,14 @@ pub struct Monster {
     /// How tall, and how far round it reaches (metres).
     pub tall: f32,
     pub round: f32,
+    /// Its other moves, by name (`gallop`, `prowl`, `bite`, `claw`, `flinch`, `fall`): which clip, and how fast it goes in it.
+    pub acts: Vec<(String, usize, f32)>,
+}
+
+impl Monster {
+    pub fn act(&self, name: &str) -> Option<(usize, f32)> {
+        self.acts.iter().find(|a| a.0 == name).map(|a| (a.1, a.2))
+    }
 }
 
 // hues: places in a form's palette
@@ -557,7 +565,7 @@ fn solid(f: &Form, b: &Body, p: &Paint, fine: u32) -> Monster {
     let _ = moves.push_clip("walk", going);
     let stride = b.stride * scale;
     let (lo, hi) = (place(lo), place(hi));
-    Monster { mesh, skin, glow, side: SIDE, moves, stride, pace: stride / steps, tall: hi.z, round: lo.x.abs().max(hi.x).max(lo.y.abs()).max(hi.y) }
+    Monster { mesh, skin, glow, side: SIDE, moves, stride, pace: stride / steps, tall: hi.z, round: lo.x.abs().max(hi.x).max(lo.y.abs()).max(hi.y), acts: Vec::new() }
 }
 
 #[cfg(test)]

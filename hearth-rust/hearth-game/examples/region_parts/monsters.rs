@@ -6,7 +6,7 @@ use super::people::{rnd, turn_to};
 use glam::{Mat4, Vec2, Vec3};
 use hearth_game::bestiary::{self, Form};
 use hearth_render::crowd::{BakedClip, CrowdOf, Crowds, crowd_place};
-use hearth_render::{CrowdDraw, Material, MaterialKind, Renderer};
+use hearth_render::{BakedFrames, CrowdDraw, Material, MaterialKind, Object, Renderer, SkinnedObject};
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -69,6 +69,13 @@ struct Kind {
     name: String,
     stage: u32,
     size_ft: f32,
+    /// Every clip's poses, for those drawn one by one (near, blending from move to move), and its fighting moves' clips.
+    frames: BakedFrames,
+    gallop: Option<(usize, f32)>,
+    prowl: Option<usize>,
+    blows: Vec<usize>,
+    flinch: Option<usize>,
+    fall: Option<usize>,
 }
 
 struct Beast {
@@ -94,7 +101,16 @@ struct Beast {
     hurt: f32,
     push: Vec2,
     fallen: Option<f32>,
+    /// The clip playing and how far into it (seconds), what it's blending from, and since when.
+    clip: usize,
+    into: f32,
+    from: Vec<Mat4>,
+    since: f32,
+    flinched: f32,
 }
+
+/// Blending from one move to the next takes this long (seconds).
+const BLEND: f32 = 0.16;
 
 /// What a monster's blow does and where it came from.
 pub struct Bite {
@@ -132,7 +148,91 @@ struct List {
     forms: Vec<Form>,
 }
 
+impl Beast {
+    /// Drawn by itself with its moves blended (near, one with fighting moves), not in the crowd.
+    fn whole_drawn(&self, kind: &Kind, off: f32) -> bool {
+        kind.prowl.is_some() && off < FINE * 1.6 * (kind.tall.max(kind.round) * self.size / 1.8).max(0.6)
+    }
+
+    /// Picks the move for what it's doing and goes on in it.
+    fn play(&mut self, kind: &Kind, dt: f32, turning: f32) {
+        let Some(prowl) = kind.prowl else { return };
+        let long = |c: usize| kind.frames.clips[c].frames.max(1) as f32 / hearth_render::crowd::BAKE_FPS;
+        let (clip, rate) = if self.fallen.is_some() {
+            (kind.fall.unwrap_or(0), 1.0)
+        } else if kind.flinch.is_some() && self.flinched < 0.44 && self.blow <= WIND * 0.7 {
+            (kind.flinch.unwrap(), if kind.size_ft < 9.0 { 1.0 } else { 0.8 })
+        } else if self.blow > 0.0 && !kind.blows.is_empty() {
+            (kind.blows[(self.turns as usize) % kind.blows.len()], 1.0)
+        } else {
+            let stride = kind.stride * self.size;
+            match kind.gallop.filter(|g| g.1 > 0.1 && self.speed > (kind.pace * self.size * 1.35).max(1.5)) {
+                // (its legs go as fast as the ground goes by)
+                Some((g, pace)) => (g, self.speed / (pace * self.size)),
+                None if self.speed > 0.10 || turning.abs() > 0.55 => (1, (self.speed.max(turning.abs() * kind.round * self.size * 0.45) / stride.max(0.05) * long(1)).clamp(0.35, 2.4)),
+                None if self.angry => (prowl, 1.0),
+                None => (0, 1.0),
+            }
+        };
+        let once = Some(clip) == kind.fall || Some(clip) == kind.flinch || kind.blows.contains(&clip);
+        let again = once && clip != kind.fall.unwrap_or(usize::MAX) && (Some(clip) == kind.flinch && self.flinched <= dt * 1.5);
+        if clip != self.clip || again {
+            self.from = self.pose(kind);
+            // (from walk to gallop the legs carry on where they were)
+            let through = self.into / long(self.clip).max(0.01);
+            self.into = if clip == 1 && self.clip == kind.gallop.map_or(usize::MAX, |g| g.0) || Some(clip) == kind.gallop.map(|g| g.0) && self.clip == 1 { through * long(clip) } else { 0.0 };
+            (self.clip, self.since) = (clip, 0.0);
+        }
+        self.since += dt;
+        self.into += dt * rate;
+        let end = long(clip);
+        if once { self.into = self.into.min(end - 0.001) } else { self.into %= end }
+    }
+
+    fn pose(&self, kind: &Kind) -> Vec<Mat4> {
+        let f = &kind.frames;
+        let c = &f.clips[self.clip];
+        let at = self.into * hearth_render::crowd::BAKE_FPS;
+        let n = c.frames.max(1) as usize;
+        let wrap = !(Some(self.clip) == kind.fall || Some(self.clip) == kind.flinch || kind.blows.contains(&self.clip));
+        let (a, k) = ((at as usize).min(n - 1), at.fract());
+        let b = if a + 1 < n { a + 1 } else if wrap { 0 } else { a };
+        let row = |i: usize| &f.matrices[(c.first as usize + i) * f.bones..(c.first as usize + i + 1) * f.bones];
+        let mut now: Vec<Mat4> = row(a).iter().zip(row(b)).map(|(x, y)| *x * (1.0 - k) + *y * k).collect();
+        if self.since < BLEND && self.from.len() == now.len() {
+            let k = self.since / BLEND;
+            let k = k * k * (3.0 - 2.0 * k);
+            now.iter_mut().zip(&self.from).for_each(|(m, w)| *m = *w * (1.0 - k) + *m * k);
+        }
+        now
+    }
+}
+
 impl Horde {
+    /// Those near enough to be drawn one by one, their moves blending into each other.
+    pub fn draw(&self, eye: Vec3, target: Vec3, out: &mut Vec<SkinnedObject>) {
+        let ahead = (target - eye).truncate().normalize_or_zero();
+        for b in &self.all {
+            let kind = &self.kinds[b.kind];
+            let d = (b.at - eye).truncate();
+            let off = d.length();
+            // (never seen from inside)
+            if off < kind.round * b.size * 0.62 && eye.z < b.at.z + kind.tall * b.size {
+                continue;
+            }
+            if !b.whole_drawn(kind, off) || off > 6.0 + kind.round * b.size * 2.0 && d.dot(ahead) < off * 0.35 {
+                continue;
+            }
+            let sink = match b.fallen {
+                Some(t) if t > LIES + 2.0 => continue,
+                Some(t) => (t - LIES).max(0.0) * kind.tall * b.size * 0.35,
+                None => 0.0,
+            };
+            let place = Mat4::from_translation(b.at - Vec3::Z * sink) * Mat4::from_rotation_z(b.yaw + FRAC_PI_2) * Mat4::from_scale(Vec3::splat(b.size));
+            out.push(SkinnedObject { object: Object { mesh: kind.draws[0].mesh, transform: place, material: kind.draws[0].material }, bones: b.pose(kind) });
+        }
+    }
+
     /// `art`: the folder of those made from their pictures (`<id>.glb`, `<id>-far.glb`); the rest are made here.
     pub fn gather(r: &mut Renderer, forms: &[Form], art: Option<&std::path::Path>, want: Vec<Place>) -> Result<Horde, String> {
         let mut names: Vec<(String, Option<u32>)> = want.iter().map(Place::key).collect();
@@ -174,13 +274,13 @@ impl Horde {
                 Ok(CrowdOf { mesh: r.add_mesh(&m.mesh)?, material, first: 0, count: 0, moves, far })
             };
             let draws = [draw(&near, false)?, draw(&far, true)?];
-            h.kinds.push(Kind { draws, clips: [near.moves.clips[0].clone(), near.moves.clips[1].clone()], stride: near.stride, pace: near.pace.clamp(0.25, 4.5), tall: near.tall, round: near.round, name: n.0.clone(), stage: by[n.0.as_str()].stage, size_ft: by[n.0.as_str()].size_ft });
+            h.kinds.push(Kind { draws, clips: [near.moves.clips[0].clone(), near.moves.clips[1].clone()], stride: near.stride, pace: near.pace.clamp(0.25, 4.5), tall: near.tall, round: near.round, name: n.0.clone(), stage: by[n.0.as_str()].stage, size_ft: by[n.0.as_str()].size_ft, frames: near.moves.clone(), gallop: near.act("gallop"), prowl: near.act("prowl").map(|a| a.0), blows: ["bite", "claw"].iter().filter_map(|n| near.act(n)).map(|a| a.0).collect(), flinch: near.act("flinch").map(|a| a.0), fall: near.act("fall").map(|a| a.0) });
             h.places.push(Default::default());
         }
         for (k, p) in want.into_iter().enumerate() {
             let Some(kind) = names.iter().position(|n| *n == p.key()) else { continue };
             h.all.push(Beast { kind, home: p.at.truncate(), range: p.range, at: p.at, yaw: p.yaw, to: None, wait: rnd(k, 41) * 9.0, speed: 0.0, step: rnd(k, 42), breath: rnd(k, 43), // (the smallest a little bigger than life: a spider you'd run from)
-                size: p.grown.unwrap_or_else(|| (0.88 + 0.26 * rnd(k, 44)) * (0.80 / h.kinds[kind].tall.max(h.kinds[kind].round * 1.3)).clamp(1.0, 2.3)), floor: p.floor, turns: 0, health: 1.0, whole: 1.0, angry: false, blow: 0.0, hurt: 9.0, push: Vec2::ZERO, fallen: None });
+                size: p.grown.unwrap_or_else(|| (0.88 + 0.26 * rnd(k, 44)) * (0.80 / h.kinds[kind].tall.max(h.kinds[kind].round * 1.3)).clamp(1.0, 2.3)), floor: p.floor, turns: 0, health: 1.0, whole: 1.0, angry: false, blow: 0.0, hurt: 9.0, push: Vec2::ZERO, fallen: None, clip: 0, into: 0.0, from: Vec::new(), since: 9.0, flinched: 9.0 });
         }
         for b in &mut h.all {
             let k = &h.kinds[b.kind];
@@ -206,6 +306,7 @@ impl Horde {
             let kind = &self.kinds[b.kind];
             let off = b.at.truncate().distance(eye.truncate());
             let mut want = 0.0;
+            let yaw0 = b.yaw;
             b.hurt += dt;
             if let Some(t) = &mut b.fallen {
                 *t += dt;
@@ -214,6 +315,7 @@ impl Horde {
                 }
                 b.at += (b.push * dt).extend(0.0);
                 b.push *= (-dt * 5.0).exp();
+                b.play(kind, dt, 0.0);
                 continue;
             }
             b.at += (b.push * dt).extend(0.0);
@@ -290,7 +392,7 @@ impl Horde {
                 // (they come from all sides, not through each other)
                 for (_, q) in crowding.iter().enumerate().filter(|(j, _)| *j != k) {
                     let apart = b.at.truncate() - q.0;
-                    let least = (kind.round * b.size + q.1) * 0.8;
+                    let least = (kind.round * b.size + q.1) * 0.95;
                     if apart.length_squared() > 1e-4 && apart.length() < least {
                         b.at += (apart.normalize() * (least - apart.length()) * (dt * 4.0).min(1.0)).extend(0.0);
                     }
@@ -319,11 +421,20 @@ impl Horde {
                     }
                 }
             }
-            b.speed += (want - b.speed) * (1.0 - (-dt * 4.0).exp());
+            // (thrown at the player as the blow comes)
+            if let Some(p) = near.filter(|_| b.angry && !kind.blows.is_empty() && b.blow > WIND - 0.03 && b.blow < LAND) {
+                let way = (p - b.at).truncate();
+                let gap = way.length() - (0.36 + kind.round * b.size * 0.74);
+                b.at += (way.normalize_or_zero() * (gap.max(0.0) * 9.0).min(4.5) * dt).extend(0.0);
+            }
+            b.speed += (want - b.speed) * (1.0 - (-dt * if b.blow > 0.0 || b.hurt < 0.3 { 14.0f32 } else { 4.5 }).exp());
+            b.flinched += dt;
             let go = b.speed * dt * b.size;
             b.at += Vec3::new(b.yaw.cos(), b.yaw.sin(), 0.0) * go;
             b.step = (b.step + go / (kind.stride * b.size).max(0.05)).fract();
             b.breath = (b.breath + dt * hearth_render::crowd::BAKE_FPS / kind.clips[0].frames.max(1) as f32).fract();
+            let turned = (b.yaw - yaw0 + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI;
+            b.play(kind, dt, turned / dt.max(1e-4));
             if !b.floor && (off < FAR * 1.5 || b.at.z == 0.0) {
                 b.at.z = ground(b.at);
             }
@@ -351,8 +462,12 @@ impl Horde {
             let harm = (harm * (0.85 + 0.3 * rnd(k, 60 + (b.health * 10.0) as u64))).round();
             b.health -= harm;
             (b.hurt, b.angry) = (0.0, true);
+            // (the big shrug off all but one blow in a while)
+            if b.flinched > if kind.size_ft < 9.0 { 0.12 } else { 1.1 } && !(b.blow > WIND * 0.7 && b.blow < LAND) {
+                b.flinched = 0.0;
+            }
             // (the big hardly budge)
-            b.push = way.normalize_or(ahead) * 5.5 / (0.7 + kind.round * b.size);
+            b.push = way.normalize_or(ahead) * if kind.flinch.is_some() { 3.2 } else { 5.5 } / (0.7 + kind.round * b.size);
             if b.blow > 0.0 && b.blow < WIND && kind.size_ft < 7.0 {
                 b.blow = -0.5;
             }
@@ -371,6 +486,53 @@ impl Horde {
         let ahead = Vec2::new(yaw.cos(), yaw.sin());
         self.all.iter().filter(|b| b.fallen.is_none()).map(|b| (b, (b.at - at).truncate())).filter(|(b, d)| d.length() < within + self.kinds[b.kind].round * b.size * 0.6 && d.normalize_or_zero().dot(ahead) > -0.2)
             .min_by(|a, b| a.1.length().total_cmp(&b.1.length())).map(|(b, _)| b.at)
+    }
+
+    /// How far to move somebody at `at` so they stand outside every monster's body (longer than it's wide).
+    pub fn push_out(&self, at: Vec3) -> Vec3 {
+        let mut out = Vec2::ZERO;
+        for b in self.all.iter().filter(|b| b.fallen.is_none() && (b.at.z - at.z).abs() < 2.5) {
+            let r = self.kinds[b.kind].round * b.size;
+            let d = (at - b.at).truncate();
+            if d.length() > r + 0.5 {
+                continue;
+            }
+            let (f, s) = (Vec2::new(b.yaw.cos(), b.yaw.sin()), Vec2::new(-b.yaw.sin(), b.yaw.cos()));
+            let (long, wide) = (r * 0.72 + 0.28, r * 0.30 + 0.32);
+            let q = Vec2::new(d.dot(f) / long, d.dot(s) / wide);
+            let l = q.length();
+            if l < 1.0 {
+                let q = if l < 0.05 { Vec2::X } else { q / l } * (1.0 - l);
+                out += f * q.x * long + s * q.y * wide;
+            }
+        }
+        out.extend(0.0)
+    }
+
+    /// How much of the view from `eye` to somebody at `at` monsters take up (0: clear).
+    pub fn blocks(&self, eye: Vec3, at: Vec3) -> f32 {
+        let to = at + Vec3::Z * 1.0;
+        let way = to - eye;
+        let long = way.length().max(0.1);
+        self.all.iter().filter(|b| b.fallen.is_none_or(|t| t < LIES)).map(|b| {
+            let k = &self.kinds[b.kind];
+            let r = (k.round * 0.75).min(k.tall) * b.size;
+            let mid = b.at + Vec3::Z * k.tall * b.size * if b.fallen.is_some() { 0.15 } else { 0.55 };
+            let t = ((mid - eye).dot(way) / (long * long)).clamp(0.0, 1.0);
+            // (one beside or behind her isn't in the way)
+            if t > 0.86 { return 0.0 }
+            let off = (eye + way * t).distance(mid);
+            ((r + 0.35 - off) / r.max(0.2)).clamp(0.0, 1.0) * (1.3 - t)
+        }).sum()
+    }
+
+    /// Whether one is right in front of `at`, close enough to touch.
+    pub fn touching(&self, at: Vec3, yaw: f32) -> bool {
+        let ahead = Vec2::new(yaw.cos(), yaw.sin());
+        self.all.iter().filter(|b| b.fallen.is_none()).any(|b| {
+            let d = (b.at - at).truncate();
+            d.dot(ahead) > 0.0 && d.length() < 0.62 + self.kinds[b.kind].round * b.size * 0.72
+        })
     }
 
     /// Whether a blow is about to land on somebody at `at` (a moment to dodge).
@@ -396,6 +558,9 @@ impl Horde {
             let d = (b.at - eye).truncate();
             let off = d.length();
             if off > FAR * big || off > 8.0 + kind.round * 2.0 && d.dot(ahead) < off * 0.40 {
+                continue;
+            }
+            if b.whole_drawn(kind, off) {
                 continue;
             }
             let (clip, through) = if b.speed > 0.12 { (&kind.clips[1], b.step) } else { (&kind.clips[0], b.breath) };

@@ -200,10 +200,8 @@ struct Fight {
     /// Since she was last hit, and since she fell (seconds).
     hurt: f32,
     down: Option<f32>,
-    /// A dodge: how much of it is left (seconds), which way, and how long until the next.
-    dash: f32,
-    way: Vec3,
-    rest: f32,
+    /// Since she was last knocked right over.
+    floored: f32,
     /// Knocked back (metres a second).
     push: Vec3,
     /// The moment held still as a blow lands (seconds left).
@@ -224,9 +222,9 @@ struct Fight {
 }
 
 const WHOLE: f32 = 100.0;
-const TRAIL: f32 = 0.15;
+const TRAIL: f32 = 0.22;
 /// Each blow of the three: how far it reaches past her, how wide to either side (radians), what it does.
-const BLOWS: [(f32, f32, f32); hearth_game::swing::BLOWS] = [(2.1, 1.35, 12.0), (2.1, 1.35, 13.0), (2.5, 0.75, 25.0)];
+const BLOWS: [(f32, f32, f32); hearth_game::moves::BLOWS] = [(2.1, 1.45, 14.0), (2.2, 1.45, 16.0), (2.7, 1.1, 32.0)];
 
 impl Fight {
     /// The blade's path as a crescent: full width at the blade, drawn out to a point behind it.
@@ -269,8 +267,7 @@ impl Fight {
 
     fn step(&mut self, dt: f32) {
         self.hurt += dt;
-        self.rest -= dt;
-        self.dash = (self.dash - dt).max(0.0);
+        self.floored += dt;
         self.push *= (-dt * 7.0).exp();
         for n in &mut self.numbers {
             n.2 += dt;
@@ -298,6 +295,9 @@ pub fn start(g: &mut Game, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: 
     let mut scene = scene;
     let mut folk = folk;
     folk.horde.fights = true;
+    let mut hero = hero;
+    let motion = std::path::PathBuf::from(std::env::var("MOTION").unwrap_or("../motion".into()));
+    hero.learn(&[motion.join("ual1.glb"), motion.join("ual2.glb")]).expect("her moves");
     scene.particles.push(ParticleBatch { glow: true, ..Default::default() });
     let batch = scene.particles.len() - 1;
     // (a region is small enough to stay where it is; moved, its ground and people would be left behind)
@@ -365,7 +365,7 @@ pub fn start(g: &mut Game, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: 
         w.insert_resource(RendererJobs::default());
     }
     w.insert_resource(WholeScene(scene));
-    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, fight: Fight { health: WHOLE, hurt: 99.0, down: None, dash: 0.0, way: Vec3::X, rest: 0.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() } });
+    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, fight: Fight { health: WHOLE, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() } });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -414,6 +414,7 @@ fn system(w: &mut World) {
         if *t > 3.5 {
             (p.fight.down, p.fight.health, p.fight.hurt) = (None, WHOLE, 99.0);
             p.at = p.fight.start;
+            p.hero.acting.as_mut().unwrap().rise();
             if let Some(t) = w.get_mut::<Transform>(p.walker) {
                 t.translation = p.fight.start + Vec3::Z * (TALL + 0.1);
             }
@@ -422,9 +423,12 @@ fn system(w: &mut World) {
     if p.menu || p.fight.down.is_some() {
         (mx, my) = (0.0, 0.0);
     } else if hit {
-        p.hero.swing.ask();
+        p.hero.acting.as_mut().unwrap().strike();
     }
-    let striking = p.hero.swing.under_way();
+    let act = p.hero.acting.as_mut().unwrap();
+    // (she stands ready while anything's after her, and a while after)
+    act.ready = p.folk.horde.bars().next().is_some() || p.fight.hurt < 4.0;
+    let (striking, free, aiming) = (act.striking(), act.free(), act.aiming());
     // where she's asked to go, as the camera looks
     let cam_yaw = w.query::<Orbit>().next().map(|(_, o)| o.yaw.to_radians()).unwrap_or(0.0);
     let push = (mx * mx + my * my).sqrt().min(1.0);
@@ -441,12 +445,12 @@ fn system(w: &mut World) {
     } else {
         run
     };
-    let top = if striking { top.min(run * 0.22) } else { top };
+    let top = if free { top } else { 0.0 };
     p.speed += (top - p.speed) * (1.0 - (-dt * if top > p.speed { 7.0 } else { 11.0 }).exp());
     let before = p.yaw;
     // striking, she turns to whichever monster is nearest
-    let foe = if striking { p.folk.horde.nearest(p.at, p.yaw, 4.2) } else { None };
-    if push >= 0.05 || foe.is_some() {
+    let foe = if aiming { p.folk.horde.nearest(p.at, p.yaw, 4.2) } else { None };
+    if push >= 0.05 && (free || aiming) || foe.is_some() {
         let dir = foe.map(|f| (f - p.at).truncate().extend(0.0)).unwrap_or(dir);
         let want = dir.y.atan2(dir.x);
         let off = (want - p.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
@@ -455,16 +459,16 @@ fn system(w: &mut World) {
     let turn = (p.yaw - before) / dt;
     let going = Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0) * p.speed;
     let going = if p.speed > 0.05 { p.folk.round(p.at, going) } else { going };
-    // a dodge: a quick slip the way she's going (or back), nothing touching her meanwhile
-    if dodge && !p.menu && p.fight.down.is_none() && p.fight.rest <= 0.0 {
-        p.fight.way = if push >= 0.05 { dir } else { -Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0) };
-        (p.fight.dash, p.fight.rest) = (0.26, 0.65);
+    // a dodge: a roll the way she's going, nothing touching her meanwhile
+    if dodge && !p.menu && p.fight.down.is_none() && p.hero.acting.as_mut().unwrap().dodge() && push >= 0.05 {
+        p.yaw = dir.y.atan2(dir.x);
     }
-    let mut going = going + p.fight.way * 9.5 * (p.fight.dash / 0.26).sqrt() + p.fight.push;
-    // a step into each blow, unless she's already up against it
-    if striking && foe.is_some_and(|f| f.truncate().distance(p.at.truncate()) > 1.7) {
-        going += Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0) * 2.6;
-    }
+    // out of her own steps, it's her steps that carry her (held back from walking into what she's striking)
+    let d = p.hero.acting.as_ref().unwrap().drive;
+    let (ahead_of, left_of) = (Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0), Vec3::new(-p.yaw.sin(), p.yaw.cos(), 0.0));
+    let held = if striking && p.folk.horde.touching(p.at, p.yaw) { 0.0 } else { 1.0 };
+    let going = going + (ahead_of * d.z * if d.z > 0.0 { held } else { 1.0 } + left_of * d.x) * if p.fight.hold > 0.0 { 0.0 } else { 1.0 } + p.fight.push;
+    let going = going + if p.fight.down.is_none() { (p.folk.horde.push_out(p.at) * 11.0).clamp_length_max(5.5) } else { Vec3::ZERO };
     // she won't wade in over her waist
     let next = p.at + going * 0.25;
     let deep = p.grower.land.water_level_near(next.x as f64, next.y as f64).is_some_and(|l| (l - Land::drop(next.x as f64, next.y as f64)) as f32 > p.grower.stand(next.x as f64, next.y as f64) + 0.9);
@@ -501,12 +505,13 @@ fn system(w: &mut World) {
         t.translation = p.at + right * 0.42;
     }
     if let Some((guard, tip)) = p.hero.blade(p.at, p.yaw) {
-        if p.hero.swing.cutting() && slow > 0.5 {
+        if p.hero.acting.as_ref().unwrap().cutting() && slow > 0.5 {
             p.fight.trail.push((guard, tip, 0.0));
         }
     }
     let now = w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
-    if let Some(k) = p.hero.swing.landed() {
+    let landed = p.hero.acting.as_mut().unwrap().landed();
+    if let Some(k) = landed {
         p.fight.heard.push((now, if k == 2 { "great swing" } else { "swing" }));
         let (reach, half, harm) = BLOWS[k];
         let from = p.at;
@@ -519,35 +524,36 @@ fn system(w: &mut World) {
         }
     }
     for b in std::mem::take(&mut p.folk.horde.bites) {
-        if p.fight.dash > 0.0 || p.fight.down.is_some() || p.fight.hurt < 0.45 {
+        if p.hero.acting.as_ref().unwrap().safe() || p.fight.down.is_some() || p.fight.hurt < 0.45 {
             continue;
         }
         let harm = b.harm.round();
         p.fight.health -= harm;
         p.fight.hurt = 0.0;
         p.fight.heard.push((now, "bitten"));
-        p.fight.push = (p.at - b.from).truncate().normalize_or_zero().extend(0.0) * 4.5;
+        // a flinch, or knocked right over by the great ones (never over and over)
+        let hard = harm >= 17.0 && p.fight.floored > 9.0;
+        if hard { p.fight.floored = 0.0 }
+        if hard || !striking { p.hero.acting.as_mut().unwrap().hit(hard); }
+        let to = b.from - p.at;
+        if hard { p.yaw = to.y.atan2(to.x) }
+        p.fight.push = (p.at - b.from).truncate().normalize_or_zero().extend(0.0) * if hard { 0.0 } else { 2.2 };
         p.fight.numbers.push((p.at + Vec3::Z * 1.5, harm, 0.0, true));
         p.fight.burst(p.at + Vec3::Z * 1.1, b.from, 10, 3.5);
         if p.fight.health <= 0.0 {
             p.fight.health = 0.0;
             p.fight.down = Some(0.0);
+            p.hero.acting.as_mut().unwrap().fall();
         }
     }
-    // (down: she sinks to the ground)
-    let sunk = p.fight.down.map_or(0.0, |t| (t / 0.8).min(1.0));
     let (mut skinned, mut still) = p.hero.parts(p.at, p.yaw);
-    if sunk > 0.0 {
-        let over = Mat4::from_translation(p.at + Vec3::Z * 0.12 * sunk) * Mat4::from_axis_angle(Vec3::new(-p.yaw.sin(), p.yaw.cos(), 0.0), sunk * sunk * 1.45) * Mat4::from_translation(-p.at);
-        skinned.iter_mut().for_each(|o| o.object.transform = over * o.object.transform);
-        still.iter_mut().for_each(|o| o.transform = over * o.transform);
-    }
     let eye = hearth_game::cameras::final_camera(w).map(|c| (c.eye, c.target)).unwrap_or((p.at, p.at + right));
     {
         let grower = &p.grower;
         p.folk.step(dt, Some(p.at).filter(|_| p.fight.down.is_none()), eye.0, &|q| grower.stand(q.x as f64, q.y as f64) + 0.03);
     }
     p.folk.draw(eye.0, eye.1, &mut skinned);
+    p.folk.horde.draw(eye.0, eye.1, &mut skinned);
     // the grass round her
     let (cx, cy) = ((p.at.x / PLOT).floor() as i32, (p.at.y / PLOT).floor() as i32);
     let mut wanted: Vec<(i32, Plot)> = Vec::new();
@@ -792,6 +798,8 @@ pub fn test(dir: &std::path::Path) {
     let mut took = Vec::new();
     let mut spent = [0f32; 4];
     let fight = std::env::var("FIGHT").is_ok();
+    let mut dodged = 0;
+    let (mut clear, mut turning) = (None, 0.0f32);
     let mut film = film.map(|file| {
         let size = format!("{w}x{h}");
         let mut c = std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", "30", "-i", "-", "-c:v", "libx264", "-crf", "15", "-preset", "fast", "-pix_fmt", "yuv420p", &file]).stdin(std::process::Stdio::piped()).spawn().expect("ffmpeg");
@@ -805,7 +813,21 @@ pub fn test(dir: &std::path::Path) {
             // straight at the nearest monster, a blow every third of a second, a dodge now and then
             let to = g.world.resource::<Play>().and_then(|p| p.folk.horde.nearest(p.at, p.yaw, 60.0).or_else(|| p.folk.horde.nearest(p.at, p.yaw + 3.1, 60.0)).map(|q| (q - p.at).truncate()));
             let near = to.is_some_and(|d| d.length() < 3.0);
-            let dodge = film.is_some() && g.world.resource::<Play>().is_some_and(|p| p.folk.horde.landing(p.at));
+            let dodge = film.is_some() && k > dodged + 150 && g.world.resource::<Play>().is_some_and(|p| p.folk.horde.landing(p.at));
+            if dodge { dodged = k }
+            // the clearest side to film from: nothing between, across the fight, not swinging about
+            if film.is_some() && k % 6 == 0 {
+                let now = g.world.query::<Orbit>().next().map(|(_, o)| o.yaw).unwrap_or(0.0);
+                let p = g.world.resource::<Play>().unwrap();
+                let (at, toward) = (p.at, to.map(|d| d.y.atan2(d.x).to_degrees() - 90.0).unwrap_or(now));
+                let turn = |a: f32, b: f32| ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs();
+                clear = (0..36).map(|i| i as f32 * 10.0).map(|yaw| {
+                    let (a, far) = (yaw.to_radians(), if tall { 6.8f32 } else { 5.8 });
+                    let eye = at + Vec3::new(a.sin(), -a.cos(), 0.0) * far * 0.97 + Vec3::Z * (1.42 + far * 0.22);
+                    let side = if near { (turn(yaw, toward) - 65.0).abs() } else { turn(yaw, toward) };
+                    (yaw, p.folk.horde.blocks(eye, at) * 3.2 + side / 90.0 * 0.55 + turn(yaw, now) / 180.0 * 0.9)
+                }).min_by(|a, b| a.1.total_cmp(&b.1)).map(|a| a.0);
+            }
             if let Some(d) = to {
                 let cams: Vec<Entity> = g.world.query::<Orbit>().map(|(e, _)| e).collect();
                 for c in cams {
@@ -813,10 +835,12 @@ pub fn test(dir: &std::path::Path) {
                     // (seen from one side, so both can be seen)
                     let side = if film.is_some() { 52.0 } else { 38.0 };
                     let want = d.y.atan2(d.x).to_degrees() - 90.0 + if near { side } else if film.is_some() { 18.0 } else { 0.0 };
+                    let want = if film.is_some() { clear.unwrap_or(want) } else { want };
                     let off = (want - o.yaw + 180.0).rem_euclid(360.0) - 180.0;
-                    o.yaw += off * if film.is_some() { 0.022 } else { 0.08 };
+                    turning += ((off * 0.05).clamp(-1.5, 1.5) - turning) * 0.10;
+                    o.yaw += if film.is_some() { turning } else { off * 0.08 };
                     if film.is_some() {
-                        (o.distance, o.pitch) = (if tall { 6.6 } else { 5.4 }, 11.0);
+                        (o.distance, o.pitch) = (if tall { 6.8 } else { 5.8 }, 13.0);
                     }
                 }
             }
@@ -858,7 +882,7 @@ pub fn test(dir: &std::path::Path) {
         took.push(start.elapsed().as_secs_f32() * 1000.0);
         if fight && k % 6 == 5 {
             let p = g.world.resource::<Play>().unwrap();
-            if p.hero.swing.under_way() || !p.fight.numbers.is_empty() {
+            if p.hero.acting.as_ref().is_some_and(|a| a.striking()) || !p.fight.numbers.is_empty() {
                 let says = format!("{t:.1} s: health {:.0}, beaten {}, {} fighting", p.fight.health, p.fight.beaten, p.folk.horde.bars().count());
                 println!("{says}");
                 let img = r.render(&scene).expect("a frame");

@@ -93,9 +93,14 @@ pub fn load(near: &Path, far: &Path, size_ft: f32) -> Result<(Monster, Monster),
             m.weights = vec![[1.0, 0.0, 0.0, 0.0]; m.vertices.len()];
         }
     }
+    let mut acts = Vec::new();
     let (moves, stride, pace) = match rigged {
         Some((skin, (idle, walk))) => {
-            let mut m = crate::crowd::bake(&file, skin, a.node, &[idle, walk], true)?;
+            // (with its fighting moves, from beast_moves.py: those carry the body about over its paws, so it's left where they put it)
+            let more: Vec<&hearth_assets::AnimationAsset> = ["Gallop", "Prowl", "Bite", "Claw", "Flinch", "Fall"].iter().filter_map(|n| bone(n)).collect();
+            let all: Vec<&hearth_assets::AnimationAsset> = [idle, walk].into_iter().chain(more.iter().copied()).collect();
+            let mut m = crate::crowd::bake(&file, skin, a.node, &all, more.is_empty())?;
+            acts = more.iter().enumerate().map(|(k, c)| (c.name.to_lowercase(), k + 2, speed(&bytes, &c.name).unwrap_or(0.0) * scale)).collect();
             let back = into[0].inverse();
             m.matrices.iter_mut().for_each(|k| *k = into[0] * *k * back);
             let pace = speed(&bytes, "Walk").unwrap_or(0.6) * scale;
@@ -114,15 +119,15 @@ pub fn load(near: &Path, far: &Path, size_ft: f32) -> Result<(Monster, Monster),
     if size_ft < 5.0 && a.side >= 2048 {
         (a.skin, a.side) = (halved(&a.skin, a.side), a.side / 2);
     }
-    let done = |mut r: Read, into: Mat4, moves: BakedFrames| -> Monster {
+    let done = |mut r: Read, into: Mat4, moves: BakedFrames, acts: Vec<(String, usize, f32)>| -> Monster {
         for v in &mut r.mesh.vertices {
             v.pos = into.transform_point3(v.pos.into()).into();
             v.normal = into.transform_vector3(v.normal.into()).normalize_or(Vec3::Z).into();
         }
         let round = r.mesh.vertices.iter().map(|v| v.pos[0].abs().max(v.pos[1].abs())).fold(0.0, f32::max);
-        Monster { mesh: r.mesh, skin: r.skin, glow: Vec::new(), side: r.side, moves, stride, pace, tall: (hi.z - lo.z) * scale, round }
+        Monster { mesh: r.mesh, skin: r.skin, glow: Vec::new(), side: r.side, moves, stride, pace, tall: (hi.z - lo.z) * scale, round, acts }
     };
-    Ok((done(a, into[0], moves), done(b, into[1], BakedFrames::default())))
+    Ok((done(a, into[0], moves, acts), done(b, into[1], BakedFrames::default(), Vec::new())))
 }
 
 #[cfg(test)]
