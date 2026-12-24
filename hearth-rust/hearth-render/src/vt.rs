@@ -146,7 +146,7 @@ impl VtCache {
         let src = source.clone();
         let rx = std::sync::Mutex::new(rx);
         let rx = Arc::new(rx);
-        for _ in 0..std::thread::available_parallelism().map(|n| n.get().min(4)).unwrap_or(2) {
+        for _ in 0..std::thread::available_parallelism().map(|n| (n.get() / 3).clamp(2, 7)).unwrap_or(2) {
             let (rx, tx, src) = (rx.clone(), tx.clone(), src.clone());
             std::thread::spawn(move || loop {
                 let job = match rx.lock() {

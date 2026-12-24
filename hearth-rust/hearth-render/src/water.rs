@@ -40,6 +40,8 @@ pub struct Water {
     pub wave_length: f32,
     /// Foam along shores and around things standing in it, and from `foam_map` (0 none).
     pub foam: f32,
+    /// How it falls away: metres up for each metre along x and y (a river running downhill). 0: level.
+    pub tilt: [f32; 2],
     /// The game's own waves: a normal map over `map_center`/`map_size` (a compute shader's NORMALS: wakes).
     pub normal_map: Option<crate::TextureId>,
     /// Foam where its red is (a compute shader's WAVES height, a painted mask), over the same area.
@@ -69,6 +71,7 @@ impl Default for Water {
             foam: 0.8,
             normal_map: None,
             foam_map: None,
+            tilt: [0.0, 0.0],
             map_center: [0.0, 0.0],
             map_size: [50.0, 50.0],
         }
@@ -247,8 +250,8 @@ impl WaterPass {
                 mirror_view_proj: a.mirror.as_ref().map(|m| m.1).unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
                 waves: [wa.waves.max(0.0), wa.wave_length.max(0.5), WAVE_GRID as f32, 0.0],
                 mirror: match &a.mirror {
-                    Some(m) if wa.planar && (m.2 - wa.center.z).abs() < 0.5 => [1.0, m.2, 0.0, 0.0],
-                    _ => [0.0; 4],
+                    Some(m) if wa.planar && (m.2 - wa.center.z).abs() < 0.5 => [1.0, m.2, wa.tilt[0], wa.tilt[1]],
+                    _ => [0.0, 0.0, wa.tilt[0], wa.tilt[1]],
                 },
             };
             let buffer = wgpu::util::DeviceExt::create_buffer_init(device, &wgpu::util::BufferInitDescriptor { label: Some("water"), contents: bytemuck::bytes_of(&u), usage: wgpu::BufferUsages::UNIFORM });

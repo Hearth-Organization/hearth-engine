@@ -14,7 +14,7 @@ mod kit;
 #[path = "labyrinth_parts/sculpt.rs"]
 mod sculpt;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Hall {
     from: [f32; 3],
     to: [f32; 3],
@@ -24,7 +24,7 @@ struct Hall {
     #[serde(default)]
     carved: bool,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Room {
     at: [f32; 3],
     radius: f32,
@@ -33,7 +33,7 @@ struct Room {
     rough: f32,
 }
 /// A stalagmite (up from the floor) or stalactite (`down`, hanging from the roof): rock piled ball on ball.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Spire {
     at: [f32; 3],
     height: f32,
@@ -42,7 +42,7 @@ struct Spire {
     down: bool,
 }
 /// A rope-and-plank bridge from end to end (it sags in the middle).
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Bridge {
     from: [f32; 3],
     to: [f32; 3],
@@ -52,7 +52,7 @@ struct Bridge {
     silk: bool,
 }
 /// A cluster of glowing crystals, growing up (or `down` from a roof).
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Crystals {
     at: [f32; 3],
     count: u32,
@@ -62,7 +62,7 @@ struct Crystals {
     down: bool,
 }
 /// Still water: its middle (the surface's height) and size.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Pool {
     center: [f32; 3],
     size: [f32; 2],
@@ -74,14 +74,14 @@ struct Pool {
     flow: Option<[f32; 2]>,
 }
 /// A box of mist (a chasm's smoke, a cavern's haze), lit by the lamps in it.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Mist {
     center: [f32; 3],
     half: [f32; 3],
     density: f32,
     color: [f32; 3],
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Block {
     min: [f32; 3],
     max: [f32; 3],
@@ -100,7 +100,7 @@ struct Block {
     built: Option<bool>,
 }
 /// A natural tunnel winding through points (a burrow, a side cave): rough balls dug along the way.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Burrow {
     points: Vec<[f32; 3]>,
     radius: f32,
@@ -108,13 +108,13 @@ struct Burrow {
     rough: f32,
 }
 /// A ladder down a rock wall: from `top`, going down `depth` metres, set against the wall found toward `toward`.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Ladder {
     top: [f32; 3],
     depth: f32,
     toward: [f32; 2],
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Stair {
     from: [f32; 3],
     to: [f32; 3],
@@ -123,7 +123,7 @@ struct Stair {
 }
 /// A carved stone doorway: two pillars and a round arch of blocks, standing on the floor below `at`, facing along
 /// `facing` (the way you walk through it).
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Arch {
     at: [f32; 3],
     facing: [f32; 2],
@@ -131,20 +131,20 @@ struct Arch {
     height: f32,
 }
 /// A rope hanging from an anchor (an iron spike) straight down `length` metres.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Rope {
     top: [f32; 3],
     length: f32,
 }
 /// Glowing molten rock (the bottom of a chasm): its middle and size.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Lava {
     center: [f32; 3],
     size: [f32; 2],
 }
 /// A carved round column standing on the floor below `at`: plinth, moulded base, fluted shaft, capital. Its height
 /// runs to the roof when 0. `broken` (0..1) keeps only that share of the shaft, snapped off, its drums lying beside.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Pillar {
     at: [f32; 3],
     radius: f32,
@@ -157,7 +157,7 @@ struct Pillar {
     fall: Option<[f32; 2]>,
 }
 /// Water falling from a hole in the roof: from `top` down to `bottom` (the water or floor it lands in), this wide.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Falls {
     top: [f32; 3],
     bottom: f32,
@@ -168,7 +168,7 @@ struct Falls {
 }
 /// A rolling stone door (a great millstone that rolls across a tunnel to seal it), standing on the floor below `at`,
 /// its flat faces toward `facing` (the way along the tunnel).
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct DoorStone {
     at: [f32; 3],
     facing: [f32; 2],
@@ -176,7 +176,7 @@ struct DoorStone {
 }
 /// A market stall standing on the floor below `at`, its counter toward `facing`: four posts, a counter with goods on
 /// it, a sloping cloth awning in `color`, crates and a barrel beside it.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Stall {
     at: [f32; 3],
     facing: [f32; 2],
@@ -187,13 +187,13 @@ struct Stall {
     goods: Option<String>,
 }
 /// Paved ground: the floor inside this box (x, y low and high) laid with cobbles.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Paving {
     min: [f32; 2],
     max: [f32; 2],
 }
 /// A string of paper lanterns hung between two points, sagging, `count` lanterns along it.
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Garland {
     from: [f32; 3],
     to: [f32; 3],
@@ -201,7 +201,7 @@ struct Garland {
     #[serde(default)]
     color: Option<[f32; 3]>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct View {
     eye: [f32; 3],
     look: [f32; 3],
@@ -213,7 +213,7 @@ struct View {
     float: bool,
 }
 /// One camera move for a video: from one framing to another over `frames` frames (eased at both ends).
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct Move {
     name: String,
     eye: [f32; 3],
@@ -228,10 +228,46 @@ struct Move {
     #[serde(default)]
     fov: Option<f32>,
 }
-#[derive(Deserialize)]
-struct Floor {
-    name: String,
-    cell: f32,
+/// Monsters round a place: names and how many of each.
+#[derive(Deserialize, Clone)]
+pub struct Spawn {
+    pub at: [f32; 3],
+    #[serde(default)]
+    pub radius: f32,
+    pub folk: Vec<(String, u32)>,
+}
+#[derive(Deserialize, Clone)]
+pub struct Dweller {
+    pub at: [f32; 3],
+    #[serde(default)]
+    pub trade: String,
+    #[serde(default)]
+    pub people: String,
+}
+/// A way in or down: where, which way it faces (degrees, 0 east), and where it goes.
+#[derive(Deserialize, Clone)]
+struct Way {
+    at: [f32; 3],
+    #[serde(default)]
+    facing: f32,
+    #[serde(default, alias = "from")]
+    to: String,
+}
+#[derive(Deserialize, Clone)]
+pub struct Floor {
+    pub name: String,
+    pub cell: f32,
+    /// Who lives there: monsters by place, people by trade; what's hidden; the ways in and down.
+    #[serde(default)]
+    pub spawns: Vec<Spawn>,
+    #[serde(default)]
+    pub people: Vec<Dweller>,
+    #[serde(default)]
+    pub chests: Vec<[f32; 3]>,
+    #[serde(default)]
+    way_in: Vec<Way>,
+    #[serde(default)]
+    ways_down: Vec<Way>,
     /// Town houses built on the floor (plaster, timber, tiled roofs, lit windows).
     #[serde(default)]
     houses: Vec<kit::House>,
@@ -397,22 +433,237 @@ fn stone(n: usize, base: [f32; 3], cells: i64, k: u64) -> Vec<u8> {
     out
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().collect();
-    let floor: Floor = serde_json::from_str(&std::fs::read_to_string(&args[1]).expect("the floor file")).expect("a floor");
-    let out = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "labyrinth".into()));
-    std::fs::create_dir_all(&out).expect("the pictures' folder");
-    // `fly=<moves.json>` renders camera moves frame by frame (<out>/<move>/0000.png ...) instead of still views
-    let moves: Vec<Move> = match args.get(3).and_then(|a| a.strip_prefix("fly=")) {
-        Some(path) => serde_json::from_str(&std::fs::read_to_string(path).expect("the moves file")).expect("a list of moves"),
-        None => Vec::new(),
-    };
-    let shots: Vec<String> = if !moves.is_empty() {
-        Vec::new()
-    } else {
-        args.get(3).map(|s| s.split(',').map(String::from).collect()).unwrap_or_else(|| floor.views.keys().cloned().collect())
-    };
+/// Something painted or worked out once, however many tiles ask for it.
+fn once<T: Clone + Send + 'static>(key: &str, make: impl FnOnce() -> T) -> T {
+    static KEPT: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, Box<dyn std::any::Any + Send>>>> = std::sync::OnceLock::new();
+    let kept = KEPT.get_or_init(Default::default);
+    if let Some(v) = kept.lock().unwrap().get(key).and_then(|b| b.downcast_ref::<T>()) {
+        return v.clone();
+    }
+    let v = make();
+    kept.lock().unwrap().insert(key.into(), Box::new(v.clone()));
+    v
+}
 
+/// What only the graphics card can make, made before any tile is.
+#[derive(Clone)]
+pub struct Fixed {
+    rock_shader: hearth_render::MaterialShaderId,
+    lava: Material,
+}
+
+impl Fixed {
+    pub fn new(r: &mut Renderer, floor: &Floor) -> Fixed {
+        let (_, _, mean) = match floor.rock_style.as_deref() {
+            Some("basalt") => once("basalt", || kit::rock_paint_basalt(1024)),
+            Some("fine") => once("fine", || kit::rock_paint_fine(1024)),
+            _ => once("rock paint", || kit::rock_paint(1024)),
+        };
+        Fixed { rock_shader: r.add_material_shader(&kit::rock_shader(mean)).expect("the rock's shader"), lava: r.lava_material(hearth_render::looks::Lava { glow: [9.0, 2.6, 0.5], flow: 0.15, plate: 1.4, heat: 0.4 }).expect("the lava look") }
+    }
+}
+
+type Picture = (std::sync::Arc<Vec<u8>>, u32, u32, Option<hearth_render::DataKind>);
+
+/// Stands in for the graphics card while a tile's made on another thread: keeps the meshes and pictures it's given.
+struct Draft {
+    fixed: Fixed,
+    meshes: Vec<MeshData>,
+    pictures: Vec<Picture>,
+}
+
+impl Draft {
+    fn add_mesh(&mut self, m: &MeshData) -> Result<hearth_render::MeshId, String> {
+        self.meshes.push(m.clone());
+        Ok(hearth_render::MeshId::stand_in(self.meshes.len() as u32 - 1))
+    }
+    fn add_texture(&mut self, rgba: &[u8], w: u32, h: u32) -> Result<hearth_render::TextureId, String> {
+        self.pictures.push((std::sync::Arc::new(rgba.to_vec()), w, h, None));
+        Ok(hearth_render::TextureId::stand_in(self.pictures.len() as u32 - 1))
+    }
+    fn add_data_texture(&mut self, rgba: &[u8], w: u32, h: u32, kind: hearth_render::DataKind) -> Result<hearth_render::TextureId, String> {
+        self.pictures.push((std::sync::Arc::new(rgba.to_vec()), w, h, Some(kind)));
+        Ok(hearth_render::TextureId::stand_in(self.pictures.len() as u32 - 1))
+    }
+}
+
+/// The rooms of a house you can walk into: their middle, what's in them, their lamps.
+pub type Rooms = (Vec3, Vec<Object>, Vec<PointLight>);
+
+/// A piece of a floor (or the whole of one), made, before it's on the graphics card.
+pub struct Made {
+    objects: Vec<Object>,
+    pub lights: Vec<PointLight>,
+    rooms: Vec<Rooms>,
+    /// The rock's own surface, to walk on and bump into.
+    pub rock: (Vec<Vec3>, Vec<[u32; 3]>),
+    meshes: Vec<MeshData>,
+    pictures: Vec<Picture>,
+}
+
+/// The same on the graphics card.
+pub struct Placed {
+    pub objects: Vec<Object>,
+    pub lights: Vec<PointLight>,
+    pub rooms: Vec<Rooms>,
+    pub meshes: Vec<hearth_render::MeshId>,
+}
+
+/// Pictures already on the graphics card, by what's in them.
+pub type Pictures = std::collections::HashMap<u64, hearth_render::TextureId>;
+
+impl Made {
+    pub fn place(self, r: &mut Renderer, known: &mut Pictures) -> Placed {
+        use std::hash::{Hash, Hasher};
+        let meshes: Vec<hearth_render::MeshId> = self.meshes.iter().map(|m| r.add_mesh(m).expect("a piece of the floor")).collect();
+        let pictures: Vec<hearth_render::TextureId> = self.pictures.iter().map(|(p, w, h, kind)| {
+            let mut key = std::collections::hash_map::DefaultHasher::new();
+            (p.as_slice(), w, h, kind.is_some()).hash(&mut key);
+            *known.entry(key.finish()).or_insert_with(|| match kind { Some(k) => r.add_data_texture(p, *w, *h, *k), None => r.add_texture(p, *w, *h) }.expect("a picture"))
+        }).collect();
+        let real = |o: Object| -> Object {
+            let mut o = o;
+            if let Some(k) = o.mesh.stands_in() {
+                o.mesh = meshes[k as usize];
+            }
+            let m = &mut o.material;
+            for t in [&mut m.texture, &mut m.normal_map, &mut m.metal_rough_map, &mut m.emissive_map, &mut m.height_map, &mut m.occlusion_map] {
+                if let Some(k) = t.and_then(|t| t.stands_in()) {
+                    *t = Some(pictures[k as usize]);
+                }
+            }
+            o
+        };
+        Placed { objects: self.objects.into_iter().map(real).collect(), lights: self.lights, rooms: self.rooms.into_iter().map(|(c, o, l)| (c, o.into_iter().map(real).collect(), l)).collect(), meshes }
+    }
+}
+
+impl Floor {
+    pub fn read(path: &std::path::Path) -> Result<Floor, String> {
+        serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Its lowest and highest digging (metres).
+    pub fn depths(&self) -> (f32, f32) {
+        let mut z = (f32::MAX, f32::MIN);
+        let mut add = |lo: f32, hi: f32| z = (z.0.min(lo), z.1.max(hi));
+        self.halls.iter().for_each(|h| add(h.from[2].min(h.to[2]) - h.radius, h.from[2].max(h.to[2]) + h.radius));
+        self.rooms.iter().for_each(|r| add(r.at[2] - r.radius * (1.0 + r.rough), r.at[2] + r.radius * (1.0 + r.rough)));
+        self.blocks.iter().filter(|b| !b.fill).for_each(|b| add(b.min[2] - b.rough, b.max[2] + b.rough));
+        self.burrows.iter().for_each(|b| b.points.iter().for_each(|p| add(p[2] - b.radius * 1.4, p[2] + b.radius * 1.4)));
+        self.stairs.iter().for_each(|s| add(s.from[2].min(s.to[2]), s.from[2].max(s.to[2]) + s.height));
+        (z.0, z.1.min(-1.0))
+    }
+
+    /// What stands in the square `b` (x, y low; high), and the digging that shapes it. (Something belongs to the square its
+    /// middle is in.)
+    pub fn piece(&self, b: [f32; 4]) -> Floor {
+        let on = |x: f32, y: f32| x >= b[0] && x < b[2] && y >= b[1] && y < b[3];
+        let at = |p: &[f32]| on(p[0], p[1]);
+        let over = |lo: [f32; 2], hi: [f32; 2], pad: f32| lo[0] - pad < b[2] && hi[0] + pad > b[0] && lo[1] - pad < b[3] && hi[1] + pad > b[1];
+        let span = |a: &[f32; 3], c: &[f32; 3], pad: f32| over([a[0].min(c[0]), a[1].min(c[1])], [a[0].max(c[0]), a[1].max(c[1])], pad);
+        let mid = |a: &[f32; 3], c: &[f32; 3]| on((a[0] + c[0]) / 2.0, (a[1] + c[1]) / 2.0);
+        let mut f = self.clone();
+        f.halls.retain(|h| span(&h.from, &h.to, h.radius + 3.0));
+        f.rooms.clear();
+        f.burrows.clear();
+        f.rocks.clear();
+        f.spires.clear();
+        f.blocks.retain(|k| span(&k.min, &k.max, 3.0));
+        f.stairs.retain(|k| span(&k.from, &k.to, k.width + 3.0));
+        f.paving.retain(|p| over(p.min, p.max, 1.0));
+        f.houses.retain(|h| at(&h.at));
+        f.dress.retain(|d| mid(&d.min, &d.max));
+        f.trunks.retain(|t| t.points.first().is_some_and(|p| at(p)));
+        f.sculpts.retain(|t| t.parts.first().and_then(|p| p.points.first()).is_some_and(|p| at(p)));
+        f.cover.retain(|c| at(&c.center));
+        f.helices.retain(|h| at(&h.center));
+        f.torches.retain(|t| at(t));
+        f.glows.retain(|t| at(t));
+        f.bridges.retain(|k| mid(&k.from, &k.to));
+        f.crystals.retain(|c| at(&c.at));
+        f.pools.clear();
+        f.mist.clear();
+        f.lava.retain(|l| at(&l.center));
+        f.ladders.retain(|l| at(&l.top));
+        f.ropes.retain(|l| at(&l.top));
+        f.dropped.retain(|l| at(l));
+        f.arches.retain(|l| at(&l.at));
+        f.remains.retain(|l| at(l));
+        f.coffins.retain(|l| at(l));
+        f.braziers.retain(|l| at(l));
+        f.mushrooms.retain(|l| at(l));
+        f.lichen.retain(|l| at(l));
+        f.roots.retain(|l| at(l));
+        f.pillars.retain(|l| at(&l.at));
+        f.falls.retain(|l| at(&l.top));
+        f.door_stones.retain(|l| at(&l.at));
+        f.stalls.retain(|l| at(&l.at));
+        f.garlands.retain(|k| mid(&k.from, &k.to));
+        f.views.clear();
+        f
+    }
+
+    /// Its still and running water: middle (the surface's height) and size.
+    pub fn pools_at(&self) -> impl Iterator<Item = (Vec3, Vec2)> + '_ {
+        self.pools.iter().map(|p| (p.center.into(), p.size.into()))
+    }
+    pub fn lava_at(&self) -> impl Iterator<Item = (Vec3, Vec2)> + '_ {
+        self.lava.iter().map(|p| (p.center.into(), p.size.into()))
+    }
+    /// Every way in and down: where, where to, whether it goes down, which way it faces (radians).
+    pub fn ways(&self) -> impl Iterator<Item = (Vec3, &str, bool, f32)> + '_ {
+        self.way_in.iter().map(|w| (w, false)).chain(self.ways_down.iter().map(|w| (w, true))).map(|(w, down)| (Vec3::from(w.at), w.to.as_str(), down, w.facing.to_radians()))
+    }
+    /// Somewhere to stand when no way in is marked.
+    pub fn first_view(&self) -> (Vec3, f32) {
+        self.views.values().next().map(|v| { let (e, l) = (Vec3::from(v.eye), Vec3::from(v.look)); (e, (l.y - e.y).atan2(l.x - e.x)) }).unwrap_or_default()
+    }
+
+    /// The air of the place with nothing in it: its dark, haze, mist and water.
+    pub fn air(&self) -> Scene {
+        Scene {
+            camera: Camera { fov: 62.0, near: 0.1, far: 2000.0, ..Camera::default() },
+            sun: None,
+            ambient: self.ambient.unwrap_or([0.05, 0.05, 0.09]),
+            clear: [0.0, 0.0, 0.0, 1.0],
+            shadows: false,
+            fog: Some({ let h = self.haze.unwrap_or([0.04, 0.03, 0.05, 0.005]); Fog { color: [h[0], h[1], h[2]], density: h[3], height_falloff: 0.0, base_height: 0.0, max: 0.85, sun_glow: 0.0 } }),
+            volumetric: hearth_render::VolumetricFog { quality: if std::env::var("NO_VOL").is_ok() { hearth_render::FogQuality::Off } else { hearth_render::FogQuality::Medium }, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: std::env::var("NO_FOG_LAMPS").is_err() && self.fog_lamps.unwrap_or(true) },
+            fog_volumes: self.mist.iter().map(|m| hearth_render::FogVolume { center: m.center, half_size: m.half, density: m.density, color: m.color, soft: m.half[0].min(m.half[1]).min(m.half[2]) * 0.7 }).collect(),
+            // cave water: still and clear, a mirror for the roof and the lamps, soft ripples, foam only at the edges
+            water: self
+                .pools
+                .iter()
+                .map(|p| hearth_render::Water {
+                    center: Vec3::from(p.center),
+                    size: p.size,
+                    color: p.color.unwrap_or([0.01, 0.05, 0.07]),
+                    absorb: [0.5, 0.12, 0.08],
+                    flow: p.flow.unwrap_or([0.0, 0.0]),
+                    ripples: if p.flow.is_some() { 0.8 } else { 0.35 },
+                    ripple_size: 1.2,
+                    roughness: 0.05,
+                    caustics: 0.35,
+                    planar: true,
+                    foam: 0.35,
+                    ..Default::default()
+                })
+                .collect(),
+            post: Post { ink: std::env::var("INK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0), flat_tone: true, bloom: 0.35, bloom_threshold: 0.8, saturation: 1.05, contrast: 1.08, warmth: 0.08, vignette: 0.25, ao: if std::env::var("NO_AO").is_ok() { 0.0 } else { 0.8 }, smooth_edges: std::env::var("NO_FXAA").is_err(), reflections: 0.0, bounce: 0.0, ..Post::default() },
+            ..Scene::default()
+        }
+    }
+}
+
+/// A small bright ball of light to carry.
+pub fn orb(r: &mut Renderer) -> Object {
+    let mesh = r.add_mesh(&ball(0.055)).expect("a ball");
+    Object { mesh, transform: Mat4::IDENTITY, material: Material { color: [0.8, 0.9, 1.0, 1.0], emissive: [1.7, 2.3, 3.2], kind: MaterialKind::Toon, ink: false, no_shadow: true, ..Material::default() } }
+}
+
+/// The rock with everything dug out of it (solid everywhere below z 0).
+pub fn dig(floor: &Floor) -> GroundCuts {
     // the rock: solid everywhere below the ground above (z 0), the halls and rooms dug out of it
     let mut cuts = GroundCuts::new(floor.cell);
     for h in &floor.halls {
@@ -475,36 +726,20 @@ fn main() {
             k += 1;
         }
     }
+    cuts
+}
+
+/// Makes a floor, or the piece of it in `whole` (x, y, z low; x, y, z high); only what's rock in `keep` (x, y low; high) is
+/// kept, so pieces beside each other don't overlap.
+pub fn build(floor: &Floor, cuts: &GroundCuts, whole: Option<[f32; 6]>, keep: Option<[f32; 4]>, fixed: &Fixed) -> Made {
     let ground = |_x: f32, _y: f32| 0.0f32;
-    if let Ok(v) = std::env::var("PROBE") {
-        // what's at a place: air (positive) or rock (negative), from the top down
-        let p: Vec<f32> = v.split(',').filter_map(|t| t.parse().ok()).collect();
-        for z in (0..30).map(|k| p[2] - k as f32 * 4.0) {
-            eprintln!("({}, {}, {z}): {:.1}", p[0], p[1], cuts.field_at(&ground, Vec3::new(p[0], p[1], z)));
-        }
-        return;
-    }
-    if let Ok(v) = std::env::var("NEEDLE_CHECK") {
-        // thin columns of rock standing in the open: NEEDLE_CHECK=z1,z2,... (heights), one line each "x y z"
-        for z in v.split(',').filter_map(|t| t.parse::<f32>().ok()) {
-            for [x, y] in cuts.needles(&ground, z, 1.0) {
-                println!("{x} {y} {z}");
-            }
-        }
-        return;
-    }
-    if let Ok(v) = std::env::var("ROOF_CHECK") {
-        // where the floor's caves break through to the sky: open places 1 m under the ground, as one line each "x y"
-        let step: f32 = v.parse().unwrap_or(4.0);
-        for [x, y] in cuts.breaks_through(&ground, 1.0, step) {
-            println!("{x} {y}");
-        }
-        return;
-    }
+    let mut draft = Draft { fixed: fixed.clone(), meshes: Vec::new(), pictures: Vec::new() };
+    let r = &mut draft;
     let t0 = std::time::Instant::now();
-    // WITHIN=x0,y0,z0,x1,y1,z1 builds only that box of the floor (for a picture inside a cavern too big to build)
-    let within: Option<[f32; 6]> = std::env::var("WITHIN").ok().and_then(|v| { let p: Vec<f32> = v.split(',').filter_map(|t| t.parse().ok()).collect(); (p.len() == 6).then(|| [p[0], p[1], p[2], p[3], p[4], p[5]]) });
-    let (s, field) = cuts.surface_within(&ground, 20.0, within).expect("the floor fits (fewer than 16 million voxels)");
+    let Some((s, field)) = cuts.surface_within(&ground, 20.0, whole) else {
+        assert!(keep.is_some(), "the floor fits (fewer than 16 million voxels)");
+        return Made { objects: Vec::new(), lights: Vec::new(), rooms: Vec::new(), rock: Default::default(), meshes: Vec::new(), pictures: Vec::new() };
+    };
     eprintln!("{}: {} triangles in {:.1?}", floor.name, s.indices.len() / 3, t0.elapsed());
     if let Ok(map) = std::env::var("MAP") {
         // a plan from above: every floor you can stand on (surface facing up with rock under it), its height per
@@ -558,7 +793,7 @@ fn main() {
         std::fs::write(format!("{map}.f32"), bytes).expect("the map");
         std::fs::write(format!("{map}.json"), format!("{{\"nx\": {nx}, \"ny\": {ny}, \"x0\": {}, \"y0\": {}, \"res\": {res}}}", lo.x, lo.y)).expect("the map's place");
         eprintln!("map {nx}x{ny} written to {map}.f32");
-        return;
+        std::process::exit(0);
     }
 
     // walls, roof and floor in stone; only what's underground
@@ -580,12 +815,14 @@ fn main() {
     }).collect();
     let paved = |m: Vec3| floor.paving.iter().any(|pv| m.x > pv.min[0] && m.x < pv.max[0] && m.y > pv.min[1] && m.y < pv.max[1]);
     let mut paving_idx: Vec<u32> = Vec::new();
+    let mut rock: Vec<u32> = Vec::new();
     let (mut walls, mut flags, mut natural, mut loose): (Vec<u32>, Vec<u32>, Vec<u32>, Vec<u32>) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for t in s.indices.chunks(3) {
         let m = (s.positions[t[0] as usize] + s.positions[t[1] as usize] + s.positions[t[2] as usize]) / 3.0;
-        if m.z > -1.0 {
-            continue; // the ground above: not seen from down here
+        if m.z > -1.0 || keep.is_some_and(|k| m.x < k[0] || m.x >= k[2] || m.y < k[1] || m.y >= k[3]) {
+            continue; // the ground above: not seen from down here (or another tile's)
         }
+        rock.extend_from_slice(t);
         // carved stone inside the dug boxes (halls), natural rock everywhere else
         // (and the faces of small built blocks: tombs, plinths, walls, a guardian's body, in dressed stone, not the
         // natural rock's plates and cracks, which made them look like crumpled paper)
@@ -607,17 +844,11 @@ fn main() {
         if up > 0.8 && paved(m) { paving_idx.extend_from_slice(t) } else if carved && up > 0.8 { flags.extend_from_slice(t) } else if carved { walls.extend_from_slice(t) } else if up > 0.8 { loose.extend_from_slice(t) } else { natural.extend_from_slice(t) }
     }
 
-    // SIZE=1080x1920 for a vertical picture
-    let (w, h) = std::env::var("SIZE")
-        .ok()
-        .and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
-        .unwrap_or((1920u32, 1080u32));
-    let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
     let toon = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], roughness: 0.9, kind: MaterialKind::Toon, ink: false, ..Material::default() };
-    let wall_tex = r.add_texture(&ashlar(512), 512, 512).expect("carved stone");
-    let flag_tex = r.add_texture(&stone(512, [0.36, 0.33, 0.31], 5, 7), 512, 512).expect("flagstone");
-    let rock_tex = r.add_texture(&rock(512), 512, 512).expect("rock");
-    let gravel_tex = r.add_texture(&gravel(512), 512, 512).expect("gravel");
+    let wall_tex = r.add_texture(&once("ashlar(512)", || self::ashlar(512)), 512, 512).expect("carved stone");
+    let flag_tex = r.add_texture(&once("stone(512, [0.36, 0.33, 0.31], 5, 7)", || self::stone(512, [0.36, 0.33, 0.31], 5, 7)), 512, 512).expect("flagstone");
+    let rock_tex = r.add_texture(&once("rock(512)", || self::rock(512)), 512, 512).expect("rock");
+    let gravel_tex = r.add_texture(&once("gravel(512)", || self::gravel(512)), 512, 512).expect("gravel");
     let flame = r.add_mesh(&ball(0.11)).unwrap();
     let tongues = r.add_mesh(&fire_tongues()).unwrap();
     let shade = Some([0.30, 0.26, 0.40]);
@@ -633,7 +864,7 @@ fn main() {
         }
     }
     // natural rock, walls and floor: painted plates and cracks from three sides, light from all round baked in
-    let (rock_col, rock_nm, rock_mean) = match floor.rock_style.as_deref() { Some("basalt") => kit::rock_paint_basalt(1024), Some("fine") => kit::rock_paint_fine(1024), _ => kit::rock_paint(1024) };
+    let (rock_col, rock_nm, rock_mean) = match floor.rock_style.as_deref() { Some("basalt") => once("basalt", || kit::rock_paint_basalt(1024)), Some("fine") => once("fine", || kit::rock_paint_fine(1024)), _ => once("rock paint", || kit::rock_paint(1024)) };
     if let Ok(file) = std::env::var("ROCK_DUMP") {
         // the rock's picture and its bumps side by side, to judge them without a render
         let mut both = vec![0u8; 2048 * 1024 * 4];
@@ -646,7 +877,8 @@ fn main() {
     }
     let rock_paint = r.add_texture(&rock_col, 1024, 1024).expect("painted rock");
     let rock_bumps = r.add_data_texture(&rock_nm, 1024, 1024, hearth_render::DataKind::Normal).expect("rock's bumps");
-    let rock_shader = r.add_material_shader(&kit::rock_shader(rock_mean)).expect("the rock's shader");
+    let _ = rock_mean;
+    let rock_shader = r.fixed.rock_shader;
     let rock_mat = Material { emissive_map: Some(rock_paint), normal_map: Some(rock_bumps), normal_strength: 0.0, shader: Some(rock_shader), shade, ink: false, ..toon(tint) };
     // OLD_ROCK=1: the plain striped rock from before (to compare the frame cost)
     let old_rock = std::env::var("OLD_ROCK").is_ok();
@@ -657,7 +889,7 @@ fn main() {
         }
     }
     if !paving_idx.is_empty() {
-        let (cob, cob_nm) = kit::cobbles(512);
+        let (cob, cob_nm) = once("cobbles", || kit::cobbles(512));
         let cob_tex = r.add_texture(&cob, 512, 512).expect("cobbles");
         let cob_bumps = r.add_data_texture(&cob_nm, 512, 512, hearth_render::DataKind::Normal).expect("cobbles' bumps");
         objs.push(Object { mesh: r.add_mesh(&MeshData { vertices: verts.clone(), indices: paving_idx, ..MeshData::default() }).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(cob_tex), normal_map: Some(cob_bumps), normal_strength: 1.0, uv_scale: 3.4, shade, ink: false, ..toon(stone) } });
@@ -723,7 +955,7 @@ fn main() {
     // (the engine's shared lava look: drifting crust plates and hot cracks; uv is the world's x and y in metres, so
     // neighbouring sheets join up seamlessly, and it creeps along x)
     if !floor.lava.is_empty() {
-        let lava_m = r.lava_material(hearth_render::looks::Lava { glow: [9.0, 2.6, 0.5], flow: 0.15, plate: 1.4, heat: 0.4 }).expect("the lava look");
+        let lava_m = r.fixed.lava.clone();
         for l in &floor.lava {
             let c = Vec3::from(l.center);
             let (hx, hy) = (l.size[0] * 0.5, l.size[1] * 0.5);
@@ -1188,7 +1420,7 @@ fn main() {
     if !col_m.indices.is_empty() {
         objs.push(Object { mesh: r.add_mesh(&col_m).unwrap(), transform: Mat4::IDENTITY, material: Material { texture: Some(wall_tex), uv_scale: 2.4 * floor.stone_scale.unwrap_or(1.0), shade, ..toon(floor.stone_tint.unwrap_or([1.0, 1.0, 1.0])) } });
     }
-    let timber_tex = r.add_texture(&kit::timber(512), 512, 512).expect("timber");
+    let timber_tex = r.add_texture(&once("kit::timber(512)", || kit::timber(512)), 512, 512).expect("timber");
     let stripes: Vec<u8> = (0..256 * 256).flat_map(|i| { let u = (i % 256) as f32 / 256.0; let w = if (u * 8.0).fract() < 0.5 { 255u8 } else { 150u8 }; [w, w, w, 255] }).collect();
     let stripe_tex = r.add_texture(&stripes, 256, 256).expect("awning stripes");
     // market stalls: posts, a counter, goods, a cloth awning; crates and a barrel beside
@@ -1259,7 +1491,7 @@ fn main() {
     }
     // great roots and trunks: furrowed bark over their rock
     if !floor.trunks.is_empty() || !floor.sculpts.is_empty() {
-        let (bark_c, bark_n) = kit::bark(512);
+        let (bark_c, bark_n) = once("bark", || kit::bark(512));
         if let Ok(file) = std::env::var("BARK_DUMP") {
             // the bark picture alone, twice over each way, to judge how it tiles
             let mut big = vec![0u8; 1024 * 1024 * 4];
@@ -1273,7 +1505,7 @@ fn main() {
             std::process::exit(0);
         }
         let bark_tex = r.add_texture(&bark_c, 512, 512).expect("bark");
-        let (bone_c, bone_n) = kit::bone_paint(512);
+        let (bone_c, bone_n) = once("bone", || kit::bone_paint(512));
         let bone_tex = r.add_texture(&bone_c, 512, 512).expect("bone");
         let bone_nm = r.add_data_texture(&bone_n, 512, 512, hearth_render::DataKind::Normal).expect("bone's pits");
         let bark_nm = r.add_data_texture(&bark_n, 512, 512, hearth_render::DataKind::Normal).expect("bark's bumps");
@@ -1355,11 +1587,11 @@ fn main() {
         }
         let hall_style = floor.dress[0].style.as_str();
         let (pale, pale_vein, dark, dark_vein) = if hall_style == "hall" { ([0.78, 0.7, 0.58], [0.5, 0.4, 0.3], [0.42, 0.33, 0.26], [0.7, 0.6, 0.5]) } else { ([0.86, 0.83, 0.78], [0.6, 0.56, 0.52], [0.6, 0.46, 0.38], [0.82, 0.7, 0.6]) };
-        let stone_tex = r.add_texture(&kit::marble(512, pale, pale_vein, 9101), 512, 512).expect("marble");
-        let light_tex = r.add_texture(&kit::marble(256, pale, pale_vein, 9103), 256, 256).expect("tiles");
-        let dark_tex = r.add_texture(&kit::marble(256, dark, dark_vein, 9105), 256, 256).expect("dark tiles");
+        let stone_tex = r.add_texture(&once(&format!("marble {} {:?} {:?} {}", 512, pale, pale_vein, 9101), || kit::marble(512, pale, pale_vein, 9101)), 512, 512).expect("marble");
+        let light_tex = r.add_texture(&once(&format!("marble {} {:?} {:?} {}", 256, pale, pale_vein, 9103), || kit::marble(256, pale, pale_vein, 9103)), 256, 256).expect("tiles");
+        let dark_tex = r.add_texture(&once(&format!("marble {} {:?} {:?} {}", 256, dark, dark_vein, 9105), || kit::marble(256, dark, dark_vein, 9105)), 256, 256).expect("dark tiles");
         let metal_c = if hall_style == "hall" { [0.62, 0.42, 0.24] } else { [0.95, 0.72, 0.3] };
-        let carpet_tex = r.add_texture(&kit::carpet(256), 256, 256).expect("carpet");
+        let carpet_tex = r.add_texture(&once("kit::carpet(256)", || kit::carpet(256)), 256, 256).expect("carpet");
         let mut put = |m: &MeshData, mat: Material| {
             if !m.indices.is_empty() {
                 objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: mat });
@@ -1412,10 +1644,10 @@ fn main() {
                 }
             }
             println!("{} houses with rooms, {bad} things in the way", parts.interiors.len());
-            return;
+            std::process::exit(0);
         }
-        let plaster_tex = r.add_texture(&kit::plaster(512), 512, 512).expect("plaster");
-        let tile_tex = r.add_texture(&kit::tiles(512), 512, 512).expect("roof tiles");
+        let plaster_tex = r.add_texture(&once("kit::plaster(512)", || kit::plaster(512)), 512, 512).expect("plaster");
+        let tile_tex = r.add_texture(&once("kit::tiles(512)", || kit::tiles(512)), 512, 512).expect("roof tiles");
         let mut put = |m: &MeshData, mat: Material| {
             if !m.indices.is_empty() {
                 objs.push(Object { mesh: r.add_mesh(m).unwrap(), transform: Mat4::IDENTITY, material: mat });
@@ -1987,6 +2219,66 @@ fn main() {
             lights.push(PointLight { position: p, color: c.to_array(), intensity: i, range: 16.0 + i.sqrt() * 2.0, spot: None, shadows: false, size: back * 2.0, along: Vec3::ZERO, across: Vec3::ZERO });
         }
     }
+    let rock = (s.positions.clone(), rock.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect());
+    Made { objects: objs, lights, rooms: interior_sets, rock, meshes: draft.meshes, pictures: draft.pictures }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let floor: Floor = serde_json::from_str(&std::fs::read_to_string(&args[1]).expect("the floor file")).expect("a floor");
+    let out = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "labyrinth".into()));
+    std::fs::create_dir_all(&out).expect("the pictures' folder");
+    // `fly=<moves.json>` renders camera moves frame by frame (<out>/<move>/0000.png ...) instead of still views
+    let moves: Vec<Move> = match args.get(3).and_then(|a| a.strip_prefix("fly=")) {
+        Some(path) => serde_json::from_str(&std::fs::read_to_string(path).expect("the moves file")).expect("a list of moves"),
+        None => Vec::new(),
+    };
+    let shots: Vec<String> = if !moves.is_empty() {
+        Vec::new()
+    } else {
+        args.get(3).map(|s| s.split(',').map(String::from).collect()).unwrap_or_else(|| floor.views.keys().cloned().collect())
+    };
+
+    let cuts = dig(&floor);
+    let ground = |_x: f32, _y: f32| 0.0f32;
+    if let Ok(v) = std::env::var("PROBE") {
+        // what's at a place: air (positive) or rock (negative), from the top down
+        let p: Vec<f32> = v.split(',').filter_map(|t| t.parse().ok()).collect();
+        for z in (0..30).map(|k| p[2] - k as f32 * 4.0) {
+            eprintln!("({}, {}, {z}): {:.1}", p[0], p[1], cuts.field_at(&ground, Vec3::new(p[0], p[1], z)));
+        }
+        return;
+    }
+    if let Ok(v) = std::env::var("NEEDLE_CHECK") {
+        // thin columns of rock standing in the open: NEEDLE_CHECK=z1,z2,... (heights), one line each "x y z"
+        for z in v.split(',').filter_map(|t| t.parse::<f32>().ok()) {
+            for [x, y] in cuts.needles(&ground, z, 1.0) {
+                println!("{x} {y} {z}");
+            }
+        }
+        return;
+    }
+    if let Ok(v) = std::env::var("ROOF_CHECK") {
+        // where the floor's caves break through to the sky: open places 1 m under the ground, as one line each "x y"
+        let step: f32 = v.parse().unwrap_or(4.0);
+        for [x, y] in cuts.breaks_through(&ground, 1.0, step) {
+            println!("{x} {y}");
+        }
+        return;
+    }
+    // WITHIN=x0,y0,z0,x1,y1,z1 builds only that box of the floor (for a picture inside a cavern too big to build)
+    let within: Option<[f32; 6]> = std::env::var("WITHIN").ok().and_then(|v| { let p: Vec<f32> = v.split(',').filter_map(|t| t.parse().ok()).collect(); (p.len() == 6).then(|| [p[0], p[1], p[2], p[3], p[4], p[5]]) });
+    // SIZE=1080x1920 for a vertical picture
+    let (w, h) = std::env::var("SIZE")
+        .ok()
+        .and_then(|s| s.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?))))
+        .unwrap_or((1920u32, 1080u32));
+    let mut r = Renderer::headless(w, h).expect("a graphics card (or lavapipe)");
+    let fixed = Fixed::new(&mut r, &floor);
+    let placed = build(&floor, &cuts, within, None, &fixed).place(&mut r, &mut Pictures::new());
+    let (objs, lights, interior_sets) = (placed.objects, placed.lights, placed.rooms);
+    let toon = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], roughness: 0.9, kind: MaterialKind::Toon, ink: false, ..Material::default() };
+    let flame = r.add_mesh(&ball(0.11)).unwrap();
     eprintln!("{} lamps", lights.len());
     // the camera stands at a person's shoulder over the floor below where it's put (third person), unless it floats
     let stand = |e: [f32; 3], float: bool| -> Option<Vec3> {
@@ -2071,39 +2363,7 @@ fn main() {
             }
             eprintln!("objects: {}", objs_here.len());
         }
-        let scene = Scene {
-            camera: Camera { eye, target: look, fov: *fov, near: 0.1, far: 2000.0, ..Camera::default() },
-            sun: None,
-            ambient: floor.ambient.unwrap_or([0.05, 0.05, 0.09]),
-            lights: lights_here,
-            objects: objs_here,
-            clear: [0.0, 0.0, 0.0, 1.0],
-            shadows: false,
-            fog: Some({ let h = floor.haze.unwrap_or([0.04, 0.03, 0.05, 0.005]); Fog { color: [h[0], h[1], h[2]], density: h[3], height_falloff: 0.0, base_height: 0.0, max: 0.85, sun_glow: 0.0 } }),
-            volumetric: hearth_render::VolumetricFog { quality: if std::env::var("NO_VOL").is_ok() { hearth_render::FogQuality::Off } else { hearth_render::FogQuality::Medium }, distance: 160.0, forward: 0.6, brightness: 1.4, lamps: std::env::var("NO_FOG_LAMPS").is_err() && floor.fog_lamps.unwrap_or(true) },
-            fog_volumes: floor.mist.iter().map(|m| hearth_render::FogVolume { center: m.center, half_size: m.half, density: m.density, color: m.color, soft: m.half[0].min(m.half[1]).min(m.half[2]) * 0.7 }).collect(),
-            // cave water: still and clear, a mirror for the roof and the lamps, soft ripples, foam only at the edges
-            water: floor
-                .pools
-                .iter()
-                .map(|p| hearth_render::Water {
-                    center: Vec3::from(p.center),
-                    size: p.size,
-                    color: p.color.unwrap_or([0.01, 0.05, 0.07]),
-                    absorb: [0.5, 0.12, 0.08],
-                    flow: p.flow.unwrap_or([0.0, 0.0]),
-                    ripples: if p.flow.is_some() { 0.8 } else { 0.35 },
-                    ripple_size: 1.2,
-                    roughness: 0.05,
-                    caustics: 0.35,
-                    planar: true,
-                    foam: 0.35,
-                    ..Default::default()
-                })
-                .collect(),
-            post: Post { ink: std::env::var("INK").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0), flat_tone: true, bloom: 0.35, bloom_threshold: 0.8, saturation: 1.05, contrast: 1.08, warmth: 0.08, vignette: 0.25, ao: if std::env::var("NO_AO").is_ok() { 0.0 } else { 0.8 }, smooth_edges: std::env::var("NO_FXAA").is_err(), reflections: 0.0, bounce: 0.0, ..Post::default() },
-            ..Scene::default()
-        };
+        let scene = Scene { camera: Camera { eye, target: look, fov: *fov, near: 0.1, far: 2000.0, ..Camera::default() }, lights: lights_here, objects: objs_here, ..floor.air() };
         let t_frame = std::time::Instant::now();
         let img = r.render(&scene).expect("a frame");
         // a second frame of the same view: its time is the drawing alone (the first also sets things up)

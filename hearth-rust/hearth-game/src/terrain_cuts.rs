@@ -444,6 +444,13 @@ impl GroundCuts {
         out
     }
 
+    /// Only the cuts that reach into a box, in their order: enough for anything asked inside it, and much quicker.
+    pub fn near(&self, lo: Vec3, hi: Vec3) -> GroundCuts {
+        let mut g = GroundCuts::new(self.cell);
+        g.cuts = self.cuts.iter().filter(|c| { let (l, h) = c.reach(); l.cmple(hi).all() && h.cmpge(lo).all() }).cloned().collect();
+        g
+    }
+
     /// The dug surface over the hole (None without cuts, or past about 16 million voxels).
     pub fn surface(&self, ground: &dyn Fn(f32, f32) -> f32, align: f32) -> Option<CutSurface> {
         self.surface_and_field(ground, align).map(|(s, _)| s)
@@ -461,6 +468,9 @@ impl GroundCuts {
         let mut hole = self.hole(align)?;
         if let Some(b) = within {
             hole = [hole[0].max(b[0]), hole[1].max(b[1]), hole[2].min(b[3]), hole[3].min(b[4])];
+        }
+        if hole[2] <= hole[0] || hole[3] <= hole[1] {
+            return None;
         }
         let cell = self.cell.max(0.05);
         // a voxel past the hole on every side, so the surface reaches all the way to its edge

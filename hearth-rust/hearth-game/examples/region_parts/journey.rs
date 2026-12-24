@@ -23,6 +23,10 @@ pub struct Journey {
     /// The square this is, and which of those round it (south to north, west to east) have land in them. None: the region
     /// alone, with nothing past its edges.
     pub square: Option<(Square, [[bool; 3]; 3])>,
+    /// The place she came from by a door or a stair (a file's name).
+    pub came: Option<String>,
+    /// The crowns she has with her.
+    pub purse: u32,
 }
 
 impl Journey {
@@ -33,7 +37,7 @@ impl Journey {
         let regions = PathBuf::from(std::env::var("REGIONS").unwrap_or("all".into()));
         let planet = dir.join("heights.bin").exists().then(|| Planet::open(&dir.join("world"), &dir.join("heights.bin"))).and_then(|p| p.map_err(|e| eprintln!("no planet: {e}")).ok());
         let numbers = |s: &str| -> Vec<f64> { s.split(',').filter_map(|n| n.trim().parse().ok()).collect() };
-        // JOURNEY=yaw,coat,health (coat -1: on foot)
+        // JOURNEY=yaw,mount,health,crowns (mount -1: on foot)
         let how = std::env::var("JOURNEY").ok().map(|j| numbers(&j)).unwrap_or_default();
         let arrives = |x: f64, y: f64| {
             let inside = HALF - 95.0;
@@ -69,7 +73,10 @@ impl Journey {
         if let Some((s, _)) = &square {
             eprintln!("square {} north, {} east: {}", s.row, s.col, file.display());
         }
-        Journey { file, from, square }
+        let came = std::env::var("CAME").ok().filter(|c| !c.is_empty());
+        // (through a door she keeps how she was, wherever that door is)
+        let from = from.or_else(|| (came.is_some() && !how.is_empty()).then(|| Arrives { at: [f64::NAN; 2], yaw: 0.0, rides: None, health: how.get(2).copied().unwrap_or(100.0) as f32 }));
+        Journey { file, from, square, came, purse: how.get(3).copied().unwrap_or(0.0).max(0.0) as u32 }
     }
 
     /// Whether there's land over the edge she's at (feet).
@@ -78,8 +85,36 @@ impl Journey {
         self.square.as_ref().is_some_and(|(_, land)| land[side(y)][side(x)])
     }
 
+    /// Through a door to another place: a floor's or a region's name, or a spot (`at:...`). `here`: where she goes in from
+    /// (feet), so she comes up there again however deep she's been (SURFACE).
+    pub fn through(&self, to: &str, health: f32, purse: u32, here: [f64; 2]) {
+        use std::os::unix::process::CommandExt;
+        let surface = match &self.square {
+            Some((s, _)) => format!("go:{},{},{:.1},{:.1}", s.row, s.col, here[0], here[1]),
+            None => std::env::var("SURFACE").unwrap_or_default(),
+        };
+        let to = if !to.contains("-floor-") && !surface.is_empty() && self.square.is_none() { &surface } else { to };
+        let dir = self.file.parent().unwrap_or(Path::new("."));
+        let regions = PathBuf::from(std::env::var("REGIONS").unwrap_or("all".into()));
+        let what = if to.contains(':') { to.to_string() } else {
+            let name = format!("{}.json", to.trim_end_matches(".json"));
+            match [dir.join(&name), regions.join(&name), regions.join("labyrinths").join(&name)].into_iter().find(|p| p.exists()) {
+                Some(p) => p.to_string_lossy().into_owned(),
+                None => return eprintln!("no way to {to} yet"),
+            }
+        };
+        let mut args: Vec<String> = std::env::args().skip(1).collect();
+        args[0] = what;
+        if let Some(a) = args.get_mut(2) {
+            *a = "walk".into();
+        }
+        let me = self.file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let e = std::env::current_exe().map(|exe| std::process::Command::new(exe).args(&args).env("SURFACE", &surface).env("CAME", me).env("JOURNEY", format!("0,-1,{health},{purse}")).exec());
+        eprintln!("couldn't go on: {e:?}");
+    }
+
     /// Over the edge at `x`, `y` (feet): the game starts itself again on the square beside. Only comes back if that fails.
-    pub fn go(&self, x: f64, y: f64, yaw: f32, rides: Option<usize>, health: f32) {
+    pub fn go(&self, x: f64, y: f64, yaw: f32, rides: Option<usize>, health: f32, purse: u32) {
         use std::os::unix::process::CommandExt;
         let Some((s, _)) = &self.square else { return };
         let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -87,7 +122,7 @@ impl Journey {
         if let Some(a) = args.get_mut(2) {
             *a = "walk".into();
         }
-        let e = std::env::current_exe().map(|me| std::process::Command::new(me).args(&args).env("JOURNEY", format!("{yaw},{},{health}", rides.map_or(-1, |c| c as i32))).exec());
+        let e = std::env::current_exe().map(|me| std::process::Command::new(me).args(&args).env("CAME", "").env("JOURNEY", format!("{yaw},{},{health},{purse}", rides.map_or(-1, |c| c as i32))).exec());
         eprintln!("couldn't go on: {e:?}");
     }
 }

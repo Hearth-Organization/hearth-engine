@@ -245,6 +245,45 @@ fn thin(mesh: &MeshData, bars: bool, tris: &[[u32; 3]]) -> (Vec3, Vec3, Vec<Mesh
     (lo, hi, levels)
 }
 
+/// Where she is: out in the country, or under the ground.
+enum Place {
+    Country(Box<Grower>),
+    Under(Box<crate::below::Below>),
+}
+
+impl Place {
+    /// What feet stand on under `q`.
+    fn stand(&self, q: Vec3) -> f32 {
+        match self {
+            Place::Country(g) => g.stand(q.x as f64, q.y as f64),
+            Place::Under(b) => b.stand(q),
+        }
+    }
+
+    /// The top of the water there, if there's any.
+    fn water(&self, q: Vec3) -> Option<f32> {
+        let (x, y) = (q.x as f64, q.y as f64);
+        match self {
+            Place::Country(g) => g.land.water_level_near(x, y).map(|l| (l - Land::drop(x, y)) as f32),
+            Place::Under(b) => b.water(q),
+        }
+    }
+
+    fn molten(&self, q: Vec3) -> bool {
+        match self {
+            Place::Country(g) => g.land.molten(q.x as f64, q.y as f64),
+            Place::Under(b) => b.molten(q),
+        }
+    }
+
+    fn country(&self) -> Option<&Grower> {
+        match self {
+            Place::Country(g) => Some(g),
+            _ => None,
+        }
+    }
+}
+
 /// A square of grass, by its place in the grid and how finely it's grown (0 the finest).
 type Plot = (i32, i32, u8);
 
@@ -258,7 +297,8 @@ struct Play {
     walker: Entity,
     /// What the camera looks at.
     seen: Entity,
-    grower: Grower,
+    place: Place,
+    doors: Vec<Door>,
     near_trees: NearTrees,
     city: Vec<Block>,
     /// Which way she faces, how fast she goes and where she's drawn (smoothed between physics' steps).
@@ -278,6 +318,25 @@ struct Play {
     frames: u32,
     fight: Fight,
     swim: Swim,
+    /// Her crowns, and what she's just found (and how long ago).
+    purse: u32,
+    found: (u32, f32),
+}
+
+impl Play {
+    /// The shut chest she's at.
+    fn chest(&self) -> Option<usize> {
+        match &self.place { Place::Under(b) => b.chest(self.at), _ => None }
+    }
+
+    /// The way to somewhere else she's standing at: where it goes, and what to say.
+    fn way(&self) -> Option<(String, String)> {
+        if let Place::Under(b) = &self.place {
+            let (to, down) = b.way(self.at).filter(|w| !w.1 || !w.0.is_empty())?;
+            return Some((to.to_string(), if down { "E: go deeper".into() } else { "E: go back up".into() }));
+        }
+        self.doors.iter().find(|d| d.at.distance(self.at) < 9.0).map(|d| (d.to.clone(), format!("E: go down into {}", d.name)))
+    }
 }
 
 /// Her on a horse: getting on and off is a leap from where she was to where she'll be.
@@ -452,7 +511,41 @@ impl Fight {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn start(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32, scene: Scene, (solids, trunks): (Solids, Trunks), grower: Grower, near_trees: NearTrees, city: Vec<Block>, mats: Vec<Material>, trip: crate::journey::Journey) {
+pub fn start(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32, scene: Scene, (solids, trunks): (Solids, Trunks), grower: Grower, near_trees: NearTrees, city: Vec<Block>, mats: Vec<Material>, trip: crate::journey::Journey, doors: Vec<Door>) {
+    let mut herd = herd;
+    if let Some(coat) = trip.from.as_ref().and_then(|f| f.rides) {
+        herd.her_own(at, yaw, coat);
+    } else if trip.from.is_none() {
+        herd.saddled(at, yaw, &grower);
+    }
+    let mut footing = Footing { solids, trunks, built: HashMap::new(), ground: None };
+    footing.follow(&mut g.world, at, &grower, true);
+    begin(g, hero, herd, folk, at, yaw, scene, footing, Place::Country(Box::new(grower)), near_trees, city, mats, trip, doors);
+}
+
+/// A way to somewhere else: where it is, what it's called, where it goes (a floor's name).
+pub struct Door {
+    pub at: Vec3,
+    pub name: String,
+    pub to: String,
+}
+
+/// On a labyrinth's floor.
+#[allow(clippy::too_many_arguments)]
+pub fn start_below(g: &mut Game, r: &mut Renderer, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: Scene, below: crate::below::Below, trip: crate::journey::Journey) {
+    let (mut scene, mut below) = (scene, below);
+    let things = scene.objects.len();
+    below.follow(&mut g.world, r, at, true);
+    below.show(&mut scene, things, at);
+    let footing = Footing { solids: HashMap::new(), trunks: HashMap::new(), built: HashMap::new(), ground: None };
+    begin(g, hero, Herd::none(), folk, at, yaw, scene, footing, Place::Under(Box::new(below)), Box::new(|_, _| 0), Vec::new(), Vec::new(), trip, Vec::new());
+    if let Some(p) = g.world.resource_mut::<Play>() {
+        p.things = things;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32, scene: Scene, footing: Footing, place: Place, near_trees: NearTrees, city: Vec<Block>, mats: Vec<Material>, trip: crate::journey::Journey, doors: Vec<Door>) {
     let mut scene = scene;
     let mut folk = folk;
     folk.horde.fights = true;
@@ -466,21 +559,13 @@ pub fn start(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: 
     // (a region is small enough to stay where it is; moved, its ground and people would be left behind)
     g.world.insert_resource(hearth_game::FloatingOrigin { on: false, ..Default::default() });
     let w = &mut g.world;
-    let mut herd = herd;
     let on_horse = trip.from.as_ref().and_then(|f| f.rides);
-    if let Some(coat) = on_horse {
-        herd.her_own(at, yaw, coat);
-    } else if trip.from.is_none() {
-        herd.saddled(at, yaw, &grower);
-    }
     let health = trip.from.as_ref().map_or(WHOLE, |f| f.health.clamp(1.0, WHOLE));
     if let Some(i) = w.resource_mut::<Input>() {
         use hearth_game::input::{Control, PadButton};
         i.bind("whistle", Control::Key(winit::keyboard::KeyCode::KeyH));
         i.bind("whistle", Control::Pad(PadButton::Up));
     }
-    let mut footing = Footing { solids, trunks, built: HashMap::new(), ground: None };
-    footing.follow(w, at, &grower, true);
     let walker = w.spawn_named("hero", Transform { translation: at + Vec3::Z * (TALL + 0.1), ..Transform::default() });
     w.insert(walker, Body::Moved);
     // (a layer the camera sees through)
@@ -494,7 +579,7 @@ pub fn start(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: 
     w.resource_mut::<Cameras>().expect("Game::new adds the cameras").cut_to(cam);
     let (ask, asked_of) = channel::<Plot>();
     let (give, grown) = channel();
-    {
+    if let Place::Country(grower) = &place {
         let grower = grower.clone();
         let tuft = tuft_mesh((Vec3::Z - scene.sun.map(|s| s.direction).unwrap_or(Vec3::NEG_Z) * 1.1).normalize().into());
         std::thread::spawn(move || {
@@ -512,7 +597,8 @@ pub fn start(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: 
         w.insert_resource(RendererJobs::default());
     }
     w.insert_resource(WholeScene(scene));
-    w.insert_resource(Play { hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 } });
+    let purse = trip.purse;
+    w.insert_resource(Play { hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0) });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -564,6 +650,7 @@ fn system(w: &mut World) {
         });
     }
     let (hit, dodge) = w.resource::<Input>().map(|i| (i.pressed("fire"), i.pressed("aim"))).unwrap_or_default();
+    p.found.1 += dt;
     if let Some(t) = &mut p.fight.down {
         *t += dt;
         // up again where she began, whole
@@ -588,6 +675,14 @@ fn system(w: &mut World) {
         p.herd.leave();
         p.hero.riding = None;
         p.ride = Ride::default();
+    } else if let Some(k) = p.chest().filter(|_| use_it && !p.menu) {
+        if let Place::Under(b) = &mut p.place {
+            let gold = b.unlock(k);
+            p.purse += gold;
+            p.found = (gold, 0.0);
+        }
+    } else if let Some((to, _)) = p.way().filter(|_| use_it && !p.menu && p.herd.ridden.is_none()) {
+        p.trip.through(&to, p.fight.health, p.purse, [p.at.x as f64 / crate::FT, p.at.y as f64 / crate::FT]);
     } else if use_it && !p.menu {
         if p.herd.ridden.is_none() && !p.swim.on && p.ride.on == 0.0 {
             if let Some(k) = p.herd.mountable(p.at).filter(|_| p.hero.acting.as_ref().unwrap().free()) {
@@ -602,14 +697,16 @@ fn system(w: &mut World) {
             let left = Vec3::new(-p.yaw.sin(), p.yaw.cos(), 0.0);
             let room = |s: f32| w.resource::<hearth_physics::Physics>().is_none_or(|f| f.ray(p.at + Vec3::Z * 0.9, left * s, 1.5, Some(p.walker)).is_none());
             let q = p.at + left * if room(1.0) || !room(-1.0) { 1.05 } else { -1.05 };
-            let z = p.grower.stand(q.x as f64, q.y as f64);
+            let z = p.place.stand(q);
             p.ride.from = (q.truncate().extend(if (z - p.at.z).abs() < 1.2 { z } else { p.at.z }), p.yaw);
             p.ride.off = true;
         }
     }
     if whistle && !p.menu {
         let back = w.query::<Orbit>().next().map(|(_, o)| o.yaw.to_radians()).map_or(Vec3::X, |a| Vec3::new(a.sin(), -a.cos(), 0.0));
-        p.herd.whistle(p.at, back, &p.grower);
+        if let Some(g) = p.place.country() {
+            p.herd.whistle(p.at, back, g);
+        }
     }
     if p.herd.ridden.is_some() {
         p.ride.on += dt / MOUNTS * if p.ride.off { -1.0 } else { 1.0 };
@@ -702,12 +799,10 @@ fn system(w: &mut World) {
     let going = going + (ahead_of * d.z * if d.z > 0.0 { held } else { 1.0 } + left_of * d.x) * if p.fight.hold > 0.0 { 0.0 } else { 1.0 } + p.fight.push;
     let going = going + if p.fight.down.is_none() { ((p.folk.horde.push_out(p.at) + p.herd.push_out(p.at)) * 11.0).clamp_length_max(5.5) } else { Vec3::ZERO };
     // Water: she wades in, and swims where it's over her chest. (Molten rock stops her.)
-    let land = &p.grower.land;
     let next = p.at + going * 0.25;
-    let hot = land.molten(next.x as f64, next.y as f64) && land.water_level_near(next.x as f64, next.y as f64).is_some_and(|l| (l - Land::drop(next.x as f64, next.y as f64)) as f32 > p.grower.stand(next.x as f64, next.y as f64) - 0.3);
+    let hot = p.place.molten(next) && p.place.water(next).is_none_or(|l| l > p.place.stand(next) - 0.3);
     let feet_now = w.get::<Transform>(p.walker).map(|t| t.translation).unwrap_or(p.at) - Vec3::Z * TALL;
-    let (hx, hy) = (feet_now.x as f64, feet_now.y as f64);
-    let top = if land.molten(hx, hy) { None } else { land.water_level_near(hx, hy).map(|l| (l - Land::drop(hx, hy)) as f32) };
+    let top = if p.place.molten(feet_now) { None } else { p.place.water(feet_now) };
     let under = top.map_or(-9.0, |t| t - feet_now.z);
     let fell = w.get::<Walker>(p.walker).map_or(0.0, |k| k.fall);
     let was_under = p.swim.under;
@@ -782,9 +877,11 @@ fn system(w: &mut World) {
             k.jump |= jump && !p.menu;
         }
     }
-    p.footing.follow(w, feet_now, &p.grower, false);
+    if let Place::Country(g) = &p.place {
+        p.footing.follow(w, feet_now, g, false);
+    }
     let mut feet = w.get::<Transform>(p.walker).map(|t| t.translation).unwrap_or(p.at) - Vec3::Z * TALL;
-    let floor = p.grower.stand(feet.x as f64, feet.y as f64);
+    let floor = if feet.z < p.at.z - 3.5 || p.place.country().is_some() { p.place.stand(if p.place.country().is_some() { feet } else { p.at }) } else { f32::MIN };
     // fallen through the world somehow: back on top of it
     if feet.z < floor - 4.0 {
         feet.z = floor + 0.2;
@@ -803,7 +900,7 @@ fn system(w: &mut World) {
     if fx.abs().max(fy.abs()) > crate::planet::HALF - 55.0 && p.trip.goes_on(fx, fy) && std::env::var("PLAY").is_ok() {
         // (well over, so it's the square beside she comes out in)
         let over = |v: f64| if v.abs() > crate::planet::HALF - 60.0 { v.signum() * (crate::planet::HALF + 95.0) } else { v };
-        p.trip.go(over(fx), over(fy), p.yaw, p.herd.ridden.map(|k| p.herd.at(k).0.coat), p.fight.health);
+        p.trip.go(over(fx), over(fy), p.yaw, p.herd.mark(), p.fight.health, p.purse);
     }
     let was = p.at;
     let ease = 1.0 - (-dt * 22.0).exp();
@@ -818,7 +915,7 @@ fn system(w: &mut World) {
     // on its back: she's where the saddle is, or partway there
     let (mut hero_at, mut hero_yaw) = (p.at, p.yaw);
     if rides {
-        p.herd.steer(on_foot, p.yaw, moved, on, jump && grounded && !p.menu && p.ride.on >= 1.0, grounded, &p.grower, dt);
+        p.herd.steer(on_foot, p.yaw, moved, on, jump && grounded && !p.menu && p.ride.on >= 1.0, grounded, p.place.country().expect("horses stay above"), dt);
         let (c, b) = p.herd.at(p.herd.ridden.unwrap());
         if let Some((seat, lean)) = c.saddle(b) {
             let k = p.ride.on;
@@ -891,12 +988,15 @@ fn system(w: &mut World) {
     let (mut skinned, mut still) = p.hero.parts(hero_at, hero_yaw);
     let eye = hearth_game::cameras::final_camera(w).map(|c| (c.eye, c.target)).unwrap_or((p.at, p.at + right));
     {
-        let grower = &p.grower;
-        p.folk.step(dt, Some(p.at).filter(|_| p.fight.down.is_none()), eye.0, &|q| grower.stand(q.x as f64, q.y as f64) + 0.03);
+        let place = &p.place;
+        p.folk.step(dt, Some(p.at).filter(|_| p.fight.down.is_none()), eye.0, &|q| place.stand(q) + 0.03);
     }
-    {
+    if let Place::Country(g) = &p.place {
         let afoot = Some(p.at).filter(|_| p.fight.down.is_none() && !p.menu);
-        p.herd.step(dt, afoot, eye.0, &p.grower, w.resource::<hearth_physics::Physics>());
+        p.herd.step(dt, afoot, eye.0, g, w.resource::<hearth_physics::Physics>());
+        for (at, hard) in p.herd.splashes.drain(..) {
+            p.swim.splash(at, (hard * 12.0) as usize, 1.6 * hard, 0.6, Vec3::ZERO);
+        }
         p.herd.draw(eye.0, eye.1, &mut skinned);
     }
     p.folk.draw(eye.0, eye.1, &mut skinned);
@@ -915,7 +1015,7 @@ fn system(w: &mut World) {
         }
     }
     wanted.sort();
-    for (_, plot) in &wanted {
+    for (_, plot) in wanted.iter().filter(|_| p.place.country().is_some()) {
         let have = p.plots.get(&(plot.0, plot.1)).map(|k| k.0);
         // (grown finer than it needs to be is fine until it's far off)
         if have.is_none_or(|h| h > plot.2) && p.asked.len() < 24 && p.asked.insert(*plot) {
@@ -951,7 +1051,7 @@ fn system(w: &mut World) {
         m.0 = still;
     }
     // the trees and lamps nearest her
-    if p.picked.is_none_or(|q| q.distance(p.at) > 8.0) {
+    if p.place.country().is_some() && p.picked.is_none_or(|q| q.distance(p.at) > 8.0) {
         p.picked = Some(p.at);
         if let Some(s) = w.resource_mut::<WholeScene>() {
             s.0.objects.truncate(p.things);
@@ -965,6 +1065,32 @@ fn system(w: &mut World) {
             }
             let at = p.at;
             s.0.lights.sort_by(|a, b| ((a.position - at).length() - a.range).total_cmp(&((b.position - at).length() - b.range)));
+        }
+    }
+    if matches!(p.place, Place::Under(_)) {
+        // the floor round her: its pieces come and go, and her own light goes with her
+        let t = w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
+        if let Some(jobs) = w.resource_mut::<RendererJobs>() {
+            jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
+                let (Some(mut p), Some(mut s)) = (w.remove_resource::<Play>(), w.remove_resource::<WholeScene>()) else { return };
+                if let Place::Under(b) = &mut p.place {
+                    b.follow(w, r, p.at, false);
+                    if b.changed || p.picked.is_none_or(|q| q.distance(p.at) > 6.0) {
+                        p.picked = Some(p.at);
+                        b.show(&mut s.0, p.things, p.at);
+                        s.0.lights.insert(0, crate::below::Below::carried(p.at, p.yaw, t));
+                    }
+                    let l = crate::below::Below::carried(p.at, p.yaw, t);
+                    if let Some(o) = s.0.objects.first_mut() {
+                        o.transform = Mat4::from_translation(l.position);
+                    }
+                    if let Some(first) = s.0.lights.first_mut() {
+                        *first = l;
+                    }
+                }
+                w.insert_resource(s);
+                w.insert_resource(p);
+            }));
         }
     }
     if let Some(jobs) = w.resource_mut::<RendererJobs>() {
@@ -1063,8 +1189,22 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
         return;
     }
     fight_shown(&ctx, w);
-    // a horse to get on
-    if let Some(says) = w.resource::<Play>().and_then(|p| (p.herd.ridden.is_none() && p.fight.down.is_none() && p.herd.mountable(p.at).is_some()).then_some("E: ride")) {
+    // her purse, and what's just been found
+    if let Some((purse, (gold, ago))) = w.resource::<Play>().map(|p| (p.purse, p.found)) {
+        if purse > 0 {
+            egui::Area::new(egui::Id::new("purse")).anchor(egui::Align2::RIGHT_TOP, [-28.0, 22.0]).show(&ctx, |ui| {
+                ui.label(egui::RichText::new(format!(" {purse} crowns ")).size(22.0).color(egui::Color32::from_rgb(255, 220, 120)).background_color(egui::Color32::from_black_alpha(110)));
+            });
+        }
+        if ago < 3.0 {
+            let a = ((3.0 - ago) / 0.8).clamp(0.0, 1.0);
+            egui::Area::new(egui::Id::new("found")).anchor(egui::Align2::CENTER_CENTER, [0.0, -150.0 - ago * 14.0]).show(&ctx, |ui| {
+                ui.label(egui::RichText::new(format!("+{gold} crowns")).size(34.0).color(egui::Color32::from_rgb(255, 220, 120).gamma_multiply(a)));
+            });
+        }
+    }
+    // a door to go through, a horse to get on
+    if let Some(says) = w.resource::<Play>().and_then(|p| if p.fight.down.is_some() || p.herd.ridden.is_some() { None } else { p.chest().map(|_| "E: open the chest".to_string()).or(p.way().map(|w| w.1)).or(p.herd.mountable(p.at).map(|_| "E: ride".into())) }) {
         egui::Area::new(egui::Id::new("ride")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
             egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
                 ui.label(egui::RichText::new(says).size(26.0).color(egui::Color32::from_rgb(255, 240, 210)));
@@ -1265,14 +1405,15 @@ pub fn test(dir: &std::path::Path) {
             i.set(Control::Key(K::Space), (10.0..10.1).contains(&t));
             i.set(Control::Mouse(winit::event::MouseButton::Left), (12.0..12.1).contains(&t) || (12.6..12.7).contains(&t));
         } else if let Ok(spots) = std::env::var("SPOTS") {
-            // SPOTS=x,y;x,y...: put down at each of these places (feet) for three seconds, the camera turning a hair a frame
+            // SPOTS=x,y;x,y,yaw...: put down at each of these places (feet) for three seconds, the camera turning a hair a frame
             // (what flickers shows). GO=1: running ahead from there.
-            let spots: Vec<(f64, f64)> = spots.split(';').filter_map(|s| { let (x, y) = s.split_once(',')?; Some((x.trim().parse::<f64>().ok()? * 0.3048, y.trim().parse::<f64>().ok()? * 0.3048)) }).collect();
+            let spots: Vec<(f64, f64, Option<f32>)> = spots.split(';').filter_map(|s| { let v: Vec<f64> = s.split(',').filter_map(|n| n.trim().parse().ok()).collect(); Some((v.first()? * 0.3048, v.get(1)? * 0.3048, v.get(2).map(|y| *y as f32))) }).collect();
             let i = k as usize / 180;
             if k % 180 == 0 && i < spots.len() {
-                let (x, y) = spots[i];
+                let (x, y, _) = spots[i];
                 let p = g.world.resource_mut::<Play>().unwrap();
-                let z = p.grower.stand(x, y).max(p.grower.land.water_level_near(x, y).filter(|_| std::env::var("GO").is_ok()).map_or(f32::MIN, |l| (l - Land::drop(x, y)) as f32 + 1.0)) + 0.1;
+                let q = Vec3::new(x as f32, y as f32, p.at.z);
+                let z = p.place.stand(q).max(p.place.water(q).filter(|_| std::env::var("GO").is_ok()).map_or(f32::MIN, |l| l + 1.0)) + 0.1;
                 p.at = Vec3::new(x as f32, y as f32, z);
                 p.picked = None;
                 let e = p.walker;
@@ -1282,6 +1423,9 @@ pub fn test(dir: &std::path::Path) {
             for c in cams {
                 let o = g.world.get_mut::<Orbit>(c).unwrap();
                 (o.distance, o.pitch) = (4.2, 9.0);
+                if let Some(y) = spots.get(i).and_then(|s| s.2).filter(|_| k % 180 == 0) {
+                    o.yaw = y;
+                }
                 o.yaw += 0.012;
             }
             let i = g.world.resource_mut::<Input>().unwrap();
@@ -1342,7 +1486,7 @@ pub fn test(dir: &std::path::Path) {
                 }
             }
             let p = g.world.resource::<Play>().unwrap();
-            println!("{t:.0} s: at {:.0}, {:.0} ft, up {:.2} ft over the ground, {:.1} mph, {ms:.1} ms a frame, worst {worst:.0} {notes:?}", p.at.x as f64 / FT, p.at.y as f64 / FT, (p.at.z - p.grower.stand(p.at.x as f64, p.at.y as f64)) as f64 / FT, p.speed * 2.237);
+            println!("{t:.0} s: at {:.0}, {:.0} ft, up {:.2} ft over the ground, {:.1} mph, {ms:.1} ms a frame, worst {worst:.0} {notes:?}", p.at.x as f64 / FT, p.at.y as f64 / FT, (p.at.z - p.place.stand(p.at)) as f64 / FT, p.speed * 2.237);
             image::save_buffer(dir.join(format!("{:02}.png", k / 60)), &img, w, h, image::ColorType::Rgba8).expect("saving");
         }
     }

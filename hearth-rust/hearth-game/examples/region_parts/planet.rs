@@ -241,6 +241,8 @@ struct Band {
     lone: f64,
     rolling: f64,
     marsh: bool,
+    /// What its ground is: kind, colour, share.
+    ground: Vec<(String, String, f64)>,
     /// Sand seas: how much of it, feet from trough to crest, feet between crests.
     dunes: Option<[f64; 3]>,
     /// Lakes and pools to a square.
@@ -442,6 +444,7 @@ fn a_band(v: &Value, areas: &[(String, Vec<At>, [f64; 4])]) -> Band {
         lone: ((all / 30.0f64).sqrt() * 1.1).clamp(0.01, 1.3),
         rolling: (hills[0] * 0.5 + 15.0).clamp(8.0, 80.0),
         marsh,
+        ground: list(v, "ground").iter().map(|g| (text(g, "kind").to_string(), text(g, "color").to_string(), num(g, "share"))).collect(),
         dunes: match name.as_str() { "the Great Erg" => Some([0.82, 210.0, 1150.0]), "the Glass Desert" => Some([0.42, 70.0, 800.0]), "the mist shore" => Some([0.40, 60.0, 650.0]), _ => None },
         lakes: match land { SAHRUN => 0.0, AURELAN => 0.14, HRIMGARD | ELUNWYR => 0.30, MORDESSA => 0.06, KAELTHOS => 0.16, _ => 0.20 } + if name.contains("fens") || name.contains("mistwoods") { 0.25 } else { 0.0 },
         mesas: match land { SAHRUN if hills[1] >= 500.0 => 1.0, AURELAN if name.contains("rim") => 0.6, AURELAN if hills[1] < 1000.0 => 0.14, _ => 0.0 },
@@ -3116,7 +3119,7 @@ impl Near<'_> {
             "towns": s.towns, "castles": s.castles, "things": s.things, "lairs": s.lairs, "eggs": s.eggs, "wilds": s.wilds, "known": s.known,
             "dunes": dunes, "floating": s.floating, "stacks": s.stacks, "marshes": marshes, "falls": [],
             "houses": if self.stops.iter().any(|k| pl.stops[*k].dwarf && self.mine(pl.stops[*k].at, 0.0)) { "dwarf" } else if self.stops.iter().any(|k| pl.stops[*k].stilt && self.mine(pl.stops[*k].at, 0.0)) { "stilt" } else { "" },
-            "lift": grid_of(17, HALF), "lift_far": grid_of(41, 1_000_000.0), "views": views
+            "ground": band.ground, "lift": grid_of(17, HALF), "lift_far": grid_of(41, 1_000_000.0), "views": views
         });
         if has_sea {
             let sea = |r: &[Ft], name: &str| json!({"name": name, "outline": round(r), "level": -base, "depth": if land == HRIMGARD { 400 } else { 180 }, "reef": if land == KAELTHOS { 700 } else { 0 }, "shore": match land { HRIMGARD => 300, AURELAN => 250, _ => 700 }});

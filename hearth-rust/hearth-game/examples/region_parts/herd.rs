@@ -30,6 +30,12 @@ enum Home {
     Wood,
     Town,
     High,
+    /// Dry ground beside water.
+    Shore,
+    /// On the water, and in it.
+    Water,
+    /// Round and round overhead.
+    Sky,
 }
 
 use Home::*;
@@ -41,7 +47,7 @@ const LIVES: &[(&str, Home, [u32; 2], f32, Nature, f32)] = &[
     ("cow", Field, [3, 6], 1.0, Mild, 60.0), ("bull", Field, [1, 1], 0.2, Fierce(5.0), 110.0), ("ox", Field, [1, 2], 0.3, Mild, 90.0),
     ("sheep", Field, [5, 9], 1.0, Shy(4.0), 25.0), ("sheep", Meadow, [5, 9], 0.6, Shy(4.0), 25.0), ("ram", Meadow, [1, 1], 0.2, Fierce(4.0), 40.0),
     ("goat", Field, [3, 5], 0.6, Shy(3.0), 25.0), ("pig", Field, [2, 5], 0.6, Mild, 35.0), ("donkey", Field, [1, 2], 0.4, Mild, 60.0), ("mule", Field, [1, 1], 0.2, Mild, 70.0),
-    ("draft-horse", Field, [1, 2], 0.4, Mild, 100.0), ("pony", Meadow, [2, 4], 0.3, Shy(7.0), 50.0), ("horse", Meadow, [3, 6], 0.4, Shy(9.0), 70.0), ("camel", Meadow, [2, 3], 0.0, Mild, 80.0),
+    ("draft-horse", Field, [1, 2], 0.4, Mild, 100.0), ("pony", Meadow, [2, 4], 0.3, Shy(7.0), 50.0), ("horse", Meadow, [3, 6], 0.4, Shy(9.0), 70.0), ("camel", Meadow, [2, 4], 0.9, Mild, 80.0), ("camel", Town, [1, 2], 0.4, Mild, 80.0),
     ("chicken", Town, [3, 6], 0.8, Shy(1.8), 5.0), ("chicken", Field, [3, 6], 0.6, Shy(1.8), 5.0), ("rooster", Town, [1, 1], 0.4, Shy(1.5), 6.0),
     ("duck", Meadow, [3, 5], 0.3, Shy(3.0), 5.0), ("goose", Field, [3, 5], 0.4, Fierce(2.2), 8.0), ("turkey", Field, [2, 4], 0.3, Shy(3.0), 8.0),
     ("hound", Town, [1, 2], 0.8, Tame, 25.0), ("sheepdog", Field, [1, 1], 0.5, Tame, 25.0), ("sheepdog", Town, [1, 1], 0.4, Tame, 25.0), ("cat", Town, [1, 2], 1.0, Shy(1.2), 10.0),
@@ -50,8 +56,38 @@ const LIVES: &[(&str, Home, [u32; 2], f32, Nature, f32)] = &[
     ("fox", Wood, [1, 1], 0.4, Shy(16.0), 14.0), ("rabbit", Meadow, [2, 4], 0.9, Shy(9.0), 4.0), ("hare", Field, [1, 2], 0.3, Shy(13.0), 5.0), ("hare", Meadow, [1, 2], 0.5, Shy(13.0), 5.0), ("squirrel", Wood, [1, 3], 0.7, Shy(7.0), 3.0),
     ("badger", Wood, [1, 1], 0.2, Fierce(2.5), 22.0), ("hedgehog", Wood, [1, 1], 0.2, Mild, 5.0), ("wild-boar", Wood, [1, 3], 0.4, Fierce(8.0), 55.0), ("brown-bear", Wood, [1, 1], 0.14, Fierce(10.0), 140.0), ("gray-wolf", Wood, [2, 4], 0.22, Fierce(16.0), 40.0),
     ("mountain-goat", High, [2, 5], 0.8, Shy(14.0), 30.0), ("snow-leopard", High, [1, 1], 0.14, Fierce(11.0), 60.0), ("reindeer", High, [3, 7], 0.4, Shy(18.0), 50.0), ("white-bear", High, [1, 1], 0.08, Fierce(12.0), 160.0),
-    ("crow", Field, [2, 4], 0.4, Shy(8.0), 2.0), ("frog", Meadow, [1, 2], 0.0, Shy(2.5), 1.0),
+    ("reindeer", Meadow, [4, 8], 0.6, Shy(18.0), 50.0), ("white-bear", Meadow, [1, 1], 0.1, Fierce(12.0), 160.0),
+    ("crow", Field, [2, 5], 0.5, Shy(9.0), 2.0), ("crow", Wood, [1, 3], 0.2, Shy(9.0), 2.0), ("crow", Town, [1, 3], 0.2, Shy(4.0), 2.0),
+    ("songbird", Wood, [2, 4], 0.7, Shy(5.0), 1.0), ("songbird", Meadow, [3, 6], 0.6, Shy(5.5), 1.0), ("songbird", Field, [3, 7], 0.6, Shy(5.5), 1.0), ("songbird", Town, [2, 5], 0.6, Shy(3.0), 1.0),
+    ("mule", Town, [1, 1], 0.25, Mild, 70.0), ("draft-horse", Town, [1, 1], 0.25, Mild, 100.0), ("ox", Town, [1, 1], 0.12, Mild, 90.0),
+    ("frog", Shore, [2, 4], 1.0, Shy(2.5), 1.0), ("duck", Shore, [2, 4], 0.7, Shy(5.0), 5.0), ("goose", Shore, [3, 6], 0.4, Fierce(2.2), 8.0),
+    ("duck", Water, [3, 6], 0.7, Shy(9.0), 5.0), ("swan", Water, [2, 3], 0.45, Shy(6.0), 14.0), ("trout", Water, [4, 8], 0.8, Shy(3.0), 1.0), ("salmon", Water, [3, 6], 0.7, Shy(3.0), 1.0), ("carp", Water, [3, 5], 0.6, Shy(2.5), 1.0),
+    ("hawk", Sky, [1, 2], 0.7, Mild, 6.0), ("eagle", Sky, [1, 1], 0.35, Mild, 9.0),
 ];
+
+/// Whether this country has that kind: `cold`, up in the snow or in the north.
+fn suits(name: &str, lk: &crate::Look, cold: bool) -> bool {
+    match name {
+        "camel" => lk.desert,
+        "white-bear" | "reindeer" | "snow-leopard" => cold,
+        "frog" | "turkey" | "carp" if cold => false,
+        "crow" | "rat" | "mouse" | "fox" | "hound" | "cat" | "goat" | "horse" | "pony" | "donkey" | "mule" | "chicken" | "rooster" | "hawk" | "eagle" | "songbird" | "pigeon" | "carp" | "hare" => !lk.demon || !matches!(name, "songbird" | "pigeon" | "hare" | "pony" | "cat"),
+        _ if lk.desert => matches!(name, "sheep" | "trout" | "duck" | "frog" | "mountain-goat"),
+        _ if lk.demon => matches!(name, "gray-wolf" | "wild-boar" | "brown-bear" | "badger" | "ram" | "bull" | "ox" | "pig" | "salmon" | "draft-horse" | "stag"),
+        "moose" | "elk" | "brown-bear" | "gray-wolf" | "badger" | "hedgehog" | "sheep" | "ram" | "squirrel" | "salmon" => !lk.tropical,
+        _ => true,
+    }
+}
+
+/// On the wing: round a place high up, or off to somewhere else.
+struct Air {
+    to: Vec3,
+    /// Circling this wide (0: going there to land), which way round, how high over the ground.
+    round: f32,
+    way: f32,
+    up: f32,
+    t: f32,
+}
 
 struct Animal {
     c: Creature,
@@ -74,6 +110,9 @@ struct Animal {
     looked: f32,
     grounded: bool,
     late: f32,
+    air: Option<Air>,
+    /// At home on the water, or in it.
+    wet: bool,
 }
 
 pub struct Herd {
@@ -86,6 +125,8 @@ pub struct Herd {
     pub bites: Vec<Bite>,
     seed: usize,
     called: bool,
+    /// Where something broke the water, and how hard.
+    pub splashes: Vec<(Vec3, f32)>,
 }
 
 /// A square of country with its own animals (metres), and how many squares out they're there.
@@ -93,6 +134,11 @@ const SQUARE: f32 = 72.0;
 const OUT: i32 = 4;
 
 impl Herd {
+    /// No animals at all (under the ground).
+    pub fn none() -> Herd {
+        Herd { breeds: Vec::new(), all: Vec::new(), squares: HashMap::new(), ridden: None, hers: None, bites: Vec::new(), seed: 0, called: false, splashes: Vec::new() }
+    }
+
     pub fn gather(r: &mut Renderer, dir: &std::path::Path) -> Herd {
         let mut files: Vec<_> = std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "glb")).collect()).unwrap_or_default();
         files.sort();
@@ -107,7 +153,7 @@ impl Herd {
             }
         }
         eprintln!("animals: {}", if breeds.is_empty() { "none".into() } else { breeds.iter().map(|b| b.name.as_str()).collect::<Vec<_>>().join(", ") });
-        Herd { breeds, all: Vec::new(), squares: HashMap::new(), ridden: None, hers: None, bites: Vec::new(), seed: 0, called: false }
+        Herd { breeds, all: Vec::new(), squares: HashMap::new(), ridden: None, hers: None, bites: Vec::new(), seed: 0, called: false, splashes: Vec::new() }
     }
 
     fn kind(&self, name: &str) -> Option<usize> {
@@ -118,16 +164,17 @@ impl Herd {
         self.seed += 1;
         let coats = self.breeds[breed].coats.len().max(1);
         let c = Creature::new(&self.breeds[breed], at, yaw, (rnd(self.seed, 41) * coats as f32) as usize);
-        self.all.push(Animal { c, breed, nature, square: None, home: at, to: None, wait: rnd(self.seed, 42) * 6.0, pace: 0.0, health: life, max: life, angry: false, bit: 9.0, fallen: None, push: Vec3::ZERO, around: (0.0, 0.0), looked: rnd(self.seed, 43) * 0.3, grounded: true, late: 0.0 });
+        self.all.push(Animal { c, breed, nature, square: None, home: at, to: None, wait: rnd(self.seed, 42) * 6.0, pace: 0.0, health: life, max: life, angry: false, bit: 9.0, fallen: None, push: Vec3::ZERO, around: (0.0, 0.0), looked: rnd(self.seed, 43) * 0.3, grounded: true, late: 0.0, air: None, wet: false });
         self.all.len() - 1
     }
 
     /// Saddled horses waiting by `at`.
     pub fn saddled(&mut self, at: Vec3, yaw: f32, g: &Grower) {
-        let Some(k) = self.kind("horse") else { return };
+        let desk: [(&str, usize); 4] = [("horse", 0), if g.lk.desert { ("camel", 0) } else { ("warhorse", 0) }, if g.lk.northern { ("reindeer", 0) } else if g.lk.elven { ("elk", 0) } else { ("horse", 1) }, ("pony", 0)];
         let left = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
         let ahead = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
-        for (n, coat) in [0usize, 2, 1].into_iter().enumerate() {
+        for (n, (kind, coat)) in desk.into_iter().enumerate() {
+            let Some(k) = self.kind(kind) else { continue };
             // (the nearest dry, open spot to where it's wanted)
             let want = at + ahead * (5.0 + n as f32 * 2.6) + left * if n % 2 == 0 { 3.4 } else { -3.6 };
             let spot = (0..40).map(|i| { let a = i as f32 * 2.4; want + Vec3::new(a.cos(), a.sin(), 0.0) * 0.5 * i as f32 }).find(|q| open(g, *q) && self.all.iter().all(|a| a.c.at.distance(*q) > 2.4));
@@ -140,9 +187,15 @@ impl Herd {
         }
     }
 
-    /// The horse she came on, and she's on it.
+    /// What the one she's on is, for the square beside this one (`her_own` has it again).
+    pub fn mark(&self) -> Option<usize> {
+        self.ridden.map(|k| self.all[k].breed * 100 + self.all[k].c.coat)
+    }
+
+    /// The one she came on, and she's on it.
     pub fn her_own(&mut self, at: Vec3, yaw: f32, coat: usize) {
-        if let Some(k) = self.kind("horse") {
+        let (k, coat) = (coat / 100, coat % 100);
+        if k < self.breeds.len() {
             let i = self.add(k, at, yaw, Mild, 90.0);
             (self.all[i].c.tack, self.all[i].c.coat) = (true, coat);
             self.mount(i);
@@ -175,11 +228,30 @@ impl Herd {
             return;
         }
         let key = (s.0 as i64 * 7919 + s.1 as i64 * 104_729).unsigned_abs() as usize;
+        // something soaring over this square
+        if rnd(key, 60) < 0.055 {
+            let kinds: Vec<_> = LIVES.iter().filter(|l| l.1 == Sky).filter_map(|l| Some((self.kind(l.0)?, l))).collect();
+            let high = rnd(key, 61) < 0.35;
+            if let Some((k, l)) = kinds.into_iter().find(|(_, l)| (l.0 == "eagle") == high) {
+                let mid = Vec3::new((s.0 as f32 + 0.5) * SQUARE, (s.1 as f32 + 0.5) * SQUARE, 0.0);
+                for i in 0..l.2[0] + (rnd(key, 62) * (l.2[1] - l.2[0] + 1) as f32) as u32 {
+                    let up = 26.0 + 26.0 * rnd(key + i as usize, 63);
+                    let round = 16.0 + 16.0 * rnd(key + i as usize, 64);
+                    let a = rnd(key + i as usize, 65) * 6.28;
+                    let e = self.add(k, (mid + Vec3::new(a.cos(), a.sin(), 0.0) * round).truncate().extend(g.stand(mid.x as f64, mid.y as f64) + up), a + 1.57, l.4, l.5);
+                    (self.all[e].square, self.all[e].home) = (Some(s), mid);
+                    self.all[e].air = Some(Air { to: mid, round, way: if rnd(key, 66) < 0.5 { 1.0 } else { -1.0 }, up, t: a });
+                }
+            }
+        }
         for herd in 0..5u64 {
             let mid = Vec3::new((s.0 as f32 + 0.15 + 0.7 * rnd(key, 1 + herd * 9)) * SQUARE, (s.1 as f32 + 0.15 + 0.7 * rnd(key, 2 + herd * 9)) * SQUARE, 0.0);
             let Some(home) = place(g, mid) else { continue };
+            let z = g.stand(mid.x as f64, mid.y as f64) as f64 + Land::drop(mid.x as f64, mid.y as f64);
+            let cold = g.lk.northern || z > g.lk.snow_line - 60.0;
+            let wet = home == Water;
             let sown = home == Field && crop(g, mid);
-            let lives: Vec<_> = LIVES.iter().filter(|l| l.1 == home && l.3 > 0.0).filter(|l| !sown || matches!(l.0, "mouse" | "crow" | "hare" | "pigeon")).filter_map(|l| Some((self.kind(l.0)?, l))).collect();
+            let lives: Vec<_> = LIVES.iter().filter(|l| l.1 == home && suits(l.0, &g.lk, cold)).filter(|l| !sown || matches!(l.0, "mouse" | "crow" | "hare" | "pigeon")).filter_map(|l| Some((self.kind(l.0)?, l))).collect();
             // (some squares have nothing living in them)
             let whole: f32 = lives.iter().map(|l| l.1 .3).sum::<f32>();
             let mut roll = rnd(key, 3 + herd * 9) * whole.max(match home { Field => 2.2, Town => 2.0, _ => 3.0 });
@@ -189,19 +261,28 @@ impl Herd {
             for i in 0..n {
                 let (a, r) = (i as f32 * 2.4 + rnd(key, 5) * 6.0, wide * (i as f32).sqrt() * (0.8 + 0.5 * rnd(key + i as usize, 6)));
                 let q = mid + Vec3::new(a.cos(), a.sin(), 0.0) * r;
-                if !open(g, q) {
+                if if wet { !afloat(g, q) } else { !open(g, q) } {
                     continue;
                 }
                 let e = self.add(k, q.truncate().extend(g.stand(q.x as f64, q.y as f64)), rnd(key + i as usize, 7) * 6.28, l.4, l.5);
                 self.all[e].square = Some(s);
                 self.all[e].c.size = 0.92 + 0.16 * rnd(key + i as usize, 8);
+                self.all[e].wet = wet;
+                if wet {
+                    self.all[e].c.at.z = top(g, q).unwrap_or(q.z) - self.breeds[k].waterline;
+                    self.all[e].home = mid;
+                }
+                // (beasts of burden stand where they were left, in their harness)
+                if home == Town && matches!(l.0, "mule" | "draft-horse" | "ox" | "camel") {
+                    (self.all[e].c.tack, self.all[e].wait) = (true, 1e9);
+                }
             }
         }
     }
 
     /// The one near enough to get on (not one that shies away).
     pub fn mountable(&self, at: Vec3) -> Option<usize> {
-        self.all.iter().enumerate().filter(|(_, a)| a.c.tack && a.fallen.is_none() && a.c.at.distance(at) < 2.6).min_by(|a, b| a.1.c.at.distance(at).total_cmp(&b.1.c.at.distance(at))).map(|a| a.0)
+        self.all.iter().enumerate().filter(|(_, a)| a.c.tack && a.square.is_none() && a.fallen.is_none() && a.c.at.distance(at) < 2.6).min_by(|a, b| a.1.c.at.distance(at).total_cmp(&b.1.c.at.distance(at))).map(|a| a.0)
     }
 
     pub fn at(&self, k: usize) -> (&Creature, &Breed) {
@@ -267,7 +348,7 @@ impl Herd {
     pub fn step(&mut self, dt: f32, hero: Option<Vec3>, eye: Vec3, g: &Grower, solid: Option<&Physics>) {
         self.settle(eye, g);
         let (ridden, hers, called) = (self.ridden, self.hers, self.called);
-        let stands: Vec<(Vec3, f32)> = self.all.iter().map(|a| (a.c.at, if a.fallen.is_some() { 0.0 } else { self.breeds[a.breed].speeds()[0].min(1.6) * 0.55 * a.c.size })).collect();
+        let stands: Vec<(Vec3, f32)> = self.all.iter().map(|a| (a.c.at, if a.fallen.is_some() || a.air.is_some() { 0.0 } else { self.breeds[a.breed].speeds()[0].min(1.6) * 0.55 * a.c.size })).collect();
         for (k, a) in self.all.iter_mut().enumerate() {
             if Some(k) == ridden {
                 continue;
@@ -275,7 +356,7 @@ impl Herd {
             // (far off they move by jumps too small to see from there)
             let off = a.c.at.distance(eye);
             a.late += dt;
-            if off > 110.0 && a.late < 0.07 || off > 200.0 && a.late < 0.2 {
+            if a.air.is_none() && (off > 110.0 && a.late < 0.07 || off > 200.0 && a.late < 0.2) {
                 continue;
             }
             let dt = std::mem::take(&mut a.late).min(0.25);
@@ -284,7 +365,14 @@ impl Herd {
             if let Some(t) = &mut a.fallen {
                 *t += dt;
                 a.c.speed = 0.0;
+                // (one shot out of the air comes down)
+                let z = top(g, a.c.at).map_or(-1e9, |t| t - b.waterline).max(g.stand(a.c.at.x as f64, a.c.at.y as f64));
+                a.c.at.z = (a.c.at.z - dt * 9.0).max(z.min(a.c.at.z));
                 a.c.step(b, dt);
+                continue;
+            }
+            if a.air.is_some() {
+                wing(a, b, g, dt, k);
                 continue;
             }
             let [walk, trot, gallop] = b.speeds();
@@ -293,6 +381,22 @@ impl Herd {
             let near = toward.map_or(999.0, |d| d.length());
             let mut want = 0.0;
             let mut way = None;
+            // off it goes, if it has wings to go on
+            let bolts = match a.nature { Shy(d) => near < if a.wet { d * 0.45 } else { d }, _ => a.angry && near < 12.0 };
+            if bolts && b.flies().is_some() && !matches!(b.name.as_str(), "chicken" | "rooster" | "turkey") {
+                self.seed += 1;
+                let q = |s: u64| rnd(self.seed, s);
+                let from = toward.map_or(0.0, |d| (-d.y).atan2(-d.x));
+                let to = (0..12u64).map(|i| { let (t, r) = (from + (q(20 + i) - 0.5) * (1.2 + i as f32 * 0.35), 26.0 + 34.0 * q(40 + i)); me + Vec3::new(t.cos(), t.sin(), 0.0) * r }).find(|p| if a.wet { afloat(g, *p) } else { open(g, *p) });
+                if let Some(to) = to {
+                    a.air = Some(Air { to, round: 0.0, way: 1.0, up: 4.0 + 7.0 * q(60), t: 0.0 });
+                    (a.home, a.to, a.wait, a.angry) = (to, None, 2.0 + 5.0 * q(61), false);
+                    if a.wet {
+                        self.splashes.push((me + Vec3::Z * b.waterline, 0.5));
+                    }
+                    continue;
+                }
+            }
             if called && Some(k) == hers {
                 if near < 2.4 {
                     self.called = false;
@@ -362,7 +466,7 @@ impl Herd {
                     a.looked = 0.22;
                     let from = me + Vec3::Z * 0.55;
                     let ahead = 1.2 + want.max(1.0) * 0.45;
-                    let clear = |t: f32| { let d = Vec3::new((ang + t).cos(), (ang + t).sin(), 0.0); solid.and_then(|p| p.ray_past(from, d + Vec3::Z * a.c.pitch.tan().max(0.0), ahead, &[])).is_none() && open(g, me + d * ahead.min(3.0)) };
+                    let clear = |t: f32| { let d = Vec3::new((ang + t).cos(), (ang + t).sin(), 0.0); solid.and_then(|p| p.ray_past(from, d + Vec3::Z * a.c.pitch.tan().max(0.0), ahead, &[])).is_none() && if a.wet { afloat(g, me + d * ahead.min(3.0)) } else { open(g, me + d * ahead.min(3.0)) } };
                     if a.around.1 < 0.0 || !clear(a.around.0) {
                         let round = [0.0f32, 0.5, -0.5, 1.0, -1.0, 1.6, -1.6, 2.4, -2.4].into_iter().find(|t| clear(*t));
                         a.around = (round.unwrap_or(std::f32::consts::PI), if round == Some(0.0) { 0.0 } else { 0.9 });
@@ -394,9 +498,24 @@ impl Herd {
             }
             let next = me + go * dt;
             let z = g.stand(next.x as f64, next.y as f64);
-            let top = g.land.water_level_near(next.x as f64, next.y as f64).map(|l| (l - Land::drop(next.x as f64, next.y as f64)) as f32).filter(|t| t - z > 1.1);
+            let top = g.land.water_level_near(next.x as f64, next.y as f64).map(|l| (l - Land::drop(next.x as f64, next.y as f64)) as f32).filter(|t| t - z > if b.waterline > 0.0 && !b.ridden() { b.waterline * 1.1 } else { 1.1 });
+            if b.fish {
+                // under the top of it, each at its own depth; now and then one jumps
+                let surface = top.unwrap_or(z + 0.4);
+                let leaps = matches!(a.c.doing(), Doing::Once(_));
+                if !leaps && off < 60.0 && rnd(self.seed + k, (a.wait * 50.0) as u64) < dt * 0.02 && surface - z > 1.4 && a.c.once(b, "Jump") {
+                    self.seed += 1;
+                    a.c.speed = a.c.speed.max(1.6);
+                    self.splashes.push((next.truncate().extend(surface), 1.0));
+                }
+                let deep = if leaps { surface } else { (surface - b.waterline - 0.25 - 0.9 * rnd(k, 71)).max(z + 0.12).min(surface - b.waterline) };
+                a.c.at = next.truncate().extend(me.z + (deep - me.z) * (1.0 - (-dt * if leaps { 20.0 } else { 3.0 }).exp()));
+                a.c.step(b, dt);
+                continue;
+            }
             a.c.swim(top.is_some());
-            let floor = top.map_or(z, |t| (t - (0.35 + 0.62 * walk.min(1.75))).max(z));
+            let sits = if b.ridden() || b.waterline == 0.0 { 0.35 + 0.62 * walk.min(1.75) } else { b.waterline * a.c.size };
+            let floor = top.map_or(z, |t| (t - sits).max(z));
             a.c.at = next.truncate().extend(me.z + (floor - me.z) * (1.0 - (-dt * 14.0).exp()));
             a.c.pitch += (if top.is_some() || walk < 0.7 { 0.0 } else { slope(g, a.c.at, a.c.yaw) } - a.c.pitch) * (1.0 - (-dt * 6.0).exp());
             a.c.step(b, dt);
@@ -454,7 +573,7 @@ impl Herd {
             let d = a.c.at - eye;
             let far = d.length();
             // (behind the camera, or too small to see from there)
-            if far > 14.0 && d.dot(look) < far * 0.1 || far > 60.0 + 170.0 * self.breeds[a.breed].speeds()[0].min(1.6) {
+            if far > 14.0 && d.dot(look) < far * 0.1 || far > 60.0 + 170.0 * self.breeds[a.breed].speeds()[0].min(1.6) + if a.air.is_some() { 160.0 } else { 0.0 } {
                 continue;
             }
             a.c.draw(&self.breeds[a.breed], out);
@@ -464,6 +583,49 @@ impl Herd {
     pub fn count(&self) -> usize {
         self.all.len()
     }
+}
+
+/// One on the wing, a step on: round and round, or over to where it's going and down.
+fn wing(a: &mut Animal, b: &Breed, g: &Grower, dt: f32, k: usize) {
+    let Some(air) = &mut a.air else { return };
+    air.t += dt;
+    let fast = b.flies().unwrap_or(9.0) * 0.72;
+    let me = a.c.at;
+    let d = (air.to - me).truncate();
+    let far = d.length();
+    let under = g.stand(me.x as f64, me.y as f64).max(top(g, me).unwrap_or(-1e9));
+    let (ang, want, high, quick) = if air.round > 0.0 {
+        // along the ring, leaning in when it's wide of it
+        let out = ((far - air.round) / air.round).clamp(-0.8, 0.8);
+        (d.y.atan2(d.x) - air.way * (1.57 - out), fast, under + air.up + (air.t * 0.21).sin() * 4.0, 0.9)
+    } else {
+        let end = if a.wet { top(g, air.to).unwrap_or(under) - b.waterline } else { g.stand(air.to.x as f64, air.to.y as f64) };
+        (d.y.atan2(d.x), fast.min(1.2 + far * 0.9), (end + far * 0.55).min(under + air.up).max(end), 2.6 + 14.0 / (far + 0.5))
+    };
+    let turn = (ang - a.c.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    a.c.yaw += turn.clamp(-quick * dt, quick * dt);
+    a.c.speed += (want - a.c.speed) * (1.0 - (-dt * 3.0).exp());
+    let climb = ((high - me.z) * 1.8).clamp(-a.c.speed.max(1.5) * 0.7, a.c.speed.max(2.0) * 0.7);
+    a.c.at = me + Vec3::new(a.c.yaw.cos(), a.c.yaw.sin(), 0.0) * a.c.speed * dt + Vec3::Z * climb * dt;
+    a.c.pitch += ((climb / a.c.speed.max(2.0)).atan() * 0.6 - a.c.pitch) * (1.0 - (-dt * 4.0).exp());
+    let beats = if air.round > 0.0 { (air.t * 0.45 + k as f32).sin() > 0.72 } else { climb > -1.5 || far < 4.0 };
+    a.c.fly(Some(!beats));
+    if air.round == 0.0 && (far < 0.9 && (a.c.at.z - high).abs() < 0.5 || air.t > 25.0) {
+        (a.air, a.c.speed) = (None, 0.0);
+        a.c.fly(None);
+    }
+    a.c.step(b, dt);
+}
+
+/// The top of the water at a spot, if there's any over the ground (and it's water, not lava).
+fn top(g: &Grower, q: Vec3) -> Option<f32> {
+    let (x, y) = (q.x as f64, q.y as f64);
+    g.land.water_level_near(x, y).map(|l| (l - Land::drop(x, y)) as f32).filter(|t| *t > g.stand(x, y) + 0.05)
+}
+
+/// Water deep enough to swim in.
+fn afloat(g: &Grower, q: Vec3) -> bool {
+    top(g, q).is_some_and(|t| t - g.stand(q.x as f64, q.y as f64) > 0.9) && q.x.abs() < g.half as f32 - 60.0 && q.y.abs() < g.half as f32 - 60.0 && !g.land.molten(q.x as f64, q.y as f64)
 }
 
 /// How the ground rises ahead (radians), over a body's length.
@@ -489,6 +651,9 @@ fn crop(g: &Grower, q: Vec3) -> bool {
 
 /// What kind of place this is for an animal (none: water, a building, a cliff).
 fn place(g: &Grower, q: Vec3) -> Option<Home> {
+    if afloat(g, q) {
+        return Some(Water);
+    }
     if !open(g, q) {
         return None;
     }
@@ -499,6 +664,9 @@ fn place(g: &Grower, q: Vec3) -> Option<Home> {
     }
     if steep > 0.75 {
         return None;
+    }
+    if (0..6).any(|i| { let a = i as f32 * 1.047; afloat(g, q + Vec3::new(a.cos(), a.sin(), 0.0) * 9.0) }) {
+        return Some(Shore);
     }
     let cover = g.land.cover.as_ref().and_then(|c| Some((c, c.idx(x, y)?)));
     Some(match cover {

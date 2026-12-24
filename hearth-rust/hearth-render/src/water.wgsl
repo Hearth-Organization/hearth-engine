@@ -19,7 +19,7 @@ struct W {
     horizon: vec4<f32>,      // has a foam map
     map: vec4<f32>,          // the maps' centre x, y and size x, y (m)
     mirror_view_proj: mat4x4<f32>, // planar reflections: the mirror camera
-    mirror: vec4<f32>,       // on, the height it's for
+    mirror: vec4<f32>,       // on, the height it's for, how it falls away along x and y
     waves: vec4<f32>,        // big waves: height, longest length, grid cells across
 };
 
@@ -62,7 +62,8 @@ fn vs_water(@builtin(vertex_index) vi: u32) -> Out {
     o.wave_slope = vec2<f32>(0.0);
     if (w.waves.x <= 0.0) {
         let c = corners[vi];
-        let p = vec3<f32>(w.center.xy + c * w.size_flow.xy * 0.5, w.center.z);
+        let off = c * w.size_flow.xy * 0.5;
+        let p = vec3<f32>(w.center.xy + off, w.center.z + dot(off, w.mirror.zw));
         o.clip = w.view_proj * vec4<f32>(p, 1.0);
         o.world = p;
         return o;
@@ -227,7 +228,7 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     let surface_dist = distance(eye, i.world);
     // Seen from under the water: the world above through a bright window straight overhead (bent by the waves),
     // the water's own colour mirrored back beyond it, both dimmed by the water between.
-    if (eye.z < w.center.z) {
+    if (eye.z < w.center.z + dot(eye.xy - w.center.xy, w.mirror.zw)) {
         let up_cos = max(dot(-v, vec3<f32>(0.0, 0.0, 1.0)), 0.0);
         let window = smoothstep(0.62, 0.72, up_cos); // past about 48 degrees from straight up, it's a mirror
         let above = textureSampleLevel(scene_color, samp, uv + n.xy * 0.03, 0.0).rgb;

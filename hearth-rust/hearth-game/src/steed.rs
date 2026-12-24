@@ -15,6 +15,9 @@ struct About {
     name: String,
     gaits: HashMap<String, f32>,
     coats: Vec<String>,
+    waterline: f32,
+    /// A fish: water's the only place it goes.
+    swims: bool,
 }
 
 struct Piece {
@@ -32,6 +35,12 @@ pub struct Breed {
     /// Its gaits, slowest first: the clip and the speed over the ground it's made for (metres a second).
     gaits: Vec<(usize, f32)>,
     swim: Option<(usize, f32)>,
+    /// Beating its wings, and holding them out: the clip, and the speed it's made for.
+    fly: Option<(usize, f32)>,
+    glide: Option<usize>,
+    /// How deep it sits in the water (metres).
+    pub waterline: f32,
+    pub fish: bool,
     pieces: Vec<Piece>,
     pub coats: Vec<TextureId>,
     saddle: Option<usize>,
@@ -47,9 +56,12 @@ impl Breed {
         let about: About = std::fs::read_to_string(path.with_extension("json")).map_err(|e| e.to_string()).and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string())).map_err(|e| format!("{}: {e}", path.with_extension("json").display()))?;
         let file = hearth_assets::load(path).map_err(|e| format!("{}: {e}", path.display()))?;
         let clips: HashMap<String, usize> = file.animations.iter().enumerate().map(|(i, a)| (a.name.clone(), i)).collect();
-        let mut gaits: Vec<(usize, f32)> = about.gaits.iter().filter(|(n, _)| !n.starts_with("Swim") && !n.starts_with("Fly")).filter_map(|(n, v)| Some((*clips.get(n)?, *v))).collect();
+        let mut gaits: Vec<(usize, f32)> = about.gaits.iter().filter(|(n, _)| (about.swims || !n.starts_with("Swim")) && !n.starts_with("Fly") && !n.starts_with("Glide")).filter_map(|(n, v)| Some((*clips.get(n)?, *v))).collect();
         gaits.sort_by(|a, b| a.1.total_cmp(&b.1));
         let swim = clips.get("Swim_Loop").map(|c| (*c, about.gaits.get("Swim_Loop").copied().unwrap_or(1.5)));
+        let swim = swim.filter(|_| !about.swims);
+        let fly = clips.get("Fly_Loop").map(|c| (*c, about.gaits.get("Fly_Loop").copied().unwrap_or(9.0)));
+        let glide = clips.get("Glide_Loop").copied();
         let saddle = file.nodes.iter().position(|n| n.name == "saddle");
         let (up, _) = crate::models::upload(r, file);
         let upright = up.settings.upright().matrix();
@@ -77,7 +89,7 @@ impl Breed {
         let mut file = up.file;
         file.images.clear();
         file.meshes.clear();
-        Ok(Breed { name: about.name, file, clips, gaits, swim, pieces, coats, saddle, upright })
+        Ok(Breed { name: about.name, file, clips, gaits, swim, fly, glide, waterline: about.waterline, fish: about.swims, pieces, coats, saddle, upright })
     }
 
     pub fn ridden(&self) -> bool {
@@ -88,6 +100,11 @@ impl Breed {
     pub fn speeds(&self) -> [f32; 3] {
         let g = |i: usize| self.gaits.get(i.min(self.gaits.len().saturating_sub(1))).map_or(1.0, |g| g.1);
         [g(0), g(1), g(2)]
+    }
+
+    /// How fast it flies (metres a second), if it does.
+    pub fn flies(&self) -> Option<f32> {
+        self.fly.map(|f| f.1)
     }
 
     fn length(&self, clip: usize) -> f32 {
@@ -127,6 +144,8 @@ pub enum Doing {
     /// Once through, then back to standing or going: a jump, rearing up, a kick.
     Once(usize),
     Swims,
+    /// On the wing: gliding, or beating.
+    Flies(bool),
     /// Dead: it stays lying.
     Lies(usize),
 }
@@ -185,6 +204,15 @@ impl Creature {
         }
     }
 
+    /// On the wing (gliding or not), or down again.
+    pub fn fly(&mut self, on: Option<bool>) {
+        match on {
+            Some(glides) if !matches!(self.doing, Doing::Lies(_)) => self.doing = Doing::Flies(glides),
+            None if matches!(self.doing, Doing::Flies(_)) => self.doing = Doing::Stands,
+            _ => {}
+        }
+    }
+
     pub fn doing(&self) -> Doing {
         self.doing
     }
@@ -200,6 +228,10 @@ impl Creature {
             Doing::Once(c) if self.t < b.length(c) - 0.02 => (c, 1.0),
             Doing::Lies(c) => (c, 1.0),
             Doing::Swims if b.swim.is_some() => { let (c, v) = b.swim.unwrap(); (c, (0.6 + self.speed / v * 0.5).min(1.6)) }
+            Doing::Flies(glides) if b.fly.is_some() => match b.glide {
+                Some(g) if glides => (g, 1.0),
+                _ => { let (c, v) = b.fly.unwrap(); (c, (1.35 - self.speed / v * 0.4).clamp(0.8, 1.35)) }
+            },
             d => {
                 if matches!(d, Doing::Once(_)) {
                     self.doing = Doing::Stands;
@@ -329,7 +361,7 @@ mod tests {
         let file = ModelFile { nodes: vec![node("root", Vec3::ZERO, vec![1]), node("saddle", Vec3::new(0.0, 1.5, 0.1), vec![])], roots: vec![0], animations: vec![clip("Idle_Loop", 2.0, 0.0), clip("Walk_Loop", 1.0, 0.0), clip("Trot_Loop", 0.7, 0.0), clip("Gallop_Loop", 0.5, 0.2), clip("Jump", 0.8, 0.5)], ..Default::default() };
         let clips = file.animations.iter().enumerate().map(|(i, a)| (a.name.clone(), i)).collect();
         // (a model's up is Y; the world's is Z)
-        Breed { name: "horse".into(), file, clips, gaits: vec![(1, 1.75), (2, 3.7), (3, 10.5)], swim: None, pieces: Vec::new(), coats: Vec::new(), saddle: Some(1), upright: Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) }
+        Breed { name: "horse".into(), file, clips, gaits: vec![(1, 1.75), (2, 3.7), (3, 10.5)], swim: None, fly: None, glide: None, waterline: 0.0, fish: false, pieces: Vec::new(), coats: Vec::new(), saddle: Some(1), upright: Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2) }
     }
 
     #[test]

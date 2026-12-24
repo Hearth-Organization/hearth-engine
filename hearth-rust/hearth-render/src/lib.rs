@@ -296,6 +296,18 @@ pub const MAX_STAIN_SPOTS: usize = 16;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TextureId(u32);
 
+impl TextureId {
+    /// A stand-in for one that isn't on the graphics card yet (something made on another thread, given its real ids after).
+    pub fn stand_in(k: u32) -> TextureId {
+        TextureId(0xF000_0000 | k)
+    }
+
+    /// Which stand-in this is, if it's one.
+    pub fn stands_in(self) -> Option<u32> {
+        (self.0 >= 0xF000_0000).then_some(self.0 & 0x0FFF_FFFF)
+    }
+}
+
 /// The sky: colours straight up, at the horizon and below, or (with `physical`) the real thing worked out from
 /// where the sun is. It lights the scene and shows in reflections.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
@@ -446,6 +458,18 @@ pub enum DataKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MeshId(u32);
+
+impl MeshId {
+    /// A stand-in for one that isn't on the graphics card yet (something made on another thread, given its real ids after).
+    pub fn stand_in(k: u32) -> MeshId {
+        MeshId(0xF000_0000 | k)
+    }
+
+    /// Which stand-in this is, if it's one.
+    pub fn stands_in(self) -> Option<u32> {
+        (self.0 >= 0xF000_0000).then_some(self.0 & 0x0FFF_FFFF)
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Object {

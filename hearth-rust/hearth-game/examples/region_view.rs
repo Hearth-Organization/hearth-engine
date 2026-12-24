@@ -28,6 +28,11 @@ mod plants;
 mod planet;
 #[path = "region_parts/journey.rs"]
 mod journey;
+#[path = "labyrinth_view.rs"]
+#[allow(dead_code)]
+mod labyrinth;
+#[path = "region_parts/below.rs"]
+mod below;
 
 const FT: f64 = 0.3048;
 const R_M: f64 = 6_371_000.0;
@@ -72,6 +77,20 @@ struct River {
     plain: f64,
     /// Molten rock, not water (the demon lands).
     lava: bool,
+    /// How much higher than `level` the water stands at each point (feet): it runs downhill.
+    rise: Vec<f64>,
+}
+
+impl River {
+    /// The water's height (metres) `s` metres along its line.
+    fn level_at(&self, l: &Line, s: f64) -> f64 {
+        if self.rise.len() < 2 {
+            return (self.level + self.rise.first().copied().unwrap_or(0.0)) * FT;
+        }
+        let k = l.acc.partition_point(|a| *a <= s).clamp(1, l.acc.len().min(self.rise.len()) - 1);
+        let f = ((s - l.acc[k - 1]) / (l.acc[k] - l.acc[k - 1]).max(1e-6)).clamp(0.0, 1.0);
+        (self.level + self.rise[k - 1] + (self.rise[k] - self.rise[k - 1]) * f) * FT
+    }
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -82,6 +101,8 @@ struct Lake {
     level: f64,
     depth: f64,
     lava: bool,
+    /// Feet the water stands over `level`.
+    rise: f64,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -213,6 +234,19 @@ struct Thing {
     kind: String,
     facing: f64,
     seed: u64,
+    /// Where it leads (a labyrinth's floor), for one that can be gone into.
+    to: String,
+}
+
+impl Thing {
+    /// The floor a mouth in the ground opens on. The planet's own mouths go by their names.
+    fn leads(&self) -> Option<&str> {
+        if !self.to.is_empty() {
+            return Some(&self.to);
+        }
+        const MOUTHS: &[(&str, &str)] = &[("Old Cellar", "neverdeep-floor-1"), ("Delvers", "neverdeep-floor-1"), ("Singing Drain", "neverdeep-floor-1"), ("Adit", "neverdeep-floor-1"), ("Undertunnel", "neverdeep-floor-1"), ("Maw", "cinder-maw-floor-1"), ("Archivist", "sunken-archive-floor-1"), ("Bat Gate", "sunken-archive-floor-1"), ("Rootgate", "rootdeep-floor-1")];
+        MOUTHS.iter().find(|m| self.kind == "mine" && self.name.contains(m.0)).map(|m| m.1)
+    }
 }
 
 /// Where monsters live (`hearth_game::lairs`).
@@ -403,6 +437,8 @@ struct Marsh {
     pools: f64,
     /// Feet across a typical pool (0: 300).
     size: f64,
+    /// Feet the water stands over `level`.
+    rise: f64,
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -440,6 +476,12 @@ struct RegionFile {
     base: f64,
     /// Feet up and down of the rolling ground between the designed hills.
     rolling: f64,
+    /// The planet's own lie of the land, feet over `base`: a grid over the square (its south edge first), and a wide one out
+    /// to the horizon (a million feet each way).
+    lift: Vec<Vec<f64>>,
+    lift_far: Vec<Vec<f64>>,
+    /// What the ground's made of here: a kind, its colour, how much of it.
+    ground: Vec<(String, String, f64)>,
     ridges: Vec<Ridge>,
     hills: Vec<Hill>,
     rivers: Vec<River>,
@@ -693,8 +735,45 @@ struct Land {
 impl Land {
     /// The ground before the towns, roads, rivers, lakes and sea shape it (metres, the middle near 0).
     fn raw(&self, x: f64, y: f64) -> f64 {
+        self.raw_of(x, y)
+    }
+
+    /// The planet's lie of the land (metres over the square's middle): smoothly between its grid's points, and past the
+    /// square's edges on into the wide one.
+    fn lift(&self, x: f64, y: f64) -> f64 {
+        fn grid(g: &[Vec<f64>], half: f64, x: f64, y: f64) -> f64 {
+            let n = g.len();
+            let at = |v: f64| ((v / half * 0.5 + 0.5).clamp(0.0, 1.0)) * (n - 1) as f64;
+            let (gx, gy) = (at(x), at(y));
+            let (i, j) = ((gx.floor() as usize).min(n - 2), (gy.floor() as usize).min(n - 2));
+            let (fx, fy) = (gx - i as f64, gy - j as f64);
+            let p = |i: i64, j: i64| g[j.clamp(0, n as i64 - 1) as usize][i.clamp(0, n as i64 - 1) as usize];
+            let spline = |a: f64, b: f64, c: f64, d: f64, t: f64| b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)));
+            let rows = [-1i64, 0, 1, 2].map(|k| { let j = j as i64 + k; let i = i as i64; spline(p(i - 1, j), p(i, j), p(i + 1, j), p(i + 2, j), fx) });
+            spline(rows[0], rows[1], rows[2], rows[3], fy)
+        }
+        if self.f.lift.len() < 2 {
+            return 0.0;
+        }
+        let half = self.f.half * FT;
+        let near = grid(&self.f.lift, half, x, y);
+        let out = (x.abs().max(y.abs()) - half).max(0.0);
+        if out <= 0.0 || self.f.lift_far.len() < 2 {
+            return near * FT;
+        }
+        let far = grid(&self.f.lift_far, 1_000_000.0 * FT, x, y);
+        (near + (far - near) * smooth(0.0, 12_000.0, out)) * FT
+    }
+
+    fn raw_of(&self, x: f64, y: f64) -> f64 {
         let roll = self.f.rolling * FT;
-        let mut h = (fbm(x / 1700.0, y / 1700.0, 11, 5) as f64 - 0.5) * roll * 2.0 + (fbm(x / 260.0, y / 260.0, 23, 3) as f64 - 0.5) * roll * 0.25 + (fbm(x / 40.0, y / 40.0, 29, 3) as f64 - 0.5) * 0.6;
+        let lift = self.lift(x, y);
+        // (each square of the planet its own bumps, running on over its east and west edges)
+        let (ex, ey) = (x, y);
+        let (x, y) = if self.f.lift.is_empty() { (x, y) } else { let [lon, lat] = self.f.place; (x + lon * lat.to_radians().cos() * 111_195.0, y + lat * 111_195.0) };
+        let mut h = lift + (fbm(x / 1700.0, y / 1700.0, 11, 5) as f64 - 0.5) * roll * 2.0 + (fbm(x / 260.0, y / 260.0, 23, 3) as f64 - 0.5) * roll * 0.25 + (fbm(x / 40.0, y / 40.0, 29, 3) as f64 - 0.5) * 0.6;
+        let (px, py) = (x, y);
+        let (x, y) = (ex, ey);
         for (l, r) in &self.ridges {
             let w = r.width * FT;
             if !l.near_box(x, y, w * 1.3) {
@@ -704,18 +783,18 @@ impl Land {
             if d > w * 1.3 {
                 continue;
             }
-            let f = 1.0 - smooth(0.0, w * 1.25, d + (fbm(x / 900.0, y / 900.0, 41, 3) as f64 - 0.5) * w * 0.5);
+            let f = 1.0 - smooth(0.0, w * 1.25, d + (fbm(px / 900.0, py / 900.0, 41, 3) as f64 - 0.5) * w * 0.5);
             let crest = 0.7 + 0.6 * fbm(s / 2400.0, 0.5, 43, 3) as f64;
             if r.mesa {
                 // flat tops on cliffs, a lower bench and the top tier, broken into buttes by the noise in `f`
                 // `sharp` on a mesa makes its cliffs steeper (0: the old gentle slopes, 1: near sheer walls)
                 let k = 1.0 - 0.85 * r.sharp.clamp(0.0, 1.0);
                 let tiers = smooth(0.35 - 0.05 * k, 0.35 + 0.05 * k, f) * 0.62 + smooth(0.59 - 0.04 * k, 0.59 + 0.04 * k, f) * 0.38;
-                let top = 0.92 + 0.08 * fbm(x / 500.0, y / 500.0, 49, 2) as f64;
+                let top = 0.92 + 0.08 * fbm(px / 500.0, py / 500.0, 49, 2) as f64;
                 h += r.height * FT * (0.8 + 0.2 * crest) * tiers * top;
                 continue;
             }
-            let peaks = ridged(x / 3200.0, y / 3200.0, 47, 5);
+            let peaks = ridged(px / 3200.0, py / 3200.0, 47, 5);
             let body = f.powf(1.2 + r.sharp * 0.6);
             h += r.height * FT * crest * body * (1.0 - r.sharp * 0.45 + r.sharp * 0.9 * peaks);
         }
@@ -818,7 +897,7 @@ impl Land {
             let (d, s) = l.dist(x, y);
             let t = s / l.len().max(1.0);
             let hw = (r.width[0] + (r.width[1] - r.width[0]) * t) * FT / 2.0 * (0.9 + 0.2 * fbm(s / 300.0, 0.0, 61, 2) as f64);
-            let level = r.level * FT;
+            let level = r.level_at(l, s);
             let chan = |d: f64| level - r.depth * FT * (1.0 - (d / hw).powi(2)) - 0.4;
             if !r.lava && d < hw + plain + 400.0 {
                 // The bank, and the channel climbing up to it over its last few metres: the ground has no step
@@ -1038,7 +1117,7 @@ impl Land {
             let (d, s) = l.dist(x, y);
             let t = s / l.len().max(1.0);
             let hw = (r.width[0] + (r.width[1] - r.width[0]) * t) * FT / 2.0 * (0.9 + 0.2 * fbm(s / 300.0, 0.0, 61, 2) as f64);
-            heat = heat.max(bank((d - hw).max(0.0), (here - r.level * FT).max(0.0)));
+            heat = heat.max(bank((d - hw).max(0.0), (here - r.level_at(l, s)).max(0.0)));
         }
         for n in self.notches.iter().filter(|n| n.lava) {
             // the vent's channel glows like a little lava river
@@ -1077,8 +1156,11 @@ impl Land {
             }
         }
         for (l, r) in &self.rivers {
-            if l.near_box(x, y, 200.0 + pad) && l.dist(x, y).0 < r.width[0].max(r.width[1]) * FT + pad {
-                return Some(r.level * FT);
+            if l.near_box(x, y, 200.0 + pad) {
+                let (d, s) = l.dist(x, y);
+                if d < r.width[0].max(r.width[1]) * FT + pad {
+                    return Some(r.level_at(l, s));
+                }
             }
         }
         for (sh, lk) in &self.lakes {
@@ -1121,13 +1203,13 @@ fn load(path: &std::path::Path) -> Land {
     let f: RegionFile = serde_json::from_str(&std::fs::read_to_string(path).expect("the region's file")).expect("a region file");
     let ridges = f.ridges.iter().map(|r| (Line::new(&r.points), r.clone())).collect();
     let rivers = f.rivers.iter().map(|r| (Line::new(&r.points), r.clone())).collect();
-    let lakes = f.lakes.iter().map(|l| (Shape::new(&l.outline), l.clone())).collect();
+    let lakes = f.lakes.iter().map(|l| (Shape::new(&l.outline), Lake { level: l.level + l.rise, ..l.clone() })).collect();
     let coast = f.coast.as_ref().map(|c| (Shape::new(&c.outline), c.clone()));
     let islands = f.islands.iter().map(|c| (Shape::new(&c.outline), c.clone())).collect();
     let woods = f.woods.iter().map(|a| (Shape::new(&a.outline), a.clone())).collect();
     let farms = f.farmland.iter().map(|a| (Shape::new(&a.outline), a.clone())).collect();
     let dunes = f.dunes.iter().map(|d| (Shape::new(&d.outline), d.clone())).collect();
-    let marshes = f.marshes.iter().map(|m| (Shape::new(&m.outline), m.clone())).collect();
+    let marshes = f.marshes.iter().map(|m| (Shape::new(&m.outline), Marsh { level: m.level + m.rise, ..m.clone() })).collect();
     let mut towns = f.towns.clone();
     let mut castles = f.castles.clone();
     let mut roads: Vec<(Line, Road, Vec<f64>)> = f.roads.iter().map(|r| (Line::new(&r.points), r.clone(), Vec::new())).collect();
@@ -1529,6 +1611,50 @@ const OASIS: usize = 14;
 const WET: usize = 15;
 const KINDS: usize = 16;
 
+impl Look {
+    /// The ground's own colours where the plan gives them (sRGB `#RRGGBB`): the look's kinds eased most of the way there.
+    fn lies_on(&mut self, ground: &[(String, String, f64)]) {
+        for (kind, hex, _) in ground {
+            let Ok(c) = u32::from_str_radix(hex.trim_start_matches('#'), 16) else { continue };
+            let c = [16, 8, 0].map(|s| ((c >> s) & 255) as f32 / 255.0);
+            let has = |w: &[&str]| w.iter().any(|w| kind.contains(w));
+            if has(&["water", "glowing", "crack", "streak"]) {
+                continue;
+            }
+            let to: &[usize] = if has(&["snow", "ice"]) { &[SNOW] }
+                else if has(&["stubble", "straw", "dry grass", "golden", "savanna", "steppe grass"]) { &[GOLDEN] }
+                else if has(&["heather", "scrub", "thyme", "lichen", "bracken", "sage", "moor"]) { &[SCRUB] }
+                else if has(&["needle", "leaf", "litter", "duff", "forest floor", "mulch"]) { &[LITTER] }
+                else if has(&["grass", "meadow", "moss", "turf", "clover", "fern", "pasture"]) { &[GRASS, MEADOW] }
+                else if has(&["rock", "granite", "stone", "basalt", "slate", "limestone", "marble", "obsidian", "scree", "glass"]) { &[ROCK] }
+                else if has(&["sand", "earth", "dirt", "mud", "clay", "loam", "soil", "ash", "peat", "dust", "salt"]) { &[DIRT] }
+                else { &[] };
+            for k in to {
+                let (base, dark, light) = &mut self.kinds[*k];
+                let old = *base;
+                for ch in 0..3 {
+                    base[ch] += (c[ch] - base[ch]) * 0.6;
+                    let r = (base[ch] / old[ch].max(0.02)).clamp(0.4, 2.2);
+                    dark[ch] = (dark[ch] * r).min(1.0);
+                    light[ch] = (light[ch] * r).min(1.0);
+                }
+            }
+            // the blades grow in the ground's own green
+            if to.contains(&GRASS) {
+                for k in [0usize, 3] {
+                    let (root, tip) = &mut self.plants[k];
+                    for ch in 0..3 {
+                        let want = (c[ch] * 1.18).min(1.0);
+                        let r = 1.0 + (want / tip[ch].max(0.05) - 1.0) * 0.45;
+                        root[ch] = (root[ch] * r).clamp(0.0, 1.0);
+                        tip[ch] = (tip[ch] * r).clamp(0.0, 1.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn look(name: &str, time: &str) -> Look {
     let sunset = time == "sunset";
     let evening = time == "evening" || sunset;
@@ -1859,7 +1985,7 @@ fn painted(kind: usize, lk: &Look, n: usize) -> Vec<u8> {
             if kind == COBBLE {
                 // paving: worn stones of many shapes fitted together, each its own tone, lit along its upper edge, dark
                 // gaps with a little moss
-                let cells = 11i64;
+                let cells = 14i64;
                 let (gx, gy) = (u * cells as f32, v * cells as f32);
                 let (xi, yi) = (gx.floor() as i64, gy.floor() as i64);
                 let (mut d1, mut d2, mut own, mut up) = (9.0f32, 9.0f32, 0.0f32, 0.0f32);
@@ -2555,6 +2681,87 @@ fn main() {
     }
 }
 
+/// A labyrinth's floor to walk in.
+fn under(r: &mut Renderer, g: &mut hearth_game::Game, floor: labyrinth::Floor, trip: journey::Journey) {
+    let t0 = std::time::Instant::now();
+    let mut cover = journey::Cover::new(r, &trip.file);
+    let here = trip.file.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
+    let regions = if here.join("monsters.json").exists() { here.clone() } else { std::path::PathBuf::from(std::env::var("REGIONS").unwrap_or("all".into())) };
+    let hero = std::env::var("HERO").expect("HERO: the hero's file");
+    let c: hearth_game::creator::Character = serde_json::from_str(&std::fs::read_to_string(&hero).expect("the hero's file")).expect("the hero's file");
+    let hero = hearth_game::creator::Hero::new(r, &c).expect("the hero");
+    if let Some(c) = &mut cover {
+        c.show(r, 0.2);
+    }
+    let mut places = Vec::new();
+    for (k, s) in floor.spawns.iter().enumerate() {
+        let mut n = 0;
+        for (name, many) in &s.folk {
+            for _ in 0..*many {
+                let (a, d) = (people::rnd(k * 31 + n, 71) * std::f32::consts::TAU, people::rnd(k * 31 + n, 72).sqrt() * s.radius.max(1.0) * 0.7);
+                n += 1;
+                places.push((name.clone(), Vec3::from(s.at) + Vec3::new(a.cos() * d, a.sin() * d, 0.5), Vec3::from(s.at), a, s.radius));
+            }
+        }
+    }
+    let mut scene = floor.air();
+    let dwellers = floor.people.clone();
+    let below = below::Below::open(r, floor);
+    let mut wants: Vec<monsters::Place> = places.into_iter().map(|(name, at, mid, yaw, radius)| {
+        // (never in the rock: back to the middle of its place)
+        let at = if below.room(at + Vec3::Z * 0.6) > 0.5 { at } else { mid + Vec3::Z * 0.5 };
+        monsters::Place { range: (radius * 0.4).min(12.0), ..monsters::Place::new(&name, at.truncate().extend(below.stand(at)), yaw) }
+    }).collect();
+    let mut folk = people::People::default();
+    let list = std::env::var("MONSTERS").map(std::path::PathBuf::from).unwrap_or_else(|_| [regions.join("monsters.json"), "monsters.json".into()].into_iter().find(|p| p.exists()).unwrap_or_default());
+    let forms = monsters::forms(&list).map_err(|e| eprintln!("no monsters: {e}")).ok();
+    // whoever lives, trades or shelters down here, and the monsters that have become people
+    let strangers = forms.as_ref().map(|f| monsters::people_among(f, &mut wants)).unwrap_or_default();
+    let wardrobe = std::env::var("PEOPLE").ok();
+    if let Some(w) = wardrobe.as_ref().filter(|_| !dwellers.is_empty() || !strangers.is_empty()) {
+        use hearth_game::folk::{People as P, Someone};
+        let stem = trip.file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let continent = [("cinder", "Mordessa"), ("coral", "Kaelthos"), ("frozen", "Hrimgard"), ("rootdeep", "Elunwyr"), ("sunken", "Sahrun"), ("undersky", "Aurelan")].iter().find(|c| stem.starts_with(c.0)).map_or("Valdmere", |c| c.1);
+        let land = hearth_game::folk::land(continent, &stem);
+        let seed = stem.bytes().fold(7u64, |a, b| a.wrapping_mul(131).wrapping_add(b as u64)) % 1_000_003;
+        let known: Vec<people::Known> = dwellers.iter().enumerate().map(|(k, d)| {
+            let at = Vec3::from(d.at);
+            let s = Someone::new(seed.wrapping_mul(977).wrapping_add(k as u64), &land, Some(d.trade.as_str()).filter(|t| !t.is_empty()));
+            // (turned to whoever's beside them, or to the room)
+            let to = dwellers.iter().enumerate().filter(|(j, _)| *j != k).map(|(_, o)| Vec3::from(o.at)).filter(|o| o.distance(at) < 6.0).min_by(|a, b| a.distance(at).total_cmp(&b.distance(at)));
+            let yaw = to.map_or(people::rnd(k, 73) * 6.28, |o| (o.y - at.y).atan2(o.x - at.x));
+            let people = match d.people.to_ascii_lowercase().as_str() { "elf" => P::Elf, "dwarf" => P::Dwarf, "beastfolk" => P::Beastfolk, "demon" => P::Demon, "human" => P::Human, _ => s.people };
+            let role = if d.trade.contains("guard") || d.trade.contains("watch") { "guard" } else { "folk" };
+            people::Known { at: at.truncate().extend(below.stand(at + Vec3::Z * 0.5)), yaw, name: s.name.clone(), trade: d.trade.clone(), says: Vec::new(), people, man: s.man, old: s.old, colors: Vec::new(), role: role.into(), cloak: k % 3 == 0, tall: 1.0 }
+        }).collect();
+        match people::People::gather(r, w, continent, &land, seed, &[], Vec::new(), Vec::new(), &[], &strangers, &known) {
+            Ok(p) => folk = p,
+            Err(e) => eprintln!("nobody lives down here: {e}"),
+        }
+        eprintln!("{} people down here ({:.0} s, {:.1} GB)", folk.count(), t0.elapsed().as_secs_f32(), rss());
+    }
+    if let Some(f) = &forms {
+        let maker = wardrobe.and_then(|w| {
+            let parts = [regions.join("folk"), regions.join("../folk"), std::path::PathBuf::from("folk")].into_iter().find(|p| p.join("weapons").is_dir())?;
+            Some(monsters::Maker { wardrobe: w.into(), parts, motion: std::env::var("MOTION").unwrap_or("../motion".into()).into() })
+        });
+        match monsters::Horde::gather(r, f, [regions.join("monsters")].iter().find(|p| p.is_dir()).map(|p| p.as_path()), maker.as_ref(), std::mem::take(&mut wants)) {
+            Ok(h) => folk.horde = h,
+            Err(e) => eprintln!("no monsters: {e}"),
+        }
+    }
+    eprintln!("{} monsters ({:.0} s, {:.1} GB)", folk.horde.count().0, t0.elapsed().as_secs_f32(), rss());
+    if let Some(c) = &mut cover {
+        c.show(r, 0.5);
+    }
+    let orb = below::orb(r);
+    scene.objects.push(orb);
+    let (at, yaw) = below.door(trip.came.as_deref());
+    r.keep_no_copies();
+    play::start_below(g, r, hero, folk, at, yaw, scene, below, trip);
+    eprintln!("the floor's ready ({:.0} s, {:.1} GB); on the graphics card: {}", t0.elapsed().as_secs_f32(), rss(), r.holds());
+}
+
 /// Builds the region and draws its views, or with a `game` sets it up to be walked in.
 fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>) {
     let args: Vec<String> = std::env::args().collect();
@@ -2564,6 +2771,9 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     let out = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "region".into()));
     std::fs::create_dir_all(&out).expect("the pictures' folder");
     let (w, ht) = std::env::var("SIZE").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((1920u32, 1080u32));
+    if let Ok(floor) = labyrinth::Floor::read(&path) {
+        return under(given.expect("a graphics card"), game.expect("a floor is played (its pictures: labyrinth_view)"), floor, trip);
+    }
     let t0 = std::time::Instant::now();
     let mut cover = given.as_mut().filter(|_| game.is_some()).and_then(|r| journey::Cover::new(r, &path));
     // (what loading has finished with goes back to the PC as it goes, not all at the end)
@@ -2582,6 +2792,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         if land.f.wild_trees > 0.0 {
             l.wild_trees = land.f.wild_trees as f32;
         }
+        l.lies_on(&land.f.ground);
         l
     });
     let wanted: Vec<String> = args.get(3).map(|s| s.split(',').map(String::from).collect()).unwrap_or_else(|| land.f.views.iter().map(|v| v.name.clone()).collect());
@@ -2746,7 +2957,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         }
         (sizes, n, metres, avg.map(|v| v / (n * n) as f32))
     }).collect();
-    let ground = std::sync::Arc::new(Ground { land: land.clone(), look: lk.clone(), half, pages: 1024, pics });
+    let ground = std::sync::Arc::new(Ground { land: land.clone(), look: lk.clone(), half, pages: 2048, pics });
     let picture = |half_m: f64, n: usize| -> Vec<u8> {
         let mut px = Vec::with_capacity(n * n * 4);
         for j in 0..n {
@@ -3416,7 +3627,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                     let mid = (enter + s) / 2.0;
                     let (p, dir) = l.at(mid);
                     let span = (s - enter) + 16.0;
-                    let level = river.level * FT;
+                    let level = river.level_at(rl, rl.dist(p[0], p[1]).1);
                     let z = (level - Land::drop(p[0], p[1])) as f32;
                     let rot = dir[1].atan2(dir[0]) as f32;
                     if land.towns.iter().any(|t| t.crown > 0.0 && ((p[0] - t.at[0] * FT).powi(2) + (p[1] - t.at[1] * FT).powi(2)).sqrt() < t.radius * FT * 1.8) {
@@ -4222,7 +4433,9 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         let len = l.len();
         let mut s = 0.0;
         while s < len {
-            let s1 = (s + 240.0).min(len);
+            // (short reaches where it runs steep, each sloping with it)
+            let steep = (river.level_at(l, s) - river.level_at(l, (s + 240.0).min(len))).abs();
+            let s1 = (s + if steep > 0.4 { 60.0 } else { 240.0 }).min(len);
             let (a, _) = l.at(s);
             let (b, _) = l.at(s1);
             let t = s / len;
@@ -4230,7 +4443,13 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             let (lo, hi) = ([a[0].min(b[0]) - hw, a[1].min(b[1]) - hw], [a[0].max(b[0]) + hw, a[1].max(b[1]) + hw]);
             let (_, dir) = l.at((s + s1) / 2.0);
             let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
-            waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (river.level * FT - Land::drop(c[0], c[1])) as f32), size: [(hi[0] - lo[0]) as f32, (hi[1] - lo[1]) as f32], color: lk.water, absorb: lk.absorb, flow: [(dir[0] * 0.6) as f32, (dir[1] * 0.6) as f32], ripples: 0.8, ripple_size: 1.6, reflections: 0.8, foam: 0.7, planar: true, ..Water::default() });
+            let (la, lb) = (river.level_at(l, s), river.level_at(l, s1));
+            let run = [b[0] - a[0], b[1] - a[1]];
+            let run2 = (run[0] * run[0] + run[1] * run[1]).max(1e-6);
+            let tilt = [(lb - la) * run[0] / run2, (lb - la) * run[1] / run2];
+            let here = la + (c[0] - a[0]) * tilt[0] + (c[1] - a[1]) * tilt[1];
+            let quick = 0.6 + ((la - lb).abs() / run2.sqrt() * 60.0).min(1.8);
+            waters.push(Water { center: Vec3::new(c[0] as f32, c[1] as f32, (here - Land::drop(c[0], c[1])) as f32), tilt: tilt.map(|v| v as f32), size: [(hi[0] - lo[0]) as f32, (hi[1] - lo[1]) as f32], color: lk.water, absorb: lk.absorb, flow: [(dir[0] * quick) as f32, (dir[1] * quick) as f32], ripples: 0.8, ripple_size: 1.6, reflections: 0.8, foam: 0.7, planar: true, ..Water::default() });
             s = s1;
         }
     }
@@ -4281,6 +4500,9 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     if let Some(c) = land.coast.as_ref().map(|c| &c.1).or(land.islands.first().map(|c| &c.1)) {
         let (color, absorb) = if lk.tropical { (lk.water, lk.absorb) } else { ([0.01, 0.07, 0.14], [0.45, 0.08, 0.05]) };
         waters.push(Water { center: Vec3::new(0.0, 0.0, (c.level * FT) as f32), size: [400_000.0, 400_000.0], color, absorb, reflections: 0.9, waves: 0.5, wave_length: 30.0, foam: 0.9, planar: true, ..Water::default() });
+    } else if land.f.lift_far.iter().flatten().any(|h| *h < -land.f.base - 30.0) {
+        // a sea seen from the hills, off past the square
+        waters.push(Water { center: Vec3::new(0.0, 0.0, (-land.f.base * FT) as f32), size: [600_000.0, 600_000.0], color: [0.01, 0.07, 0.14], absorb: [0.45, 0.08, 0.05], reflections: 0.9, foam: 0.0, ..Water::default() });
     }
 
     // lava: molten rock over the channels and lakes (the shared lava look: drifting crust plates, bright cracks), and
@@ -4317,7 +4539,6 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         // the flow and across it. Lamps sit along both banks, just above the lava, so the walls glow with its heat.
         for (l, river) in land.rivers.iter().filter(|(_, r)| r.lava) {
             let len = l.len();
-            let level = river.level * FT;
             let across = 8usize;
             let mut s = 0.0;
             let mut row = 0usize;
@@ -4325,6 +4546,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                 let t = (s / len.max(1.0)).min(1.0);
                 let hw = (river.width[0] + (river.width[1] - river.width[0]) * t) * FT / 2.0;
                 let (p, dir) = l.at(s);
+                let level = river.level_at(l, s);
                 let left = [-dir[1], dir[0]];
                 let base = rivers_m.vertices.len() as u32;
                 for k in 0..=across {
@@ -5327,8 +5549,11 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             eprintln!("on the graphics card: {}", r.holds());
             let herd = herd::Herd::gather(&mut r, &path.parent().unwrap_or(std::path::Path::new(".")).join("animals"));
             // (come over from the square before: on from there)
-            let (at, yaw) = trip.from.as_ref().map_or((at, yaw), |f| { let (x, y) = (f.at[0] * FT, f.at[1] * FT); (Vec3::new(x as f32, y as f32, on_foot(x, y)), f.yaw) });
-            play::start(g, h, herd, std::mem::take(&mut folk), at, yaw, scene, (solids, trunks), grower, Box::new(near_trees), city, plant_mats, trip);
+            let (at, yaw) = trip.from.as_ref().filter(|f| f.at[0].is_finite()).map_or((at, yaw), |f| { let (x, y) = (f.at[0] * FT, f.at[1] * FT); (Vec3::new(x as f32, y as f32, on_foot(x, y)), f.yaw) });
+            // the mouths of the labyrinths here
+            let doors: Vec<play::Door> = land.f.things.iter().filter_map(|t| { let (x, y) = (t.at[0] * FT, t.at[1] * FT); Some(play::Door { at: Vec3::new(x as f32, y as f32, on_foot(x, y)), name: t.name.clone(), to: t.leads()?.to_string() }) }).collect();
+            let (at, yaw) = trip.came.as_ref().and_then(|c| doors.iter().find(|d| d.to == *c)).map_or((at, yaw), |d| { let q = d.at + (at - d.at).truncate().normalize_or(glam::Vec2::X).extend(0.0) * 7.0; (q.truncate().extend(on_foot(q.x as f64, q.y as f64)), (at - d.at).y.atan2((at - d.at).x)) });
+            play::start(g, h, herd, std::mem::take(&mut folk), at, yaw, scene, (solids, trunks), grower, Box::new(near_trees), city, plant_mats, trip, doors);
             return;
         }
         // CLIP=frames,fps[,dx,dy,dz]: a clip instead of a still: <out>/<view>/0000.png ..., the scene's time running
