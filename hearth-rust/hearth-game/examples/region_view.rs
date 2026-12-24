@@ -1006,6 +1006,11 @@ impl Land {
         self.marshes.iter().find(|(sh, _)| sh.sdist(x, y) > -300.0).map(|(_, m)| m.level * FT)
     }
 
+    /// Whether what's there is molten rock, not water.
+    fn molten(&self, x: f64, y: f64) -> bool {
+        self.rivers.iter().any(|(l, r)| r.lava && l.near_box(x, y, 200.0) && l.dist(x, y).0 < r.width[0].max(r.width[1]) * FT) || self.lakes.iter().any(|(sh, lk)| lk.lava && sh.line.near_box(x, y, 50.0) && sh.sdist(x, y) > -30.0)
+    }
+
     fn water_level_near(&self, x: f64, y: f64) -> Option<f64> {
         self.water_level_around(x, y, 0.0)
     }
@@ -3488,7 +3493,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                     continue;
                 }
                 let hw = road.width * FT / 2.0;
-                let lift = 0.03 + (rk % 5) as f32 * 0.005;
+                let lift = 0.03 + (rk % 5) as f32 * 0.008;
                 let here = |s: f64| {
                     let (p, dir) = l.at(s);
                     let near = ((p[0] - t.at[0] * FT).powi(2) + (p[1] - t.at[1] * FT).powi(2)).sqrt() < t.radius * FT * 1.9;
@@ -3496,6 +3501,18 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                     (near && dry && !on_deck(p[0], p[1])).then_some((p, dir))
                 };
                 const ACROSS: usize = 8;
+                // where streets cross, or run into a square or a forecourt, one of them paves it: two pavings in the same
+                // place flicker (the owner, Dec 24: the city road)
+                let paved = |x: f64, y: f64, others: &[usize]| {
+                    others.iter().any(|&k2| { let (l2, r2, _) = &land.roads[k2]; l2.dist(x, y).0 < r2.width * FT / 2.0 - 0.15 })
+                        || land.towns.iter().flat_map(|t| &t.markets).any(|m| (x - m.at[0] * FT).abs() < m.size[0] * FT / 2.0 - 0.15 && (y - m.at[1] * FT).abs() < m.size[1] * FT / 2.0 - 0.15)
+                        || land.castles.iter().filter(|c| c.grand).any(|c| {
+                            let (dx, dy, k, a) = (x - c.at[0] * FT, y - c.at[1] * FT, c.size.max(0.3), c.facing.to_radians());
+                            let (u, v) = ((dx * a.cos() + dy * a.sin()) / k, (dy * a.cos() - dx * a.sin()) / k);
+                            let [(x0, x1), (y0, y1)] = hearth_game::grand::FORECOURT.map(|(a, b)| (a as f64, b as f64));
+                            u > x0 + 0.15 && u < x1 - 0.15 && v > y0 + 0.15 && v < y1 - 0.15
+                        })
+                };
                 let mut before = false;
                 let mut s = 0.0;
                 while s <= l.len() {
@@ -3512,7 +3529,13 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                     }
                     if before {
                         let n = ACROSS as u32 + 1;
+                        let others: Vec<usize> = (0..rk).filter(|&k2| { let (l2, r2, _) = &land.roads[k2]; r2.kind != "dirt" && l2.dist(p[0], p[1]).0 < hw + r2.width * FT / 2.0 + 1.0 }).collect();
                         for k in 0..ACROSS as u32 {
+                            // (left out only when all of it is on the other's paving, so no gap shows between them)
+                            let corners = [row - n + k, row - n + k + 1, row + k, row + k + 1].map(|i| paving.vertices[i as usize].pos);
+                            if corners.iter().all(|c| paved(c[0] as f64, c[1] as f64, &others)) {
+                                continue;
+                            }
                             let (a, b, c, d) = (row - n + k, row - n + k + 1, row + k, row + k + 1);
                             // (across is to the left of the way along: this order faces up)
                             paving.indices.extend([a, c, b, b, c, d]);
@@ -3745,7 +3768,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         let pic = r.add_texture(&setts_picture(1024), 1024, 1024).unwrap();
         let mesh = r.add_mesh(&paving).unwrap();
         // (the ground's own cobbles' colour round it)
-        objs.push(Object { mesh, transform: Mat4::IDENTITY, material: Material { texture: Some(pic), no_shadow: true, shade: Some([0.62, 0.60, 0.74]), ..toon([0.92, 0.90, 0.88]) } });
+        objs.push(Object { mesh, transform: Mat4::IDENTITY, material: Material { texture: Some(pic), no_shadow: true, lies_on: 0.0015, shade: Some([0.62, 0.60, 0.74]), ..toon([0.92, 0.90, 0.88]) } });
     }
     let tpics = hearth_game::town::Pictures::make(1024);
     let mut mats = HashMap::new();

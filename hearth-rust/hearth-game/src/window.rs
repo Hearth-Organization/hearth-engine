@@ -197,6 +197,8 @@ struct App {
     egui_renderer: Option<egui_wgpu::Renderer>,
     /// The pointer as last set on the window (free for menus or held for looking).
     pointer_free: Option<bool>,
+    /// Played from another device (`RemoteLook`).
+    remote: RemoteLook,
     /// Frames drawn since the window opened (up to a few): full screen that came out smaller than the screen is left and
     /// asked for again once the window's settled (Firebox took the size back while a game was still loading).
     opened: u32,
@@ -241,6 +243,7 @@ pub fn run(game: Game, settings: Settings, setup: impl FnOnce(&mut Game, &mut Re
         egui_state: None,
         egui_renderer: None,
         pointer_free: None,
+        remote: RemoteLook::default(),
         opened: 0,
     };
     event_loop.run_app(&mut app).map_err(|e| format!("the window stopped: {e}"))?;
@@ -432,6 +435,7 @@ impl App {
             self.game.note(problems);
         }
         self.apply_pointer();
+        self.look_remotely(dt);
         let draw_start = Instant::now();
         self.draw();
         let drawing = draw_start.elapsed().as_secs_f32() * 1000.0;
@@ -553,11 +557,26 @@ impl App {
         }
     }
 
+    /// Looking about with a pointer that only says where it is.
+    fn look_remotely(&mut self, dt: f32) {
+        if !self.remote.on || self.pointer_free != Some(false) {
+            (self.remote.was, self.remote.moved) = (None, false);
+            return;
+        }
+        let Some(input) = self.game.world.resource_mut::<crate::Input>() else { return };
+        let (at, screen) = (input.cursor, input.screen);
+        let by = self.remote.look(at, screen, dt);
+        if by != glam::Vec2::ZERO {
+            input.mouse_motion(by.x, by.y);
+        }
+    }
+
     /// Shows or hides and holds the pointer when the game's Pointer resource changes.
     fn apply_pointer(&mut self) {
         let free = self.game.world.resource::<crate::ui::Pointer>().is_some_and(|p| p.free) || !self.settings.capture_mouse;
         let Some(window) = &self.window else { return };
-        if self.pointer_free == Some(free) {
+        let remote = self.remote.now();
+        if self.pointer_free == Some(free) && !remote.1 {
             return;
         }
         self.pointer_free = Some(free);
@@ -565,11 +584,88 @@ impl App {
             let _ = window.set_cursor_grab(CursorGrabMode::None);
             window.set_cursor_visible(true);
         } else {
-            if window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
+            // (a pointer sent as a place on the screen says nothing while it's locked: held inside the window instead)
+            if remote.0 || window.set_cursor_grab(CursorGrabMode::Locked).is_err() {
                 let _ = window.set_cursor_grab(CursorGrabMode::Confined);
             }
             window.set_cursor_visible(false);
         }
+    }
+}
+
+/// Played from another device over Hearth's Remote play, whose pointer says where it is and not how far it moved: a held
+/// pointer gives nothing then. It's kept inside the window, the view turns by how far its place changed, and goes on
+/// turning while it's at an edge (it can't move further there). A real mouse, once it moves, is used as always.
+#[derive(Default)]
+struct RemoteLook {
+    on: bool,
+    checked: Option<Instant>,
+    was: Option<glam::Vec2>,
+    /// Whether it has moved since the view was last its to turn.
+    moved: bool,
+    /// Seconds left since a real mouse moved.
+    quiet: f32,
+}
+
+impl RemoteLook {
+    /// Whether a remote pointer is there, and whether that just changed (looked at every two seconds: it comes when somebody connects).
+    fn now(&mut self) -> (bool, bool) {
+        if self.checked.is_some_and(|t| t.elapsed().as_secs_f32() < 2.0) {
+            return (self.on, false);
+        }
+        self.checked = Some(Instant::now());
+        let on = std::fs::read_to_string("/proc/bus/input/devices").is_ok_and(|d| d.contains("Name=\"Hearth Stream pointer\"") || d.contains("Mouse (Absolute)\""));
+        let changed = on != self.on;
+        self.on = on;
+        (on, changed)
+    }
+
+    /// How far to look this frame, as a mouse's movement in pixels.
+    fn look(&mut self, at: glam::Vec2, screen: glam::Vec2, dt: f32) -> glam::Vec2 {
+        let was = self.was.replace(at);
+        self.quiet = (self.quiet - dt).max(0.0);
+        if self.quiet > 0.0 || screen.min_element() < 16.0 {
+            return glam::Vec2::ZERO;
+        }
+        let mut by = was.map_or(glam::Vec2::ZERO, |w| at - w);
+        // (the first place it's seen at, or a jump across the screen: not somebody looking round)
+        if by.length() > screen.x * 0.4 {
+            by = glam::Vec2::ZERO;
+        }
+        // (a pointer nobody has touched yet stands at the corner: it turns nothing)
+        self.moved |= by != glam::Vec2::ZERO;
+        if !self.moved {
+            return by;
+        }
+        // at an edge: on it goes, faster the closer it is
+        let push = |p: f32, size: f32| {
+            let rim = size * 0.04;
+            if p < rim { p / rim - 1.0 } else if p > size - rim { 1.0 - (size - p) / rim } else { 0.0 }
+        };
+        by + glam::Vec2::new(push(at.x, screen.x) * 900.0, push(at.y, screen.y) * 350.0) * dt
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+    use glam::Vec2;
+
+    /// The owner, Dec 24: over Remote play the camera didn't follow the mouse.
+    #[test]
+    fn a_pointer_that_only_says_where_it_is_turns_the_view() {
+        let (mut r, screen, dt) = (RemoteLook::default(), Vec2::new(1920.0, 1080.0), 1.0 / 60.0);
+        assert_eq!(r.look(Vec2::new(900.0, 500.0), screen, dt), Vec2::ZERO, "the first place is no movement");
+        assert_eq!(r.look(Vec2::new(930.0, 490.0), screen, dt), Vec2::new(30.0, -10.0));
+        assert_eq!(r.look(Vec2::new(930.0, 490.0), screen, dt), Vec2::ZERO, "still: the view is still");
+        r.look(Vec2::new(1500.0, 490.0), screen, dt);
+        r.look(Vec2::new(1919.0, 490.0), screen, dt);
+        let on = r.look(Vec2::new(1919.0, 490.0), screen, dt);
+        assert!(on.x > 10.0 && on.y == 0.0, "goes on turning at the edge: {on}");
+        let mut fresh = RemoteLook::default();
+        assert!((0..60).all(|_| fresh.look(Vec2::ZERO, screen, dt) == Vec2::ZERO), "untouched, it looks nowhere");
+        r.quiet = 0.25;
+        assert_eq!(r.look(Vec2::new(1000.0, 490.0), screen, dt), Vec2::ZERO, "a real mouse is moving: not twice");
     }
 }
 
@@ -685,6 +781,7 @@ impl ApplicationHandler for App {
             }
             if let Some(input) = self.game.world.resource_mut::<crate::Input>() {
                 input.mouse_motion(delta.0 as f32, delta.1 as f32);
+                self.remote.quiet = 0.25;
             }
         }
     }

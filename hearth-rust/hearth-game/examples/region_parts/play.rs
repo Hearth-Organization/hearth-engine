@@ -192,6 +192,66 @@ struct Play {
     mats: Vec<Material>,
     menu: bool,
     fight: Fight,
+    swim: Swim,
+}
+
+/// Her in the water.
+struct Swim {
+    /// Over her chest in it: she swims; and how long yet since she sprang out.
+    on: bool,
+    leap: f32,
+    /// The water's top where she is, and how far under it her feet were.
+    top: Option<f32>,
+    under: f32,
+    stroke: f32,
+    wake: hearth_game::wake::Wake,
+    maps: Option<(hearth_render::TextureId, hearth_render::TextureId)>,
+    pictures: (Vec<u8>, Vec<u8>),
+    /// Drops in the air: where, going which way, since when, how big.
+    drops: Vec<(Vec3, Vec3, f32, f32)>,
+    batch: usize,
+    seed: u64,
+}
+
+/// Her feet this far under the water's top as she floats (metres), and where she starts and stops swimming.
+const FLOATS: f32 = 1.34;
+const DEEP: f32 = 1.22;
+const SHALLOW: f32 = 1.02;
+
+impl Swim {
+    /// Water thrown up at `at`: `n` drops, `up` metres a second and out to all sides, the way `way`.
+    fn splash(&mut self, at: Vec3, n: usize, up: f32, out: f32, way: Vec3) {
+        for _ in 0..n {
+            self.seed += 1;
+            let q = |s: u64| crate::people::rnd(self.seed as usize, 900 + s);
+            let (a, r) = (q(1) * std::f32::consts::TAU, q(2).sqrt());
+            let side = Vec3::new(a.cos(), a.sin(), 0.0);
+            self.drops.push((at + side * r * 0.28, side * out * (0.35 + 0.65 * q(3)) + way * q(4) + Vec3::Z * up * (0.35 + 0.65 * q(5)), 0.0, 0.016 + 0.034 * q(6) * q(6)));
+        }
+    }
+
+    fn step(&mut self, dt: f32) {
+        self.leap = (self.leap - dt).max(0.0);
+        let top = self.top;
+        let mut fell = Vec::new();
+        self.drops.retain_mut(|d| {
+            d.2 += dt;
+            d.1 = d.1 * (-dt * 0.6).exp() - Vec3::Z * 9.8 * dt;
+            d.0 += d.1 * dt;
+            let landed = top.is_some_and(|t| d.0.z < t && d.1.z < 0.0);
+            if landed && d.3 > 0.026 {
+                fell.push((d.0.truncate(), d.3));
+            }
+            !landed && d.2 < 2.0
+        });
+        // (the bigger drops make rings of their own where they land)
+        for (at, size) in fell.into_iter().take(6) {
+            self.wake.drop_in(at, 0.12, size * 9.0);
+        }
+        if !self.wake.still() {
+            self.wake.step(dt);
+        }
+    }
 }
 
 /// Her part of a fight.
@@ -300,6 +360,8 @@ pub fn start(g: &mut Game, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: 
     hero.learn(&[motion.join("ual1.glb"), motion.join("ual2.glb")]).expect("her moves");
     scene.particles.push(ParticleBatch { glow: true, ..Default::default() });
     let batch = scene.particles.len() - 1;
+    scene.particles.push(ParticleBatch::default());
+    let drops = scene.particles.len() - 1;
     // (a region is small enough to stay where it is; moved, its ground and people would be left behind)
     g.world.insert_resource(hearth_game::FloatingOrigin { on: false, ..Default::default() });
     let w = &mut g.world;
@@ -365,7 +427,7 @@ pub fn start(g: &mut Game, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: 
         w.insert_resource(RendererJobs::default());
     }
     w.insert_resource(WholeScene(scene));
-    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, fight: Fight { health: WHOLE, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() } });
+    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, fight: Fight { health: WHOLE, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 } });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -436,6 +498,8 @@ fn system(w: &mut World) {
     let right = Vec3::new(cam_yaw.cos(), cam_yaw.sin(), 0.0);
     let dir = (ahead * my + right * mx).normalize_or_zero();
     let (walk, run) = p.hero.speeds();
+    // (a stroke is slower than a stride)
+    let (walk, run) = if p.swim.on { (0.9, 1.6) } else { (walk, run) };
     let top = if push < 0.05 {
         0.0
     } else if slow || push < 0.55 {
@@ -469,12 +533,84 @@ fn system(w: &mut World) {
     let held = if striking && p.folk.horde.touching(p.at, p.yaw) { 0.0 } else { 1.0 };
     let going = going + (ahead_of * d.z * if d.z > 0.0 { held } else { 1.0 } + left_of * d.x) * if p.fight.hold > 0.0 { 0.0 } else { 1.0 } + p.fight.push;
     let going = going + if p.fight.down.is_none() { (p.folk.horde.push_out(p.at) * 11.0).clamp_length_max(5.5) } else { Vec3::ZERO };
-    // she won't wade in over her waist
+    // Water: she wades in, and swims where it's over her chest. (Molten rock stops her.)
+    let land = &p.grower.land;
     let next = p.at + going * 0.25;
-    let deep = p.grower.land.water_level_near(next.x as f64, next.y as f64).is_some_and(|l| (l - Land::drop(next.x as f64, next.y as f64)) as f32 > p.grower.stand(next.x as f64, next.y as f64) + 0.9);
+    let hot = land.molten(next.x as f64, next.y as f64) && land.water_level_near(next.x as f64, next.y as f64).is_some_and(|l| (l - Land::drop(next.x as f64, next.y as f64)) as f32 > p.grower.stand(next.x as f64, next.y as f64) - 0.3);
+    let feet_now = w.get::<Transform>(p.walker).map(|t| t.translation).unwrap_or(p.at) - Vec3::Z * TALL;
+    let (hx, hy) = (feet_now.x as f64, feet_now.y as f64);
+    let top = if land.molten(hx, hy) { None } else { land.water_level_near(hx, hy).map(|l| (l - Land::drop(hx, hy)) as f32) };
+    let under = top.map_or(-9.0, |t| t - feet_now.z);
+    let fell = w.get::<Walker>(p.walker).map_or(0.0, |k| k.fall);
+    let was_under = p.swim.under;
+    let sw = &mut p.swim;
+    sw.top = top.filter(|_| under > -3.0);
+    sw.on = sw.leap <= 0.0 && under > if sw.on { SHALLOW } else { DEEP };
+    let on = sw.on;
+    if let Some(t) = sw.top {
+        let here = p.at.truncate();
+        sw.wake.follow(here);
+        // in with a splash, the harder she falls
+        if was_under < 0.12 && under >= 0.12 && fell < -2.2 {
+            let hard = -fell;
+            sw.wake.drop_in(here, 0.42, (hard * 0.55).min(4.5));
+            sw.splash(here.extend(t), (hard * 14.0) as usize, hard * 0.62, hard * 0.34, Vec3::ZERO);
+        }
+        let speed = p.speed;
+        let ahead_of = Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0);
+        if on {
+            sw.wake.push(here + ahead_of.truncate() * 0.35, 0.34, (ahead_of * speed).truncate(), dt);
+            // each arm goes in ahead of her, one side then the other; her feet churn behind
+            let now = p.hero.acting.as_ref().unwrap().stroke();
+            let half = |v: f32| (v * 2.0) as i32;
+            if speed > 0.6 && half(now) != half(sw.stroke) {
+                let left = Vec3::new(-ahead_of.y, ahead_of.x, 0.0) * if half(now) == 0 { 0.34 } else { -0.34 };
+                let hand = here.extend(t) + ahead_of * 0.95 + left;
+                sw.wake.drop_in(hand.truncate(), 0.20, 1.0 + speed * 0.35);
+                sw.splash(hand, 5 + (speed * 4.0) as usize, 1.1 + speed * 0.4, 0.7, ahead_of * 0.5);
+                let kick = here.extend(t) - ahead_of * 0.75 - left * 0.4;
+                sw.wake.drop_in(kick.truncate(), 0.24, 0.9 + speed * 0.5);
+                sw.splash(kick, 4 + (speed * 7.0) as usize, 0.9 + speed * 0.75, 0.6, -ahead_of * 0.7);
+            }
+            // treading water: soft rings, now and then
+            if speed <= 0.6 && half(now * 0.5) != half(sw.stroke * 0.5) || speed <= 0.6 && (sw.wake.still() || sw.seed == 0) {
+                sw.seed += 1;
+                sw.wake.drop_in(here, 0.30, 0.6);
+            }
+            sw.stroke = now;
+        } else if under > 0.08 && under < DEEP + 0.2 && speed > 0.3 {
+            // wading: a wake from her legs, drops at a run
+            sw.wake.push(here, 0.24, (ahead_of * speed).truncate(), dt);
+            sw.stroke = (sw.stroke + speed * dt / 1.1).fract();
+            if (sw.stroke * 2.0) as i32 != ((sw.stroke - speed * dt / 1.1).rem_euclid(1.0) * 2.0) as i32 {
+                sw.wake.drop_in(here + ahead_of.truncate() * 0.2, 0.16, 0.3 + speed * 0.22);
+                sw.splash((here + ahead_of.truncate() * 0.2).extend(t), (speed * 5.0) as usize, 0.7 + speed * 0.5, 0.5 + speed * 0.15, ahead_of * speed * 0.35);
+            }
+        }
+    }
+    p.swim.under = under;
+    p.swim.step(dt);
+    p.hero.acting.as_mut().unwrap().swims = on;
+    let bob = (w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0) * 1.7).sin() * 0.035;
     if let Some(k) = w.get_mut::<Walker>(p.walker) {
-        k.wish = if deep { Vec3::ZERO } else { going };
-        k.jump |= jump && !p.menu;
+        k.wish = if hot { Vec3::ZERO } else { going };
+        if on {
+            // held up by the water: down in and up again as she falls into it, then floating
+            let want = (top.unwrap_or(0.0) - FLOATS + bob - feet_now.z) * 5.0;
+            k.gravity = 0.0;
+            k.fall += (want.clamp(-2.2, 3.2) - k.fall) * (1.0 - (-dt * 7.0).exp());
+            // springing up out of it, onto a bank or a quay
+            if jump && !p.menu {
+                (k.fall, k.gravity) = (5.6, 20.0);
+                p.swim.leap = 0.55;
+                let at = p.at.truncate().extend(top.unwrap_or(p.at.z));
+                p.swim.wake.drop_in(at.truncate(), 0.4, -1.6);
+                p.swim.splash(at, 34, 2.6, 1.1, Vec3::ZERO);
+            }
+        } else {
+            k.gravity = 20.0;
+            k.jump |= jump && !p.menu;
+        }
     }
     let mut feet = w.get::<Transform>(p.walker).map(|t| t.translation).unwrap_or(p.at) - Vec3::Z * TALL;
     let floor = p.grower.stand(feet.x as f64, feet.y as f64);
@@ -499,7 +635,7 @@ fn system(w: &mut World) {
     p.fight.step(dt);
     p.fight.hold -= dt;
     let slow = if p.fight.hold > 0.0 { 0.06 } else { 1.0 };
-    p.hero.step(dt * slow, if grounded { moved } else { moved * 0.35 }, turn.clamp(-6.0, 6.0));
+    p.hero.step(dt * slow, if grounded || p.swim.on { moved } else { moved * 0.35 }, turn.clamp(-6.0, 6.0));
     if let Some(t) = w.get_mut::<Transform>(p.seen) {
         // the camera looks past her shoulder
         t.translation = p.at + right * 0.42;
@@ -593,6 +729,10 @@ fn system(w: &mut World) {
             Particle { position: *at, size: size * (0.4 + k), color: [7.0 * k, 4.2 * k * k, 1.4 * k * k, k], rotation: 0.0 }
         }));
     }
+    if let Some(b) = w.resource_mut::<WholeScene>().and_then(|s| s.0.particles.get_mut(p.swim.batch)) {
+        b.particles.clear();
+        b.particles.extend(p.swim.drops.iter().map(|(at, _, t, size)| Particle { position: *at, size: *size, color: [0.93, 0.96, 1.0, 0.92 * (1.0 - (t - 1.5).max(0.0) * 2.0)], rotation: 0.0 }));
+    }
     if let Some(m) = w.resource_mut::<MoreSkinned>() {
         m.0 = skinned;
     }
@@ -618,13 +758,34 @@ fn system(w: &mut World) {
     }
     if let Some(jobs) = w.resource_mut::<RendererJobs>() {
         jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
-            let view = hearth_game::cameras::final_camera(w).map(|c| (c.eye, c.target));
             let Some(p) = w.resource_mut::<Play>() else { return };
-            if let Some((eye, target)) = view {
-                let mut crowd = Default::default();
-                p.folk.crowd(r, eye, target, &mut crowd);
-                if let Some(s) = w.resource_mut::<WholeScene>() {
-                    s.0.crowds = crowd;
+            // (from where the whole ones were gathered: from anywhere else, somebody at the edge would be in both or neither)
+            let mut crowd = Default::default();
+            p.folk.crowd(r, eye.0, eye.1, &mut crowd);
+            if let Some(s) = w.resource_mut::<WholeScene>() {
+                s.0.crowds = crowd;
+            }
+            let Some(p) = w.resource_mut::<Play>() else { return };
+            // the waves she makes, on whatever water she's in
+            let sw = &mut p.swim;
+            let stirred = !sw.wake.still();
+            if stirred {
+                if sw.maps.is_none() {
+                    let n = hearth_game::wake::N as u32;
+                    sw.maps = r.add_live_data_texture(n, n).ok().zip(r.add_live_data_texture(n, n).ok());
+                }
+                sw.wake.pictures(&mut sw.pictures.0, &mut sw.pictures.1);
+                if let Some((tilt, foam)) = sw.maps {
+                    let _ = r.update_video_texture(tilt, &sw.pictures.0);
+                    let _ = r.update_video_texture(foam, &sw.pictures.1);
+                }
+            }
+            let (maps, middle, wide) = (sw.maps.filter(|_| stirred), sw.wake.center(), sw.wake.size());
+            if let Some(s) = w.resource_mut::<WholeScene>() {
+                for q in &mut s.0.water {
+                    let near = (q.center.x - middle.x).abs() < (q.size[0] + wide) / 2.0 && (q.center.y - middle.y).abs() < (q.size[1] + wide) / 2.0;
+                    let on = maps.filter(|_| near);
+                    (q.normal_map, q.foam_map, q.map_center, q.map_size) = (on.map(|m| m.0), on.map(|m| m.1), middle.into(), [wide, wide]);
                 }
             }
             let Some(p) = w.resource_mut::<Play>() else { return };
@@ -848,6 +1009,29 @@ pub fn test(dir: &std::path::Path) {
             i.set(Control::Key(K::KeyW), t > 0.5 && !near);
             i.set(Control::Mouse(winit::event::MouseButton::Left), near && k % 20 < 3);
             i.set(Control::Mouse(winit::event::MouseButton::Right), dodge);
+        } else if let Ok(spots) = std::env::var("SPOTS") {
+            // SPOTS=x,y;x,y...: put down at each of these places (feet) for three seconds, the camera turning a hair a frame
+            // (what flickers shows). GO=1: running ahead from there.
+            let spots: Vec<(f64, f64)> = spots.split(';').filter_map(|s| { let (x, y) = s.split_once(',')?; Some((x.trim().parse::<f64>().ok()? * 0.3048, y.trim().parse::<f64>().ok()? * 0.3048)) }).collect();
+            let i = k as usize / 180;
+            if k % 180 == 0 && i < spots.len() {
+                let (x, y) = spots[i];
+                let p = g.world.resource_mut::<Play>().unwrap();
+                let z = p.grower.stand(x, y).max(p.grower.land.water_level_near(x, y).filter(|_| std::env::var("GO").is_ok()).map_or(f32::MIN, |l| (l - Land::drop(x, y)) as f32 + 1.0)) + 0.1;
+                p.at = Vec3::new(x as f32, y as f32, z);
+                p.picked = None;
+                let e = p.walker;
+                g.world.get_mut::<Transform>(e).unwrap().translation = Vec3::new(x as f32, y as f32, z + TALL);
+            }
+            let cams: Vec<Entity> = g.world.query::<Orbit>().map(|(e, _)| e).collect();
+            for c in cams {
+                let o = g.world.get_mut::<Orbit>(c).unwrap();
+                (o.distance, o.pitch) = (4.2, 9.0);
+                o.yaw += 0.012;
+            }
+            let i = g.world.resource_mut::<Input>().unwrap();
+            i.set(Control::Key(K::KeyW), std::env::var("GO").is_ok() && k % 180 > 20);
+            i.set(Control::Key(K::ShiftLeft), std::env::var("GO").is_ok_and(|g| g == "2"));
         } else {
             let i = g.world.resource_mut::<Input>().unwrap();
             i.set(Control::Key(K::KeyW), t > 1.0);

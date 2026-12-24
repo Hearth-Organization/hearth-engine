@@ -195,6 +195,10 @@ pub struct Material {
     /// Toon materials: drawn with the scene's ink lines (`Post::ink`). Anime draws lines on characters and props,
     /// not on the painted background (ground, hills, trees, sky): turn it off for those.
     pub ink: bool,
+    /// Lies flat on another surface (a street's paving over the ground): drawn as if this much of its distance nearer
+    /// (0.0015: 1.8 inches at 100 feet), so the one beneath never shows through in flickering patches far off, where the
+    /// card can't tell an inch apart. 0: where it is.
+    pub lies_on: f32,
     /// Toon materials: painted detail for blurry pictures (a model made from one picture, its texture stretched over
     /// a whole building): the picture sharpened where it's seen up close, and fine painted grain laid on in the
     /// world's metres by what the colour is (plaster, timber, roof tiles), so walls stay crisp near the camera
@@ -282,7 +286,7 @@ impl MaterialKind {
 
 impl Default for Material {
     fn default() -> Material {
-        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, no_shadow: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false, ink: true, painted_detail: 0.0, shade: None, through: 0.0, dye: None }
+        Material { color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emissive: [0.0; 3], texture: None, normal_map: None, metal_rough_map: None, emissive_map: None, occlusion_in_red: false, uv_scale: 0.0, normal_strength: 1.0, yellowing: 0.0, damp: 0.0, fade_under_stains: false, damp_height: 0.0, damp_softness: 0.12, sheltered: false, no_shadow: false, height_map: None, height_scale: 0.05, ground_blend: 0.0, sway: 0.0, shader: None, kind: MaterialKind::Standard, clear_coat: 0.0, scatter: [0.9, 0.3, 0.2], occlusion_map: None, virtual_texture: false, displace: false, alpha_cutoff: 0.0, double_sided: false, ink: true, lies_on: 0.0, painted_detail: 0.0, shade: None, through: 0.0, dye: None }
     }
 }
 
@@ -2119,6 +2123,15 @@ impl Renderer {
 
     /// A colour texture made to be replaced every frame (a video playing on a screen): one level, no mipmaps.
     pub fn add_video_texture(&mut self, width: u32, height: u32) -> Result<TextureId, String> {
+        self.add_live_texture(width, height, wgpu::TextureFormat::Rgba8UnormSrgb)
+    }
+
+    /// The same for data, not colours: waves' tilt, a mask (`update_video_texture` replaces it).
+    pub fn add_live_data_texture(&mut self, width: u32, height: u32) -> Result<TextureId, String> {
+        self.add_live_texture(width, height, wgpu::TextureFormat::Rgba8Unorm)
+    }
+
+    fn add_live_texture(&mut self, width: u32, height: u32, format: wgpu::TextureFormat) -> Result<TextureId, String> {
         if width == 0 || height == 0 || width > 8192 || height > 8192 {
             return Err(format!("a video can't be {width} x {height}"));
         }
@@ -2128,7 +2141,7 @@ impl Renderer {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -2669,7 +2682,7 @@ impl Renderer {
                 Some(DyeTo::Person(k)) => [k as f32, 0.0, 0.0, 0.0],
                 None => [0.0, 0.0, 0.0, -1.0],
             },
-            ground_z: self.ground_now.map(|g| [g.heights[0], if g.height.is_some() { g.heights[1] } else { g.heights[0] }, 0.0, 0.0]).unwrap_or([0.0; 4]),
+            ground_z: self.ground_now.map(|g| [g.heights[0], if g.height.is_some() { g.heights[1] } else { g.heights[0] }, 0.0, 0.0]).map(|z| [z[0], z[1], m.lies_on.max(0.0), 0.0]).unwrap_or([0.0, 0.0, m.lies_on.max(0.0), 0.0]),
         }
     }
 

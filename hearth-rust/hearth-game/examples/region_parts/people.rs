@@ -748,7 +748,6 @@ impl People {
     pub fn crowd(&mut self, r: &mut Renderer, eye: Vec3, target: Vec3, out: &mut Crowds) {
         out.places.clear();
         out.draws.clear();
-        self.dress(r, 2);
         let ahead = (target - eye).truncate().normalize_or_zero();
         for l in &mut self.looks {
             l.places.iter_mut().flatten().for_each(Vec::clear);
@@ -781,6 +780,9 @@ impl People {
             }
         }
         self.horde.crowd(eye, target, out);
+        // (dressed last: the whole ones were gathered before this, so somebody made whole any earlier would be in neither for
+        // a frame, and a busy street flickers; the owner, Dec 24)
+        self.dress(r, 2);
     }
 
     /// Whoever `at` is facing (`yaw`), close enough to talk to: their name, and what they do.

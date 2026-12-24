@@ -58,7 +58,7 @@ struct Object {
     more: vec4<f32>,     // fade under stains, damp height (0: anywhere), damp edge softness, sheltered
     relief: vec4<f32>,   // height map depth (m), has a height map, ground blend (m), has a ground
     ground: vec4<f32>,   // the ground's area: min x, min y, size x, size y
-    ground_z: vec4<f32>, // the ground's lowest and highest heights
+    ground_z: vec4<f32>, // the ground's lowest and highest heights; how much nearer it's drawn (lies_on)
     motion: vec4<f32>,   // sway in the wind (how far 1 m up bends at 1 m/s); cut out where the colour's alpha is under y (leaves)
     prev_model: mat4x4<f32>, // where it was last frame (motion blur)
     kind: vec4<f32>,     // 0 standard, 1 enhanced, 2 skin, 3 eye, 4 hair, 5 glass, 6 toon, 7 cloth, 8 strands; clear coat; has an occlusion picture
@@ -697,6 +697,8 @@ fn vs_main(v: VIn) -> VOut {
     }
     o.world = w.xyz;
     o.clip = frame.view_proj * w;
+    // (lying on another surface: only its depth is nearer, not its place in the picture)
+    o.clip.z += (o.clip.z - o.clip.w) * object.ground_z.z;
     o.normal = wn;
     o.uv = impostor_uv(v);
     o.who = u32(max(v.i3.w - 0.5, 0.0));
@@ -1325,11 +1327,25 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
     if (object.kind.w > 0.5 && frame.vt_more.z > 0.5) {
         let vuv = (i.world.xy - frame.vt.xy) / max(frame.vt.zw, vec2<f32>(0.001));
         let texels = frame.vt_more.x * 128.0;
-        // the texel rate by the pixel's area, not its longest side: ground seen at a low angle stretches a pixel far
-        // along the view, and its longest side would blur everything past a few yards (anisotropic, like Iron Horizon)
-        let rate = sqrt(length(dpdx(vuv)) * length(dpdy(vuv))) * texels;
-        let lod = log2(max(rate, 1.0));
-        var g = vt_color(i.world.xy, lod);
+        // ground seen at a low angle stretches a pixel far along the view: one look at the middle of it misses what's in the
+        // rest, and the cobbles sparkle as the camera moves. So a few looks along its long side, each as sharp as its
+        // short side needs, shared out between the two nearest sizes so no line shows where one gives way to the next.
+        let gx = dpdx(vuv);
+        let gy = dpdy(vuv);
+        let wide = length(gx) > length(gy);
+        let far_way = select(gy, gx, wide);
+        let long_side = length(far_way) * texels;
+        let short_side = max(length(select(gx, gy, wide)) * texels, long_side / 8.0);
+        let lod = log2(max(short_side, 1.0));
+        let looks = clamp(i32(ceil(long_side / max(short_side, 0.001))), 2, 8);
+        var g = vec4<f32>(0.0);
+        for (var k = 0; k < looks; k++) {
+            let at = (f32(k) + 0.5) / f32(looks);
+            let size = floor(lod) + select(0.0, 1.0, fract(lod) > fract(at + 0.25));
+            let c = vt_color(i.world.xy + far_way * (at - 0.5) * frame.vt.zw, size);
+            g += vec4<f32>(c.rgb * c.a, c.a);
+        }
+        g = vec4<f32>(g.rgb / max(g.a, 0.001), g.a);
         if (g.a > 0.0) {
             // a steep face: its rock drawn from the side (layers, ledges, joints) in the colour the ground picture
             // gives it a few sizes down (sharp, it's only the stretched streaks of a picture laid on from above)

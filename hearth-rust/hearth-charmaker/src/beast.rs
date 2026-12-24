@@ -263,7 +263,7 @@ pub fn tuck_in(file: &mut ModelFile) -> usize {
                 let Some((_, q, n)) = near else { continue };
                 let out = (p - q).dot(n);
                 let aside = (p - q - n * out).length();
-                if out > -0.006 && out < 0.055 && aside < 0.022 {
+                if out > -0.006 && out < 0.055 && aside < 0.05 {
                     v.pos = (p - n * (out + 0.008)).into();
                     moved += 1;
                 }

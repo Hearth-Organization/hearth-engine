@@ -226,6 +226,9 @@ impl VtCache {
                 self.resident.remove(&old);
                 self.changed.push(old);
             }
+            // (a picture still waiting to go to this slot is the last page's: left in, it would go up as this one's and
+            // a square of ground would show the wrong ground for a moment)
+            self.uploads.retain(|u| u.0 != slot);
             self.slot_page[slot as usize] = Some(key);
             self.ready[slot as usize] = false;
             self.slot_used[slot as usize] = self.frame;
@@ -274,14 +277,17 @@ impl VtCache {
                     if level > 0.3 && flat > diag * 2.0 && rel.dot(f) < 0.3 * flat - diag {
                         continue;
                     }
-                    keys.push((m, x, y));
+                    keys.push((flat, (m, x, y)));
                 }
             }
+            // (more than there's room for: the nearest of them, never all or none, or the ground round the camera would go
+            // sharp and soft again as the count goes over and under)
             if wanted + keys.len() > budget {
-                break;
+                keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+                keys.truncate(budget - wanted);
             }
             wanted += keys.len();
-            for key in keys {
+            for (_, key) in keys {
                 if let Some(&slot) = self.resident.get(&key) {
                     self.slot_used[slot as usize] = self.frame;
                 } else {
@@ -435,6 +441,34 @@ mod tests {
             }
         }
         assert!(c.resident.len() > 20);
+    }
+
+    /// The owner, Dec 24: the ground flickered. A slot given away before its picture went up kept the old picture waiting,
+    /// and it was shown as the new page's.
+    #[test]
+    fn a_slot_given_away_never_shows_its_last_pages_picture() {
+        let mut c = VtCache::with_cache(Arc::new(Sizes(64)), VtArea { min: Vec2::ZERO, size: Vec2::splat(1600.0) }, 4);
+        let mut card: HashMap<u32, u8> = HashMap::new();
+        let colour = |mip: u32| c_of(mip);
+        for step in 0..150 {
+            let a = step as f32 * 1.3;
+            c.update_view(glam::Vec3::new(200.0 + step as f32 * 8.0, 800.0, 2.0), Some(glam::Vec3::new(a.cos(), a.sin(), -0.1)), 1000.0);
+            // (the card takes only one a frame, so they wait)
+            if let Some((slot, texels)) = c.uploads.pop_front() {
+                card.insert(slot, texels[0] / 2 + texels[1] / 4 + texels[2] / 8);
+                c.mark_uploaded(slot);
+            }
+            c.refresh_table();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            for (&(m, _, _), &slot) in c.resident.iter().filter(|(_, s)| c.ready[**s as usize]) {
+                assert_eq!(card[&slot], colour(m), "step {step}: slot {slot}");
+            }
+        }
+    }
+
+    fn c_of(mip: u32) -> u8 {
+        let t = Sizes(64).page(mip, 0, 0).unwrap();
+        t[0] / 2 + t[1] / 4 + t[2] / 8
     }
 
     #[test]

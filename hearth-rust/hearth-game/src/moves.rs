@@ -46,9 +46,11 @@ pub const RIGIFY_TO_VRM: &[(&str, &str)] = &[
 ];
 
 const FPS: f32 = 60.0;
+/// How high her hips go when she swims along, to how high they are standing.
+const SWIM_HIPS: f32 = 1.14;
 
 /// The clips used, and the blows: each with its recovery (the third's is in it).
-pub const USED: [&str; 15] = ["Idle_Loop", "Sword_Idle", "Walk_Loop", "Jog_Fwd_Loop", "Sprint_Loop", "Sword_Regular_A", "Sword_Regular_A_Rec", "Sword_Regular_B", "Sword_Regular_B_Rec", "Sword_Regular_C", "Roll_RM", "Hit_Chest", "Hit_Knockback", "LayToIdle", "Death01"];
+pub const USED: [&str; 17] = ["Swim_Idle_Loop", "Swim_Fwd_Loop", "Idle_Loop", "Sword_Idle", "Walk_Loop", "Jog_Fwd_Loop", "Sprint_Loop", "Sword_Regular_A", "Sword_Regular_A_Rec", "Sword_Regular_B", "Sword_Regular_B_Rec", "Sword_Regular_C", "Roll_RM", "Hit_Chest", "Hit_Knockback", "LayToIdle", "Death01"];
 pub const BLOWS: usize = 3;
 const BLOW: [(&str, Option<&str>); BLOWS] = [("Sword_Regular_A", Some("Sword_Regular_A_Rec")), ("Sword_Regular_B", Some("Sword_Regular_B_Rec")), ("Sword_Regular_C", None)];
 
@@ -139,7 +141,14 @@ impl Moves {
                     went.push(gone);
                 }
                 let mut pace = 0.0;
-                if looped {
+                if clip.name.starts_with("Swim") {
+                    // (in water: nothing stands on the ground. Her hips as high as when she stands, treading water; lying along
+                    // the water, just under its top, going ahead)
+                    let mean = hip.iter().map(|h: &Vec3| h.y).sum::<f32>() / n as f32;
+                    let want = rest_world[hips].w_axis.y * if clip.name.contains("Fwd") { SWIM_HIPS } else { 1.0 };
+                    hip.iter_mut().for_each(|h| h.y += want - mean);
+                    pace = 1.4;
+                } else if looped {
                     // (the whole loop moved to stand on the ground; between a run's steps it's in the air)
                     let least = soles.iter().flatten().map(|s| s.1).fold(f32::MAX, f32::min);
                     hip.iter_mut().for_each(|h| h.y -= least);
@@ -216,6 +225,10 @@ pub struct Acting {
     phase: f32,
     speed: f32,
     pub ready: bool,
+    /// In water over her chest: she swims.
+    pub swims: bool,
+    wet: f32,
+    stroke: f32,
     guard: f32,
     idle: f32,
     /// How fast her own steps carry her just now (her space, metres a second).
@@ -232,7 +245,7 @@ impl Acting {
 
     /// Another's moves, done by themselves.
     pub fn sharing(moves: std::sync::Arc<Moves>) -> Acting {
-        Acting { moves, doing: Doing::Going, t: 0.0, again: false, landed: None, from: None, since: 9.0, now: None, phase: 0.0, speed: 0.0, ready: false, guard: 0.0, idle: 0.0, drive: Vec3::ZERO }
+        Acting { moves, doing: Doing::Going, t: 0.0, again: false, landed: None, from: None, since: 9.0, now: None, phase: 0.0, speed: 0.0, ready: false, swims: false, wet: 0.0, stroke: 0.0, guard: 0.0, idle: 0.0, drive: Vec3::ZERO }
     }
 
     fn begin(&mut self, d: Doing, fade: f32) {
@@ -242,6 +255,9 @@ impl Acting {
 
     /// Asks for a blow: the first, or the next after the one under way.
     pub fn strike(&mut self) {
+        if self.swims {
+            return;
+        }
         match self.doing.clone() {
             Doing::Going => self.begin(Doing::Blow(0), 0.10),
             Doing::Recovering(k) if self.t > 0.05 => self.begin(Doing::Blow((k + 1) % BLOWS), 0.10),
@@ -262,6 +278,9 @@ impl Acting {
 
     /// A roll the way she faces. False when she can't just now.
     pub fn dodge(&mut self) -> bool {
+        if self.swims {
+            return false;
+        }
         let free = match self.doing {
             Doing::Going | Doing::Recovering(_) => true,
             Doing::Blow(k) => self.t > self.moves.get(BLOW[k].0).cuts.1,
@@ -333,6 +352,7 @@ impl Acting {
         self.idle += dt;
         let ease = |now: f32, want: f32, rate: f32| now + (want - now) * (1.0 - (-rate * dt).exp());
         self.speed = ease(self.speed, speed, 12.0);
+        self.wet = ease(self.wet, if self.swims { 1.0 } else { 0.0 }, 5.5);
         self.guard = ease(self.guard, if self.ready { 1.0 } else { 0.0 }, 5.0);
         let mut quick = 1.0;
         // a move that's over leads on
@@ -425,7 +445,35 @@ impl Acting {
         (l, h)
     }
 
+    /// On land or in the water, or partly from one to the other.
     fn going(&mut self, dt: f32) -> (Vec<Quat>, Vec3) {
+        if self.wet < 0.005 {
+            return self.on_foot(dt);
+        }
+        let mix = |a: (Vec<Quat>, Vec3), b: (Vec<Quat>, Vec3), k: f32| -> (Vec<Quat>, Vec3) { (a.0.iter().zip(&b.0).map(|(x, y)| x.slerp(*y, k)).collect(), a.1.lerp(b.1, k)) };
+        let (still, along) = (self.moves.get("Swim_Idle_Loop"), self.moves.get("Swim_Fwd_Loop"));
+        // (quicker strokes the faster she goes)
+        let k = ((self.speed - 0.15) / 0.75).clamp(0.0, 1.0);
+        let k = k * k * (3.0 - 2.0 * k);
+        self.stroke = (self.stroke + dt * (0.75 + 0.35 * self.speed).min(1.7) / along.length).fract();
+        let mut water = mix(still.pose(self.idle % still.length), along.pose(self.stroke * along.length), k);
+        // (her head up out of it and her legs under, not flat on the top)
+        let hips = self.moves.hips;
+        water.0[hips] = Quat::from_rotation_x(-0.30 * k) * water.0[hips];
+        if self.wet > 0.995 {
+            return water;
+        }
+        let wet = self.wet;
+        let land = self.on_foot(dt);
+        mix(land, water, wet)
+    }
+
+    /// How far through a swimming stroke she is (0 to 1).
+    pub fn stroke(&self) -> f32 {
+        self.stroke
+    }
+
+    fn on_foot(&mut self, dt: f32) -> (Vec<Quat>, Vec3) {
         let mix = |a: (Vec<Quat>, Vec3), b: (Vec<Quat>, Vec3), k: f32| -> (Vec<Quat>, Vec3) { (a.0.iter().zip(&b.0).map(|(x, y)| x.slerp(*y, k)).collect(), a.1.lerp(b.1, k)) };
         let m = &self.moves;
         let still = |n: &str| { let c = m.get(n); c.pose(self.idle % c.length) };

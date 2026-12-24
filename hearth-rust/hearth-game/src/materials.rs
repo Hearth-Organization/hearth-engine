@@ -201,6 +201,7 @@ impl MaterialCache {
         };
         let mut pic = |p: &Option<String>, kind: u8| p.as_ref().filter(|s| !s.is_empty()).and_then(|s| picture(renderer, &mut self.pictures, dir.join(s), kind, notes));
         Material {
+            lies_on: 0.0,
             color: f.color,
             metallic: f.metallic,
             roughness: f.roughness,

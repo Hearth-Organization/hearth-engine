@@ -41,6 +41,7 @@ pub mod input;
 pub mod jobs;
 pub mod launch;
 pub mod ui;
+pub mod wake;
 pub mod walker;
 pub mod vrm;
 pub mod creator;
