@@ -12,7 +12,7 @@
 
 use crate::hair_parts::rest_world;
 use glam::{Mat4, Quat, Vec3};
-use hearth_assets::{MeshAsset, ModelFile, NodeAsset, SkinAsset};
+use hearth_assets::{MeshAsset, ModelFile, NodeAsset, SkinAsset, SpringChain, SpringJoint};
 
 /// Where the bones are on the body the parts were made on (a man, 5 ft 9 in, facing +z); on another they're moved to its
 /// own bones, turned the way it faces and sized to it. The left side; the right is its mirror.
@@ -147,15 +147,130 @@ pub fn attach(file: &mut ModelFile, parts: &ModelFile) -> Result<bool, String> {
             d.weights = vec![[1.0, 0.0, 0.0, 0.0]; d.vertices.len()];
             out.push((d, mat.map(|m| m + mats)));
         }
+        // (tails and wings bend on bones of their own)
+        let mut joints = limber(file, &mut out, b, &node.name);
+        if joints.is_empty() {
+            joints.push(b);
+        }
+        let now = rest_world(file);
         let n = out.len();
         let name = format!("Beast_{}", node.name);
-        file.skins.push(SkinAsset { joints: vec![b], inverse_bind: vec![world[b].inverse()] });
+        file.skins.push(SkinAsset { inverse_bind: joints.iter().map(|j| now[*j].inverse()).collect(), joints });
         file.meshes.push(MeshAsset { name: name.clone(), parts: out, morphs: vec![Vec::new(); n] });
         file.nodes.push(NodeAsset { name, translation: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::ONE, mesh: Some(file.meshes.len() - 1), skin: Some(file.skins.len() - 1), light: None, children: Vec::new() });
         file.roots.push(file.nodes.len() - 1);
         any = true;
     }
     if any { Ok(own_head) } else { Err("no parts in it".into()) }
+}
+
+/// The bones a tail (`hips_Tail`) or a pair of wings (`upperChest_Wings`) bends on, and its points weighted to them: one at
+/// its root to wag or beat (`J_Tail`, `J_Wing_L`, `J_Wing_R`), then a chain that swings behind it. Gives the chain's bones.
+fn limber(file: &mut ModelFile, parts: &mut [(hearth_render::MeshData, Option<usize>)], on: usize, name: &str) -> Vec<usize> {
+    let what = name.split_once('_').map_or("", |(_, w)| w).split('.').next().unwrap_or("");
+    let sides: &[(f32, &str)] = match what {
+        "Tail" => &[(0.0, "J_Tail")],
+        "Wings" => &[(1.0, "J_Wing_L"), (-1.0, "J_Wing_R")],
+        _ => return Vec::new(),
+    };
+    let from = rest_world(file)[on].w_axis.truncate();
+    let mut joints: Vec<usize> = Vec::new();
+    for &(side, root_name) in sides {
+        let mine = |p: Vec3| side == 0.0 || (p.x - from.x) * side >= 0.0;
+        let pts: Vec<Vec3> = parts.iter().flat_map(|(d, _)| &d.vertices).map(|v| Vec3::from(v.pos)).filter(|p| mine(*p)).collect();
+        // where it grows from: its points nearest the bone (a wing's nearest the middle of the back)
+        let near = |p: Vec3| if side == 0.0 { p.distance(from) } else { (p.x - from.x).abs() };
+        let first = pts.iter().map(|p| near(*p)).fold(f32::MAX, f32::min);
+        let start: Vec<Vec3> = pts.iter().copied().filter(|p| near(*p) < first + 0.02).collect();
+        let mean = |v: &[Vec3]| v.iter().copied().sum::<Vec3>() / v.len().max(1) as f32;
+        let root = mean(&start);
+        let long = pts.iter().map(|p| p.distance(root)).fold(0.0, f32::max);
+        if long < 0.05 {
+            continue;
+        }
+        let n = if side != 0.0 { 3 } else { ((long / 0.12).round() as usize).clamp(2, 8) };
+        let grow = |t: f32| {
+            let ring: Vec<Vec3> = pts.iter().copied().filter(|p| (p.distance(root) / long - t).abs() < 0.4 / n as f32).collect();
+            if ring.is_empty() { None } else { Some(mean(&ring)) }
+        };
+        let world = rest_world(file);
+        let mut parent = crate::extras::add_bone(file, on, root_name, root, &world);
+        let slot = joints.len();
+        let mut chain = Vec::new();
+        for k in 0..=n {
+            let at = if k == 0 { root } else { grow(k as f32 / n as f32).unwrap_or(root) };
+            let world = rest_world(file);
+            parent = crate::extras::add_bone(file, parent, &format!("J_Sec_{}_{k:02}", &root_name[2..]), at, &world);
+            joints.push(parent);
+            // (stiff where it's thick, looser to the end; a wing's bones hold it open)
+            let loose = k as f32 / n as f32;
+            let (stiffness, gravity_power, drag) = if side != 0.0 { (2.6 - loose, 0.0, 0.32) } else { (1.7 - 0.9 * loose, 0.04, 0.24) };
+            chain.push(SpringJoint { node: parent, hit_radius: 0.03, stiffness, gravity_power, gravity_dir: Vec3::NEG_Y, drag });
+        }
+        file.springs.push(SpringChain { joints: chain, colliders: Vec::new() });
+        for (d, _) in parts.iter_mut() {
+            for (i, v) in d.vertices.iter().enumerate() {
+                let p = Vec3::from(v.pos);
+                if !mine(p) {
+                    continue;
+                }
+                // each stretch goes with its own bone, shared half and half at the joints
+                let t = (p.distance(root) / long * n as f32).clamp(0.0, n as f32);
+                let k = (t as usize).min(n - 1);
+                let f = t - k as f32;
+                let (other, w) = if f < 0.5 { (k.saturating_sub(1), 0.5 + f) } else { ((k + 1).min(n - 1), 1.5 - f) };
+                d.joints[i] = [(slot + k) as u8, (slot + other) as u8, 0, 0];
+                d.weights[i] = [w, 1.0 - w, 0.0, 0.0];
+            }
+        }
+    }
+    joints
+}
+
+/// Bones and plates in place of a body (`.bones`) tucked in under what's worn over them, so a hip or a knee doesn't stick
+/// out through trousers or a robe. Heads, tails and wings stay as they are. Gives how many points moved.
+pub fn tuck_in(file: &mut ModelFile) -> usize {
+    const CELL: f32 = 0.03;
+    let worn: Vec<bool> = file.materials.iter().map(|m| {
+        let n = m.name.to_ascii_lowercase();
+        n.starts_with("cut_") || n.contains("cloth") && !n.contains("accessory")
+    }).collect();
+    let cell = |p: Vec3| (p / CELL).floor().as_ivec3().to_array();
+    let mut cloth: std::collections::HashMap<[i32; 3], Vec<(Vec3, Vec3)>> = Default::default();
+    for (d, _) in file.meshes.iter().flat_map(|m| &m.parts).filter(|(_, m)| m.is_some_and(|m| worn[m])) {
+        let used = crate::drawn(d);
+        for (v, _) in d.vertices.iter().zip(&used).filter(|(_, u)| **u) {
+            let p = Vec3::from(v.pos);
+            cloth.entry(cell(p)).or_default().push((p, Vec3::from(v.normal).normalize_or_zero()));
+        }
+    }
+    let mut moved = 0;
+    for mesh in file.meshes.iter_mut().filter(|m| m.name.strip_prefix("Beast_").is_some_and(|n| !n.starts_with("head") && !n.contains("_Tail") && !n.contains("_Wings"))) {
+        for (d, _) in &mut mesh.parts {
+            for v in &mut d.vertices {
+                let p = Vec3::from(v.pos);
+                let c = cell(p);
+                let mut near: Option<(f32, Vec3, Vec3)> = None;
+                for i in 0..125 {
+                    let at = [c[0] + i % 5 - 2, c[1] + i / 5 % 5 - 2, c[2] + i / 25 - 2];
+                    for (q, n) in cloth.get(&at).into_iter().flatten() {
+                        let far = p.distance_squared(*q);
+                        if near.is_none_or(|b| far < b.0) {
+                            near = Some((far, *q, *n));
+                        }
+                    }
+                }
+                let Some((_, q, n)) = near else { continue };
+                let out = (p - q).dot(n);
+                let aside = (p - q - n * out).length();
+                if out > -0.006 && out < 0.055 && aside < 0.022 {
+                    v.pos = (p - n * (out + 0.008)).into();
+                    moved += 1;
+                }
+            }
+        }
+    }
+    moved
 }
 
 /// How much bigger than a person's this head's helmets are.
@@ -249,7 +364,7 @@ mod tests {
             ..Default::default()
         };
         let mut orc = base.clone();
-        assert!(attach(&mut orc, &part(&["head_Skull", "hips_Tail"])).unwrap());
+        assert!(attach(&mut orc, &part(&["head_Skull", "hips_Belt"])).unwrap());
         assert_eq!((orc.skins[0].joints.clone(), orc.skins[1].joints.clone()), (vec![1], vec![0]));
         let mut bones = orc.clone();
         assert_eq!((behead(&mut orc, false), behead(&mut bones, true)), (2, 3));
@@ -289,5 +404,32 @@ mod tests {
         assert!((Vec3::from(d.vertices[0].pos) - Vec3::new(0.061, 1.6, 0.1)).length() < 1e-4, "{:?}", d.vertices[0].pos);
         assert_eq!((fairy.materials[m.unwrap()].texture, d.vertices[0].uv), (Some(7), [1.6, 0.25]), "its own skin");
         assert!(attach(&mut base, &part(&["leftWing"])).is_err());
+    }
+
+    /// A tail has bones of its own that swing, in a chain from one that wags; each point goes with the bones either side of
+    /// it and stands where it was made. A knee under a robe goes in under it; one beside the robe stays.
+    #[test]
+    fn tails_bend_and_bones_stay_under_robes() {
+        let mut base = ModelFile { materials: vec![named("Robe_CLOTH")], ..Default::default() };
+        base.nodes = vec![node("Hips", None, made_at("hips").unwrap()), node("Robe", Some(0), Vec3::ZERO)];
+        base.roots = vec![0, 1];
+        base.humanoid = vec![("hips".into(), 0)];
+        let robe = MeshData { vertices: [[0.0, 0.5, 0.10], [0.02, 0.5, 0.10], [0.0, 0.52, 0.10]].iter().map(|p| Vertex { pos: *p, normal: [0.0, 0.0, 1.0], ..Default::default() }).collect(), indices: vec![0, 1, 2], ..Default::default() };
+        base.meshes = vec![MeshAsset { name: "Robe".into(), parts: vec![(robe, Some(0))], morphs: vec![Vec::new()] }];
+        let long = MeshData { vertices: (0..61).map(|i| Vertex { pos: [0.0, 0.9, -(i as f32) * 0.01], normal: [0.0, 1.0, 0.0], ..Default::default() }).collect(), indices: (0..60).collect(), ..Default::default() };
+        let knee = MeshData { vertices: [[0.0, 0.5, 0.12], [0.0, 0.5, 0.05], [0.3, 0.5, 0.12]].iter().map(|p| Vertex { pos: *p, normal: [0.0, 0.0, 1.0], ..Default::default() }).collect(), indices: vec![0, 1, 2], ..Default::default() };
+        let mesh = |d: MeshData| MeshAsset { name: "P".into(), parts: vec![(d, Some(0))], morphs: vec![Vec::new()] };
+        let parts = ModelFile { nodes: vec![node("hips_Tail", Some(0), Vec3::ZERO), node("hips_Knee.bones", Some(1), Vec3::ZERO)], roots: vec![0, 1], materials: vec![named("Paint")], meshes: vec![mesh(long), mesh(knee)], ..Default::default() };
+        attach(&mut base, &parts).unwrap();
+        let tail = &base.meshes[1].parts[0].0;
+        assert_eq!((base.springs.len(), base.springs[0].joints.len(), base.skins[0].joints.len()), (1, 6, 6));
+        assert!(base.nodes.iter().any(|n| n.name == "J_Tail"));
+        assert!(tail.joints[0][0] == 0 && tail.joints[60][0] == 4 && tail.weights.iter().all(|w| (w[0] + w[1] - 1.0).abs() < 1e-5 && w[0] >= 0.5));
+        let world = rest_world(&base);
+        assert!(base.skins[0].joints.iter().zip(&base.skins[0].inverse_bind).all(|(j, b)| (world[*j] * *b).abs_diff_eq(Mat4::IDENTITY, 1e-4)));
+        let was = base.meshes[2].parts[0].0.vertices.iter().map(|v| v.pos[2]).collect::<Vec<_>>();
+        assert_eq!(tuck_in(&mut base), 1);
+        let now = base.meshes[2].parts[0].0.vertices.iter().map(|v| v.pos[2]).collect::<Vec<_>>();
+        assert!(now[0] < 0.10 && was[0] > 0.10 && now[1..] == was[1..], "{now:?}");
     }
 }

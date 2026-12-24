@@ -115,7 +115,7 @@ fn add_material(file: &mut ModelFile, name: &str, img: Image, shade: [f32; 3], d
 }
 
 /// A new bone under `parent`, placed at `at` (model space, no turn).
-fn add_bone(file: &mut ModelFile, parent: usize, name: &str, at: Vec3, world: &[Mat4]) -> usize {
+pub(crate) fn add_bone(file: &mut ModelFile, parent: usize, name: &str, at: Vec3, world: &[Mat4]) -> usize {
     let parent_world = world.get(parent).copied().unwrap_or(Mat4::IDENTITY);
     let (scale, rotation, translation) = (parent_world.inverse() * Mat4::from_translation(at)).to_scale_rotation_translation();
     file.nodes.push(NodeAsset { name: name.into(), translation, rotation, scale, mesh: None, skin: None, light: None, children: Vec::new() });

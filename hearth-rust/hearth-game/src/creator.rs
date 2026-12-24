@@ -254,10 +254,31 @@ struct Live {
     chest: Option<usize>,
     /// Bat wings' bones (left, right): flapped slowly.
     wings: Vec<(usize, f32)>,
+    /// A race's tail, where it grows from: wagged slowly.
+    tail: Option<usize>,
     spine: Option<usize>,
     time: f32,
     /// The turn last frame: a jump too big to be a real movement settles the springs afresh, so nothing whips.
     last_spin: Option<f32>,
+}
+
+impl Live {
+    /// Wings and tail alive before the springs carry on from them: wings open and fold slowly with a lift at the open, and
+    /// draw in at a run; a tail wags from side to side, quicker on the move, and trails behind a turn.
+    fn stir(&self, l: &mut [Quat], speed: f32, turn: f32) {
+        let t = self.time;
+        let fast = (speed / 5.0).clamp(0.0, 1.0);
+        for &(n, side) in &self.wings {
+            let beat = (t * 1.3).sin();
+            l[n] *= Quat::from_rotation_y(side * (0.28 * beat * (1.0 - 0.6 * fast) - 0.1 + 0.35 * fast)) * Quat::from_rotation_z(side * 0.08 * beat);
+        }
+        if let Some(n) = self.tail {
+            // (two waves out of step, so it never looks like a clock)
+            let wag = 0.20 * (t * 1.6).sin() + 0.09 * (t * 2.7 + 0.6).sin() + fast * 0.16 * (t * 7.0).sin();
+            let lift = 0.06 * (t * 0.9 + 1.0).sin() + 0.22 * fast;
+            l[n] *= Quat::from_rotation_y(wag - (turn * 0.16).clamp(-0.5, 0.5)) * Quat::from_rotation_x(lift);
+        }
+    }
 }
 
 /// How characters are drawn: anime (cel shading, painted shadows, ink lines: Genshin Impact's way) or realistic
@@ -781,11 +802,7 @@ pub fn system(world: &mut World) {
             if let Some(n) = live.hips {
                 l[n] = Quat::from_rotation_y(spin) * l[n];
             }
-            // the wings open and fold a little, slowly, with a lift at the open
-            for &(n, side) in &live.wings {
-                let beat = (t * 1.3).sin();
-                l[n] *= Quat::from_rotation_y(side * (0.28 * beat - 0.1)) * Quat::from_rotation_z(side * 0.08 * beat);
-            }
+            live.stir(&mut l, 0.0, 0.0);
             crate::vrm::apply_constraints(&live.file, &live.rest, &mut l, live.moved);
             if still || live.last_spin.is_none_or(|last| (spin - last).abs() > 0.25) {
                 live.springs = crate::vrm::Springs::new(&live.file, &l);
@@ -1024,7 +1041,11 @@ pub fn assemble(base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, 
         hearth_charmaker::held::hold(&mut file, item, grip);
     }
     if let Some(b) = beast.filter(|_| own_head) {
-        hearth_charmaker::beast::behead(&mut file, hearth_charmaker::beast::bare_bones(b));
+        let bones = hearth_charmaker::beast::bare_bones(b);
+        hearth_charmaker::beast::behead(&mut file, bones);
+        if bones {
+            hearth_charmaker::beast::tuck_in(&mut file);
+        }
     }
     shape::reshape(&file, body)
 }
@@ -1202,6 +1223,7 @@ fn stood(r: &mut Renderer, up: crate::models::Uploaded, hidden: &std::collection
     }
     let bone = |name: &str| file.humanoid.iter().find(|(b, _)| b == name).map(|(_, n)| *n);
     let wings: Vec<(usize, f32)> = [("J_Wing_L", 1.0f32), ("J_Wing_R", -1.0)].iter().filter_map(|(n, s)| file.nodes.iter().position(|x| x.name == *n).map(|i| (i, *s))).collect();
+    let tail = file.nodes.iter().position(|x| x.name == "J_Tail");
     let head = up.file.humanoid.iter().find(|(b, _)| b == "head").map(|&(_, n)| crate::vrm::world_matrices(&up.file, &rest)[n].w_axis.y).unwrap_or(HEAD_AT);
     let (hips, chest, spine) = (bone("hips"), bone("upperChest").or(bone("chest")), bone("spine"));
     let gpu = up.gpu_ids();
@@ -1209,7 +1231,7 @@ fn stood(r: &mut Renderer, up: crate::models::Uploaded, hidden: &std::collection
     let mut light = up.file;
     light.images.clear();
     light.meshes.clear();
-    let live = Live { wings, hips, chest, spine, file: light, rest, pose: locals, moved, springs, skins, still_nodes, time: 0.0, last_spin: None };
+    let live = Live { wings, tail, hips, chest, spine, file: light, rest, pose: locals, moved, springs, skins, still_nodes, time: 0.0, last_spin: None };
     Built { parts, names, small, simpler, still, upright, gpu, live: Some(live), head }
 }
 
@@ -1471,6 +1493,9 @@ impl Hero {
         if own_head {
             hearth_charmaker::beast::behead(&mut file, bones);
         }
+        if bones {
+            hearth_charmaker::beast::tuck_in(&mut file);
+        }
         Ok(file)
     }
 
@@ -1544,7 +1569,7 @@ impl Hero {
     pub fn twin(&self, begin: f32) -> Result<Hero, String> {
         let live = self.built.live.as_ref().ok_or("the character has no bones")?;
         let file = live.file.clone();
-        let copy = Live { springs: crate::vrm::Springs::new(&live.file, &live.pose), rest: live.rest.clone(), pose: live.pose.clone(), moved: live.moved, skins: live.skins.clone(), still_nodes: live.still_nodes.clone(), hips: live.hips, chest: live.chest, spine: live.spine, wings: live.wings.clone(), time: begin * 40.0, last_spin: None, file };
+        let copy = Live { springs: crate::vrm::Springs::new(&live.file, &live.pose), rest: live.rest.clone(), pose: live.pose.clone(), moved: live.moved, skins: live.skins.clone(), still_nodes: live.still_nodes.clone(), hips: live.hips, chest: live.chest, spine: live.spine, wings: live.wings.clone(), tail: live.tail, time: begin * 40.0, last_spin: None, file };
         let mut h = Hero::of(Built { parts: self.built.parts.clone(), names: self.built.names.clone(), small: self.built.small.clone(), simpler: self.built.simpler.clone(), still: self.built.still.clone(), upright: self.built.upright, gpu: Default::default(), live: Some(copy), head: self.built.head })?;
         h.phase = begin;
         h.acting = self.acting.as_ref().map(|a| crate::moves::Acting::sharing(a.moves()));
@@ -1558,7 +1583,7 @@ impl Hero {
         let of = |n: usize| (0..n).filter(|k| keep(*k)).collect::<Vec<_>>();
         let mine = of(self.built.parts.len());
         let file = live.file.clone();
-        let copy = Live { springs: crate::vrm::Springs::new(&live.file, &live.pose), rest: live.rest.clone(), pose: live.pose.clone(), moved: live.moved, skins: mine.iter().map(|k| live.skins[*k]).collect(), still_nodes: live.still_nodes.clone(), hips: live.hips, chest: live.chest, spine: live.spine, wings: live.wings.clone(), time: begin * 40.0, last_spin: None, file };
+        let copy = Live { springs: crate::vrm::Springs::new(&live.file, &live.pose), rest: live.rest.clone(), pose: live.pose.clone(), moved: live.moved, skins: mine.iter().map(|k| live.skins[*k]).collect(), still_nodes: live.still_nodes.clone(), hips: live.hips, chest: live.chest, spine: live.spine, wings: live.wings.clone(), tail: live.tail, time: begin * 40.0, last_spin: None, file };
         let b = &self.built;
         let mut h = Hero::of(Built { parts: mine.iter().map(|k| b.parts[*k].clone()).collect(), names: mine.iter().map(|k| b.names[*k].clone()).collect(), small: mine.iter().map(|k| b.small[*k]).collect(), simpler: mine.iter().map(|k| b.simpler[*k].clone()).collect(), still: b.still.clone(), upright: b.upright, gpu: Default::default(), live: Some(copy), head: b.head })?;
         h.phase = begin;
@@ -1686,6 +1711,7 @@ impl Hero {
             l = pose;
             moved = Some((a.hips(), at));
         }
+        live.stir(&mut l, speed, turn);
         // leaning into a turn
         if let Some(n) = live.hips {
             l[n] = Quat::from_rotation_z((turn * speed * 0.02).clamp(-0.14, 0.14)) * l[n];
