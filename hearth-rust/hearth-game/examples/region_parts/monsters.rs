@@ -4,7 +4,8 @@
 
 use super::people::{rnd, turn_to};
 use glam::{Mat4, Vec2, Vec3};
-use hearth_game::bestiary::{self, Form};
+use hearth_game::bestiary::{self, Form, kin};
+use hearth_game::creator::{Character, Hero};
 use hearth_render::crowd::{BakedClip, CrowdOf, Crowds, crowd_place};
 use hearth_render::{BakedFrames, CrowdDraw, Material, MaterialKind, Object, Renderer, SkinnedObject};
 use std::collections::HashMap;
@@ -58,8 +59,87 @@ pub fn people_among(forms: &[Form], all: &mut Vec<Place>) -> Vec<(Place, Form, b
     out
 }
 
+/// One of the monster people (`bestiary::kin`): their own body, clothes and weapon, moving and fighting as the hero does.
+struct Folk {
+    hero: Hero,
+    colors: [[f32; 3]; hearth_render::crowd::COLORS],
+    /// Its size against how it was made.
+    scale: f32,
+    /// Those near enough to be whole: whose they are.
+    twins: Vec<(Option<usize>, Hero)>,
+}
+
+/// Whole within this (metres), and how many of each look at most.
+const WHOLE: f32 = 24.0;
+const EACH: usize = 6;
+/// How many looks a form has where there are many of it.
+const LOOKS: usize = 3;
+
+/// Where monster people are made from: the wardrobe's bodies (its file), the folder of their parts and weapons, and the
+/// moves.
+pub struct Maker {
+    pub wardrobe: std::path::PathBuf,
+    pub parts: std::path::PathBuf,
+    pub motion: std::path::PathBuf,
+}
+
+#[derive(serde::Deserialize)]
+struct Bodies {
+    kinds: Vec<Body>,
+}
+#[derive(serde::Deserialize)]
+struct Body {
+    man: bool,
+    base: String,
+    skins: Vec<String>,
+}
+
+/// One of them made, before it goes on the graphics card.
+struct MadeFolk {
+    file: hearth_assets::ModelFile,
+    far: hearth_game::figure::Figure,
+    colors: [[f32; 3]; hearth_render::crowd::COLORS],
+    stands: f32,
+}
+
+impl Maker {
+    fn make(&self, f: &Form, which: usize) -> Result<MadeFolk, String> {
+        let k = kin::kin(f).ok_or("not one of the monster people")?;
+        let g = kin::gear(f, &k, which);
+        let bodies: Bodies = serde_json::from_str(&std::fs::read_to_string(&self.wardrobe).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let man = !(k.women && which % 3 == 1);
+        let b = bodies.kinds.iter().find(|b| b.man == man).ok_or("no body for it in the wardrobe")?;
+        let c = Character { base: b.base.clone(), body: if man { k.man } else { k.woman }.into(), beast: self.parts.join(format!("{}.glb", k.parts)).display().to_string(), outfit: format!("skin:{}", b.skins.join("|")), ..Default::default() };
+        let names: Vec<&str> = g.wears.iter().map(String::as_str).collect();
+        let mut file = Hero::with_wardrobe(&c, man, &names)?;
+        // (what the clothes cover isn't there: a skeleton's or an orc's skin never shows through)
+        let covers: Vec<&str> = names.iter().filter_map(|n| hearth_charmaker::garments::item(n)).flat_map(|i| i.covers).collect();
+        let hidden: Vec<bool> = file.materials.iter().map(|m| m.name.to_ascii_lowercase().split_once("_zone_").is_some_and(|(_, z)| covers.contains(&z))).collect();
+        for m in &mut file.meshes {
+            let keep: Vec<bool> = m.parts.iter().map(|(_, x)| !x.is_some_and(|x| hidden[x])).collect();
+            if m.morphs.len() == keep.len() {
+                let mut k = keep.iter();
+                m.morphs.retain(|_| *k.next().unwrap());
+            }
+            let mut k = keep.iter();
+            m.parts.retain(|_| *k.next().unwrap());
+        }
+        let arm = self.parts.join("weapons").join(format!("{}.glb", g.weapon));
+        hearth_charmaker::held::hold(&mut file, &hearth_assets::load(&arm).map_err(|e| format!("{}: {e}", arm.display()))?, Vec3::ZERO);
+        let mut colors = [[0.4; 3]; hearth_render::crowd::COLORS];
+        for (s, hex) in &g.colors {
+            colors[*s as usize] = [16, 8, 0].map(|v| (((hex >> v) & 255) as f32 / 255.0).powf(2.2));
+        }
+        let far = hearth_game::figure::figure(&file, 0.034, &|_| false).ok_or("nothing of it can be seen")?;
+        let stands = Hero::stands(&file);
+        Ok(MadeFolk { file, far, colors, stands })
+    }
+}
+
 struct Kind {
-    draws: [CrowdOf; 2],
+    /// Near and far, a draw for each part.
+    draws: [Vec<CrowdOf>; 2],
+    folk: Option<Folk>,
     clips: [BakedClip; 2],
     stride: f32,
     pace: f32,
@@ -107,6 +187,8 @@ struct Beast {
     from: Vec<Mat4>,
     since: f32,
     flinched: f32,
+    /// Which of its kind's whole ones it has (monster people, near).
+    twin: Option<usize>,
 }
 
 /// Blending from one move to the next takes this long (seconds).
@@ -216,6 +298,17 @@ impl Horde {
             let kind = &self.kinds[b.kind];
             let d = (b.at - eye).truncate();
             let off = d.length();
+            if let (Some(f), Some(t)) = (&kind.folk, b.twin) {
+                if off > 6.0 && d.dot(ahead) < off * 0.35 {
+                    continue;
+                }
+                let sink = b.fallen.map_or(0.0, |t| (t - LIES).max(0.0) * 0.5);
+                let h = &f.twins[t].1;
+                let own: Vec<_> = h.part_names().map(|(m, _)| m).collect();
+                let size = b.size * f.scale;
+                out.extend(h.parts_worn(b.at - Vec3::Z * sink, b.yaw, off, [size, size], &f.colors, &|k, _| own.get(k).copied()));
+                continue;
+            }
             // (never seen from inside)
             if off < kind.round * b.size * 0.62 && eye.z < b.at.z + kind.tall * b.size {
                 continue;
@@ -229,12 +322,12 @@ impl Horde {
                 None => 0.0,
             };
             let place = Mat4::from_translation(b.at - Vec3::Z * sink) * Mat4::from_rotation_z(b.yaw + FRAC_PI_2) * Mat4::from_scale(Vec3::splat(b.size));
-            out.push(SkinnedObject { object: Object { mesh: kind.draws[0].mesh, transform: place, material: kind.draws[0].material }, bones: b.pose(kind) });
+            out.push(SkinnedObject { object: Object { mesh: kind.draws[0][0].mesh, transform: place, material: kind.draws[0][0].material }, bones: b.pose(kind) });
         }
     }
 
     /// `art`: the folder of those made from their pictures (`<id>.glb`, `<id>-far.glb`); the rest are made here.
-    pub fn gather(r: &mut Renderer, forms: &[Form], art: Option<&std::path::Path>, want: Vec<Place>) -> Result<Horde, String> {
+    pub fn gather(r: &mut Renderer, forms: &[Form], art: Option<&std::path::Path>, maker: Option<&Maker>, want: Vec<Place>) -> Result<Horde, String> {
         let mut names: Vec<(String, Option<u32>)> = want.iter().map(Place::key).collect();
         names.sort_unstable();
         names.dedup();
@@ -243,6 +336,39 @@ impl Horde {
             eprintln!("no monster called {}", n.0);
         }
         names.retain(|n| by.contains_key(n.0.as_str()));
+        // the monster people: a few looks of each, dressed and armed
+        let mut h = Horde::default();
+        let mut people: HashMap<String, Vec<usize>> = HashMap::new();
+        if let Some(maker) = maker {
+            let mut jobs: Vec<(&str, usize)> = Vec::new();
+            for n in names.iter().filter(|n| n.1.is_none() && kin::kin(by[n.0.as_str()]).is_some_and(|k| maker.parts.join(format!("{}.glb", k.parts)).exists())) {
+                let many = want.iter().filter(|p| p.form == n.0).count();
+                jobs.extend((0..many.min(LOOKS)).map(|i| (n.0.as_str(), i)));
+            }
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let made: Vec<std::sync::Mutex<Option<Result<MadeFolk, String>>>> = jobs.iter().map(|_| Default::default()).collect();
+            std::thread::scope(|s| {
+                for _ in 0..std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4) {
+                    s.spawn(|| {
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some((n, k)) = jobs.get(i) else { break };
+                            *made[i].lock().unwrap() = Some(maker.make(by[n], *k));
+                        }
+                    });
+                }
+            });
+            let mut shared = Default::default();
+            for ((n, _), m) in jobs.iter().zip(made) {
+                // (one that can't be made is made the old way instead)
+                match m.into_inner().unwrap().unwrap_or_else(|| Err("it wasn't made".into())).and_then(|m| h.dressed(r, by[n], m, &maker.motion, &mut shared)) {
+                    Ok(k) => people.entry(n.to_string()).or_default().push(k),
+                    Err(e) => eprintln!("{n}: {e}"),
+                }
+            }
+            names.retain(|n| n.1.is_some() || !people.contains_key(&n.0));
+        }
+        let before = h.kinds.len();
         // each form made twice, near and far, as many at once as there are threads
         let next = std::sync::atomic::AtomicUsize::new(0);
         let made: Vec<std::sync::Mutex<Option<(bestiary::Monster, bestiary::Monster)>>> = names.iter().map(|_| Default::default()).collect();
@@ -263,7 +389,6 @@ impl Horde {
                 });
             }
         });
-        let mut h = Horde::default();
         for (n, m) in names.iter().zip(made) {
             let (near, far) = m.into_inner().unwrap().ok_or("a monster wasn't made")?;
             let moves = CrowdDraw::Baked(r.add_baked_animation(&near.moves)?);
@@ -273,13 +398,14 @@ impl Horde {
                 let material = Material { color: [1.0; 4], texture: Some(skin), emissive: if glow.is_some() { [0.9; 3] } else { [0.0; 3] }, emissive_map: glow, kind: MaterialKind::Toon, roughness: 0.85, double_sided: true, shade: Some([0.62, 0.58, 0.74]), ..Default::default() };
                 Ok(CrowdOf { mesh: r.add_mesh(&m.mesh)?, material, first: 0, count: 0, moves, far })
             };
-            let draws = [draw(&near, false)?, draw(&far, true)?];
-            h.kinds.push(Kind { draws, clips: [near.moves.clips[0].clone(), near.moves.clips[1].clone()], stride: near.stride, pace: near.pace.clamp(0.25, 4.5), tall: near.tall, round: near.round, name: n.0.clone(), stage: by[n.0.as_str()].stage, size_ft: by[n.0.as_str()].size_ft, frames: near.moves.clone(), gallop: near.act("gallop"), prowl: near.act("prowl").map(|a| a.0), blows: ["bite", "claw"].iter().filter_map(|n| near.act(n)).map(|a| a.0).collect(), flinch: near.act("flinch").map(|a| a.0), fall: near.act("fall").map(|a| a.0) });
+            let draws = [vec![draw(&near, false)?], vec![draw(&far, true)?]];
+            h.kinds.push(Kind { folk: None, draws, clips: [near.moves.clips[0].clone(), near.moves.clips[1].clone()], stride: near.stride, pace: near.pace.clamp(0.25, 4.5), tall: near.tall, round: near.round, name: n.0.clone(), stage: by[n.0.as_str()].stage, size_ft: by[n.0.as_str()].size_ft, frames: near.moves.clone(), gallop: near.act("gallop"), prowl: near.act("prowl").map(|a| a.0), blows: ["bite", "claw"].iter().filter_map(|n| near.act(n)).map(|a| a.0).collect(), flinch: near.act("flinch").map(|a| a.0), fall: near.act("fall").map(|a| a.0) });
             h.places.push(Default::default());
         }
         for (k, p) in want.into_iter().enumerate() {
-            let Some(kind) = names.iter().position(|n| *n == p.key()) else { continue };
-            h.all.push(Beast { kind, home: p.at.truncate(), range: p.range, at: p.at, yaw: p.yaw, to: None, wait: rnd(k, 41) * 9.0, speed: 0.0, step: rnd(k, 42), breath: rnd(k, 43), // (the smallest a little bigger than life: a spider you'd run from)
+            let looks = people.get(&p.form).filter(|_| p.wings.is_none());
+            let Some(kind) = looks.map(|l| l[k % l.len()]).or_else(|| names.iter().position(|n| *n == p.key()).map(|i| before + i)) else { continue };
+            h.all.push(Beast { kind, twin: None, home: p.at.truncate(), range: p.range, at: p.at, yaw: p.yaw, to: None, wait: rnd(k, 41) * 9.0, speed: 0.0, step: rnd(k, 42), breath: rnd(k, 43), // (the smallest a little bigger than life: a spider you'd run from)
                 size: p.grown.unwrap_or_else(|| (0.88 + 0.26 * rnd(k, 44)) * (0.80 / h.kinds[kind].tall.max(h.kinds[kind].round * 1.3)).clamp(1.0, 2.3)), floor: p.floor, turns: 0, health: 1.0, whole: 1.0, angry: false, blow: 0.0, hurt: 9.0, push: Vec2::ZERO, fallen: None, clip: 0, into: 0.0, from: Vec::new(), since: 9.0, flinched: 9.0 });
         }
         for b in &mut h.all {
@@ -290,6 +416,106 @@ impl Horde {
         Ok(h)
     }
 
+    /// Puts one of the monster people on the graphics card: a new kind, all its own.
+    fn dressed(&mut self, r: &mut Renderer, f: &Form, m: MadeFolk, motion: &std::path::Path, shared: &mut hearth_game::models::KeptPictures) -> Result<usize, String> {
+        let mut hero = Hero::for_wardrobe(r, m.file, shared)?;
+        let look = hero.for_crowds()?;
+        hero.learn(&[motion.join("ual1.glb"), motion.join("ual2.glb")])?;
+        let colors = vec![m.colors];
+        let moves = look.moves.iter().map(|f| {
+            let mut f = f.clone();
+            f.colors = colors.iter().flatten().copied().collect();
+            r.add_baked_animation(&f)
+        }).collect::<Result<Vec<_>, _>>()?;
+        let near = look.parts.iter().filter(|q| !q.small).map(|q| CrowdOf { mesh: q.simpler.first().copied().unwrap_or(q.mesh), material: q.material, first: 0, count: 0, moves: CrowdDraw::Baked(moves[q.moves]), far: false }).collect();
+        let mut bend = m.far.moves(&look.skins, &look.moves)?;
+        bend.colors = colors.iter().flatten().copied().collect();
+        let bend = r.add_baked_animation(&bend)?;
+        let p = &m.far.picture;
+        let dye = Some(hearth_render::Dye { how: hearth_render::DyeHow::Figure, from: [1.0; 3], to: hearth_render::DyeTo::Person(0) });
+        let material = Material { color: [1.0; 4], texture: Some(r.add_texture(&p.rgba, p.width, p.height)?), kind: MaterialKind::Toon, roughness: 0.9, double_sided: true, shade: Some([0.72, 0.66, 0.76]), dye, ..Material::default() };
+        let far = vec![CrowdOf { mesh: r.add_mesh(&m.far.mesh)?, material, first: 0, count: 0, moves: CrowdDraw::Baked(bend), far: true }];
+        let tall = f.size_ft * 0.3048;
+        let scale = tall / m.stands.max(0.3);
+        let twins = (0..EACH).map(|_| hero.twin(0.0).map(|h| (None, h))).collect::<Result<_, _>>()?;
+        self.kinds.push(Kind { draws: [near, far], folk: Some(Folk { hero, colors: m.colors, scale, twins }), clips: [look.moves[0].clips[0].clone(), look.moves[0].clips[1].clone()], stride: look.length * scale, pace: look.walk * scale, tall, round: 0.26 * tall, name: f.name.clone(), stage: f.stage, size_ft: f.size_ft, frames: BakedFrames::new(0), gallop: None, prowl: None, blows: Vec::new(), flinch: None, fall: None });
+        self.places.push(Default::default());
+        Ok(self.kinds.len() - 1)
+    }
+
+    /// The monster people near the eye are whole: each given a body of their kind's, told what they're doing, and moved.
+    fn whole(&mut self, dt: f32, eye: Vec3, was: &[(f32, bool)]) {
+        let mut near: Vec<(f32, usize)> = self.all.iter().enumerate().filter(|(_, b)| self.kinds[b.kind].folk.is_some()).map(|(k, b)| (b.at.distance(eye) - if b.twin.is_some() { 3.0 } else { 0.0 }, k)).collect();
+        near.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut taken = vec![0usize; self.kinds.len()];
+        for (off, k) in near {
+            let b = &mut self.all[k];
+            let f = self.kinds[b.kind].folk.as_mut().unwrap();
+            let gone = b.fallen.is_some_and(|t| t > LIES + 3.0);
+            if off > WHOLE || taken[b.kind] >= EACH || gone {
+                if let Some(t) = b.twin.take() {
+                    f.twins[t].0 = None;
+                }
+                continue;
+            }
+            taken[b.kind] += 1;
+        }
+        for (k, b) in self.all.iter_mut().enumerate() {
+            let kind = &mut self.kinds[b.kind];
+            let Some(f) = kind.folk.as_mut() else { continue };
+            let wants = b.at.distance(eye) < WHOLE - 3.0 && b.fallen.is_none();
+            if b.twin.is_none() && wants {
+                if let Some(i) = f.twins.iter().position(|t| t.0.is_none()) {
+                    f.twins[i].0 = Some(k);
+                    if let Ok(mut h) = f.hero.twin(b.step) {
+                        h.take_over(b.step, b.speed > 0.2);
+                        f.twins[i].1 = h;
+                        b.twin = Some(i);
+                    } else {
+                        f.twins[i].0 = None;
+                    }
+                }
+            }
+            let Some(act) = b.twin.and_then(|t| f.twins[t].1.acting.as_mut()) else { continue };
+            let (blow, up) = was[k];
+            act.ready = b.angry;
+            // (the blow begun so that it lands when the harm does)
+            let begin = (LAND - act.lands()).max(0.01);
+            if b.fallen.is_some() {
+                if up {
+                    act.fall();
+                }
+                continue;
+            }
+            if b.flinched <= dt * 1.5 {
+                act.hit(false);
+            } else if blow < begin && b.blow >= begin {
+                act.strike();
+            }
+            // its own steps carry it, but not into whoever it's striking
+            if act.striking() {
+                let d = act.drive * f.scale * b.size;
+                let ahead = Vec3::new(b.yaw.cos(), b.yaw.sin(), 0.0);
+                b.at += ahead * d.z.max(0.0) * dt * 0.5;
+            }
+        }
+        // (dead ones that rise again elsewhere give theirs up above; the rest move, a few to a thread)
+        let speeds: Vec<(f32, f32)> = self.all.iter().map(|b| (if b.fallen.is_some() { 0.0 } else { b.speed }, b.size)).collect();
+        let mut moving: Vec<(&mut Hero, f32)> = Vec::new();
+        for f in self.kinds.iter_mut().filter_map(|k| k.folk.as_mut()) {
+            let scale = f.scale;
+            moving.extend(f.twins.iter_mut().filter_map(|(who, h)| who.map(|k| (h, speeds[k].0 / scale))));
+        }
+        if !moving.is_empty() {
+            let each = moving.len().div_ceil(std::thread::available_parallelism().map(|n| n.get().min(8)).unwrap_or(4)).max(1);
+            std::thread::scope(|s| {
+                for group in moving.chunks_mut(each) {
+                    s.spawn(move || group.iter_mut().for_each(|(h, speed)| h.step(dt, *speed, 0.0)));
+                }
+            });
+        }
+    }
+
     pub fn count(&self) -> (usize, usize) {
         (self.all.len(), self.kinds.len())
     }
@@ -297,6 +523,7 @@ impl Horde {
     /// Everyone moves on by `dt`: those who wander pick a spot, walk to it, and stand a while.
     pub fn step(&mut self, dt: f32, player: Option<Vec3>, eye: Vec3, ground: &dyn Fn(Vec3) -> f32) {
         let mut roused: Vec<Vec3> = Vec::new();
+        let was: Vec<(f32, bool)> = self.all.iter().map(|b| (b.blow, b.fallen.is_none_or(|t| t <= 0.0))).collect();
         let crowding: Vec<(Vec2, f32)> = if self.fights { self.all.iter().map(|b| if b.angry && b.fallen.is_none() { (b.at.truncate(), self.kinds[b.kind].round * b.size) } else { (Vec2::splat(1e9), 0.0) }).collect() } else { Vec::new() };
         // two go for the player at a time (one of them already at it, first), the rest wait their turn round about
         let mut turn: Vec<(f32, usize)> = player.filter(|_| self.fights).map(|p| self.all.iter().enumerate().filter(|(_, b)| b.angry && b.fallen.is_none()).map(|(k, b)| (b.at.truncate().distance(p.truncate()) - self.kinds[b.kind].round * b.size - if b.blow > 0.0 { 6.0 } else { 0.0 }, k)).collect()).unwrap_or_default();
@@ -433,6 +660,14 @@ impl Horde {
             b.at += Vec3::new(b.yaw.cos(), b.yaw.sin(), 0.0) * go;
             b.step = (b.step + go / (kind.stride * b.size).max(0.05)).fract();
             b.breath = (b.breath + dt * hearth_render::crowd::BAKE_FPS / kind.clips[0].frames.max(1) as f32).fract();
+            // (somebody on two legs is never stood inside of)
+            if let Some(p) = player.filter(|p| kind.folk.is_some() && (p.z - b.at.z).abs() < 2.0) {
+                let apart = (b.at - p).truncate();
+                let least = kind.round * b.size + 0.34;
+                if apart.length() < least {
+                    b.at += (apart.normalize_or(Vec2::X) * (least - apart.length()) * (dt * 12.0).min(1.0)).extend(0.0);
+                }
+            }
             let turned = (b.yaw - yaw0 + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI;
             b.play(kind, dt, turned / dt.max(1e-4));
             if !b.floor && (off < FAR * 1.5 || b.at.z == 0.0) {
@@ -446,6 +681,7 @@ impl Horde {
                 b.blow = -1.0;
             }
         }
+        self.whole(dt, eye, &was);
     }
 
     /// Everything in front of `at` (looking `yaw`) within `reach` is struck, `half` radians either side.
@@ -498,7 +734,8 @@ impl Horde {
                 continue;
             }
             let (f, s) = (Vec2::new(b.yaw.cos(), b.yaw.sin()), Vec2::new(-b.yaw.sin(), b.yaw.cos()));
-            let (long, wide) = (r * 0.72 + 0.28, r * 0.30 + 0.32);
+            // (one on two legs is as wide as it's long)
+            let (long, wide) = if self.kinds[b.kind].folk.is_some() { (r + 0.30, r + 0.30) } else { (r * 0.72 + 0.28, r * 0.30 + 0.32) };
             let q = Vec2::new(d.dot(f) / long, d.dot(s) / wide);
             let l = q.length();
             if l < 1.0 {
@@ -560,7 +797,7 @@ impl Horde {
             if off > FAR * big || off > 8.0 + kind.round * 2.0 && d.dot(ahead) < off * 0.40 {
                 continue;
             }
-            if b.whole_drawn(kind, off) {
+            if b.twin.is_some() || b.whole_drawn(kind, off) {
                 continue;
             }
             let (clip, through) = if b.speed > 0.12 { (&kind.clips[1], b.step) } else { (&kind.clips[0], b.breath) };
@@ -584,14 +821,20 @@ impl Horde {
                 let over = k * k * 1.5;
                 place = Mat4::from_translation(Vec3::Z * (kind.tall * b.size * 0.16 * over.sin() - (t - LIES).max(0.0) * kind.tall * b.size * 0.6)) * place * Mat4::from_rotation_y(over);
             }
-            let place = place * Mat4::from_scale(Vec3::splat(b.size));
-            self.places[b.kind][usize::from(off > FINE * big)].push(crowd_place(place, clip, 0.0, through * clip.frames as f32 / hearth_render::crowd::BAKE_FPS));
+            let mut place = place * Mat4::from_scale(Vec3::splat(b.size));
+            if let Some(f) = &kind.folk {
+                place = place * Mat4::from_scale(Vec3::splat(f.scale)) * f.hero.upright();
+            }
+            self.places[b.kind][usize::from(off > FINE * big)].push({
+                let m = crowd_place(place, clip, 0.0, through * clip.frames as f32 / hearth_render::crowd::BAKE_FPS);
+                if kind.folk.is_some() { hearth_render::crowd::of_person(m, 0) } else { m }
+            });
         }
         for (k, p) in self.kinds.iter().zip(&self.places) {
-            for (draw, places) in k.draws.iter().zip(p).filter(|(_, p)| !p.is_empty()) {
+            for (draws, places) in k.draws.iter().zip(p).filter(|(_, p)| !p.is_empty()) {
                 let first = out.places.len() as u32;
                 out.places.extend_from_slice(places);
-                out.draws.push(CrowdOf { first, count: places.len() as u32, ..*draw });
+                out.draws.extend(draws.iter().map(|d| CrowdOf { first, count: places.len() as u32, ..*d }));
             }
         }
     }

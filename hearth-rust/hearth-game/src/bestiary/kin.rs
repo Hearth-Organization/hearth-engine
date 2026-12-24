@@ -1,0 +1,149 @@
+//! The monsters with a person's shape and a face of their own (orcs, goblins, kobolds, lizardfolk, skeletons, living
+//! armour): they stand on the same body as everyone else with a monster's head, tail or bones on it
+//! (`hearth_charmaker::beast`), so they wear what people wear. This says which parts, what build, and what each one of a
+//! kind has on and in hand: no two alike, better the higher they've risen.
+
+use super::Form;
+use crate::creator::slot;
+use crate::folk::Dice;
+
+/// What a form's body is made of.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Kin {
+    /// The parts' file (`<parts>.glb`), and the build for a man's body and a woman's.
+    pub parts: &'static str,
+    pub man: &'static str,
+    pub woman: &'static str,
+    pub skin: u32,
+    /// Whether there are women among them that show it.
+    pub women: bool,
+}
+
+const WOMAN: &str = "height=1.10,head=0.900,neck=1.050,legs=1.100,shoulders=1.060,waist=0.950,bust=0.95";
+
+/// Which of them a form is, if any.
+pub fn kin(f: &Form) -> Option<Kin> {
+    if !matches!(f.body.as_str(), "humanoid" | "small-humanoid" | "skeleton") {
+        return None;
+    }
+    let name = f.name.to_ascii_lowercase();
+    let has = |l: &[&str]| l.iter().any(|w| name.contains(w));
+    let of = |parts, man, woman, skin, women| Some(Kin { parts, man, woman, skin, women });
+    match f.track.as_str() {
+        _ if has(&["oni", "bugbear", "ogre", "troll", "rider"]) => None,
+        "Orc" | "Bloodrite" => of("orc", "height=1.10,head=0.98,neck=0.95,neck_width=1.30,legs=1.00,shoulders=1.34,chest=1.25,waist=1.20,hips=1.05,bust=0.6,muscle=1.30,arm_thickness=1.30,hands=1.20,feet=1.15,thighs=1.15", "height=1.24,head=0.95,neck=0.98,neck_width=1.15,legs=1.05,shoulders=1.24,chest=1.12,waist=1.12,hips=1.06,bust=1.0,muscle=1.25,arm_thickness=1.22,hands=1.15,feet=1.1,thighs=1.1", 0x7b8a5a, true),
+        "Tribe" | "Hob" | "Hex" | "Knife" => of("goblin", "height=0.80,head=1.20,neck=0.90,legs=0.86,shoulders=1.02,chest=0.95,waist=0.95,hips=0.92,bust=0.6,arms=1.12,hands=1.25,feet=1.2,arm_thickness=0.95", WOMAN, 0x647f5e, false),
+        "Tunnels" => of("kobold", "height=0.84,head=1.12,neck=0.90,neck_width=1.15,legs=0.88,shoulders=1.18,chest=1.10,waist=1.15,bust=0.6,muscle=1.2,arm_thickness=1.2,hands=1.2,feet=1.2", WOMAN, 0x76835a, false),
+        "Lizard" | "Scale" => of("lizardman", "height=1.06,neck=1.10,neck_width=1.20,legs=1.04,shoulders=1.22,chest=1.10,hips=0.95,bust=0.6,muscle=1.20,arm_thickness=1.12", WOMAN, 0x54705a, false),
+        "Bone" => of("skeleton", "height=1.02,head=0.95,legs=1.06,shoulders=1.10,bust=0.6", WOMAN, 0x6fa3a4, false),
+        _ if has(&["cursed armor", "living armor", "knight shell"]) => of("living-armor", "height=1.10,head=0.96,neck=0.95,legs=1.06,shoulders=1.28,chest=1.18,waist=1.02,hips=0.96,bust=0.6", WOMAN, 0x1c1f38, false),
+        _ => None,
+    }
+}
+
+/// What one of them has on (names from `hearth_charmaker::garments`), in hand (`weapons/<name>.glb`), and their colours.
+#[derive(Clone, Debug)]
+pub struct Gear {
+    pub wears: Vec<String>,
+    pub weapon: &'static str,
+    pub colors: Vec<(u8, u32)>,
+}
+
+/// The armour's designs that suit monsters: rough ones, and dark or rich ones for those who lead.
+const ROUGH: [u32; 5] = [1, 3, 5, 12, 11];
+const RICH: [u32; 3] = [18, 4, 12];
+/// (cloth, second, trousers, shoes): hides, soot, old blood, moss, dust.
+const DYES: [[u32; 4]; 8] = [[0x5a4632, 0x9a8868, 0x3a3630, 0x3e2c1e], [0x6c2e28, 0x40383a, 0x2e2a2c, 0x3a281c], [0x46503a, 0x6a5a3a, 0x3a322a, 0x46321f], [0x3c3a44, 0x6e2f2a, 0x2a282c, 0x30241c], [0x7a5a34, 0x3c4c40, 0x40382e, 0x4a3420], [0x34485a, 0x7e7466, 0x322e2a, 0x3a2a1e], [0x4a3a52, 0x5e5648, 0x2c2830, 0x2e221a], [0x8a8272, 0x54402c, 0x34302c, 0x40301f]];
+
+/// The `which`th one of a form's gear.
+pub fn gear(f: &Form, k: &Kin, which: usize) -> Gear {
+    let mut seed = 0xcbf2_9ce4_8422_2325u64;
+    f.id.bytes().for_each(|b| seed = (seed ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    let d = &mut Dice::new(seed ^ (which as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let name = f.name.to_ascii_lowercase();
+    let has = |l: &[&str]| l.iter().any(|w| name.contains(w));
+    let mage = has(&["shaman", "seer", "witch", "priest", "speaker", "sage", "mother", "weaver", "caller", "hexer", "keeper", "mystic", "elder", "herald", "lich"]);
+    let lord = !mage && has(&["captain", "boss", "chief", "lord", "king", "emperor", "champion", "general", "marshal", "commander", "blade"]);
+    let soldier = !mage && !lord && has(&["warrior", "soldier", "guard", "knight", "spearmaster", "veteran", "armor", "shell", "warden", "hobgoblin"]);
+    let of = |d: &mut Dice, l: &[u32]| l[(d.unit() * l.len() as f32) as usize % l.len()];
+    let n = |d: &mut Dice, most: f32| 1 + (d.unit() * most) as u32;
+    let bare = k.parts == "skeleton" && f.stage < 3;
+    let mut wears = Vec::new();
+    if mage {
+        wears.extend([format!("robes{}", n(d, 30.0)), "belts4".into(), format!("boots{}", of(d, &[9, 1, 5]))]);
+        if d.unit() < 0.5 {
+            wears.push(format!("cloaks{}", n(d, 12.0)));
+        }
+    } else if lord || soldier {
+        let s = of(d, if lord { &RICH } else { &ROUGH });
+        wears.extend(["mail", "cuirass", "vambraces", "greaves", "belts", "boots"].iter().map(|p| format!("{p}{s}")));
+        wears.push(format!("pants{s}t"));
+        if lord || d.unit() < 0.75 {
+            wears.push(format!("pauldrons{s}"));
+        }
+        if lord || d.unit() < 0.7 {
+            wears.push(format!("helms{s}"));
+        }
+        if lord {
+            wears.push(format!("cloaks{}", n(d, 12.0)));
+        }
+    } else {
+        // raiders, brawlers, the young: a vest over a tunic, trousers, a piece or two of somebody else's armour
+        if !bare {
+            wears.push(format!("tunics{}", n(d, 40.0)));
+            wears.push(format!("vests{}", n(d, 20.0)));
+        }
+        wears.push("belts4".into());
+        if d.unit() < 0.7 {
+            wears.extend([format!("pants{}t", n(d, 30.0)), format!("boots{}", of(d, &[9, 1, 5]))]);
+        } else {
+            wears.extend([format!("pants{}", n(d, 30.0)), "boots4".into()]);
+        }
+        let s = of(d, &ROUGH);
+        for (p, often) in [("pauldrons", 0.45), ("vambraces", 0.6), ("helms", 0.3)] {
+            if !bare && f.stage > 1 && d.unit() < often {
+                wears.push(format!("{p}{s}"));
+            }
+        }
+    }
+    let arms: &[&'static str] = match k.parts {
+        _ if mage => &["staff"],
+        "orc" if lord || has(&["berserker"]) => &["greataxe"],
+        "orc" => &["axe", "cleaver", "club"],
+        "goblin" if has(&["sneak", "cutthroat", "assassin", "knife", "shadow"]) => &["dagger"],
+        "goblin" if lord || soldier => &["cleaver", "axe"],
+        "goblin" => &["club", "dagger", "spear"],
+        "kobold" => &["pick", "spear"],
+        "lizardman" => &["spear"],
+        _ => &["sword"],
+    };
+    let c = DYES[(d.unit() * DYES.len() as f32) as usize % DYES.len()];
+    Gear { wears, weapon: arms[which % arms.len()], colors: vec![(slot::SKIN, k.skin), (slot::HAIR, 0x1c1814), (slot::EYES, 0xa03028), (slot::CLOTH, c[0]), (slot::SECOND, c[1]), (slot::BOTTOM, c[2]), (slot::SHOES, c[3])] }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn everyone_is_dressed_armed_and_not_all_alike() {
+        let form = |name: &str, track: &str, stage: u32| Form { id: name.to_lowercase().replace(' ', "-"), name: name.into(), family: String::new(), track: track.into(), stage, body: if track == "Bone" { "skeleton" } else { "humanoid" }.into(), size_ft: 6.0 };
+        for (name, track, stage, parts) in [("Orc Raider", "Orc", 3, "orc"), ("Orc Warrior", "Orc", 4, "orc"), ("Orc Captain", "Orc", 7, "orc"), ("Orc Shaman", "Bloodrite", 2, "orc"), ("Goblin Scrapper", "Tribe", 2, "goblin"), ("Kobold Miner", "Tunnels", 3, "kobold"), ("Lizardman Hunter", "Lizard", 2, "lizardman"), ("Skeleton Soldier", "Bone", 3, "skeleton"), ("Skeleton", "Bone", 1, "skeleton")] {
+            let f = form(name, track, stage);
+            let k = kin(&f).unwrap();
+            assert_eq!(k.parts, parts);
+            let all: Vec<Gear> = (0..4).map(|i| gear(&f, &k, i)).collect();
+            for g in &all {
+                for w in &g.wears {
+                    assert!(hearth_charmaker::garments::item(w).is_some(), "{name}: no {w}");
+                }
+                assert!(g.wears.iter().any(|w| w.starts_with("pants") || w.starts_with("robes")) && g.wears.iter().any(|w| w.starts_with("boots")), "{name} isn't dressed: {:?}", g.wears);
+                // (only bones go without something on top)
+                assert!(parts == "skeleton" || g.wears.iter().any(|w| ["tunics", "mail", "robes"].iter().any(|t| w.starts_with(t))), "{name}: {:?}", g.wears);
+            }
+            assert!(all.windows(2).any(|w| w[0].wears != w[1].wears), "every {name} wears the same");
+            assert_eq!(gear(&f, &k, 1).wears, all[1].wears);
+        }
+        assert!(kin(&form("Red Oni", "Orc", 12)).is_none() && kin(&form("Wolf Rider", "Tribe", 5)).is_none() && kin(&form("Slime Maiden", "Jelly", 11)).is_none());
+    }
+}

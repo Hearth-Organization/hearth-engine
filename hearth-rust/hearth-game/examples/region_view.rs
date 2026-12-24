@@ -5015,7 +5015,13 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         }
     }
     if !monsters.is_empty() && std::env::var("MONSTERS").as_deref() != Ok("0") {
-        match forms.clone().and_then(|f| monsters::Horde::gather(&mut r, &f, [path.parent().unwrap_or(std::path::Path::new(".")).join("monsters"), std::path::PathBuf::from(std::env::var("MONSTER_ART").unwrap_or_default())].iter().find(|p| p.is_dir()).map(|p| p.as_path()), std::mem::take(&mut monsters))) {
+        // (monster people wear people's clothes: from the wardrobe's bodies and the folder of their own parts)
+        let near = path.parent().unwrap_or(std::path::Path::new("."));
+        let maker = std::env::var("PEOPLE").ok().and_then(|w| {
+            let parts = [near.join("folk"), near.join("../folk"), std::path::PathBuf::from("folk")].into_iter().find(|p| p.join("weapons").is_dir())?;
+            Some(monsters::Maker { wardrobe: w.into(), parts, motion: std::env::var("MOTION").unwrap_or("../motion".into()).into() })
+        });
+        match forms.clone().and_then(|f| monsters::Horde::gather(&mut r, &f, [path.parent().unwrap_or(std::path::Path::new(".")).join("monsters"), std::path::PathBuf::from(std::env::var("MONSTER_ART").unwrap_or_default())].iter().find(|p| p.is_dir()).map(|p| p.as_path()), maker.as_ref(), std::mem::take(&mut monsters))) {
             Ok(h) => {
                 let (n, k) = h.count();
                 eprintln!("{n} monsters of {k} forms ({:.0} s)", t0.elapsed().as_secs_f32());

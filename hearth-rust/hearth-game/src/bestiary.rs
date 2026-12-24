@@ -8,6 +8,7 @@
 mod folk;
 mod kinds;
 pub mod art;
+pub mod kin;
 mod paint;
 mod person;
 mod small;

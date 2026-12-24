@@ -1420,6 +1420,18 @@ impl Hero {
         Ok(file)
     }
 
+    /// The turn that stands her up and faces her -y, where the crowd's copies are placed.
+    pub fn upright(&self) -> Mat4 {
+        self.built.upright
+    }
+
+    /// How tall a finished character stands (metres), to the top of its head bone and a head over it.
+    pub fn stands(file: &ModelFile) -> f32 {
+        let world = hearth_charmaker::hair_parts::rest_world(file);
+        let at = |b: &str| file.humanoid.iter().find(|(n, _)| n == b).map(|(_, n)| world[*n].w_axis.y);
+        at("head").map_or(1.7, |h| h + (h - at("neck").unwrap_or(h - 0.1)).max(0.08) * 1.9)
+    }
+
     pub fn from_model(r: &mut Renderer, file: ModelFile, c: &Character) -> Result<Hero, String> {
         let built = stand(r, file, &c.hidden.iter().cloned().collect(), Look::Anime, &mut Default::default());
         Hero::of(built)
@@ -1481,6 +1493,8 @@ impl Hero {
         let copy = Live { springs: crate::vrm::Springs::new(&live.file, &live.pose), rest: live.rest.clone(), pose: live.pose.clone(), moved: live.moved, skins: live.skins.clone(), still_nodes: live.still_nodes.clone(), hips: live.hips, chest: live.chest, spine: live.spine, wings: live.wings.clone(), time: begin * 40.0, last_spin: None, file };
         let mut h = Hero::of(Built { parts: self.built.parts.clone(), names: self.built.names.clone(), small: self.built.small.clone(), simpler: self.built.simpler.clone(), still: self.built.still.clone(), upright: self.built.upright, gpu: Default::default(), live: Some(copy), head: self.built.head })?;
         h.phase = begin;
+        h.acting = self.acting.as_ref().map(|a| crate::moves::Acting::sharing(a.moves()));
+        h.blade = self.blade;
         Ok(h)
     }
 
@@ -1698,7 +1712,7 @@ mod tests {
     fn a_character_saves_and_loads_the_same() {
         let body = shape::Body { height: 1.05, bust: 1.1, ..shape::Body::default() };
         let f = face::Face { ear_point: 1.0, ..face::Face::default() };
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec(), outfit: String::new(), makeup: String::new(), extras: String::new(), hidden: Vec::new(), held: String::new() };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec(), outfit: String::new(), makeup: String::new(), extras: String::new(), hidden: Vec::new(), held: String::new(), ..Default::default() };
         let text = serde_json::to_string(&c).unwrap();
         let back: Character = serde_json::from_str(&text).unwrap();
         assert_eq!(back, c);
@@ -1732,7 +1746,7 @@ mod tests {
 
     #[test]
     fn a_card_carries_its_character() {
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into(), outfit: String::new(), makeup: String::new(), extras: String::new(), hidden: vec!["Shoes".into()], held: String::new() };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into(), outfit: String::new(), makeup: String::new(), extras: String::new(), hidden: vec!["Shoes".into()], held: String::new(), ..Default::default() };
         let px = vec![200u8; 4 * 4 * 4];
         let bytes = card_bytes(&px, 4, 4, &c).unwrap();
         assert!(image::load_from_memory(&bytes).is_ok());

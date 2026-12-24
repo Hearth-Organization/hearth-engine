@@ -203,7 +203,7 @@ enum Doing {
 
 /// What a character is doing now, and the pose it gives.
 pub struct Acting {
-    moves: Moves,
+    moves: std::sync::Arc<Moves>,
     doing: Doing,
     t: f32,
     again: bool,
@@ -227,6 +227,11 @@ const QUICK: [(f32, f32); BLOWS] = [(1.0, 1.15), (1.05, 1.15), (1.1, 1.25)];
 
 impl Acting {
     pub fn new(moves: Moves) -> Acting {
+        Acting::sharing(moves.into())
+    }
+
+    /// Another's moves, done by themselves.
+    pub fn sharing(moves: std::sync::Arc<Moves>) -> Acting {
         Acting { moves, doing: Doing::Going, t: 0.0, again: false, landed: None, from: None, since: 9.0, now: None, phase: 0.0, speed: 0.0, ready: false, guard: 0.0, idle: 0.0, drive: Vec3::ZERO }
     }
 
@@ -244,6 +249,15 @@ impl Acting {
             Doing::Blow(_) => self.again = true,
             _ => {}
         }
+    }
+
+    pub fn moves(&self) -> std::sync::Arc<Moves> {
+        self.moves.clone()
+    }
+
+    /// How long after `strike` its first blow lands (seconds).
+    pub fn lands(&self) -> f32 {
+        self.moves.get(BLOW[0].0).lands / QUICK[0].0
     }
 
     /// A roll the way she faces. False when she can't just now.
