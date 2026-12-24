@@ -20,6 +20,8 @@ mod play;
 mod people;
 #[path = "region_parts/monsters.rs"]
 mod monsters;
+#[path = "region_parts/talk.rs"]
+mod talk;
 #[path = "region_parts/herd.rs"]
 mod herd;
 #[path = "region_parts/plants.rs"]
@@ -2174,7 +2176,7 @@ impl Ground {
         // at the water: pebbles and wet ground
         if let Some(level) = l.water_level_near(x, y) {
             let above = l.height(x, y) - level;
-            let peb = (1.0 - (above / 1.4).clamp(0.0, 1.0)) as f32 * rest;
+            let peb = (1.0 - (above / 0.7).clamp(0.0, 1.0)) as f32 * rest;
             w[PEBBLES] = peb;
             rest -= peb;
         }
@@ -2493,7 +2495,9 @@ impl Grower {
     fn tuft(&self, x: f64, y: f64, d: f32) -> Option<(usize, Mat4)> {
         let (land, ground, lk) = (&*self.land, &*self.ground, &*self.lk);
         let cov = land.cover.as_ref()?;
-        if self.occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) || land.water_level_near(x, y).map(|l| land.height(x, y) < l + 1.2).unwrap_or(false) || land.lava_heat(x, y) > 0.12 {
+        // (how far over the water beside it, if there's any)
+        let over = land.water_level_near(x, y).map(|l| land.height(x, y) - l);
+        if self.occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) || over.is_some_and(|o| o < 0.16) || land.lava_heat(x, y) > 0.12 {
             // (a bare strip of bank: no blades standing up through the water or its foam)
             return None;
         }
@@ -2516,6 +2520,17 @@ impl Grower {
                 // thinner and shorter right at the water's edge, thick and tall a little way up the bank
                 let up = ((land.height(x, y) - l - 0.5) / 0.6).clamp(0.0, 1.0) as f32;
                 (if hash(x as i64, y as i64, 243) < 0.3 { 4 } else { 0 }, 0.35 + 0.5 * up, 0.7 + 0.9 * up + hash((x * 3.0) as i64, (y * 3.0) as i64, 247) * 0.9)
+            }
+            _ => (kind, amount, tall),
+        };
+        // down a bank to the water: thick short grass, and stands of reeds at its edge
+        let (kind, amount, tall) = match over {
+            Some(o) if o < 1.3 && marsh.is_none() && kind != 1 && !lk.desert => {
+                if o < 0.55 && fbm(x / 7.0, y / 7.0, 263, 2) > 0.52 {
+                    (if hash(x as i64, y as i64, 243) < 0.25 { 4 } else { 0 }, 0.9, 0.95 + hash((x * 3.0) as i64, (y * 3.0) as i64, 247) * 0.7)
+                } else {
+                    (kind, amount.max(0.55 + 0.3 * o as f32), tall * (0.6 + 0.3 * o as f32))
+                }
             }
             _ => (kind, amount, tall),
         };

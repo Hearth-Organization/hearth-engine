@@ -679,10 +679,15 @@ fn vs_main(v: VIn) -> VOut {
     var o: VOut;
     let b = skin_matrix(v);
     let place = copy_place(v);
-    var w = place * object.model * b * vec4<f32>(v.pos, 1.0);
+    // (its shape first, about its own middle, and only then out to where it stands: a mile or two from the world's middle
+    // the numbers are too coarse to tell a coat from its lining, so what's seen is worked out from the camera, not from there)
+    let whole = place * object.model;
+    let shape = (whole * vec4<f32>((b * vec4<f32>(v.pos, 1.0)).xyz, 0.0)).xyz;
+    let stands = vec4<f32>(shape + whole[3].xyz, 1.0);
+    var w = stands;
     // Grass, crops and trees sway in the wind: more the higher up (from the copy's foot), each copy in its own time.
     if (object.motion.x > 0.0) {
-        let foot = (place * object.model)[3].xyz;
+        let foot = whole[3].xyz;
         let up = max(w.z - foot.z, 0.0);
         let gust = 0.65 + 0.35 * sin(frame.wind.w * 1.7 + foot.x * 0.37 + foot.y * 0.53) + 0.15 * sin(frame.wind.w * 4.3 + foot.x * 1.3);
         w = vec4<f32>(w.xy + frame.wind.xy * object.motion.x * up * up * gust, w.z, w.w);
@@ -696,7 +701,8 @@ fn vs_main(v: VIn) -> VOut {
         w = vec4<f32>(w.xyz + n * (hgt - 1.0) * object.relief.x, 1.0);
     }
     o.world = w.xyz;
-    o.clip = frame.view_proj * w;
+    let from_eye = shape + (whole[3].xyz - frame.camera.xyz) + (w.xyz - stands.xyz);
+    o.clip = frame.view_proj * vec4<f32>(from_eye, 0.0) + frame.view_proj * vec4<f32>(frame.camera.xyz, 1.0);
     // (lying on another surface: only its depth is nearer, not its place in the picture)
     o.clip.z += (o.clip.z - o.clip.w) * object.ground_z.z;
     o.normal = wn;
@@ -704,7 +710,7 @@ fn vs_main(v: VIn) -> VOut {
     o.who = u32(max(v.i3.w - 0.5, 0.0));
     o.now_clip = frame.plain_view_proj * w;
     let was = place * object.prev_model * b * vec4<f32>(v.pos, 1.0);
-    o.was_clip = frame.prev_view_proj * vec4<f32>(was.xyz + (w.xyz - (place * object.model * b * vec4<f32>(v.pos, 1.0)).xyz), 1.0);
+    o.was_clip = frame.prev_view_proj * vec4<f32>(was.xyz + (w.xyz - stands.xyz), 1.0);
     return o;
 }
 

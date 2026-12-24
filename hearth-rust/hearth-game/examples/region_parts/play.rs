@@ -321,6 +321,9 @@ struct Play {
     /// Her crowns, and what she's just found (and how long ago).
     purse: u32,
     found: (u32, f32),
+    /// What people say; who she's talking to and since when.
+    talk: crate::talk::Talk,
+    with: (String, f32),
 }
 
 impl Play {
@@ -598,7 +601,13 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
     }
     w.insert_resource(WholeScene(scene));
     let purse = trip.purse;
-    w.insert_resource(Play { hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0) });
+    let talk = {
+        let stem = trip.file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let regions = std::path::PathBuf::from(std::env::var("REGIONS").unwrap_or("all".into()));
+        let land = std::fs::read_to_string(&trip.file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["continent"].as_str().map(str::to_string)).unwrap_or_default();
+        crate::talk::Talk::read(&regions.join("voices/lines.json"), &land, &stem)
+    };
+    w.insert_resource(Play { hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0) });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -681,6 +690,8 @@ fn system(w: &mut World) {
             p.purse += gold;
             p.found = (gold, 0.0);
         }
+    } else if use_it && !p.menu && (match &mut p.place { Place::Under(b) => b.turn(p.at), _ => false }) {
+        // (a way somewhere else on the floor stands open now)
     } else if let Some((to, _)) = p.way().filter(|_| use_it && !p.menu && p.herd.ridden.is_none()) {
         p.trip.through(&to, p.fight.health, p.purse, [p.at.x as f64 / crate::FT, p.at.y as f64 / crate::FT]);
     } else if use_it && !p.menu {
@@ -1204,7 +1215,7 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
         }
     }
     // a door to go through, a horse to get on
-    if let Some(says) = w.resource::<Play>().and_then(|p| if p.fight.down.is_some() || p.herd.ridden.is_some() { None } else { p.chest().map(|_| "E: open the chest".to_string()).or(p.way().map(|w| w.1)).or(p.herd.mountable(p.at).map(|_| "E: ride".into())) }) {
+    if let Some(says) = w.resource::<Play>().and_then(|p| if p.fight.down.is_some() || p.herd.ridden.is_some() { None } else { p.chest().map(|_| "E: open the chest".to_string()).or(match &p.place { Place::Under(b) => b.says(p.at), _ => p.way().map(|w| w.1) }).or(p.herd.mountable(p.at).map(|_| "E: ride".into())) }) {
         egui::Area::new(egui::Id::new("ride")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
             egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
                 ui.label(egui::RichText::new(says).size(26.0).color(egui::Color32::from_rgb(255, 240, 210)));
@@ -1213,8 +1224,15 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
         return;
     }
     // whoever she's looking at: their name and what they do
-    if let Some(who) = w.resource::<Play>().and_then(|p| p.folk.facing(p.at, p.yaw)) {
-        let says = who.talk((t / 7.0) as usize).to_string();
+    if let Some(p) = w.resource_mut::<Play>() {
+        // (a new talk starts from hello)
+        let name = p.folk.facing(p.at, p.yaw).map(|w| w.name.clone()).unwrap_or_default();
+        if name != p.with.0 {
+            p.with = (name, t);
+        }
+    }
+    if let Some((p, who)) = w.resource::<Play>().and_then(|p| Some((p, p.folk.facing(p.at, p.yaw)?))) {
+        let says = p.talk.says(who, ((t - p.with.1) / 6.5).max(0.0) as usize, p.fight.health < WHOLE * 0.35, false);
         let (name, does) = (who.name.clone(), format!("{} {}", if who.people == hearth_game::folk::People::Human { "" } else { who.people.name() }, who.trade).trim().to_string());
         egui::Area::new(egui::Id::new("who")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
             egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {

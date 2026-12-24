@@ -474,7 +474,9 @@ impl GroundCuts {
         }
         let cell = self.cell.max(0.05);
         // a voxel past the hole on every side, so the surface reaches all the way to its edge
-        let (x0, y0, x1, y1) = (hole[0] - cell, hole[1] - cell, hole[2] + cell, hole[3] + cell);
+        // (on the same grid wherever it starts, across and up: two pieces made on their own meet without a gap)
+        let snap = |v: f32| (v / cell + 0.001).floor() * cell;
+        let (x0, y0, x1, y1) = (snap(hole[0] - cell), snap(hole[1] - cell), hole[2] + cell, hole[3] + cell);
         let (nx, ny) = (((x1 - x0) / cell).ceil() as usize + 1, ((y1 - y0) / cell).ceil() as usize + 1);
         let ground_grid: Vec<f32> = (0..ny).flat_map(|y| (0..nx).map(move |x| (x, y))).map(|(x, y)| ground(x0 + x as f32 * cell, y0 + y as f32 * cell)).collect();
         let (glo, ghi) = ground_grid.iter().fold((f32::MAX, f32::MIN), |(a, b), &g| (a.min(g), b.max(g)));
@@ -493,7 +495,7 @@ impl GroundCuts {
             zlo = zlo.max(b[2]);
             zhi = zhi.min(b[5]);
         }
-        let lo = Vec3::new(x0, y0, zlo - cell * 3.0);
+        let lo = Vec3::new(x0, y0, snap(zlo - cell * 3.0));
         let nz = ((zhi + cell * 3.0 - lo.z) / cell).ceil() as usize + 1;
         if nx * ny * nz > 16_000_000 {
             return None;

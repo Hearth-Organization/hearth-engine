@@ -252,6 +252,17 @@ struct Way {
     facing: f32,
     #[serde(default, alias = "from")]
     to: String,
+    #[serde(default)]
+    what: String,
+    /// Shut till this is done somewhere else on the floor.
+    #[serde(default)]
+    opened_by: Option<Opener>,
+}
+#[derive(Deserialize, Clone)]
+struct Opener {
+    #[serde(default)]
+    what: String,
+    at: [f32; 3],
 }
 #[derive(Deserialize, Clone)]
 pub struct Floor {
@@ -614,6 +625,14 @@ impl Floor {
     /// Every way in and down: where, where to, whether it goes down, which way it faces (radians).
     pub fn ways(&self) -> impl Iterator<Item = (Vec3, &str, bool, f32)> + '_ {
         self.way_in.iter().map(|w| (w, false)).chain(self.ways_down.iter().map(|w| (w, true))).map(|(w, down)| (Vec3::from(w.at), w.to.as_str(), down, w.facing.to_radians()))
+    }
+    /// The ways down that are shut: which, what opens it, and where that is.
+    pub fn locks(&self) -> impl Iterator<Item = (Vec3, &str, Vec3)> + '_ {
+        self.ways_down.iter().filter_map(|w| w.opened_by.as_ref().map(|o| (Vec3::from(w.at), o.what.as_str(), Vec3::from(o.at))))
+    }
+    /// What the way down at a spot is called.
+    pub fn called(&self, at: Vec3) -> &str {
+        self.ways_down.iter().find(|w| Vec3::from(w.at) == at).map_or("", |w| w.what.as_str())
     }
     /// Somewhere to stand when no way in is marked.
     pub fn first_view(&self) -> (Vec3, f32) {

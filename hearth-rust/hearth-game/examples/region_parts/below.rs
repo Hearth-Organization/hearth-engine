@@ -37,6 +37,8 @@ pub struct Below {
     pictures: Pictures,
     pub changed: bool,
     chests: Vec<Chest>,
+    /// The shut ways she's opened (where each is).
+    opened: Vec<Vec3>,
     /// A chest: its body, its bands, its lid, the lid's bands, the gold in it.
     parts: Vec<Object>,
 }
@@ -77,7 +79,7 @@ impl Below {
                 }
             });
         }
-        let mut b = Below { floor, cuts, near: Mutex::default(), pieces: HashMap::new(), asked: HashSet::new(), ask, made: Mutex::new(made), ready: Vec::new(), pictures: Pictures::new(), changed: false, chests: Vec::new(), parts: chest(r) };
+        let mut b = Below { floor, cuts, near: Mutex::default(), pieces: HashMap::new(), asked: HashSet::new(), ask, made: Mutex::new(made), ready: Vec::new(), pictures: Pictures::new(), changed: false, chests: Vec::new(), opened: Vec::new(), parts: chest(r) };
         // the chests: each with its back to the nearest wall, richer the deeper
         b.chests = b.floor.chests.iter().enumerate().map(|(k, c)| {
             let c = Vec3::from(*c);
@@ -149,6 +151,8 @@ impl Below {
     /// Asks for the pieces round her and lets go of those far behind; one that's come goes on the graphics card (all of them,
     /// waited for, at the start).
     pub fn follow(&mut self, w: &mut World, r: &mut Renderer, at: Vec3, all: bool) {
+        // (never without a floor under her: where there's none made yet, it's waited for)
+        let all = all || !self.pieces.contains_key(&key(at));
         for k in self.wants(at) {
             if !self.pieces.contains_key(&k) && self.asked.insert(k) {
                 let _ = self.ask.send(k);
@@ -233,7 +237,33 @@ impl Below {
 
     /// The way she's standing at, if she is: where it leads.
     pub fn way(&self, at: Vec3) -> Option<(&str, bool)> {
-        self.floor.ways().find(|w| w.0.distance(at) < 4.5).map(|w| (w.1, w.2))
+        self.floor.ways().find(|w| w.0.distance(at) < 4.5 && self.shut(w.0).is_none()).map(|w| (w.1, w.2))
+    }
+
+    /// What opens a way that's still shut.
+    fn shut(&self, way: Vec3) -> Option<&str> {
+        self.floor.locks().find(|l| l.0 == way && !self.opened.contains(&way)).map(|l| l.1)
+    }
+
+    /// What there is to say where she stands: a way that's shut, one to go down, or the wheel or chain that opens one.
+    pub fn says(&self, at: Vec3) -> Option<String> {
+        if let Some((way, what, _)) = self.floor.locks().find(|l| l.2.distance(at) < 3.5 && !self.opened.contains(&l.0)) {
+            let _ = way;
+            return Some(format!("E: {what}"));
+        }
+        let w = self.floor.ways().find(|w| w.0.distance(at) < 4.5)?;
+        Some(match self.shut(w.0) {
+            Some(what) => format!("It won't open. There must be a way: {what}"),
+            None if w.2 => match self.floor.called(w.0) { "" => "E: go deeper".into(), c => format!("E: go down ({c})") },
+            None => "E: go back up".into(),
+        })
+    }
+
+    /// Turns the wheel or pulls the chain she's at, if there's one.
+    pub fn turn(&mut self, at: Vec3) -> bool {
+        let Some(way) = self.floor.locks().find(|l| l.2.distance(at) < 3.5 && !self.opened.contains(&l.0)).map(|l| l.0) else { return false };
+        self.opened.push(way);
+        true
     }
 
     /// Where she comes in: from `from`'s way, or the first way in.
