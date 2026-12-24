@@ -48,6 +48,9 @@ pub struct Character {
     /// What she holds (`file:<path>@x,y,z`: a model and its grip; empty for nothing).
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub held: String,
+    /// A monster's own parts on this body (a .glb: its head, horns, tail, each riding a bone; `hearth_charmaker::beast`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub beast: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -387,7 +390,7 @@ impl Creator {
 
     /// The choices as a saved character.
     pub fn character(&self) -> Character {
-        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), outfit: self.outfit.clone(), makeup: self.makeup.to_spec(), extras: self.extras.to_spec(), hidden: self.hidden.iter().cloned().collect(), held: self.held.clone() }
+        Character { beast: String::new(), name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), outfit: self.outfit.clone(), makeup: self.makeup.to_spec(), extras: self.extras.to_spec(), hidden: self.hidden.iter().cloned().collect(), held: self.held.clone() }
     }
 
     /// Takes a saved character's choices (its base must be this creator's base).
@@ -1399,9 +1402,20 @@ impl Hero {
             hearth_charmaker::garments::skin_picture(&mut file, &donor);
         }
         hearth_charmaker::extras::apply(&mut file, &hearth_charmaker::extras::Extras::from_spec(&c.extras));
+        let (own_head, helm) = if c.beast.is_empty() { (false, 1.0) } else {
+            let parts = read(Path::new(&c.beast))?;
+            (hearth_charmaker::beast::attach(&mut file, &parts).map_err(|e| format!("{}: {e}", c.beast))?, hearth_charmaker::beast::helmet(&parts))
+        };
         let mut file = shape::reshape(&file, &shape::Body::from_spec(&c.body));
         if hearth_charmaker::garments::put_on(&mut file, man, names).is_empty() {
             return Err("no clothes could be cut for this body".into());
+        }
+        if helm != 1.0 {
+            let on_head = |n: &str| n.strip_prefix("cut_").and_then(|r| hearth_charmaker::garments::item(r.split('_').next().unwrap_or(""))).is_some_and(|i| i.slot == hearth_charmaker::garments::Slot::Head);
+            hearth_charmaker::beast::roomier_hats(&mut file, helm, &on_head);
+        }
+        if own_head {
+            hearth_charmaker::beast::behead(&mut file);
         }
         Ok(file)
     }

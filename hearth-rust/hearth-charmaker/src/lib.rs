@@ -32,6 +32,7 @@ pub mod tailor;
 pub mod studio;
 pub mod strands;
 pub mod born;
+pub mod beast;
 pub mod portrait;
 pub mod refine;
 
