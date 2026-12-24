@@ -2511,7 +2511,7 @@ impl Grower {
             // open grass: knee-high here, ankle-high there, with drifts of flowers in it
             let drift = fbm(x / 13.0, y / 13.0, 251, 3) + (fbm(x / 60.0, y / 60.0, 253, 2) - 0.5) * 0.5;
             let low = 0.22 + 0.40 * fbm(x / 22.0, y / 22.0, 257, 2);
-            let bloom = !lk.desert && !lk.demon && drift > 0.52 && hash((x * 2.0) as i64, (y * 2.0) as i64, 229) < ((drift - 0.52) * 6.0).min(0.75);
+            let bloom = !lk.desert && !lk.demon && grass > 0.45 && drift > 0.52 && hash((x * 2.0) as i64, (y * 2.0) as i64, 229) < ((drift - 0.52) * 6.0).min(0.75);
             (if bloom { 3 } else { 0 }, grass + w[LITTER] * 0.72, if bloom { low + 0.16 } else { low })
         } };
         // the desert's sand grows only a thin scatter of grass; fields and crops keep theirs
@@ -2544,7 +2544,7 @@ impl Grower {
                 return None;
             }
             let k = ((off - 0.22) / 2.4).clamp(0.0, 1.0) as f32;
-            (amount.max(0.5) * (0.45 + 0.55 * k), tall * (0.22 + 0.78 * k * k.sqrt()))
+            (if amount > 0.3 { amount.max(0.5) } else { amount } * (0.45 + 0.55 * k), tall * (0.22 + 0.78 * k * k.sqrt()))
         } else {
             (amount, tall)
         };
@@ -3623,6 +3623,8 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             _ if lk.steppe => hearth_game::landmarks::yurt(4.2, th.seed + 7),
             _ if lk.elven => hearth_game::landmarks::elf_house(10.0, 11.0, th.seed + 7),
             "watchtower" => hearth_game::wayside::watchtower(th.seed + 3),
+            _ if lk.demon => hearth_game::landmarks::demon_house(8.5, 8.0, th.seed + 7),
+            _ if lk.tropical => hearth_game::landmarks::island_house(9.0, 7.5, th.seed + 7),
             _ => hearth_game::landmarks::cottage(th.seed + 7),
         };
         let (shutter, awning) = homely(th.seed + 7);
@@ -3646,6 +3648,10 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                 built.add(&hearth_game::landmarks::longhouse(9.0, 7.0, th.seed + 101), tr * Mat4::from_translation(Vec3::new(18.0, 4.0, 0.0)));
             } else if lk.elven {
                 built.add(&hearth_game::landmarks::elf_house(9.0, 9.0, th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 0.0, 0.0)));
+            } else if lk.demon {
+                built.add(&hearth_game::landmarks::demon_house(11.0, 8.0, th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 0.0, 0.0)));
+            } else if lk.tropical {
+                built.add(&hearth_game::landmarks::island_house(10.0, 8.0, th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 0.0, 0.0)));
             } else if lk.desert {
                 built.add(&hearth_game::landmarks::desert_house(12.0, 9.0, th.seed + 101), tr * Mat4::from_translation(Vec3::new(16.0, 0.0, 0.0)));
             } else {
@@ -4059,6 +4065,11 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         if *surf == Surface::Glass && land.f.time == "sunset" {
             m.color = [1.0, 0.72, 0.38, 1.0];
             m.emissive = [1.5, 0.72, 0.22];
+        }
+        if *surf == Surface::Glass && lk.demon {
+            // (fires behind every window in the dark land)
+            m.color = [1.0, 0.46, 0.20, 1.0];
+            m.emissive = [1.5, 0.46, 0.12];
         }
         if game.is_some() {
             play::blocks(&mut r, mesh, matches!(surf, Surface::Frame | Surface::Timber), m, &mut city, &mut count);
