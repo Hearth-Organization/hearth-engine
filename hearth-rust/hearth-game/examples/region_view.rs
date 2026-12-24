@@ -1104,6 +1104,11 @@ impl Land {
     }
 }
 
+/// The PC's memory this game holds (GB).
+pub fn rss() -> f64 {
+    std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find(|l| l.starts_with("VmRSS"))?.split_whitespace().nth(1)?.parse::<f64>().ok()).unwrap_or(0.0) / 1e6
+}
+
 fn load(path: &std::path::Path) -> Land {
     let f: RegionFile = serde_json::from_str(&std::fs::read_to_string(path).expect("the region's file")).expect("a region file");
     let ridges = f.ridges.iter().map(|r| (Line::new(&r.points), r.clone())).collect();
@@ -3605,7 +3610,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 lamps.push(stood(p) + Vec3::Z * g::STREET_LAMP);
             }
         }
-        eprintln!("streets paved: {} ({:.0} s)", paving.vertices.len(), t0.elapsed().as_secs_f32());
+        eprintln!("streets paved: {} ({:.0} s, {:.1} GB)", paving.vertices.len(), t0.elapsed().as_secs_f32(), rss());
     }
     // The markets: a paved square either side of the street, rows of stalls back to back with lanes between, a well
     // one side and carts the other, strings of flags over it all.
@@ -3763,7 +3768,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         }
         eprintln!("the market: {} stalls, {} triangles of goods in {} colours", stall_lights.len(), goods.0.values().map(|m| m.indices.len() / 3).sum::<usize>(), goods.0.len());
     }
-    eprintln!("{house_count} houses, {bridges} bridges ({:.0} s)", t0.elapsed().as_secs_f32());
+    eprintln!("{house_count} houses, {bridges} bridges ({:.0} s, {:.1} GB)", t0.elapsed().as_secs_f32(), rss());
     if !paving.indices.is_empty() {
         let pic = r.add_texture(&setts_picture(1024), 1024, 1024).unwrap();
         let mesh = r.add_mesh(&paving).unwrap();
@@ -5050,7 +5055,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             Ok(mut h) => {
                 h.walls = std::mem::take(&mut walls);
                 let (n, k) = h.count();
-                eprintln!("{n} monsters of {k} forms ({:.0} s)", t0.elapsed().as_secs_f32());
+                eprintln!("{n} monsters of {k} forms ({:.0} s, {:.1} GB)", t0.elapsed().as_secs_f32(), rss());
                 folk.horde = h;
             }
             Err(e) => eprintln!("no monsters: {e}"),
@@ -5318,6 +5323,9 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 let q = eye.truncate() - d * std::env::var("BACK").ok().and_then(|b| b.parse::<f32>().ok()).unwrap_or(0.0);
                 (Vec3::new(q.x, q.y, on_foot(q.x as f64, q.y as f64)), d.y.atan2(d.x))
             };
+            let was = rss();
+            let gone = r.keep_no_copies();
+            eprintln!("memory: {was:.1} GB; {:.1} GB of second copies let go: {:.1} GB", gone as f64 / 1e9, rss());
             play::start(g, h, std::mem::take(&mut folk), at, yaw, scene, solids, grower, Box::new(near_trees), city, plant_mats);
             return;
         }

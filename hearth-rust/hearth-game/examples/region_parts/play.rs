@@ -191,6 +191,7 @@ struct Play {
     grown: Receiver<(Plot, Vec<(usize, MeshData)>)>,
     mats: Vec<Material>,
     menu: bool,
+    frames: u32,
     fight: Fight,
     swim: Swim,
 }
@@ -427,7 +428,7 @@ pub fn start(g: &mut Game, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: 
         w.insert_resource(RendererJobs::default());
     }
     w.insert_resource(WholeScene(scene));
-    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, fight: Fight { health: WHOLE, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 } });
+    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health: WHOLE, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 } });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -468,6 +469,15 @@ fn system(w: &mut World) {
                 o.turn = if p.menu { 0.0 } else { 1.0 };
             }
         }
+    }
+    // (a moment in, everything that was only needed for loading has gone: the PC gets that memory back)
+    p.frames += 1;
+    if p.frames == 120 {
+        std::thread::spawn(|| {
+            let was = crate::rss();
+            hearth_render::give_back_memory();
+            eprintln!("memory: {was:.1} GB, {:.1} GB after loading's leftovers went back", crate::rss());
+        });
     }
     let (hit, dodge) = w.resource::<Input>().map(|i| (i.pressed("fire"), i.pressed("aim"))).unwrap_or_default();
     if let Some(t) = &mut p.fight.down {

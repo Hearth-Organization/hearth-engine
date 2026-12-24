@@ -1766,6 +1766,9 @@ impl Renderer {
             fresh.resize_window(w, h);
             fresh.set_vsync(m != wgpu::PresentMode::AutoNoVsync);
         }
+        if self.kept.none {
+            return Err("the graphics card stopped answering, and this world is too big to keep a second copy of: start the game again".into());
+        }
         let kept = std::mem::take(&mut self.kept);
         let mut problems = Vec::new();
         for (id, m) in &kept.meshes {
@@ -1851,7 +1854,9 @@ impl Renderer {
             self.rt_meshes.insert(id, b);
         }
         self.meshes.insert(id, GpuMesh { vertices, indices, skin, count: mesh.indices.len() as u32, bounds: (lo, hi) });
-        self.kept.meshes.insert(id.0, mesh.clone());
+        if !self.kept.none || mesh.indices.len() / 3 <= FINE_MAX_TRIANGLES || !mesh.joints.is_empty() && self.rt.is_some() {
+            self.kept.meshes.insert(id.0, mesh.clone());
+        }
         Ok(id)
     }
 
@@ -1879,7 +1884,9 @@ impl Renderer {
             self.rt_meshes.insert(id, b);
         }
         self.meshes.insert(id, GpuMesh { vertices: ready.vertices, indices: ready.indices, skin: ready.skin, count: ready.data.indices.len() as u32, bounds: ready.bounds });
-        self.kept.meshes.insert(id.0, ready.data);
+        if !self.kept.none || ready.data.indices.len() / 3 <= FINE_MAX_TRIANGLES {
+            self.kept.meshes.insert(id.0, ready.data);
+        }
         Ok(id)
     }
 
@@ -1890,7 +1897,9 @@ impl Renderer {
         }
         let id = TextureId(self.next_id());
         self.textures.insert(id, ready.view);
-        self.kept.textures.insert(id.0, (ready.rgba, ready.width, ready.height, ready.data));
+        if !self.kept.none {
+            self.kept.textures.insert(id.0, (ready.rgba, ready.width, ready.height, ready.data));
+        }
         Ok(id)
     }
 
@@ -2084,7 +2093,9 @@ impl Renderer {
         let view = upload_texture(&self.device, &self.queue, &pixels, width, height, data);
         let id = TextureId(self.next_id());
         self.textures.insert(id, view);
-        self.kept.textures.insert(id.0, (rgba.to_vec(), width, height, data));
+        if !self.kept.none {
+            self.kept.textures.insert(id.0, (rgba.to_vec(), width, height, data));
+        }
         Ok(id)
     }
 
@@ -2185,6 +2196,27 @@ impl Renderer {
     }
 
     /// Lets a texture go (one that's made again, like a terrain's ground picture after a brush stroke).
+    /// From now on no second copy is kept of big meshes, pictures and baked moves, and the ones there are go: a whole city's
+    /// took ten gigabytes of the PC's memory. The price: if the graphics card stops, the game says so and has to be
+    /// started again, instead of carrying on. Gives how many bytes that freed.
+    pub fn keep_no_copies(&mut self) -> u64 {
+        self.kept.none = true;
+        let rays = self.rt.is_some();
+        let size = |m: &MeshData| (m.vertices.len() * std::mem::size_of::<Vertex>() + m.indices.len() * 4 + m.joints.len() * 4 + m.weights.len() * 16) as u64;
+        let mut freed: u64 = self.kept.textures.values().map(|t| t.0.len() as u64).sum();
+        self.kept.textures.clear();
+        self.kept.baked.clear();
+        self.kept.meshes.retain(|_, m| {
+            let stays = m.indices.len() / 3 <= FINE_MAX_TRIANGLES || rays && !m.joints.is_empty();
+            if !stays {
+                freed += size(m);
+            }
+            stays
+        });
+        give_back_memory();
+        freed
+    }
+
     /// How many of each thing the renderer holds (for finding leaks).
     pub fn holding(&self) -> String {
         format!(
@@ -4190,9 +4222,23 @@ fn spot_matrix(l: &PointLight) -> Mat4 {
 }
 
 /// The window: its surface, and the small pass that copies the finished picture onto it.
+/// Hands memory that's no longer used back to the PC (what was needed only to load a place stays with the program otherwise).
+pub fn give_back_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: glibc's own call; it takes a number and touches only free memory
+        unsafe { malloc_trim(0) };
+    }
+}
+
 /// What's on the card, kept to put back on a new device (after a lost one), by id.
 #[derive(Default)]
 struct Kept {
+    /// No copies of the big things (`Renderer::keep_no_copies`).
+    none: bool,
     meshes: std::collections::BTreeMap<u32, MeshData>,
     details: std::collections::BTreeMap<u32, hearth_detail::Detail>,
     detail_files: std::collections::BTreeMap<u32, std::path::PathBuf>,
