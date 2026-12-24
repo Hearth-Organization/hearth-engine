@@ -25,6 +25,7 @@ pub struct Made {
     pub smoke: Vec<Vec3>,
     /// Indoors: where somebody lives or works: the place, which way they face (degrees, 0 to the front door), their trade.
     pub folk: Vec<(Vec3, f32, String)>,
+    pub helm: Option<Vec3>,
     pub levels: Vec<Building>,
 }
 
@@ -107,7 +108,7 @@ impl Stock {
                     let n = |k: &str, or: f32| about[k].as_f64().map(|v| v as f32).filter(|v| *v > 0.5).unwrap_or(or);
                     let kind = name.split('-').nth(1).unwrap_or_default().to_string();
                     let spots = |k: &str| -> Vec<Vec3> { about[k].as_array().into_iter().flatten().filter_map(|p| { let n = |k: usize| p[k].as_f64().map(|v| v as f32); Some(Vec3::new(n(0)?, n(1)?, n(2)?)) }).collect() };
-                    made.push(Made { lamps: spots("lamps"), doors: spots("doors"), smoke: spots("smoke"), folk: about["folk"].as_array().into_iter().flatten().filter_map(|p| { let n = |k: usize| p[k].as_f64().map(|v| v as f32); Some((Vec3::new(n(0)?, n(1)?, n(2)?), n(3).unwrap_or(0.0), p[4].as_str().unwrap_or_default().to_string())) }).collect(), kind, wide: n("width", 8.0), deep: n("depth", 10.0), levels: l.into_iter().map(|q| q.1).collect(), name });
+                    made.push(Made { lamps: spots("lamps"), doors: spots("doors"), smoke: spots("smoke"), helm: spots("helm").first().copied(), folk: about["folk"].as_array().into_iter().flatten().filter_map(|p| { let n = |k: usize| p[k].as_f64().map(|v| v as f32); Some((Vec3::new(n(0)?, n(1)?, n(2)?), n(3).unwrap_or(0.0), p[4].as_str().unwrap_or_default().to_string())) }).collect(), kind, wide: n("width", 8.0), deep: n("depth", 10.0), levels: l.into_iter().map(|q| q.1).collect(), name });
                 }
                 Err(e) => eprintln!("the building {name} was left out: {e}"),
             }
@@ -115,7 +116,7 @@ impl Stock {
         // each house a second time, the other way round
         let twins: Vec<Made> = made.iter().filter(|m| matches!(m.kind.as_str(), "house" | "cottage") && m.levels.len() == 3).map(|m| {
             let turn = |v: &Vec<Vec3>| v.iter().map(|p| Vec3::new(-p.x, p.y, p.z)).collect();
-            Made { name: format!("{}-turned", m.name), kind: m.kind.clone(), wide: m.wide, deep: m.deep, lamps: turn(&m.lamps), doors: turn(&m.doors), smoke: turn(&m.smoke), folk: Vec::new(), levels: m.levels.iter().map(|b| Building { parts: b.parts.iter().map(|(s, q)| (*s, flipped(q))).collect() }).collect() }
+            Made { name: format!("{}-turned", m.name), kind: m.kind.clone(), wide: m.wide, deep: m.deep, lamps: turn(&m.lamps), doors: turn(&m.doors), smoke: turn(&m.smoke), folk: Vec::new(), helm: None, levels: m.levels.iter().map(|b| Building { parts: b.parts.iter().map(|(s, q)| (*s, flipped(q))).collect() }).collect() }
         }).collect();
         made.extend(twins);
         Stock { made }

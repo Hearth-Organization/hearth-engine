@@ -334,6 +334,8 @@ struct Play {
     /// Indoors, the rooms she's in; and a door just opened (in or out).
     inside: Option<crate::home::Inside>,
     knock: Option<usize>,
+    /// At the Colossus's helm, choosing where to.
+    helm: bool,
 }
 
 impl Play {
@@ -345,9 +347,21 @@ impl Play {
     /// The front door she's at (from the street, or from within), and what to say.
     fn front_door(&self) -> Option<(usize, String)> {
         match &self.inside {
-            Some(i) => (i.out.distance(self.at) < 1.7).then(|| (i.door, "E: go out".into())),
+            Some(_) if self.at_helm() => None,
+            Some(i) => (i.out.distance(self.at) < 1.7).then(|| (i.door, if self.trip.colossus.as_ref().is_some_and(|c| c.voyage.is_some()) { "The hatch is sealed until the Colossus stops".into() } else { "E: go out".into() })),
+            None if self.herd.ridden.is_none() && self.gate_step().is_some_and(|(p, _)| p.truncate().distance(self.at.truncate()) < 5.0) => Some((crate::colossus::GATE, "E: go up into the Fortress Colossus".into())),
             None => self.place.country().filter(|_| self.herd.ridden.is_none() && !self.swim.on)?.homes.at(self.at),
         }
+    }
+
+    /// The step before the Colossus's gate, and the way in.
+    fn gate_step(&self) -> Option<(Vec3, f32)> {
+        let c = self.trip.colossus.as_ref()?;
+        Some(c.gate(&|q| self.place.stand(q)))
+    }
+
+    fn at_helm(&self) -> bool {
+        self.inside.as_ref().and_then(|i| i.helm).is_some_and(|h| h.distance(self.at) < 2.4)
     }
 
     /// The way to somewhere else she's standing at: where it goes, and what to say.
@@ -618,6 +632,9 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
     if w.resource::<RendererJobs>().is_none() {
         w.insert_resource(RendererJobs::default());
     }
+    // (come by the Colossus: still aboard)
+    let knock = (std::env::var("ABOARD").as_deref() == Ok("1") && trip.colossus.is_some()).then_some(crate::colossus::GATE);
+    std::env::remove_var("ABOARD");
     let (lamps, copied) = (if place.country().is_some() { scene.lights.clone() } else { Vec::new() }, scene.instanced.len());
     w.insert_resource(WholeScene(scene));
     let purse = trip.purse;
@@ -627,7 +644,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
         let land = std::fs::read_to_string(&trip.file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["continent"].as_str().map(str::to_string)).unwrap_or_default();
         crate::talk::Talk::read(&regions.join("voices/lines.json"), &land, &stem)
     };
-    w.insert_resource(Play { hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, inside: None, knock: None });
+    w.insert_resource(Play { hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, inside: None, knock, helm: false });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -715,7 +732,10 @@ fn system(w: &mut World) {
         put = Some(to);
     } else if use_it && !p.menu && (match &mut p.place { Place::Under(b) => b.turn(p.at), _ => false }) {
         // (a way somewhere else on the floor stands open now)
-    } else if let Some((k, _)) = p.front_door().filter(|_| use_it && !p.menu && p.knock.is_none()) {
+    } else if use_it && !p.menu && p.at_helm() {
+        p.helm = !p.helm;
+        steady(w, p.helm);
+    } else if let Some((k, _)) = p.front_door().filter(|_| use_it && !p.menu && p.knock.is_none() && (p.inside.is_none() || p.trip.colossus.as_ref().is_none_or(|c| c.voyage.is_none()))) {
         p.knock = Some(k);
     } else if let Some((to, _)) = p.way().filter(|_| use_it && !p.menu && p.herd.ridden.is_none()) {
         p.trip.through(&to, p.fight.health, p.purse, [p.at.x as f64 / crate::FT, p.at.y as f64 / crate::FT]);
@@ -1037,6 +1057,24 @@ fn system(w: &mut World) {
     }
     p.folk.draw(eye.0, eye.1, &mut skinned);
     p.folk.horde.draw(eye.0, eye.1, &mut skinned);
+    // the Colossus: pacing, waiting, or away over the world with her in it
+    if p.helm && !p.at_helm() {
+        p.helm = false;
+        steady(w, false);
+    }
+    let mut came = None;
+    if let (Some(c), Place::Country(g)) = (&mut p.trip.colossus, &p.place) {
+        let ground = |q: Vec3| g.stand(q.x as f64, q.y as f64);
+        c.step(dt, p.at, p.inside.is_some() || p.knock.is_some(), &ground);
+        came = c.travel(dt);
+        if p.inside.is_none() {
+            c.draw(&mut skinned);
+        }
+    }
+    if let Some(to) = came {
+        std::env::set_var("ABOARD", "1");
+        p.trip.through(&to, p.fight.health, p.purse, [0.0, 0.0]);
+    }
     // the grass round her
     let (cx, cy) = ((p.at.x / PLOT).floor() as i32, (p.at.y / PLOT).floor() as i32);
     let mut wanted: Vec<(i32, Plot)> = Vec::new();
@@ -1219,6 +1257,71 @@ fn system(w: &mut World) {
     w.insert_resource(p);
 }
 
+/// The mouse let go for choosing something, the camera held still meanwhile (or both back as they were).
+fn steady(w: &mut World, on: bool) {
+    if let Some(c) = w.resource_mut::<hearth_game::ui::Pointer>() {
+        c.free = on;
+    }
+    let cams: Vec<Entity> = w.query::<Orbit>().map(|(e, _)| e).collect();
+    for c in cams {
+        if let Some(o) = w.get_mut::<Orbit>(c) {
+            o.turn = if on { 0.0 } else { 1.0 };
+        }
+    }
+}
+
+/// The helm: every city of the world, how far it is and how long the walk. While it's under way, how it's getting on.
+fn helm_shown(ctx: &egui::Context, w: &mut World) {
+    let Some(p) = w.resource::<Play>().filter(|p| p.inside.is_some()) else { return };
+    let Some(c) = &p.trip.colossus else { return };
+    if let Some(v) = &c.voyage {
+        let left = v.minutes_left();
+        let says = format!("{} to {}: {:.0} of {:.0} miles, {} left", if v.under_the_sea() { "On the sea floor, walking" } else { "Walking" }, v.to.name, v.done, v.miles, if left < 1.0 { "less than a minute".into() } else { format!("{left:.0} minutes") });
+        egui::Area::new(egui::Id::new("voyage")).anchor(egui::Align2::CENTER_TOP, [0.0, 22.0]).show(ctx, |ui| {
+            egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(20, 8)).show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(says).size(20.0).color(egui::Color32::from_rgb(200, 235, 255))).extend());
+            });
+        });
+        return;
+    }
+    if !p.helm {
+        return;
+    }
+    let all = crate::colossus::ports();
+    let mut rows: Vec<(crate::colossus::Port, f64, f64)> = all.iter().filter(|q| !c.is_here(q)).filter_map(|q| c.far(&all, q).map(|(m, t)| (q.clone(), m, t))).collect();
+    rows.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let mut chosen = None;
+    egui::Area::new(egui::Id::new("helm")).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).inner_margin(26.0).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.heading("Set a course");
+                ui.label("The Colossus walks day and night. Six hours go by for every minute here.");
+                ui.add_space(10.0);
+            });
+            egui::Grid::new("courses").num_columns(4).spacing([26.0, 7.0]).show(ui, |ui| {
+                for (q, miles, minutes) in &rows {
+                    if ui.add_sized([190.0, 30.0], egui::Button::new(&q.name)).clicked() {
+                        chosen = Some(q.clone());
+                    }
+                    ui.label(&q.land);
+                    ui.label(format!("{miles:.0} miles"));
+                    ui.label(format!("{minutes:.0} min"));
+                    ui.end_row();
+                }
+            });
+        });
+    });
+    if let Some(to) = chosen {
+        if let Some(p) = w.resource_mut::<Play>() {
+            p.helm = false;
+            if let Some(c) = &mut p.trip.colossus {
+                c.set_course(to);
+            }
+        }
+        steady(w, false);
+    }
+}
+
 /// The controls for the first moments, and the menu.
 fn hints(ui: &mut egui::Ui, w: &mut World) {
     let t = w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
@@ -1254,6 +1357,7 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
         return;
     }
     fight_shown(&ctx, w);
+    helm_shown(&ctx, w);
     // her purse, and what's just been found
     if let Some((purse, (gold, ago))) = w.resource::<Play>().map(|p| (p.purse, p.found)) {
         if purse > 0 {
@@ -1269,7 +1373,7 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
         }
     }
     // a door to go through, a horse to get on
-    if let Some(says) = w.resource::<Play>().and_then(|p| if p.fight.down.is_some() || p.herd.ridden.is_some() { None } else { p.chest().map(|_| "E: open the chest".to_string()).or(match &p.place { Place::Under(b) => b.says(p.at), _ => p.front_door().map(|d| d.1).or(p.way().map(|w| w.1)) }).or(p.herd.mountable(p.at).map(|_| "E: ride".into())) }) {
+    if let Some(says) = w.resource::<Play>().and_then(|p| if p.fight.down.is_some() || p.herd.ridden.is_some() { None } else { p.chest().map(|_| "E: open the chest".to_string()).or(p.at_helm().then(|| if p.helm { "E: leave the helm".to_string() } else { "E: take the helm".to_string() })).or(match &p.place { Place::Under(b) => b.says(p.at), _ => p.front_door().map(|d| d.1).or(p.way().map(|w| w.1)) }).or(p.herd.mountable(p.at).map(|_| "E: ride".into())) }) {
         egui::Area::new(egui::Id::new("ride")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
             egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(says).size(26.0).color(egui::Color32::from_rgb(255, 240, 210))).extend());
@@ -1624,9 +1728,10 @@ fn through_the_door(w: &mut World, r: &mut Renderer) {
         let was = cams.first().and_then(|c| w.get_mut::<Orbit>(*c)).map_or(3.9, |o| o.distance);
         let to = match p.inside.take() {
             Some(i) => {
+                p.helm = false;
                 let far = i.far;
                 p.folk.go_home();
-                let (at, yaw, old) = i.leave(w, &homes);
+                let (at, yaw, old) = i.leave(w);
                 if let Some(m) = w.resource_mut::<MoreObjects>() {
                     m.0.retain(|o| !old.contains(&o.mesh));
                 }
@@ -1636,7 +1741,7 @@ fn through_the_door(w: &mut World, r: &mut Renderer) {
                 p.picked = None;
                 Some((at, yaw, far))
             }
-            None => homes.enter(w, r, k).map(|(mut i, at, yaw)| {
+            None => (if k == crate::colossus::GATE { p.gate_step().and_then(|(at, yaw)| homes.gate(at, yaw)) } else { homes.doors.get(k).cloned() }).and_then(|d| homes.enter(w, r, k, &d)).map(|(mut i, at, yaw)| {
                 i.far = was;
                 p.folk.invite(&i.folk, i.seed, p.at);
                 p.inside = Some(i);

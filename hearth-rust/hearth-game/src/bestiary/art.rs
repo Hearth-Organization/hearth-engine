@@ -63,6 +63,21 @@ fn halved(rgba: &[u8], side: u32) -> Vec<u8> {
 }
 
 /// The monster in `near` (and the small one in `far`, for far off), `size_ft` along its longest side.
+/// A place marked in a model's file (`extras`: `{"gate": [x, y, z]}`, in its own units), where it is once the model stands to
+/// its size as `load` stands it.
+pub fn mark(near: &Path, size_ft: f32, name: &str) -> Option<Vec3> {
+    let bytes = std::fs::read(near).ok()?;
+    let long = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?) as usize;
+    let js: serde_json::Value = serde_json::from_slice(bytes.get(20..20 + long)?).ok()?;
+    let spot = |v: &serde_json::Value| -> Option<Vec3> { let v = &v["extras"]; let v = if v[name].is_array() { &v[name] } else { &v["hearthForge"][name] }; Some(Vec3::new(v[0].as_f64()? as f32, v[1].as_f64()? as f32, v[2].as_f64()? as f32)) };
+    let p = spot(&js).or_else(|| spot(&js["asset"])).or_else(|| js["scenes"].as_array()?.iter().find_map(&spot)).or_else(|| js["nodes"].as_array()?.iter().find_map(&spot))?;
+    let a = read(&hearth_assets::from_bytes(&bytes).ok()?).ok()?;
+    let up = Mat4::from_rotation_x(FRAC_PI_2);
+    let (lo, hi) = a.mesh.vertices.iter().map(|v| (up * a.place).transform_point3(v.pos.into())).fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    let scale = size_ft.max(0.5) * 0.3048 / (hi - lo).max_element().max(1e-4);
+    Some((up.transform_point3(p) - Vec3::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, lo.z)) * scale)
+}
+
 pub fn load(near: &Path, far: &Path, size_ft: f32) -> Result<(Monster, Monster), String> {
     let bytes = std::fs::read(near).map_err(|e| format!("{}: {e}", near.display()))?;
     let file = hearth_assets::from_bytes(&bytes)?;

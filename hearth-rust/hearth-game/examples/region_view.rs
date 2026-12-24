@@ -22,6 +22,8 @@ mod people;
 mod monsters;
 #[path = "region_parts/talk.rs"]
 mod talk;
+#[path = "region_parts/colossus.rs"]
+mod colossus;
 #[path = "region_parts/home.rs"]
 mod home;
 #[path = "region_parts/stock.rs"]
@@ -3258,6 +3260,9 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     if let Some(d) = shelf.as_ref().filter(|_| game.is_some() && set != "homely") {
         rooms.extend(stock::Stock::open(d, &["homely"]).take_rooms());
     }
+    if let Some(d) = shelf.as_ref().filter(|_| game.is_some()) {
+        rooms.extend(stock::Stock::open(d, &["colossus"]).take_rooms());
+    }
     // a house for each plot size, by hash: the made one it takes
     let taken: Vec<Option<(usize, Mat4)>> = specs.iter().enumerate().map(|(k, sp)| stock.fit("house", sp.width, k * 7 + 3).map(|i| (i, stock.to_plot(i, sp.width, sp.depth)))).collect();
     let mut house_count = 0;
@@ -5842,6 +5847,39 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             // the mouths of the labyrinths here
             let doors: Vec<play::Door> = land.f.things.iter().filter_map(|t| { let (x, y) = (t.at[0] * FT, t.at[1] * FT); Some(play::Door { at: Vec3::new(x as f32, y as f32, on_foot(x, y)), name: t.name.clone(), to: t.leads()?.to_string() }) }).collect();
             let (at, yaw) = trip.came.as_ref().and_then(|c| doors.iter().find(|d| d.to == *c)).map_or((at, yaw), |d| { let q = d.at + (at - d.at).truncate().normalize_or(glam::Vec2::X).extend(0.0) * 7.0; (q.truncate().extend(on_foot(q.x as f64, q.y as f64)), (at - d.at).y.atan2((at - d.at).x)) });
+            // the Fortress Colossus, where it's keeping: outside the biggest town, on open level ground
+            let mut trip = trip;
+            trip.colossus = colossus::Colossus::gather(&mut r, &path, || {
+                let t = land.towns.iter().max_by(|a, b| a.radius.total_cmp(&b.radius))?;
+                let (c, rad) = ([t.at[0] * FT, t.at[1] * FT], t.radius * FT);
+                let half = land.f.half * FT - 160.0;
+                let level = |x: f64, y: f64, wide: f64| -> Option<f32> {
+                    if x.abs().max(y.abs()) > half { return None }
+                    let mut z = (f32::MAX, f32::MIN);
+                    for i in 0..13 {
+                        let (a, d) = (i as f64 * 2.399, wide * (i as f64 / 12.0).sqrt());
+                        let (px, py) = (x + a.cos() * d, y + a.sin() * d);
+                        if land.water_level_near(px, py).is_some_and(|l| land.height(px, py) < l + 1.0) || grower.occupied.contains(&((px / 2.0).floor() as i64, (py / 2.0).floor() as i64)) { return None }
+                        let q = gz(px, py);
+                        z = (z.0.min(q), z.1.max(q));
+                    }
+                    (z.1 - z.0 < 9.0).then_some((z.0 + z.1) / 2.0)
+                };
+                for k in 0..900 {
+                    let (a, d) = (k as f64 * 2.399, rad * (1.18 + 1.6 * (k as f64 / 900.0)) + 60.0);
+                    let (x, y) = (c[0] + a.cos() * d, c[1] + a.sin() * d);
+                    let Some(z) = level(x, y, 42.0) else { continue };
+                    for j in 0..12 {
+                        let b = j as f64 * 0.524;
+                        let q = |t: f64| (x + b.cos() * 330.0 * t, y + b.sin() * 330.0 * t);
+                        if [0.33, 0.66, 1.0].iter().all(|t| level(q(*t).0, q(*t).1, 26.0).is_some()) {
+                            let e = q(1.0);
+                            return Some([Vec3::new(x as f32, y as f32, z), Vec3::new(e.0 as f32, e.1 as f32, gz(e.0, e.1))]);
+                        }
+                    }
+                }
+                None
+            });
             play::start(g, h, herd, std::mem::take(&mut folk), at, yaw, scene, (solids, trunks), grower, Box::new(near_trees), city, plant_mats, trip, doors);
             return;
         }

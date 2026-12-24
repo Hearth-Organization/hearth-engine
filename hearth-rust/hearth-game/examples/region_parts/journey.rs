@@ -27,6 +27,8 @@ pub struct Journey {
     pub came: Option<String>,
     /// The crowns she has with her.
     pub purse: u32,
+    /// The Fortress Colossus, if it's here.
+    pub colossus: Option<crate::colossus::Colossus>,
 }
 
 impl Journey {
@@ -76,7 +78,7 @@ impl Journey {
         let came = std::env::var("CAME").ok().filter(|c| !c.is_empty());
         // (through a door she keeps how she was, wherever that door is)
         let from = from.or_else(|| (came.is_some() && !how.is_empty()).then(|| Arrives { at: [f64::NAN; 2], yaw: 0.0, rides: None, health: how.get(2).copied().unwrap_or(100.0) as f32 }));
-        Journey { file, from, square, came, purse: how.get(3).copied().unwrap_or(0.0).max(0.0) as u32 }
+        Journey { colossus: None, file, from, square, came, purse: how.get(3).copied().unwrap_or(0.0).max(0.0) as u32 }
     }
 
     /// Whether there's land over the edge she's at (feet).
