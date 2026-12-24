@@ -219,6 +219,8 @@ struct Fight {
     batch: usize,
     start: Vec3,
     beaten: u32,
+    /// What could be heard: when (seconds), and what (swing, hit, fell, bitten).
+    heard: Vec<(f32, &'static str)>,
 }
 
 const WHOLE: f32 = 100.0;
@@ -363,7 +365,7 @@ pub fn start(g: &mut Game, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: 
         w.insert_resource(RendererJobs::default());
     }
     w.insert_resource(WholeScene(scene));
-    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, fight: Fight { health: WHOLE, hurt: 99.0, down: None, dash: 0.0, way: Vec3::X, rest: 0.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0 } });
+    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, fight: Fight { health: WHOLE, hurt: 99.0, down: None, dash: 0.0, way: Vec3::X, rest: 0.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() } });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -503,7 +505,9 @@ fn system(w: &mut World) {
             p.fight.trail.push((guard, tip, 0.0));
         }
     }
+    let now = w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     if let Some(k) = p.hero.swing.landed() {
+        p.fight.heard.push((now, if k == 2 { "great swing" } else { "swing" }));
         let (reach, half, harm) = BLOWS[k];
         let from = p.at;
         for b in p.folk.horde.strike(from, p.yaw, reach, half, harm) {
@@ -511,6 +515,7 @@ fn system(w: &mut World) {
             p.fight.burst(b.at, from, if b.fell { 46 } else { 20 }, if k == 2 { 7.5 } else { 5.0 });
             p.fight.numbers.push((b.at, b.harm, 0.0, false));
             p.fight.beaten += b.fell as u32;
+            p.fight.heard.push((now, if b.fell { "fell" } else if k == 2 { "great hit" } else { "hit" }));
         }
     }
     for b in std::mem::take(&mut p.folk.horde.bites) {
@@ -520,6 +525,7 @@ fn system(w: &mut World) {
         let harm = b.harm.round();
         p.fight.health -= harm;
         p.fight.hurt = 0.0;
+        p.fight.heard.push((now, "bitten"));
         p.fight.push = (p.at - b.from).truncate().normalize_or_zero().extend(0.0) * 4.5;
         p.fight.numbers.push((p.at + Vec3::Z * 1.5, harm, 0.0, true));
         p.fight.burst(p.at + Vec3::Z * 1.1, b.from, 10, 3.5);
@@ -700,7 +706,7 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
             });
         });
     }
-    if t < 14.0 {
+    if t < 14.0 && std::env::var("FILM").is_err() {
         let fade = ((14.0 - t) / 2.0).clamp(0.0, 1.0);
         egui::Area::new(egui::Id::new("controls")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -36.0]).show(&ctx, |ui| {
             ui.label(egui::RichText::new("WASD or left stick: run    Shift: sprint    C: walk    Space: jump    Left click: strike    Right click: dodge    Mouse or right stick: look    Esc: menu").size(20.0).color(egui::Color32::from_white_alpha((fade * 235.0) as u8)).background_color(egui::Color32::from_black_alpha((fade * 110.0) as u8)));
@@ -737,28 +743,28 @@ fn fight_shown(ctx: &egui::Context, w: &World) {
         if far > 34.0 {
             continue;
         }
-        let size = egui::vec2(104.0, 6.0);
+        let size = egui::vec2(150.0, 9.0);
         let bar = egui::Rect::from_center_size(q, size);
         paint.rect_filled(bar.expand(1.5), 4.0, shade(0.6));
         paint.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(size.x * left, size.y)), 3.0, egui::Color32::from_rgb(232, 74, 62));
-        text(q - egui::vec2(0.0, 15.0), name.to_string(), 15.0, egui::Color32::from_rgb(255, 236, 214), 1.0);
+        text(q - egui::vec2(0.0, 21.0), name.to_string(), 22.0, egui::Color32::from_rgb(255, 236, 214), 1.0);
         // its blow is on the way: time to dodge
         if coming {
-            text(q - egui::vec2(0.0, 40.0), "!".into(), 34.0, egui::Color32::from_rgb(255, 96, 60), 1.0);
+            text(q - egui::vec2(0.0, 58.0), "!".into(), 52.0, egui::Color32::from_rgb(255, 96, 60), 1.0);
         }
     }
     for (at, harm, t, hers) in &p.fight.numbers {
         let Some((q, _)) = on_screen(&c, rect, *at + Vec3::Z * (0.25 + 0.5 * (1.0 - (-t * 5.0).exp()))) else { continue };
         let pop = 1.0 + 0.7 * (-t * 14.0).exp();
-        let big = if *hers { 26.0 } else if *harm >= 20.0 { 40.0 } else { 30.0 };
+        let big = if *hers { 40.0 } else if *harm >= 20.0 { 62.0 } else { 44.0 };
         text(q + egui::vec2((at.x * 37.0).sin() * 26.0, 0.0), format!("{harm:.0}"), big * pop, if *hers { egui::Color32::from_rgb(255, 90, 80) } else if *harm >= 20.0 { egui::Color32::from_rgb(255, 210, 80) } else { egui::Color32::WHITE }, ((0.9 - t) / 0.3).clamp(0.0, 1.0));
     }
-    let bar = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - 26.0), egui::vec2(380.0, 11.0));
+    let bar = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - if rect.height() > rect.width() { 150.0 } else { 40.0 }), egui::vec2(520.0, 18.0));
     paint.rect_filled(bar.expand(2.5), 8.0, shade(0.55));
     let left = p.fight.health / WHOLE;
     let color = if left > 0.5 { egui::Color32::from_rgb(134, 222, 88) } else if left > 0.25 { egui::Color32::from_rgb(246, 190, 70) } else { egui::Color32::from_rgb(236, 72, 60) };
     paint.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * left, bar.height())), 6.0, color);
-    text(bar.center(), format!("{:.0} / {WHOLE:.0}", p.fight.health), 14.0, egui::Color32::WHITE, 1.0);
+    text(bar.center(), format!("{:.0} / {WHOLE:.0}", p.fight.health), 19.0, egui::Color32::WHITE, 1.0);
     if p.fight.hurt < 0.35 {
         paint.rect_stroke(rect, 0.0, egui::Stroke::new(26.0, egui::Color32::from_rgb(200, 30, 24).gamma_multiply(0.5 * (1.0 - p.fight.hurt / 0.35))), egui::StrokeKind::Inside);
     }
@@ -774,7 +780,10 @@ pub fn test(dir: &std::path::Path) {
     use hearth_game::input::Control;
     use winit::keyboard::KeyCode as K;
     std::fs::create_dir_all(dir).expect("the test's folder");
-    let (w, h) = (1920u32, 1080u32);
+    // FILM=file.mp4: every other frame of the fight, the screen's writing on it, as a film (TALL=1: upright)
+    let film = std::env::var("FILM").ok();
+    let tall = std::env::var("TALL").is_ok();
+    let (w, h) = if tall { (1080u32, 1920u32) } else { (1920u32, 1080u32) };
     let mut r = Renderer::headless(w, h).expect("a graphics card");
     let mut g = Game::new("Neverdeep");
     crate::region(Some(&mut r), Some(&mut g));
@@ -783,6 +792,12 @@ pub fn test(dir: &std::path::Path) {
     let mut took = Vec::new();
     let mut spent = [0f32; 4];
     let fight = std::env::var("FIGHT").is_ok();
+    let mut film = film.map(|file| {
+        let size = format!("{w}x{h}");
+        let mut c = std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", "30", "-i", "-", "-c:v", "libx264", "-crf", "15", "-preset", "fast", "-pix_fmt", "yuv420p", &file]).stdin(std::process::Stdio::piped()).spawn().expect("ffmpeg");
+        let into = c.stdin.take().unwrap();
+        (hearth_game::ui::Shooter::new(&mut r), c, into, file)
+    });
     let whole = 60 * std::env::var("SECONDS").ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(24);
     for k in 0..whole {
         let t = k as f32 * dt;
@@ -790,20 +805,25 @@ pub fn test(dir: &std::path::Path) {
             // straight at the nearest monster, a blow every third of a second, a dodge now and then
             let to = g.world.resource::<Play>().and_then(|p| p.folk.horde.nearest(p.at, p.yaw, 60.0).or_else(|| p.folk.horde.nearest(p.at, p.yaw + 3.1, 60.0)).map(|q| (q - p.at).truncate()));
             let near = to.is_some_and(|d| d.length() < 3.0);
+            let dodge = film.is_some() && g.world.resource::<Play>().is_some_and(|p| p.folk.horde.landing(p.at));
             if let Some(d) = to {
                 let cams: Vec<Entity> = g.world.query::<Orbit>().map(|(e, _)| e).collect();
                 for c in cams {
                     let o = g.world.get_mut::<Orbit>(c).unwrap();
                     // (seen from one side, so both can be seen)
-                    let want = d.y.atan2(d.x).to_degrees() - 90.0 + if near { 38.0 } else { 0.0 };
+                    let side = if film.is_some() { 52.0 } else { 38.0 };
+                    let want = d.y.atan2(d.x).to_degrees() - 90.0 + if near { side } else if film.is_some() { 18.0 } else { 0.0 };
                     let off = (want - o.yaw + 180.0).rem_euclid(360.0) - 180.0;
-                    o.yaw += off * 0.08;
+                    o.yaw += off * if film.is_some() { 0.022 } else { 0.08 };
+                    if film.is_some() {
+                        (o.distance, o.pitch) = (if tall { 6.6 } else { 5.4 }, 11.0);
+                    }
                 }
             }
             let i = g.world.resource_mut::<Input>().unwrap();
             i.set(Control::Key(K::KeyW), t > 0.5 && !near);
             i.set(Control::Mouse(winit::event::MouseButton::Left), near && k % 20 < 3);
-            i.set(Control::Mouse(winit::event::MouseButton::Right), near && k % 400 > 396);
+            i.set(Control::Mouse(winit::event::MouseButton::Right), dodge);
         } else {
             let i = g.world.resource_mut::<Input>().unwrap();
             i.set(Control::Key(K::KeyW), t > 1.0);
@@ -815,6 +835,16 @@ pub fn test(dir: &std::path::Path) {
         }
         let start = std::time::Instant::now();
         g.tick(dt);
+        if let Some((shooter, _, into, _)) = &mut film {
+            use std::io::Write;
+            if k % 2 == 0 {
+                let img = shooter.shoot(&mut g, &mut r, 1).expect("a frame");
+                into.write_all(&img).expect("the film");
+            } else {
+                RendererJobs::run(&mut g.world, &mut r);
+            }
+            continue;
+        }
         let a = start.elapsed().as_secs_f32();
         RendererJobs::run(&mut g.world, &mut r);
         let b = start.elapsed().as_secs_f32();
@@ -852,5 +882,12 @@ pub fn test(dir: &std::path::Path) {
             println!("{t:.0} s: at {:.0}, {:.0} ft, up {:.2} ft over the ground, {:.1} mph, {ms:.1} ms a frame, worst {worst:.0} {notes:?}", p.at.x as f64 / FT, p.at.y as f64 / FT, (p.at.z - p.grower.stand(p.at.x as f64, p.at.y as f64)) as f64 / FT, p.speed * 2.237);
             image::save_buffer(dir.join(format!("{:02}.png", k / 60)), &img, w, h, image::ColorType::Rgba8).expect("saving");
         }
+    }
+    if let Some((_, mut c, into, file)) = film {
+        drop(into);
+        c.wait().expect("ffmpeg");
+        let p = g.world.resource::<Play>().unwrap();
+        println!("filmed {file}: health {:.0}, beaten {}", p.fight.health, p.fight.beaten);
+        std::fs::write(format!("{file}.heard"), p.fight.heard.iter().map(|(t, what)| format!("{t:.3} {what}\n")).collect::<String>()).expect("what was heard");
     }
 }

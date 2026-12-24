@@ -245,7 +245,15 @@ impl Horde {
                 if !mine {
                     let side = if k % 2 == 0 { 1.0 } else { -1.0 };
                     let out = (-way).normalize_or(Vec2::X);
-                    let to = p.truncate() + Vec2::from_angle(side * 0.45).rotate(out) * (3.4 + wide + (k % 3) as f32 * 0.8);
+                    // (never between the camera and the player: round to the nearer side of it)
+                    let seen = (eye - p).truncate().normalize_or(-out);
+                    let off = seen.angle_to(out);
+                    let hides = off.abs() < 1.15;
+                    let by = if hides { off.signum() * 1.1 } else if (off + side * 0.45).abs() < 1.15 { 0.0 } else { side * 0.45 };
+                    if hides {
+                        b.wait = b.wait.max(0.3);
+                    }
+                    let to = p.truncate() + Vec2::from_angle(by).rotate(out) * (3.4 + wide + (k % 3) as f32 * 0.8);
                     let go = to - b.at.truncate();
                     if way.length() > wide + 7.0 || b.wait > 0.0 {
                         way = if b.wait > 0.0 && way.length() < wide + 9.0 { go } else { way };
@@ -275,7 +283,7 @@ impl Horde {
                     }
                 }
                 if stroll {
-                    want = if way.length() > 0.5 { kind.pace.clamp(0.8, 2.2) } else { 0.0 };
+                    want = if way.length() > 0.5 { (kind.pace * 1.5).clamp(1.2, 4.2) } else { 0.0 };
                 } else if way.length() > if mine { reach } else { wide + 6.5 } && b.blow <= 0.0 && b.hurt > 0.3 {
                     want = (kind.pace * 2.3).clamp(2.6, 6.2);
                 }
@@ -363,6 +371,11 @@ impl Horde {
         let ahead = Vec2::new(yaw.cos(), yaw.sin());
         self.all.iter().filter(|b| b.fallen.is_none()).map(|b| (b, (b.at - at).truncate())).filter(|(b, d)| d.length() < within + self.kinds[b.kind].round * b.size * 0.6 && d.normalize_or_zero().dot(ahead) > -0.2)
             .min_by(|a, b| a.1.length().total_cmp(&b.1.length())).map(|(b, _)| b.at)
+    }
+
+    /// Whether a blow is about to land on somebody at `at` (a moment to dodge).
+    pub fn landing(&self, at: Vec3) -> bool {
+        self.all.iter().any(|b| b.fallen.is_none() && b.blow > LAND - 0.17 && b.blow < LAND && b.at.distance(at) < 2.2 + self.kinds[b.kind].round * b.size)
     }
 
     /// Those in a fight: over whose head, how much is left (0 to 1), its name, and whether its blow is coming.

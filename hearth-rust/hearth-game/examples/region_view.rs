@@ -5280,7 +5280,12 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         if let (Some(g), Some(h)) = (game.take(), hero.take()) {
             let mut scene = scene;
             pour(&mut r, &mut scene, &real_falls);
-            let (at, yaw) = if v.walk.len() > 1 { along(&v.walk, v.from * FT) } else { let d = target - eye; (Vec3::new(eye.x, eye.y, on_foot(eye.x as f64, eye.y as f64)), d.y.atan2(d.x)) };
+            let (at, yaw) = if v.walk.len() > 1 { along(&v.walk, v.from * FT) } else {
+                // (BACK=metres: that much further off, for a run at it)
+                let d = (target - eye).truncate().normalize_or_zero();
+                let q = eye.truncate() - d * std::env::var("BACK").ok().and_then(|b| b.parse::<f32>().ok()).unwrap_or(0.0);
+                (Vec3::new(q.x, q.y, on_foot(q.x as f64, q.y as f64)), d.y.atan2(d.x))
+            };
             play::start(g, h, std::mem::take(&mut folk), at, yaw, scene, solids, grower, Box::new(near_trees), city, plant_mats);
             return;
         }
