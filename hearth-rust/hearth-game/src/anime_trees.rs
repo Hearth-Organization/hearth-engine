@@ -407,3 +407,144 @@ pub fn flower_picture(n: usize) -> Vec<u8> {
     }
     img
 }
+
+/// A conifer as the shows paint it: a straight trunk hung with ring over ring of drooping boughs, each a feathery spray
+/// with a lifted tip, dark underneath and between, lit along the tops. One metre tall before scaling.
+pub struct AnimePine {
+    pub bark: MeshData,
+    pub core: MeshData,
+    pub boughs: MeshData,
+    /// The undersides and the boughs deep inside.
+    pub shadow_boughs: MeshData,
+    /// What lies along the tops of the boughs: the lightest new green, or snow.
+    pub tips: MeshData,
+}
+
+pub fn anime_pine(seed: u64) -> AnimePine {
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut t = AnimePine { bark: MeshData::default(), core: MeshData::default(), boughs: MeshData::default(), shadow_boughs: MeshData::default(), tips: MeshData::default() };
+    limb(&mut t.bark, Vec3::new(0.0, 0.0, -0.03), Vec3::new(0.0, 0.0, 0.30), 0.024, 0.017);
+    limb(&mut t.bark, Vec3::new(0.0, 0.0, 0.30), Vec3::new(0.0, 0.0, 0.97), 0.017, 0.002);
+    let wide = 0.21 + rnd(&mut s) * 0.05;
+    let rings = 13;
+    for k in 0..rings {
+        let f = k as f32 / (rings - 1) as f32;
+        let z = 0.17 + 0.77 * f.powf(0.92);
+        // (every third ring reaches out a little farther: the outline steps like a pagoda's roofs)
+        let r = (wide * (1.0 - f).powf(0.82) + 0.022) * if k % 3 == 0 { 1.12 } else { 0.94 };
+        let n = 5 + (7.0 * (1.0 - f)) as usize;
+        let turn = rnd(&mut s) * 6.28;
+        for j in 0..n {
+            let a = turn + (j as f32 + (rnd(&mut s) - 0.5) * 0.5) / n as f32 * std::f32::consts::TAU;
+            let r = r * (0.82 + 0.34 * rnd(&mut s));
+            let droop = 0.34 + 0.22 * rnd(&mut s) - f * 0.25;
+            let lift = (rnd(&mut s) - 0.5) * 0.02;
+            let w = r * 0.46 + 0.012;
+            bough(&mut t.boughs, a, z + lift, r, droop, w, 0.0);
+            bough(&mut t.shadow_boughs, a + 0.24, z + lift - 0.016, r * 0.86, droop + 0.10, w * 1.05, 0.0);
+            if rnd(&mut s) < 0.8 {
+                bough(&mut t.tips, a, z + lift + 0.006, r * 0.80, droop * 0.9, w * 0.62, 0.004);
+            }
+        }
+    }
+    // the dark inside: a narrow cone, so no sky shows through the middle
+    let sides = 9u32;
+    for k in 0..=sides {
+        let a = k as f32 / sides as f32 * std::f32::consts::TAU;
+        let n = Vec3::new(a.cos(), a.sin(), 0.35).normalize();
+        t.core.vertices.push(Vertex { pos: [a.cos() * wide * 0.52, a.sin() * wide * 0.52, 0.14], normal: n.into(), uv: [0.0, 0.0] });
+        t.core.vertices.push(Vertex { pos: [0.0, 0.0, 0.90], normal: n.into(), uv: [0.0, 0.0] });
+    }
+    for k in 0..sides {
+        t.core.indices.extend([k * 2, k * 2 + 2, k * 2 + 1]);
+    }
+    t
+}
+
+/// One bough out from the trunk at height `z`: three pieces, down and then up a little at the tip, arched across like a
+/// roof so it has a shape from every side.
+fn bough(m: &mut MeshData, a: f32, z: f32, r: f32, droop: f32, w: f32, over: f32) {
+    let (out, side) = (Vec3::new(a.cos(), a.sin(), 0.0), Vec3::new(-a.sin(), a.cos(), 0.0));
+    let base = m.vertices.len() as u32;
+    for k in 0..4 {
+        let t = k as f32 / 3.0;
+        // down from the trunk, the tip turned up
+        let c = out * r * t + Vec3::Z * (z + over - r * droop * (t * 1.35 - 0.55 * t * t * t));
+        for q in [-1.0f32, 0.0, 1.0] {
+            let p = c + side * w * q * (0.55 + 0.45 * t) - Vec3::Z * w * 0.42 * q.abs();
+            // (lit as part of the whole tree's round, not as a flat card)
+            let n = (out * 0.75 + side * q * 0.45 + Vec3::Z * 0.75).normalize();
+            m.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: [0.5 + 0.49 * q, 0.01 + 0.98 * t] });
+        }
+    }
+    for k in 0..3u32 {
+        for q in 0..2u32 {
+            let i = base + k * 3 + q;
+            m.indices.extend([i, i + 1, i + 3, i + 1, i + 4, i + 3]);
+        }
+    }
+}
+
+/// A bough's picture (RGBA, alpha cut out): the twig from the top of the picture (at the trunk) to the bottom (the
+/// tip), side twigs swept toward the tip, each fringed with needles. Grey: the material's colour tints it.
+pub fn bough_picture(n: usize) -> Vec<u8> {
+    let mut img: Vec<u8> = (0..n * n).flat_map(|_| [206u8, 206, 206, 0]).collect();
+    let mut s = 0x9e1fu64;
+    // blades: from, way, how long, how wide, how light
+    let mut blades: Vec<([f32; 2], [f32; 2], f32, f32, f32)> = Vec::new();
+    for side in [-1.0f32, 1.0] {
+        for k in 0..13 {
+            let v = 0.02 + 0.80 * k as f32 / 12.0;
+            // (longest a third of the way along; short at the tip)
+            let long = 0.46 * (1.0 - ((v - 0.35) / 0.75).powi(2)).max(0.15) * (0.85 + 0.3 * rnd(&mut s));
+            let a = 0.62 + 0.30 * rnd(&mut s);
+            let d = [side * a.cos(), a.sin()];
+            blades.push(([0.5, v], d, long, 0.030, 0.86));
+            for q in 0..9 {
+                let t = 0.12 + 0.88 * q as f32 / 8.0;
+                let at = [0.5 + d[0] * long * t, v + d[1] * long * t];
+                for up in [-1.0f32, 1.0] {
+                    let b = a + up * (0.55 + 0.25 * rnd(&mut s));
+                    blades.push((at, [side * b.cos(), b.sin()], 0.085 * (1.15 - t * 0.5), 0.020, 0.80 + 0.20 * rnd(&mut s)));
+                }
+            }
+        }
+    }
+    blades.push(([0.5, 0.0], [0.0, 1.0], 0.99, 0.030, 0.84));
+    for (p, d, long, wide, light) in blades {
+        let e = [p[0] + d[0] * long, p[1] + d[1] * long];
+        let px = |v: f32| (v * n as f32).clamp(0.0, n as f32 - 1.0) as usize;
+        for y in px(p[1].min(e[1]) - wide)..=px(p[1].max(e[1]) + wide) {
+            for x in px(p[0].min(e[0]) - wide)..=px(p[0].max(e[0]) + wide) {
+                let (u, v) = ((x as f32 + 0.5) / n as f32 - p[0], (y as f32 + 0.5) / n as f32 - p[1]);
+                let t = (u * d[0] + v * d[1]) / long;
+                let off = (u * d[1] - v * d[0]).abs();
+                // (clear of the picture's sides, so nothing comes round the edge)
+                if (0.0..=1.0).contains(&t) && off < wide * (1.0 - t * t) && x > 2 && x < n - 3 && y < n - 3 {
+                    let i = (y * n + x) * 4;
+                    // lighter toward the needles' ends and the bough's tip
+                    let l = ((light * (0.80 + 0.16 * t + 0.10 * y as f32 / n as f32)).min(1.0) * 255.0) as u8;
+                    if img[i + 3] == 0 || l > img[i] {
+                        img[i..i + 4].copy_from_slice(&[l, l, l, 255]);
+                    }
+                }
+            }
+        }
+    }
+    img
+}
+
+#[cfg(test)]
+#[test]
+fn a_pine_is_whole_and_its_boughs_have_needles_and_gaps() {
+    for seed in 1..6 {
+        let t = anime_pine(seed);
+        for m in [&t.bark, &t.core, &t.boughs, &t.shadow_boughs, &t.tips] {
+            assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()) && !m.indices.is_empty());
+            assert!(m.vertices.iter().all(|v| v.pos.iter().all(|c| c.is_finite() && c.abs() < 1.1)));
+        }
+    }
+    let p = bough_picture(256);
+    let solid = p.chunks(4).filter(|c| c[3] == 255).count();
+    assert!(solid > 256 * 256 / 5 && solid < 256 * 256 * 3 / 4, "{solid}");
+}

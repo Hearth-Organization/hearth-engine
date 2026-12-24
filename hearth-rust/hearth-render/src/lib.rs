@@ -766,6 +766,11 @@ pub const POINT_SHADOW_SIZE: u32 = 512;
 const SHADOW_VIEWS: usize = SPOT_SHADOWS + POINT_SHADOWS * 6;
 /// The near sun shadow's view, after the lights' ones.
 const SUN_NEAR_SLOT: usize = SHADOW_VIEWS;
+/// How far toward the sun (and past the camera) the near sun shadows look, for a scene `whole` across from its middle.
+fn sun_reach(whole: f32) -> f32 {
+    (whole * 2.0).min(4000.0)
+}
+
 /// The middle sun shadow's view (a game's wider ring round the camera, `mid_shadow_radius`), after that.
 const SUN_MID_SLOT: usize = SHADOW_VIEWS + 1;
 /// The sun's clipmap rings' views, after those.
@@ -2547,9 +2552,11 @@ impl Renderer {
         let d = sun.direction.normalize_or(Vec3::NEG_Z);
         let up = if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
         // Back far enough to catch everything between the sun and here that can cast onto it.
-        let back = whole * 2.0;
+        // (but no farther than can matter: over a land fifty miles wide its depths were too coarse, and all the ground
+        // near the camera lay in a faint shadow of its own)
+        let back = sun_reach(whole);
         let view = glam::camera::rh::view::look_at_mat4(centre - d * back, centre, up);
-        let m = glam::camera::rh::proj::directx::orthographic(-r, r, -r, r, 0.01, back + whole * 2.0) * view;
+        let m = glam::camera::rh::proj::directx::orthographic(-r, r, -r, r, 0.01, back * 2.0) * view;
         let o = m * glam::Vec4::new(0.0, 0.0, 0.0, 1.0);
         let texels = glam::Vec2::new(o.x, o.y) * (SHADOW_SIZE as f32 * 0.5);
         let snap = (texels.round() - texels) / (SHADOW_SIZE as f32 * 0.5);
@@ -2663,7 +2670,7 @@ impl Renderer {
             sun_near_view_proj: near.unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
             // The bias is in the box's depth: about 10 cm of it.
             cascade: match (near, self.scene_bounds(scene)) {
-                (Some(_), Some((lo, hi))) => [1.0, 0.1 / ((hi - lo).length() * 2.0 + 0.01), self.near_shadow_radius * 1.4, 0.0],
+                (Some(_), Some((lo, hi))) => [1.0, 0.1 / (sun_reach((hi - lo).length() * 0.5) * 2.0 + 0.01), self.near_shadow_radius * 1.4, 0.0],
                 _ => [0.0; 4],
             },
             spot_view_proj,
@@ -2692,7 +2699,7 @@ impl Renderer {
             vt: self.vt.as_ref().map(|v| [v.cache.area.min.x, v.cache.area.min.y, v.cache.area.size.x, v.cache.area.size.y]).unwrap_or([0.0; 4]),
             sun_mid_view_proj: mid.unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
             cascade_mid: match (mid, self.scene_bounds(scene)) {
-                (Some(_), Some((lo, hi))) => [1.0, 0.15 / ((hi - lo).length() * 2.0 + 0.01), self.mid_shadow_radius * 1.4, 0.0],
+                (Some(_), Some((lo, hi))) => [1.0, 0.15 / (sun_reach((hi - lo).length() * 0.5) * 2.0 + 0.01), self.mid_shadow_radius * 1.4, 0.0],
                 _ => [0.0; 4],
             },
             vt_more: self.vt.as_ref().map(|v| [v.cache.pages as f32, v.cache.mips as f32, 1.0, v.cache.cache_pages as f32]).unwrap_or([0.0; 4]),

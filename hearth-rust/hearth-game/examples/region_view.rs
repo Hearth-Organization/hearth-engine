@@ -2181,7 +2181,8 @@ impl Ground {
             rest -= peb;
         }
         let damp = fbm(x / 5200.0, y / 5200.0, 151, 4) + fbm(x / 900.0, y / 900.0, 157, 3) * 0.35 - (e / 3000.0) as f32;
-        let dry = ((0.25 - damp) * 4.0).clamp(0.0, 1.0);
+        // (the jungle isles and the elves' woods stay green: only a little of them ever dries gold)
+        let dry = ((0.25 - damp) * 4.0).clamp(0.0, 1.0) * if self.look.tropical || self.look.elven { 0.12 } else { 1.0 };
         let scrub = ((fbm(x / 260.0, y / 260.0, 163, 4) - 0.62) * 4.0).clamp(0.0, 1.0) * 0.7;
         // green round a waterfall's pool, even in the desert: the spray keeps it watered
         let mut green = 0.0f32;
@@ -2666,11 +2667,12 @@ pub(crate) fn tuft_mesh(n: [f32; 3]) -> MeshData {
     for k in 0..3 {
         let a = k as f32 / 3.0 * std::f32::consts::PI;
         let (dx, dy) = (a.cos() * 0.5, a.sin() * 0.5);
+        // (a hair inside its picture: right at the edge the roots came round to the top, as a dark dash)
         let base = m.vertices.len() as u32;
-        m.vertices.push(Vertex { pos: [-dx, -dy, 0.0], normal: n, uv: [0.0, 1.0] });
-        m.vertices.push(Vertex { pos: [dx, dy, 0.0], normal: n, uv: [1.0, 1.0] });
-        m.vertices.push(Vertex { pos: [dx * 1.15, dy * 1.15, 1.0], normal: n, uv: [1.0, 0.0] });
-        m.vertices.push(Vertex { pos: [-dx * 1.15, -dy * 1.15, 1.0], normal: n, uv: [0.0, 0.0] });
+        m.vertices.push(Vertex { pos: [-dx, -dy, 0.0], normal: n, uv: [0.012, 0.99] });
+        m.vertices.push(Vertex { pos: [dx, dy, 0.0], normal: n, uv: [0.988, 0.99] });
+        m.vertices.push(Vertex { pos: [dx * 1.15, dy * 1.15, 1.0], normal: n, uv: [0.988, 0.03] });
+        m.vertices.push(Vertex { pos: [-dx * 1.15, -dy * 1.15, 1.0], normal: n, uv: [0.012, 0.03] });
         m.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
     m
@@ -4362,10 +4364,34 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         let set = r.add_instances(places).unwrap();
         instanced.push(Instanced { mesh: if i == 0 { crown } else { crown_b }, material: leaf_far(lk.leaf[i]), set, max_distance: 9000.0, min_distance: 520.0, crowd: None });
     }
+    // conifers: whole ones with their boughs out to where the plain ones begin, four shapes; snow on the north's
+    let far_pines = 260.0f32;
     if !pine_places.is_empty() {
         let set = r.add_instances(&pine_places).unwrap();
-        instanced.push(Instanced { mesh: pine_c, material: leaf_far(lk.pine), set, max_distance: 9000.0, min_distance: 0.0, crowd: None });
-        instanced.push(Instanced { mesh: pine_t, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) }, set, max_distance: 1500.0, min_distance: 0.0, crowd: None });
+        instanced.push(Instanced { mesh: pine_c, material: leaf_far(lk.pine), set, max_distance: 9000.0, min_distance: far_pines, crowd: None });
+        instanced.push(Instanced { mesh: pine_t, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) }, set, max_distance: 1500.0, min_distance: far_pines, crowd: None });
+        let bough_tex = r.add_texture(&hearth_game::anime_trees::bough_picture(256), 256, 256).unwrap();
+        for k in 0..4usize {
+            let places: Vec<Mat4> = pine_places.iter().skip(k).step_by(4).map(|m| *m * Mat4::from_scale(Vec3::new(1.12, 1.12, 1.18))).collect();
+            if places.is_empty() {
+                continue;
+            }
+            let t = hearth_game::anime_trees::anime_pine(k as u64 * 19 + 3);
+            let set = r.add_instances(&places).unwrap();
+            let bough = |c: [f32; 3], shade: [f32; 3]| Material { texture: Some(bough_tex), alpha_cutoff: 0.5, double_sided: true, ink: false, shade: Some(shade), ..toon(c) };
+            let c = lk.pine.map(|v| v * (0.92 + 0.09 * k as f32));
+            let dark = [c[0] * 0.42, c[1] * 0.48, c[2] * 0.62];
+            let tips = if lk.northern { [0.90, 0.94, 1.0] } else { [c[0] * 1.55 + 0.02, c[1] * 1.45 + 0.02, c[2] * 1.15] };
+            for (m, material) in [
+                (&t.bark, Material { ink: false, shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) }),
+                (&t.core, Material { ink: false, shade: Some([0.55, 0.65, 0.85]), ..toon([dark[0] * 0.7, dark[1] * 0.7, dark[2] * 0.7]) }),
+                (&t.boughs, bough(c, [0.30, 0.42, 0.62])),
+                (&t.shadow_boughs, bough(dark, [0.6, 0.7, 0.85])),
+                (&t.tips, bough(tips, if lk.northern { [0.62, 0.70, 0.88] } else { [0.34, 0.46, 0.60] })),
+            ] {
+                instanced.push(Instanced { mesh: r.add_mesh(m).unwrap(), material, set, max_distance: far_pines, min_distance: 0.0, crowd: None });
+            }
+        }
     }
     if !giant_trunks.is_empty() {
         let set = r.add_instances(&giant_trunks).unwrap();

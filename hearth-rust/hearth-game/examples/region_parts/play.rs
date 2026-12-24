@@ -1448,6 +1448,9 @@ pub fn test(dir: &std::path::Path) {
             }
             let i = g.world.resource_mut::<Input>().unwrap();
             i.set(Control::Key(K::KeyW), std::env::var("GO").is_ok() && k % 180 > 20);
+            // USE=seconds: E, then (a door, a chest)
+            let use_at = std::env::var("USE").ok().and_then(|u| u.parse::<f32>().ok()).unwrap_or(-1.0) * 60.0;
+            i.set(Control::Key(K::KeyE), k as f32 >= use_at && (k as f32) < use_at + 4.0 && use_at >= 0.0);
             i.set(Control::Key(K::ShiftLeft), std::env::var("GO").is_ok_and(|g| g == "2"));
         } else {
             let i = g.world.resource_mut::<Input>().unwrap();

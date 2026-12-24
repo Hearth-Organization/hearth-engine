@@ -232,7 +232,7 @@ impl Below {
         let side = Vec3::new(yaw.sin(), -yaw.cos(), 0.0);
         let back = Vec3::new(-yaw.cos(), -yaw.sin(), 0.0);
         let p = at + side * 0.7 + back * 0.35 + Vec3::Z * (2.15 + 0.10 * (t * 1.3).sin()) + Vec3::new((t * 0.7).sin(), (t * 0.9).cos(), 0.0) * 0.12;
-        PointLight { position: p, color: [0.72, 0.84, 1.0], intensity: 9.0, range: 26.0, spot: None, shadows: false, size: 4.6, along: Vec3::ZERO, across: Vec3::ZERO }
+        PointLight { position: p, color: [0.72, 0.84, 1.0], intensity: 13.0, range: 38.0, spot: None, shadows: false, size: 4.6, along: Vec3::ZERO, across: Vec3::ZERO }
     }
 
     /// The way she's standing at, if she is: where it leads.
