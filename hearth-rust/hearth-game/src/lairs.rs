@@ -277,6 +277,9 @@ impl Make {
 
     /// Tongues of flame.
     fn flame(&mut self, c: Vec3, r: f32, h: f32) {
+        if r < 1.5 {
+            return self.b.fire(c, r, h);
+        }
         let was = self.b.mesh(Surface::LitGlass).vertices.len();
         for k in 0..6 {
             let a = k as f32 * 2.4;

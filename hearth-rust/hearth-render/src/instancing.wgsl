@@ -27,6 +27,14 @@ fn cull(@builtin(global_invocation_id) gid: vec3<u32>) {
         let p = c.planes[k];
         if (dot(p.xyz, center) + p.w < -r) { return; }
     }
+    // (a copy whose last corner is below zero is measured from its foot, so all of a building's parts change together)
+    if (m[3].w < -0.5) {
+        let far = distance(m[3].xyz, c.eye_max.xyz);
+        if (c.eye_max.w > 0.0 && far >= c.eye_max.w || far < c.near.x) { return; }
+        let at = atomicAdd(&args.instance_count, 1u);
+        dst[at] = m;
+        return;
+    }
     let d = distance(center, c.eye_max.xyz);
     if (c.eye_max.w > 0.0 && d - r > c.eye_max.w) { return; }
     if (d < c.near.x) { return; }

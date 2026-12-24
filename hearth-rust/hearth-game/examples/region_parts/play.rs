@@ -255,7 +255,8 @@ impl Place {
     /// What feet stand on under `q`.
     fn stand(&self, q: Vec3) -> f32 {
         match self {
-            Place::Country(g) => g.stand(q.x as f64, q.y as f64),
+            // (indoors the floor's her own feet's business)
+            Place::Country(g) => { let z = g.stand(q.x as f64, q.y as f64); if crate::home::indoors(q.z, z) { q.z } else { z } }
             Place::Under(b) => b.stand(q),
         }
     }
@@ -264,6 +265,7 @@ impl Place {
     fn water(&self, q: Vec3) -> Option<f32> {
         let (x, y) = (q.x as f64, q.y as f64);
         match self {
+            Place::Country(g) if crate::home::indoors(q.z, g.stand(x, y)) => None,
             Place::Country(g) => g.land.water_level_near(x, y).map(|l| (l - Land::drop(x, y)) as f32),
             Place::Under(b) => b.water(q),
         }
@@ -271,7 +273,7 @@ impl Place {
 
     fn molten(&self, q: Vec3) -> bool {
         match self {
-            Place::Country(g) => g.land.molten(q.x as f64, q.y as f64),
+            Place::Country(g) => !crate::home::indoors(q.z, g.stand(q.x as f64, q.y as f64)) && g.land.molten(q.x as f64, q.y as f64),
             Place::Under(b) => b.molten(q),
         }
     }
@@ -323,13 +325,26 @@ struct Play {
     found: (u32, f32),
     /// What people say; who she's talking to and since when.
     talk: crate::talk::Talk,
-    with: (String, f32),
+    with: (String, f32, usize),
+    /// The weather, out of doors.
+    air: Option<crate::weather::Air>,
+    /// Indoors, the rooms she's in; and a door just opened (in or out).
+    inside: Option<crate::home::Inside>,
+    knock: Option<usize>,
 }
 
 impl Play {
     /// The shut chest she's at.
     fn chest(&self) -> Option<usize> {
         match &self.place { Place::Under(b) => b.chest(self.at), _ => None }
+    }
+
+    /// The front door she's at (from the street, or from within), and what to say.
+    fn front_door(&self) -> Option<(usize, String)> {
+        match &self.inside {
+            Some(i) => (i.out.distance(self.at) < 1.7).then(|| (i.door, "E: go out".into())),
+            None => self.place.country().filter(|_| self.herd.ridden.is_none() && !self.swim.on)?.homes.at(self.at),
+        }
     }
 
     /// The way to somewhere else she's standing at: where it goes, and what to say.
@@ -559,6 +574,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
     let batch = scene.particles.len() - 1;
     scene.particles.push(ParticleBatch::default());
     let drops = scene.particles.len() - 1;
+    let air = if let Place::Country(g) = &place { Some(crate::weather::Air::new(&g.land.f.continent, &mut scene)) } else { None };
     // (a region is small enough to stay where it is; moved, its ground and people would be left behind)
     g.world.insert_resource(hearth_game::FloatingOrigin { on: false, ..Default::default() });
     let w = &mut g.world;
@@ -607,7 +623,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
         let land = std::fs::read_to_string(&trip.file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["continent"].as_str().map(str::to_string)).unwrap_or_default();
         crate::talk::Talk::read(&regions.join("voices/lines.json"), &land, &stem)
     };
-    w.insert_resource(Play { hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0) });
+    w.insert_resource(Play { hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), air, inside: None, knock: None });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -695,6 +711,8 @@ fn system(w: &mut World) {
         put = Some(to);
     } else if use_it && !p.menu && (match &mut p.place { Place::Under(b) => b.turn(p.at), _ => false }) {
         // (a way somewhere else on the floor stands open now)
+    } else if let Some((k, _)) = p.front_door().filter(|_| use_it && !p.menu && p.knock.is_none()) {
+        p.knock = Some(k);
     } else if let Some((to, _)) = p.way().filter(|_| use_it && !p.menu && p.herd.ridden.is_none()) {
         p.trip.through(&to, p.fight.health, p.purse, [p.at.x as f64 / crate::FT, p.at.y as f64 / crate::FT]);
     } else if use_it && !p.menu {
@@ -1003,10 +1021,10 @@ fn system(w: &mut World) {
     let eye = hearth_game::cameras::final_camera(w).map(|c| (c.eye, c.target)).unwrap_or((p.at, p.at + right));
     {
         let place = &p.place;
-        p.folk.step(dt, Some(p.at).filter(|_| p.fight.down.is_none()), eye.0, &|q| place.stand(q) + 0.03);
+        p.folk.step(dt, Some(p.at).filter(|_| p.fight.down.is_none() && p.inside.is_none()), eye.0, &|q| place.stand(q) + 0.03);
     }
     if let Place::Country(g) = &p.place {
-        let afoot = Some(p.at).filter(|_| p.fight.down.is_none() && !p.menu);
+        let afoot = Some(p.at).filter(|_| p.fight.down.is_none() && !p.menu && p.inside.is_none());
         p.herd.step(dt, afoot, eye.0, g, w.resource::<hearth_physics::Physics>());
         for (at, hard) in p.herd.splashes.drain(..) {
             p.swim.splash(at, (hard * 12.0) as usize, 1.6 * hard, 0.6, Vec3::ZERO);
@@ -1047,8 +1065,24 @@ fn system(w: &mut World) {
     for (_, o) in p.plots.values() {
         still.extend(o.iter().cloned());
     }
+    if let Some(i) = &p.inside {
+        i.draw(&mut still);
+    }
+    if let (Some(air), Place::Country(_)) = (&mut p.air, &p.place) {
+        if let Some(s) = w.resource_mut::<WholeScene>() {
+            let place = &p.place;
+            air.step(dt, eye.0, &mut s.0, &|q| place.stand(q), &|q| place.water(q));
+            if p.inside.is_some() {
+                air.shut_out(&mut s.0);
+            }
+        }
+    }
+    let burning = w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     if let Some(b) = w.resource_mut::<WholeScene>().and_then(|s| s.0.particles.get_mut(p.fight.batch)) {
         b.particles.clear();
+        if let Place::Country(g) = &p.place {
+            burn(p.inside.as_ref().map_or(&g.fires, |i| &i.fires), eye.0, burning, &mut b.particles);
+        }
         b.particles.extend(p.fight.sparks.iter().map(|(at, _, t, size)| {
             let k = 1.0 - t / 0.45;
             Particle { position: *at, size: size * (0.4 + k), color: [7.0 * k, 4.2 * k * k, 1.4 * k * k, k], rotation: 0.0 }
@@ -1065,7 +1099,7 @@ fn system(w: &mut World) {
         m.0 = still;
     }
     // the trees and lamps nearest her
-    if p.place.country().is_some() && p.picked.is_none_or(|q| q.distance(p.at) > 8.0) {
+    if p.place.country().is_some() && p.inside.is_none() && p.picked.is_none_or(|q| q.distance(p.at) > 8.0) {
         p.picked = Some(p.at);
         if let Some(s) = w.resource_mut::<WholeScene>() {
             s.0.objects.truncate(p.things);
@@ -1079,6 +1113,11 @@ fn system(w: &mut World) {
             }
             let at = p.at;
             s.0.lights.sort_by(|a, b| ((a.position - at).length() - a.range).total_cmp(&((b.position - at).length() - b.range)));
+        }
+    }
+    if p.knock.is_some() {
+        if let Some(jobs) = w.resource_mut::<RendererJobs>() {
+            jobs.0.push(Box::new(through_the_door));
         }
     }
     if matches!(p.place, Place::Under(_)) {
@@ -1218,7 +1257,7 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
         }
     }
     // a door to go through, a horse to get on
-    if let Some(says) = w.resource::<Play>().and_then(|p| if p.fight.down.is_some() || p.herd.ridden.is_some() { None } else { p.chest().map(|_| "E: open the chest".to_string()).or(match &p.place { Place::Under(b) => b.says(p.at), _ => p.way().map(|w| w.1) }).or(p.herd.mountable(p.at).map(|_| "E: ride".into())) }) {
+    if let Some(says) = w.resource::<Play>().and_then(|p| if p.fight.down.is_some() || p.herd.ridden.is_some() { None } else { p.chest().map(|_| "E: open the chest".to_string()).or(match &p.place { Place::Under(b) => b.says(p.at), _ => p.front_door().map(|d| d.1).or(p.way().map(|w| w.1)) }).or(p.herd.mountable(p.at).map(|_| "E: ride".into())) }) {
         egui::Area::new(egui::Id::new("ride")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
             egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(says).size(26.0).color(egui::Color32::from_rgb(255, 240, 210))).extend());
@@ -1231,11 +1270,15 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
         // (a new talk starts from hello)
         let name = p.folk.facing(p.at, p.yaw).map(|w| w.name.clone()).unwrap_or_default();
         if name != p.with.0 {
-            p.with = (name, t);
+            p.with = (name, t, 0);
         }
     }
     if let Some((p, who)) = w.resource::<Play>().and_then(|p| Some((p, p.folk.facing(p.at, p.yaw)?))) {
-        let says = p.talk.says(who, ((t - p.with.1) / 6.5).max(0.0) as usize, p.fight.health < WHOLE * 0.35, false);
+let turn = ((t - p.with.1) / 6.5).max(0.0) as usize;
+        let (says, take) = p.talk.line(who, turn, p.fight.health < WHOLE * 0.35, false);
+        // (heard once each, from their mouth)
+        let say = take.filter(|_| p.with.2 != turn + 1).map(|k| format!("from:22:{:.3}:{}", k.pitch, k.file.display()));
+        let mouth = p.at + Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0) * 1.3 + Vec3::Z * 1.5;
         let (name, does) = (who.name.clone(), format!("{} {}", if who.people == hearth_game::folk::People::Human { "" } else { who.people.name() }, who.trade).trim().to_string());
         egui::Area::new(egui::Id::new("who")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
             egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
@@ -1247,6 +1290,12 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
                 });
             });
         });
+        if let Some(p) = w.resource_mut::<Play>() {
+            p.with.2 = turn + 1;
+        }
+        if let Some(say) = say {
+            hearth_audio::events::play_later(w, &say, mouth);
+        }
     } else if let Some(name) = w.resource::<Play>().filter(|p| p.folk.horde.bars().next().is_none()).and_then(|p| p.folk.horde.facing(p.at, p.yaw)).map(str::to_string) {
         egui::Area::new(egui::Id::new("who")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
             egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
@@ -1521,4 +1570,84 @@ pub fn test(dir: &std::path::Path) {
         println!("filmed {file}: health {:.0}, beaten {}", p.fight.health, p.fight.beaten);
         std::fs::write(format!("{file}.heard"), p.fight.heard.iter().map(|(t, what)| format!("{t:.3} {what}\n")).collect::<String>()).expect("what was heard");
     }
+}
+
+/// The open fires near the eye: tongues of light that swell, narrow and go out as they rise, and a spark now and then.
+fn burn(fires: &[(Vec3, f32, f32)], eye: Vec3, time: f32, out: &mut Vec<Particle>) {
+    let mut near: Vec<(f32, &(Vec3, f32, f32))> = fires.iter().map(|f| (f.0.distance(eye), f)).filter(|f| f.0 < 220.0).collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (away, (at, r, h)) in near.into_iter().take(36) {
+        let own = at.x * 0.37 + at.y * 0.71;
+        let n = if away < 45.0 { 26 } else { 12 };
+        for k in 0..n {
+            let seed = (own + k as f32 * 12.9898).sin() * 43758.547;
+            let (a, q) = (seed.fract().abs(), (seed * 0.137).fract().abs());
+            let life = time * (1.15 + 0.7 * q) + a * 7.0;
+            let t = life.fract();
+            // (each time round from another place in the bowl)
+            let turn = (life.floor() * 2.4 + k as f32 * 1.9).rem_euclid(std::f32::consts::TAU);
+            let from = r * 0.62 * q.sqrt() * (1.0 - t).powf(0.8);
+            let sway = (time * 3.1 + own + t * 4.0).sin() * r * 0.22 * t;
+            let p = *at + Vec3::new(turn.cos() * from + sway, turn.sin() * from + sway * 0.4, h * (0.08 + 0.95 * t * (0.55 + 0.45 * a)));
+            let size = r * (1.25 * (1.0 - t).powf(0.75) + 0.10);
+            let heat = (1.0 - t).powf(1.3) * (12.0 / n as f32).max(0.5);
+            out.push(Particle { position: p, size, color: [2.6 * heat, (1.25 * (1.0 - t) + 0.22) * heat, 0.26 * (1.0 - t).powi(2) * heat, 0.8], rotation: 0.0 });
+        }
+        if away < 45.0 {
+            for k in 0..3 {
+                let life = time * 0.45 + own + k as f32 * 0.37;
+                let t = life.fract();
+                let a = life.floor() * 2.4 + k as f32;
+                out.push(Particle { position: *at + Vec3::new(a.cos() * r * (0.3 + t) + (time * 2.0 + a).sin() * 0.1, a.sin() * r * (0.3 + t), h * (0.6 + 1.6 * t)), size: 0.03, color: [6.0 * (1.0 - t), 2.4 * (1.0 - t), 0.5 * (1.0 - t), 1.0 - t], rotation: 0.0 });
+            }
+        }
+    }
+}
+
+/// In by the front door she's at, or out by it.
+fn through_the_door(w: &mut World, r: &mut Renderer) {
+    let Some(mut p) = w.remove_resource::<Play>() else { return };
+    if let (Some(k), Some(homes)) = (p.knock.take(), p.place.country().map(|g| g.homes.clone())) {
+        let cams: Vec<Entity> = w.query::<Orbit>().map(|(e, _)| e).collect();
+        let was = cams.first().and_then(|c| w.get_mut::<Orbit>(*c)).map_or(3.9, |o| o.distance);
+        let to = match p.inside.take() {
+            Some(i) => {
+                let far = i.far;
+                p.folk.go_home();
+                let (at, yaw, old) = i.leave(w, &homes);
+                if let Some(m) = w.resource_mut::<MoreObjects>() {
+                    m.0.retain(|o| !old.contains(&o.mesh));
+                }
+                for m in old {
+                    r.remove_mesh(m);
+                }
+                p.picked = None;
+                Some((at, yaw, far))
+            }
+            None => homes.enter(w, r, k).map(|(mut i, at, yaw)| {
+                i.far = was;
+                p.folk.invite(&i.folk, i.seed, p.at);
+                p.inside = Some(i);
+                (at, yaw, 2.9)
+            }),
+        };
+        if let Some((at, yaw, far)) = to {
+            (p.at, p.yaw, p.speed) = (at, yaw, 0.0);
+            if let Some(t) = w.get_mut::<Transform>(p.walker) {
+                t.translation = at + Vec3::Z * (TALL + 0.05);
+            }
+            if let Some(k) = w.get_mut::<Walker>(p.walker) {
+                k.fall = 0.0;
+            }
+            if let Some(t) = w.get_mut::<Transform>(p.seen) {
+                t.translation = at;
+            }
+            for c in cams {
+                if let Some(o) = w.get_mut::<Orbit>(c) {
+                    (o.yaw, o.pitch, o.distance) = (yaw.to_degrees() - 90.0, 9.0, far);
+                }
+            }
+        }
+    }
+    w.insert_resource(p);
 }

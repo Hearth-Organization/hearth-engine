@@ -176,6 +176,9 @@ pub(super) fn tapering(b: &mut Builder, s: Surface, line: &[Vec3], r: &dyn Fn(f3
 
 /// Fire: a few glowing tongues.
 fn flame(b: &mut Builder, c: Vec3, r: f32, h: f32) {
+    if r < 1.5 {
+        return b.fire(c, r, h);
+    }
     for (x, y, k) in [(0.0f32, 0.0f32, 1.0f32), (0.45, 0.2, 0.62), (-0.4, 0.3, 0.7), (0.05, -0.45, 0.55)] {
         smooth_cone(b, LitGlass, c + Vec3::new(x * r, y * r, 0.0), &[(r * 0.45 * k, 0.0), (r * 0.62 * k, h * 0.18 * k), (r * 0.42 * k, h * 0.45 * k), (r * 0.16 * k, h * 0.75 * k), (0.0, h * k)], 7, 1.0);
     }

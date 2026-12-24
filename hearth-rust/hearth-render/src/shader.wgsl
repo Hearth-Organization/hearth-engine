@@ -672,6 +672,8 @@ struct VOut {
     @location(4) was_clip: vec4<f32>,
     // which person of a crowd this is, from 1 (their own colours, `dyed`)
     @location(5) @interpolate(flat) who: u32,
+    // a copy's own colour (houses in one street): 1 for all else
+    @location(6) @interpolate(flat) own: vec3<f32>,
 };
 
 @vertex
@@ -708,6 +710,7 @@ fn vs_main(v: VIn) -> VOut {
     o.normal = wn;
     o.uv = impostor_uv(v);
     o.who = u32(max(v.i3.w - 0.5, 0.0));
+    o.own = select(vec3<f32>(1.0), vec3<f32>(v.i0.w, v.i1.w, v.i2.w), v.i3.w < -0.5);
     o.now_clip = frame.plain_view_proj * w;
     let was = place * object.prev_model * b * vec4<f32>(v.pos, 1.0);
     o.was_clip = frame.prev_view_proj * vec4<f32>(was.xyz + (w.xyz - stands.xyz), 1.0);
@@ -736,7 +739,7 @@ fn fs_prepass(i: VOut, @builtin(front_facing) facing: bool) -> Prepass {
     }
     // The surface's colour and how metal it is: metals colour their reflections, and light bouncing off walls
     // takes the colour of what it lands on.
-    o.tint = vec4<f32>(object.color.rgb * dyed(tex, i.who), metallic);
+    o.tint = vec4<f32>(object.color.rgb * i.own * dyed(tex, i.who), metallic);
     // how far it moved on screen since last frame (screen fractions, y down like the picture)
     let now = i.now_clip.xy / max(i.now_clip.w, 1.0e-4);
     let was = i.was_clip.xy / max(i.was_clip.w, 1.0e-4);
@@ -1280,7 +1283,7 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         n = bumped(n, i.world, suv, dp1, dp2, duv1, duv2, nm);
     }
     let v = normalize(frame.camera.xyz - i.world);
-    var albedo = object.color.rgb * dyed(tex, i.who);
+    var albedo = object.color.rgb * i.own * dyed(tex, i.who);
     // Painted detail (toon, `Material::painted_detail`): a picture stretched over a whole building blurs up close,
     // so where it's magnified it's sharpened against its neighbouring texels, and fine painted grain is laid on in the
     // world's metres by what the colour is (light plaster, dark timber, reddish sloping roof tiles).
@@ -1301,7 +1304,7 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
             }
             b *= 0.125;
             let sharp = clamp(tex.rgb + (tex.rgb - b) * 2.6 * mag * amt, vec3<f32>(0.0), vec3<f32>(1.0));
-            albedo = object.color.rgb * sharp;
+            albedo = object.color.rgb * i.own * sharp;
         }
         // the grain, in world metres along the way the surface faces, fading out with distance
         let near = 1.0 - smoothstep(25.0, 60.0, to_eye);

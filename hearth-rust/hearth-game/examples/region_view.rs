@@ -22,6 +22,12 @@ mod people;
 mod monsters;
 #[path = "region_parts/talk.rs"]
 mod talk;
+#[path = "region_parts/home.rs"]
+mod home;
+#[path = "region_parts/stock.rs"]
+mod stock;
+#[path = "region_parts/weather.rs"]
+mod weather;
 #[path = "region_parts/herd.rs"]
 mod herd;
 #[path = "region_parts/plants.rs"]
@@ -2470,6 +2476,10 @@ struct Grower {
     half: f64,
     /// The great bridges' decks: where each stands, how long and how wide.
     decks: std::sync::Arc<Vec<(Mat4, f32, f32)>>,
+    /// Every fire burning in the open: where, how wide and how tall.
+    fires: std::sync::Arc<Vec<(Vec3, f32, f32)>>,
+    /// The front doors, and what's behind them.
+    homes: std::sync::Arc<home::Homes>,
 }
 
 impl Grower {
@@ -2571,6 +2581,8 @@ struct Built {
     parts: HashMap<Surface, MeshData>,
     /// Each surface's colour tint where it isn't white (shutters, awnings by the house).
     tinted: Vec<(Surface, [f32; 3], MeshData)>,
+    /// The Blender buildings standing (`stock`).
+    stood: Vec<stock::Stood>,
 }
 
 impl Built {
@@ -2698,7 +2710,7 @@ fn main() {
     if let Ok(dir) = std::env::var("PLAY_TEST") {
         play::test(std::path::Path::new(&dir));
     } else if std::env::var("PLAY").is_ok() {
-        let settings = hearth_game::Settings { width: 1920, height: 1080, fullscreen: std::env::var("WINDOWED").is_err(), capture_mouse: true, sound: false, upscale: match std::env::var("UPSCALE").as_deref() { Ok("off") => hearth_render::Upscale::Off, Ok("fast") => hearth_render::Upscale::Performance, _ => hearth_render::Upscale::Quality }, ..Default::default() };
+        let settings = hearth_game::Settings { width: 1920, height: 1080, fullscreen: std::env::var("WINDOWED").is_err(), capture_mouse: true, sound: true, upscale: match std::env::var("UPSCALE").as_deref() { Ok("off") => hearth_render::Upscale::Off, Ok("fast") => hearth_render::Upscale::Performance, _ => hearth_render::Upscale::Quality }, ..Default::default() };
         if let Err(e) = hearth_game::run(hearth_game::Game::new("Neverdeep"), settings, |g, r, _| region(Some(r), Some(g))) {
             eprintln!("{e}");
             std::process::exit(1);
@@ -3234,6 +3246,20 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     } else {
         specs.iter().map(hearth_game::town::house).collect()
     };
+    // the ones made in Blender, for the kinds this land's set has (BUILDINGS=folder; none: every building the engine's own)
+    let shelf = std::env::var("BUILDINGS").map(std::path::PathBuf::from).ok().or_else(|| {
+        let near = path.parent().unwrap_or(std::path::Path::new("."));
+        [near.join("buildings"), near.join("../buildings"), "all/buildings".into()].into_iter().find(|p| p.is_dir())
+    });
+    let set = if land.f.houses == "dwarf" { "dwarf" } else if stilts { "stilt" } else if lk.steppe { "steppe" } else if lk.northern { "northern" } else if lk.elven { "elven" } else if lk.desert { "desert" } else if lk.tropical { "tropical" } else if lk.demon { "demon" } else { "homely" };
+    let mut stock = shelf.as_ref().map(|d| stock::Stock::open(d, &[set])).unwrap_or_default();
+    // (and the rooms behind their doors; the heartland's where a land has none of a kind)
+    let mut rooms = stock.take_rooms();
+    if let Some(d) = shelf.as_ref().filter(|_| game.is_some() && set != "homely") {
+        rooms.extend(stock::Stock::open(d, &["homely"]).take_rooms());
+    }
+    // a house for each plot size, by hash: the made one it takes
+    let taken: Vec<Option<(usize, Mat4)>> = specs.iter().enumerate().map(|(k, sp)| stock.fit("house", sp.width, k * 7 + 3).map(|i| (i, stock.to_plot(i, sp.width, sp.depth)))).collect();
     let mut house_count = 0;
     let mut homes: Vec<usize> = vec![0; land.towns.len()];
     let mut posts: Vec<([f64; 2], f64)> = Vec::new();
@@ -3397,7 +3423,11 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                 if land.roads.iter().any(|(l, r, _)| r.name != "the Quay" && l.dist(p[0], p[1]).0 < r.width * FT / 2.0 + 9.0) || !claim(&mut occupied, Vec3::new(p[0] as f32, p[1] as f32, 0.0), rot, wd as f32, specs[i].depth + 0.5, true) {
                     continue;
                 }
-                built.add_tinted(&houses[i], Mat4::from_translation(v(p, 3.25)) * Mat4::from_rotation_z(rot), specs[i].shutter_tint, specs[i].awning_tint);
+                let tr = Mat4::from_translation(v(p, 3.25)) * Mat4::from_rotation_z(rot);
+                match taken[i] {
+                    Some((made, fit)) => built.stood.push(stock::Stood::new(made, tr * fit, specs[i].shutter_tint, specs[i].awning_tint)),
+                    None => built.add_tinted(&houses[i], tr, specs[i].shutter_tint, specs[i].awning_tint),
+                }
             }
         }
         // houses along every road and street inside the town, both sides, fronts to the road
@@ -3450,7 +3480,13 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                             continue;
                         }
                         let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.2)) * Mat4::from_rotation_z(rot);
-                        if village && (lk.northern || lk.steppe) {
+                        let cottage = if village && hash(s as i64, 9, t.seed) < 0.6 { stock.any("cottage", (hash(s as i64, 11, t.seed) * 997.0) as usize) } else { None };
+                        if let Some(made) = cottage {
+                            let (shutter, awning) = homely(k as u64 * 31 + t.seed + (s / 40.0) as u64);
+                            built.stood.push(stock::Stood::new(made, tr * Mat4::from_translation(Vec3::new(0.0, 0.5, 0.0)), shutter, awning));
+                        } else if let Some((made, fit)) = taken[k] {
+                            built.stood.push(stock::Stood::new(made, tr * fit, spec.shutter_tint, spec.awning_tint));
+                        } else if village && (lk.northern || lk.steppe) {
                             built.add_tinted(&houses[k], tr, spec.shutter_tint, spec.awning_tint);
                         } else if village && (lk.tropical || stilts) {
                             built.add(&hearth_game::landmarks::stilt_hut(spec.width, spec.depth, k as u64 * 7 + t.seed), tr);
@@ -3577,7 +3613,15 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             }
             continue;
         }
+        // (one of the Blender ones, where this land has its kind)
+        let kind = match th.kind.as_str() { "inn" => "inn", "watchtower" if !lk.steppe => "tower", "smithy" => "smithy", "shop" => "shop", _ => "" };
+        if let Some(made) = stock.any(kind, th.seed as usize) {
+            let (shutter, awning) = homely(th.seed + 7);
+            let back = if kind == "tower" { 6.0 - stock.made[made].deep / 2.0 } else { 0.0 };
+            built.stood.push(stock::Stood::new(made, tr * Mat4::from_translation(Vec3::new(0.0, back, 0.0)), shutter, awning));
+        }
         let b = match th.kind.as_str() {
+            _ if stock.any(kind, 0).is_some() => Building { parts: Vec::new() },
             "windmill" => hearth_game::landmarks::windmill(th.seed + 3),
             // (by the great roads: each land in its own way)
             "camp" => hearth_game::wayside::camp(th.seed + 3, 12.0 + (th.seed % 5) as f32, lk.steppe),
@@ -3610,6 +3654,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             "ruins" => hearth_game::landmarks::sand_ruins(th.seed + 3, 1.0),
             "dark_spire" => hearth_game::landmarks::dark_spire(th.seed + 3),
             "hold_gate" => hearth_game::landmarks::dwarf_gate(th.seed + 3, 1.6),
+            "mine" if th.leads().is_some() => hearth_game::wayside::labyrinth_gate(th.seed + 3, th.leads().unwrap_or_default()),
             "mine" => hearth_game::landmarks::mine_mouth(th.seed + 3),
             "temple" if lk.steppe => hearth_game::landmarks::standing_stones(th.seed + 5, 12.0),
             "temple" if lk.northern => hearth_game::landmarks::stave_hall(th.seed + 5, 1.0),
@@ -3629,11 +3674,11 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         };
         let (shutter, awning) = homely(th.seed + 7);
         built.add_tinted(&b, tr, shutter, if matches!(th.kind.as_str(), "camp" | "pavilion" | "toll" | "wayside" | "watchtower" | "landing") { [0.62, 0.16, 0.16] } else { awning });
-        let room = match th.kind.as_str() { "spire" => 150.0, "ruins" => 90.0, "dark_spire" => 60.0, "hold_gate" => 180.0, "mine" => 30.0, "camp" => 32.0, "inn" => 30.0, "watchtower" => 58.0, "toll" => 14.0, "pavilion" | "wayside" => 9.0, "signpost" => 2.0, _ => 24.0 };
-        if matches!(th.kind.as_str(), "camp" | "inn" | "watchtower" | "toll" | "pavilion" | "wayside" | "signpost" | "landing") {
+        let room = match th.kind.as_str() { "spire" => 150.0, "ruins" => 90.0, "dark_spire" => 60.0, "hold_gate" => 180.0, "mine" if th.leads().is_some() => 46.0, "mine" => 30.0, "camp" => 32.0, "inn" => 30.0, "watchtower" => 58.0, "toll" => 14.0, "pavilion" | "wayside" => 9.0, "signpost" => 2.0, _ => 24.0 };
+        if th.leads().is_some() || matches!(th.kind.as_str(), "camp" | "inn" | "watchtower" | "toll" | "pavilion" | "wayside" | "signpost" | "landing") {
             // (its own ground, turned as it's turned)
             let turn = (th.facing as f32).to_radians();
-            let back = if matches!(th.kind.as_str(), "toll" | "signpost") { room / 2.0 } else { 3.0 };
+            let back = if matches!(th.kind.as_str(), "toll" | "signpost") { room / 2.0 } else if th.kind == "watchtower" { 36.0 } else if th.kind == "mine" { 20.0 } else { 3.0 };
             claim(&mut occupied, Vec3::new(x as f32 + turn.sin() * back, y as f32 - turn.cos() * back, 0.0), turn, room, room, false);
         } else {
             claim(&mut occupied, Vec3::new(x as f32, y as f32 - if room > 30.0 { 0.0 } else { 10.0 }, 0.0), 0.0, room, room, false);
@@ -4045,13 +4090,24 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         n.sort_by_key(|k| std::cmp::Reverse(k.1));
         eprintln!("built: {:?} all {}", &n[..n.len().min(14)], n.iter().map(|k| k.1).sum::<usize>());
     }
+    // the fires, out of the meshes; and the light of each, and of the Blender buildings' lanterns
+    let fires = built.parts.get_mut(&Surface::LitGlass).map(hearth_game::town::take_fires).unwrap_or_default();
+    lamps.extend(fires.iter().map(|f| f.0 + Vec3::Z * f.2 * 0.5));
+    let lanterns: Vec<Vec3> = built.stood.iter().flat_map(|s| stock.made[s.made].lamps.iter().map(|p| s.at.transform_point3(*p))).collect();
     let on_foot = |x: f64, y: f64| decks.iter().fold(mz(x, y), |z, (at, len, wide)| {
         let l = at.inverse().transform_point3(Vec3::new(x as f32, y as f32, at.w_axis.z));
         // (the rail stands a little out from the deck)
         if l.x >= -3.0 && l.x <= *len + 3.0 && l.y.abs() < wide / 2.0 + 1.5 { z.max(at.transform_point3(Vec3::new(l.x, l.y, hearth_game::grand::hump(*len, l.x))).z) } else { z }
     });
     let solids = game.is_some().then(|| {
-        play::solids(&built, &mz, &on_foot)
+        let mut solids = play::solids(&built, &mz, &on_foot);
+        for (s, (v, t)) in play::solids(&stock.hard(&built.stood), &mz, &on_foot) {
+            let (verts, tris) = solids.entry(s).or_default();
+            let n = verts.len() as u32;
+            verts.extend(v);
+            tris.extend(t.into_iter().map(|t| t.map(|i| i + n)));
+        }
+        solids
     }).unwrap_or_default();
     let (mut city, mut count) = (Vec::new(), Default::default());
     for (surf, mesh) in &built.parts {
@@ -4350,7 +4406,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     // the elves' giant trees in their towns: ring platforms up the trunk, a stair winding up to the first, walkways
     // across to the neighbours
     if lk.elven {
-        let mut up = Built { parts: HashMap::new(), tinted: Vec::new() };
+        let mut up = Built::default();
         let giants: Vec<&Tree> = trees.iter().filter(|t| t.giant && land.towns.iter().any(|tw| ((t.p.x as f64 - tw.at[0] * FT).powi(2) + (t.p.y as f64 - tw.at[1] * FT).powi(2)).sqrt() < tw.radius * FT * 1.12)).collect();
         let r_at = |t: &Tree, z: f32| -> f32 { t.size * 0.035 * (1.0 - 0.3 * (z / (t.size * 0.42)).min(1.0)) };
         for (i, t) in giants.iter().enumerate() {
@@ -4414,6 +4470,10 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         }
     }
     let mut instanced = Vec::new();
+    if !built.stood.is_empty() {
+        stock.show(&mut r, &built.stood, &mats, &mut instanced);
+    }
+    let insides = std::sync::Arc::new(home::Homes::gather(&stock, &built.stood, rooms, &mats));
     // (played: whole trees only close by, lighter ones out to where the plain crowns begin)
     let near_reach = if game.is_some() { 80.0 } else { 520.0 };
     for (i, places) in broad_places.iter().enumerate() {
@@ -4609,6 +4669,9 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     // lamps along it so it lights the rock round it. The rivers' surface runs its uv along the flow, so it moves
     // downstream; the lakes only churn.
     let mut lights: Vec<hearth_render::PointLight> = lamps.iter().map(|p| hearth_render::PointLight { position: *p, color: [1.0, 0.66, 0.30], intensity: 26.0, range: 16.0, spot: None, shadows: false, size: 0.3, along: Vec3::ZERO, across: Vec3::ZERO }).collect();
+    // (a lantern by a door: a soft pool of light at night, hardly any by day)
+    let glow = if land.f.time == "day" { 0.8 } else { 5.0 };
+    lights.extend(lanterns.iter().map(|p| hearth_render::PointLight { position: *p, color: [1.0, 0.64, 0.28], intensity: glow, range: 7.5, spot: None, shadows: false, size: 0.2, along: Vec3::ZERO, across: Vec3::ZERO }));
     lights.extend(stall_lights.iter().map(|p| hearth_render::PointLight { position: *p, color: [1.0, 0.62, 0.26], intensity: 5.0, range: 6.5, spot: None, shadows: false, size: 0.12, along: Vec3::ZERO, across: Vec3::ZERO }));
     {
         let mut rivers_m = MeshData::default();
@@ -5169,7 +5232,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     // ---------------------------------------------------------------- the views
     let mut views: Vec<View> = land.f.views.clone();
     views.push(View { name: "map".into(), lair: String::new(), eye: [0.0, 0.0, 0.0], look: [0.0, 0.0, 0.0], ring: None, walk: Vec::new(), from: 0.0, fov: 0.0 });
-    let grower = Grower { land: land.clone(), ground: ground.clone(), lk: lk.clone(), occupied: std::sync::Arc::new(std::mem::take(&mut occupied)), heights: std::sync::Arc::new(near_h.clone()), n: near_n, step: near_step, half, decks: std::sync::Arc::new(decks.clone()) };
+    let grower = Grower { land: land.clone(), ground: ground.clone(), lk: lk.clone(), fires: std::sync::Arc::new(fires), homes: insides, occupied: std::sync::Arc::new(std::mem::take(&mut occupied)), heights: std::sync::Arc::new(near_h.clone()), n: near_n, step: near_step, half, decks: std::sync::Arc::new(decks.clone()) };
     let stand = |x: f64, y: f64| grower.stand(x, y);
     // `d` metres along a walk: where (on the ground), and which way (radians)
     let along = |walk: &[[f64; 2]], d: f64| -> (Vec3, f32) {
@@ -5465,7 +5528,9 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         }
     }
     for want in &wanted {
-        let Some(v) = views.iter().find(|v| &v.name == want) else {
+        // (playing, any place opens: at its gate or its quay when it has no such view)
+        let gate = || views.iter().find(|v| game.is_some() && matches!(v.name.as_str(), "new-gate" | "new-quay")).or(views.first().filter(|_| game.is_some()));
+        let Some(v) = views.iter().find(|v| &v.name == want).or_else(gate) else {
             eprintln!("no view called {want}");
             continue;
         };

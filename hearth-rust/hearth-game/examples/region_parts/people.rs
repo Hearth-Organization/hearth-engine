@@ -255,6 +255,8 @@ pub struct People {
     kinds: Vec<Kind>,
     streets: Vec<Street>,
     rounds: Vec<Vec<Vec3>>,
+    /// Those asked indoors, and where each was before.
+    guests: Vec<(usize, Vec3, f32, bool, Option<Does>, String)>,
     /// Those who've come near and are about to be whole: (who, kind, which of its).
     wait: Vec<(usize, usize, usize)>,
     /// The land's monsters.
@@ -583,9 +585,9 @@ impl People {
     /// and stand on `ground`.
     pub fn step(&mut self, dt: f32, player: Option<Vec3>, eye: Vec3, ground: &dyn Fn(Vec3) -> f32) {
         self.horde.step(dt, player, eye, ground);
-        let close: Vec<(usize, Vec3)> = self.all.iter().enumerate().filter(|(_, p)| p.at.truncate().distance(eye.truncate()) < FINE).map(|(k, p)| (k, p.at)).collect();
+        let close: Vec<(usize, Vec3)> = self.all.iter().enumerate().filter(|(_, p)| p.at.truncate().distance(eye.truncate()) < FINE && (p.at.z - eye.z).abs() < FINE).map(|(k, p)| (k, p.at)).collect();
         for (k, p) in self.all.iter_mut().enumerate() {
-            let off = p.at.truncate().distance(eye.truncate());
+            let off = p.at.truncate().distance(eye.truncate()) + if (p.at.z - eye.z).abs() > 70.0 { FAR } else { 0.0 };
             if !matches!(p.does, Does::Stands) {
                 let ahead = Vec2::new(p.yaw.cos(), p.yaw.sin());
                 let blocks = |q: Vec3, room: f32| {
@@ -699,6 +701,34 @@ impl People {
         }
     }
 
+    /// Some of the town's people live behind the door she's gone in by: they stand at these places (which way they face, what
+    /// they do there) until [`People::go_home`]. The same house always has the same ones.
+    pub fn invite(&mut self, spots: &[(Vec3, f32, String)], seed: u64, away_from: Vec3) {
+        self.go_home();
+        let n = self.all.len();
+        for (i, (at, yaw, trade)) in spots.iter().enumerate() {
+            let first = (rnd(seed as usize, 700 + i as u64) * n as f32) as usize;
+            // (nobody she's just been looking at in the street, and nobody with a name of their own)
+            let Some(k) = (0..n.min(400)).map(|j| (first + j * 7) % n.max(1)).find(|k| { let p = &self.all[*k]; p.who.says.is_empty() && !p.floor && p.at.distance(away_from) > 30.0 && !self.guests.iter().any(|g| g.0 == *k) }) else { return };
+            let p = &mut self.all[k];
+            let was = std::mem::replace(&mut p.does, Does::Stands);
+            let did = if trade.is_empty() { p.who.trade.clone() } else { std::mem::replace(&mut p.who.trade, trade.clone()) };
+            self.guests.push((k, p.at, p.yaw, p.floor, Some(was), did));
+            (p.at, p.yaw, p.floor, p.speed) = (*at, *yaw, true, 0.0);
+        }
+    }
+
+    /// Everybody back to where they were.
+    pub fn go_home(&mut self) {
+        for (k, at, yaw, floor, does, trade) in std::mem::take(&mut self.guests) {
+            let p = &mut self.all[k];
+            (p.at, p.yaw, p.floor, p.who.trade) = (at, yaw, floor, trade);
+            if let Some(d) = does {
+                p.does = d;
+            }
+        }
+    }
+
     /// Dresses those who've come near and are waiting for their whole selves, `most` of them now: their face shaped and
     /// put on the graphics card.
     pub fn dress(&mut self, r: &mut Renderer, most: usize) {
@@ -755,7 +785,7 @@ impl People {
         for (k, p) in self.all.iter().enumerate().filter(|(_, p)| p.whole.is_none()) {
             let d = (p.at - eye).truncate();
             let off = d.length();
-            if off > FAR || off > 8.0 && d.dot(ahead) < off * 0.45 {
+            if (p.at.z - eye.z).abs() > 70.0 || off > FAR || off > 8.0 && d.dot(ahead) < off * 0.45 {
                 continue;
             }
             let far = off > FINE;

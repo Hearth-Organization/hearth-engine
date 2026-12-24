@@ -28,6 +28,11 @@ fn join(b: &mut Builder, m: &Building, t: Mat4) {
     }
 }
 
+/// A living fire.
+fn flame(b: &mut Builder, c: Vec3, r: f32, h: f32) {
+    b.fire(c, r, h);
+}
+
 fn put(b: &mut Builder, m: &Building, at: Vec3, turn: f32) {
     join(b, m, Mat4::from_translation(at) * Mat4::from_rotation_z(turn));
 }
@@ -147,7 +152,7 @@ pub fn campfire(seed: u64) -> Building {
         pole(&mut b, Surface::Timber, Vec3::new(a.cos() * 0.48, a.sin() * 0.48, 0.04), Vec3::new(0.0, 0.0, 0.52), 0.10);
     }
     for (x, y, r, h) in [(0.0, 0.0, 0.24, 0.95), (0.15, 0.08, 0.15, 0.62), (-0.13, 0.10, 0.14, 0.55), (0.02, -0.15, 0.15, 0.66)] {
-        b.cone(Surface::LitGlass, Vec3::new(x, y, 0.16), r, h, 7);
+        flame(&mut b, Vec3::new(x, y, 0.16), r, h);
     }
     for k in 0..3 {
         let a = k as f32 / 3.0 * std::f32::consts::TAU;
@@ -533,6 +538,256 @@ pub fn landing(seed: u64) -> Building {
     b.finish()
 }
 
+/// The mouth of a great labyrinth: a front of old cut stone in a crag, stepped at the top; a deep arch in four receding
+/// orders with a pair of doors three times a man's height standing ajar on the dark, runes burning over it; hooded
+/// guardians leaning on their swords either side; a paved way in between fire bowls, broken columns and fallen stones.
+/// Each labyrinth's has its own dress (`to`, its first floor's file): barrow stones, coral and shell, ice, sky stones,
+/// ember cracks, sand and scrolls, roots. Fronts on -y; the doors stand 8 m back from there.
+pub fn labyrinth_gate(seed: u64, to: &str) -> Building {
+    let mut s = start(seed);
+    let mut b = Builder::new();
+    let is = |n: &str| to.starts_with(n);
+    let (cut, trim) = if is("coral") || is("undersky") || is("rootdeep") { (Surface::PaleStone, Surface::Stone) } else { (Surface::Stone, Surface::PaleStone) };
+    let (r, spring, back) = (3.4f32, 5.4f32, 8.0f32);
+    // the front: two great piers, the wall over the arch filled down to its curve, the top in steps
+    for q in [-1.0f32, 1.0] {
+        let (x0, x1) = if q < 0.0 { (-10.0, -r) } else { (r, 10.0) };
+        b.boxa(cut, Vec3::new(x0, 1.6, -4.0), Vec3::new(x1, back + 2.0, 11.4));
+        // a buttress at the corner, set off in three stages
+        for (k, h) in [(0, 9.0f32), (1, 6.4), (2, 3.4)] {
+            let out = 0.7 + k as f32 * 0.55;
+            b.boxa(trim, Vec3::new(q * 9.2 - 1.2 - k as f32 * 0.15, 1.6 - out, -4.0), Vec3::new(q * 9.2 + 1.2 + k as f32 * 0.15, 1.8, h));
+        }
+    }
+    for k in 0..16 {
+        let (a, c) = (-r + 2.0 * r * k as f32 / 16.0, -r + 2.0 * r * (k + 1) as f32 / 16.0);
+        let m = a.abs().min(c.abs());
+        b.boxa(cut, Vec3::new(a, 1.6, spring + (r * r - m * m).max(0.0).sqrt() - 0.05), Vec3::new(c, back + 2.0, 11.4));
+    }
+    for (z, h, x) in [(11.4f32, 0.7f32, 10.5f32), (12.1, 1.5, 8.0), (13.6, 0.5, 8.5), (14.1, 1.4, 5.2), (15.5, 0.5, 5.7)] {
+        b.boxa(if h < 1.0 { trim } else { cut }, Vec3::new(-x, 1.6 - if h < 1.0 { 0.45 } else { 0.0 }, z), Vec3::new(x, back + 2.0, z + h));
+    }
+    // the arch's orders, each stone cut to its place, standing on columns
+    for o in 0..4 {
+        let (ro, y) = (r + 0.18 + o as f32 * 0.52, 2.6 - o as f32 * 0.72);
+        let n = 15 + o * 2;
+        for k in 0..n {
+            let a = std::f32::consts::PI * (k as f32 + 0.5) / n as f32;
+            let long = std::f32::consts::PI * ro / n as f32 * 0.95;
+            let c = Vec3::new(a.cos() * ro, y, spring + a.sin() * ro);
+            b.boxr(if (k + o) % 2 == 0 { trim } else { cut }, c, Vec3::new(if k == n / 2 { 0.85 } else { 0.56 }, 0.9, long), Quat::from_rotation_y(-a));
+        }
+        for q in [-1.0f32, 1.0] {
+            let c = Vec3::new(q * ro, y, 0.0);
+            b.cyl(trim, c - Vec3::Z * 1.5, 0.27, spring + 1.4, 10, false);
+            b.boxa(trim, c + Vec3::new(-0.38, -0.38, -1.5), c + Vec3::new(0.38, 0.38, 0.45));
+            b.boxa(trim, c + Vec3::new(-0.40, -0.40, spring - 0.42), c + Vec3::new(0.40, 0.40, spring - 0.02));
+        }
+    }
+    // the runes burning on the band over it, and the seal: a gold ring round an eye of light
+    for k in 0..13 {
+        let x = (k as f32 - 6.0) * 1.12;
+        for _ in 0..3 {
+            let turn = [0.0f32, 0.8, -0.8, 1.57][(rnd(&mut s) * 3.99) as usize];
+            b.boxr(Surface::LitGlass, Vec3::new(x + (rnd(&mut s) - 0.5) * 0.34, 1.56, 12.85 + (rnd(&mut s) - 0.5) * 0.45), Vec3::new(0.09, 0.12, 0.62), Quat::from_rotation_y(turn));
+        }
+    }
+    let eye = Vec3::new(0.0, 1.3, 14.9);
+    for k in 0..20 {
+        let a = k as f32 / 20.0 * std::f32::consts::TAU;
+        b.boxr(Surface::Gold, eye + Vec3::new(a.cos(), 0.0, a.sin()) * 1.15, Vec3::new(0.20, 0.36, 0.40), Quat::from_rotation_y(-a));
+        if k % 5 == 0 {
+            b.boxr(Surface::Gold, eye + Vec3::new(a.cos(), 0.0, a.sin()) * 1.62, Vec3::new(0.62, 0.28, 0.20), Quat::from_rotation_y(-a));
+        }
+    }
+    for k in 0..4 {
+        b.boxr(Surface::LitGlass, eye, Vec3::new(1.10, 0.24, 0.46), Quat::from_rotation_y(k as f32 * std::f32::consts::FRAC_PI_4));
+    }
+    // inside the arch: a floor, the doors standing ajar on the dark
+    b.boxa(Surface::Stone, Vec3::new(-r, -1.0, -4.0), Vec3::new(r, back, 0.06));
+    b.boxa(Surface::Iron, Vec3::new(-r, back - 0.05, 0.0), Vec3::new(r, back + 0.2, spring + r));
+    for q in [-1.0f32, 1.0] {
+        let hinge = Vec3::new(q * r, back - 0.5, 0.0);
+        let turn = Quat::from_rotation_z(-q * 0.42);
+        let leaf = |x: f32, y: f32, z: f32| hinge + turn * Vec3::new(-q * x, y, 0.0) + Vec3::Z * z;
+        let cols = 7;
+        for k in 0..cols {
+            let x = (k as f32 + 0.5) / cols as f32 * r;
+            let top = spring + (r * r - (r - x).powi(2)).max(0.0).sqrt() - 0.1;
+            b.boxr(Surface::Door, leaf(x, 0.0, top / 2.0), Vec3::new(r / cols as f32 - 0.03, 0.30, top), turn);
+        }
+        for z in [0.8f32, 2.6, 4.4, 6.0] {
+            b.boxr(Surface::Iron, leaf(r * 0.47, -0.18, z), Vec3::new(r * 0.86, 0.09, 0.26), turn);
+            for k in 0..4 {
+                b.boxr(Surface::Gold, leaf(r * (0.14 + 0.22 * k as f32), -0.25, z), Vec3::splat(0.13), turn);
+            }
+        }
+        for k in 0..10 {
+            let a = k as f32 / 10.0 * std::f32::consts::TAU;
+            b.boxr(Surface::Gold, leaf(r * 0.80 + a.cos() * 0.34, -0.32, 1.75 + a.sin() * 0.34), Vec3::new(0.13, 0.11, 0.24), turn * Quat::from_rotation_y(-a));
+        }
+    }
+    // a guardian each side: a hooded figure in long robes, both hands on the hilt of a sword stood point down
+    for q in [-1.0f32, 1.0] {
+        let c = Vec3::new(q * 7.0, -1.0, 0.0);
+        let g = trim;
+        b.boxa(cut, c + Vec3::new(-1.55, -1.5, -3.0), c + Vec3::new(1.55, 1.5, 1.0));
+        b.boxa(trim, c + Vec3::new(-1.7, -1.65, 1.0), c + Vec3::new(1.7, 1.65, 1.25));
+        let at = c + Vec3::Z * 1.25;
+        // (the robe: rings narrowing to the belt, folds standing out of them)
+        for (z, h, rr) in [(0.0f32, 1.3f32, 1.22f32), (1.3, 1.3, 1.06), (2.6, 1.0, 0.92)] {
+            b.cyl(g, at + Vec3::Z * z, rr, h + 0.02, 14, true);
+        }
+        for k in 0..12 {
+            let a = k as f32 / 12.0 * std::f32::consts::TAU;
+            pole(&mut b, g, at + Vec3::new(a.cos() * 1.24, a.sin() * 1.24, 0.0), at + Vec3::new(a.cos() * 0.86, a.sin() * 0.86, 3.6), 0.24);
+        }
+        b.cyl(g, at + Vec3::Z * 3.6, 0.80, 1.7, 12, true);
+        b.boxr(g, at + Vec3::Z * 4.95, Vec3::new(2.5, 1.15, 0.75), Quat::IDENTITY);
+        for e in [-1.0f32, 1.0] {
+            let sh = at + Vec3::new(e * 1.15, 0.0, 4.9);
+            let elbow = at + Vec3::new(e * 1.25, -0.65, 3.75);
+            pole(&mut b, g, sh, elbow, 0.62);
+            pole(&mut b, g, elbow, at + Vec3::new(e * 0.12, -1.45, 3.65), 0.46);
+        }
+        // the hood, deep and empty but for two sparks
+        b.cyl(g, at + Vec3::Z * 5.3, 0.62, 0.75, 12, true);
+        b.cone(g, at + Vec3::Z * 6.05, 0.70, 0.95, 12);
+        b.boxa(Surface::Iron, at + Vec3::new(-0.36, -0.68, 5.38), at + Vec3::new(0.36, -0.40, 6.08));
+        for e in [-0.15f32, 0.15] {
+            b.boxr(Surface::LitGlass, at + Vec3::new(e, -0.70, 5.82), Vec3::new(0.12, 0.05, 0.07), Quat::IDENTITY);
+        }
+        // the sword
+        let w = at + Vec3::new(0.0, -1.62, 0.0);
+        b.boxr(cut, w + Vec3::Z * 1.65, Vec3::new(0.46, 0.16, 3.3), Quat::IDENTITY);
+        b.boxr(trim, w + Vec3::Z * 1.65, Vec3::new(0.14, 0.24, 3.2), Quat::IDENTITY);
+        b.boxr(Surface::Gold, w + Vec3::Z * 3.38, Vec3::new(1.5, 0.28, 0.24), Quat::IDENTITY);
+        b.boxr(Surface::Gold, w + Vec3::Z * 4.15, Vec3::splat(0.34), Quat::from_rotation_z(0.78));
+        pole(&mut b, Surface::Door, w + Vec3::Z * 3.4, w + Vec3::Z * 4.1, 0.2);
+    }
+    // the way in: worn flags, a fire bowl on a stem at each side, twice
+    for k in 0..15 {
+        for j in 0..5 {
+            if rnd(&mut s) < 0.10 {
+                continue;
+            }
+            let c = Vec3::new((j as f32 - 2.0) * 1.12 + (rnd(&mut s) - 0.5) * 0.08, 1.0 - k as f32 * 1.02, 0.0);
+            b.boxr(if rnd(&mut s) < 0.5 { cut } else { trim }, c, Vec3::new(1.05, 0.95, 0.10 + rnd(&mut s) * 0.06), Quat::from_rotation_z((rnd(&mut s) - 0.5) * 0.06));
+        }
+    }
+    for (x, y) in [(3.9f32, -4.6f32), (-3.9, -4.6), (3.9, -10.6), (-3.9, -10.6)] {
+        let c = Vec3::new(x, y, 0.0);
+        b.boxa(trim, c + Vec3::new(-0.5, -0.5, -1.0), c + Vec3::new(0.5, 0.5, 0.4));
+        b.cyl(cut, c + Vec3::Z * 0.4, 0.26, 1.0, 10, false);
+        b.cyl(Surface::Iron, c + Vec3::Z * 1.4, 0.62, 0.30, 12, true);
+        for (fx, fy, fr, fh) in [(0.0f32, 0.0f32, 0.36f32, 1.25f32), (0.20, 0.08, 0.2, 0.8), (-0.18, 0.12, 0.2, 0.72), (0.02, -0.2, 0.2, 0.85)] {
+            flame(&mut b, c + Vec3::new(fx, fy, 1.66), fr, fh);
+        }
+    }
+    // old columns along it, some fallen
+    for (k, (x, y)) in [(6.4f32, -7.4f32), (-6.4, -7.4), (6.4, -13.0), (-6.4, -13.0)].into_iter().enumerate() {
+        let c = Vec3::new(x, y, 0.0);
+        let tall = if k == 1 { 5.8 } else { 1.6 + rnd(&mut s) * 3.6 };
+        b.boxa(trim, c + Vec3::new(-0.8, -0.8, -1.2), c + Vec3::new(0.8, 0.8, 0.35));
+        b.cyl(cut, c + Vec3::Z * 0.35, 0.56, tall, 14, true);
+        if tall < 4.0 {
+            for j in 0..2 {
+                let a = rnd(&mut s) * 6.28;
+                let l = 1.2 + rnd(&mut s);
+                let p = c + Vec3::new((1.9 + j as f32 * 0.9) * if x > 0.0 { 1.0 } else { -1.0 }, (rnd(&mut s) - 0.5) * 3.0, 0.42);
+                for i in 0..3 {
+                    b.boxr(cut, p, Vec3::new(0.62, l, 1.02), Quat::from_rotation_z(a) * Quat::from_rotation_y(i as f32 * std::f32::consts::FRAC_PI_3));
+                }
+            }
+        } else {
+            b.boxa(trim, c + Vec3::new(-0.8, -0.8, 0.35 + tall), c + Vec3::new(0.8, 0.8, 0.8 + tall));
+        }
+    }
+    // the crag it's cut into
+    for (x, y, z, w, h) in [(0.0f32, 21.0f32, 4.0f32, 7.5f32, 12.0f32), (-13.5, 9.0, 2.0, 5.2, 8.5), (13.5, 9.5, 2.5, 5.4, 9.5), (-17.5, 5.0, 0.0, 3.4, 4.5), (18.0, 5.5, 0.0, 3.2, 4.0), (-9.5, 17.5, 5.0, 5.0, 10.5), (10.0, 18.0, 4.0, 5.2, 11.5)] {
+        crate::crag::crag(&mut b, Surface::Rock, &mut s, Vec3::new(x, y, z), Vec3::new(w, w * 0.95, h));
+    }
+    // each labyrinth's own
+    if is("frozen") {
+        // ice hung from every ledge, spears of it out of the ground
+        for k in 0..34 {
+            let x = -9.8 + 19.6 * k as f32 / 33.0;
+            let l = 0.5 + rnd(&mut s) * 1.7;
+            let z = if x.abs() < 8.3 && k % 3 == 0 { 13.6 } else { 11.4 };
+            for (k, thick) in [0.24f32, 0.16, 0.08].into_iter().enumerate() {
+                let p = Vec3::new(x, 1.35, z - l * k as f32 * 0.31);
+                pole(&mut b, Surface::Plaster, p, p - Vec3::Z * l * 0.36, thick);
+            }
+        }
+        for k in 0..12 {
+            let q = if k % 2 == 0 { 1.0f32 } else { -1.0 };
+            let p = Vec3::new(q * (8.6 + rnd(&mut s) * 5.0), -2.0 - rnd(&mut s) * 7.0, -0.6);
+            let h = 1.6 + rnd(&mut s) * 3.4;
+            b.cone(Surface::Plaster, p, 0.35 + h * 0.10, h, 5);
+        }
+    } else if is("coral") {
+        // branching coral, grown up the piers and out of the ground
+        for k in 0..14 {
+            let q = if k % 2 == 0 { 1.0f32 } else { -1.0 };
+            let foot = Vec3::new(q * (8.2 + rnd(&mut s) * 4.5), 0.4 - rnd(&mut s) * 7.5, -0.3);
+            let sf = [Surface::Terracotta, Surface::Awning, Surface::Frame][k % 3];
+            let tall = 1.2 + rnd(&mut s) * 2.2;
+            let head = foot + Vec3::new((rnd(&mut s) - 0.5) * 0.8, 0.0, tall);
+            pole(&mut b, sf, foot, head, 0.30);
+            for i in 0..5 {
+                let a = i as f32 * 1.4 + rnd(&mut s);
+                let from = foot.lerp(head, 0.35 + 0.15 * i as f32);
+                let to = from + Vec3::new(a.cos() * 0.7, a.sin() * 0.5, 0.75 + rnd(&mut s) * 0.5);
+                pole(&mut b, sf, from, to, 0.17);
+                b.cone(sf, to, 0.12, 0.3, 6);
+            }
+        }
+    } else if is("undersky") {
+        // stones that hang in a ring over it, and don't come down
+        for k in 0..11 {
+            let a = k as f32 / 11.0 * std::f32::consts::TAU;
+            let p = Vec3::new(a.cos() * 9.0, 6.0 + a.sin() * 6.0, 21.0 + (a * 2.0).sin() * 1.3);
+            let t = 0.9 + rnd(&mut s) * 0.9;
+            crate::crag::crag(&mut b, Surface::Rock, &mut s, p, Vec3::new(t, t * 0.8, t * 0.9));
+            b.boxr(Surface::LitGlass, p - Vec3::Z * (t + 0.15), Vec3::new(0.25, 0.25, 0.5), Quat::from_rotation_z(a));
+        }
+    } else if is("rootdeep") {
+        // roots come over the top and down its face
+        for k in 0..9 {
+            let x = -9.5 + 19.0 * k as f32 / 8.0;
+            let mut p = Vec3::new(x, 7.0, 16.5);
+            for i in 0..9 {
+                let t = i as f32 / 8.0;
+                let q = Vec3::new(x + (t * 5.0 + k as f32).sin() * 0.8, 1.1 - t * 2.2, 15.5 * (1.0 - t) - 0.5);
+                if q.x.abs() > r + 0.4 || q.z > spring + r + 0.6 {
+                    pole(&mut b, Surface::Timber, p, q, 0.62 - t * 0.24);
+                }
+                p = q;
+            }
+        }
+    } else if is("cinder") {
+        // cracks with the fire showing through
+        for k in 0..16 {
+            let q = if k % 2 == 0 { 1.0f32 } else { -1.0 };
+            let mut p = Vec3::new(q * (4.8 + rnd(&mut s) * 4.2), 1.5, 1.0 + rnd(&mut s) * 8.0);
+            for _ in 0..4 {
+                let e = p + Vec3::new((rnd(&mut s) - 0.5) * 1.3, 0.0, 0.5 + rnd(&mut s) * 0.6);
+                pole(&mut b, Surface::LitGlass, p, e, 0.10);
+                p = e;
+            }
+        }
+    } else {
+        // the barrow's standing stones
+        for k in 0..8 {
+            let q = if k % 2 == 0 { 1.0f32 } else { -1.0 };
+            let p = Vec3::new(q * (10.5 + (k / 2) as f32 * 0.8), -3.5 - (k / 2) as f32 * 3.6, 1.0);
+            let tall = 2.0 + rnd(&mut s) * 1.1;
+            crate::crag::crag(&mut b, Surface::Rock, &mut s, p, Vec3::new(0.75, 0.55, tall));
+        }
+    }
+    b.finish()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,11 +795,11 @@ mod tests {
     #[test]
     fn everything_by_the_road_is_whole_and_the_right_size() {
         for seed in [3u64, 77, 912] {
-            for (name, m, most) in [("tent", tent(seed), 6.0f32), ("pavilion", pavilion(seed), 8.0), ("wagon", wagon(seed), 6.0), ("camp", camp(seed, 13.0, false), 30.0), ("inn", inn(seed), 26.0), ("toll", toll_gate(seed, 7.3), 20.0), ("watchtower", watchtower(seed), 32.0), ("shrine", shrine(seed), 8.0), ("signpost", signpost(seed), 5.0), ("landing", landing(seed), 20.0)] {
+            for (name, m, most) in [("tent", tent(seed), 6.0f32), ("pavilion", pavilion(seed), 8.0), ("wagon", wagon(seed), 6.0), ("camp", camp(seed, 13.0, false), 30.0), ("inn", inn(seed), 26.0), ("toll", toll_gate(seed, 7.3), 20.0), ("watchtower", watchtower(seed), 32.0), ("shrine", shrine(seed), 8.0), ("signpost", signpost(seed), 5.0), ("landing", landing(seed), 20.0), ("labyrinth gate", labyrinth_gate(seed, "frozen-halls-floor-1"), 34.0)] {
                 assert!(!m.parts.is_empty(), "{name}");
                 for (s, p) in &m.parts {
                     assert!(p.indices.iter().all(|i| (*i as usize) < p.vertices.len()), "{name} {s:?}");
-                    assert!(p.vertices.iter().all(|v| v.pos.iter().all(|c| c.is_finite() && c.abs() < most) && v.pos[2] > -2.0), "{name} {s:?}: a corner out of place");
+                    assert!(p.vertices.iter().all(|v| v.pos.iter().all(|c| c.is_finite() && c.abs() < most) && v.pos[2] > if name == "labyrinth gate" { -14.0 } else { -2.0 }), "{name} {s:?}: a corner out of place");
                 }
             }
         }

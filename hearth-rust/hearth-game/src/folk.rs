@@ -319,8 +319,9 @@ impl Someone {
         let mut wide = d.about(1.0, 0.085);
         match people {
             People::Dwarf => {
-                up = d.about(0.90, 0.02);
-                wide = d.about(1.20, 0.05);
+                // (4 ft 6 to 5 ft, as the owner has them; the models everyone's made from stand about 6 ft)
+                up = d.about(0.80, 0.03);
+                wide = d.about(1.26, 0.05);
             }
             People::Elf if !native => up *= 1.03,
             _ => {}

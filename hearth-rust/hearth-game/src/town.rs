@@ -43,10 +43,18 @@ pub enum Surface {
     PaleStone,
     /// Living rock: crags, caves, boulders, painted in broad patches with cracks (`crag`).
     Rock,
+    /// Leaves: window boxes, ivy, bushes in pots.
+    Leaf,
+    /// Flowers: four stripes side by side (red, rose, gold, violet), a quarter of the picture each.
+    Bloom,
+    /// Straw roofs, bales and mats.
+    Thatch,
+    /// Snow lying thick on a roof or a sill.
+    Snow,
 }
 
 impl Surface {
-    pub const ALL: [Surface; 17] = [Surface::Plaster, Surface::Timber, Surface::Stone, Surface::Terracotta, Surface::Slate, Surface::Brick, Surface::Frame, Surface::Glass, Surface::Door, Surface::Shutter, Surface::Awning, Surface::LitGlass, Surface::Gold, Surface::Banner, Surface::Iron, Surface::PaleStone, Surface::Rock];
+    pub const ALL: [Surface; 21] = [Surface::Plaster, Surface::Timber, Surface::Stone, Surface::Terracotta, Surface::Slate, Surface::Brick, Surface::Frame, Surface::Glass, Surface::Door, Surface::Shutter, Surface::Awning, Surface::LitGlass, Surface::Gold, Surface::Banner, Surface::Iron, Surface::PaleStone, Surface::Rock, Surface::Leaf, Surface::Bloom, Surface::Thatch, Surface::Snow];
     /// How many metres one repeat of its picture covers.
     pub fn tile(self) -> f32 {
         match self {
@@ -63,6 +71,9 @@ impl Surface {
             Surface::Gold | Surface::Iron | Surface::Banner => 1.0,
             Surface::PaleStone => 6.0,
             Surface::Rock => 7.0,
+            Surface::Leaf | Surface::Bloom => 1.0,
+            Surface::Thatch => 2.0,
+            Surface::Snow => 6.0,
         }
     }
     /// Whether it shines by its own light (its picture is also where it glows).
@@ -182,6 +193,24 @@ impl HouseSpec {
     }
 }
 
+/// A corner whose picture coordinate starts here is a fire's place ([`Builder::fire`]).
+const FIRE: f32 = 9000.0;
+
+/// Takes the fires out of a lit-glass mesh: where each is, how wide and how tall.
+pub fn take_fires(m: &mut MeshData) -> Vec<(Vec3, f32, f32)> {
+    let mut out = Vec::new();
+    let v = &m.vertices;
+    m.indices = m.indices.chunks_exact(3).filter(|t| {
+        let c = &v[t[0] as usize];
+        if t[0] == t[1] && t[1] == t[2] && c.uv[0] >= FIRE {
+            out.push((Vec3::from(c.pos), c.uv[0] - FIRE, c.uv[1]));
+            return false;
+        }
+        true
+    }).flatten().copied().collect();
+    out
+}
+
 /// A house's meshes, one per surface.
 pub struct Building {
     pub parts: Vec<(Surface, MeshData)>,
@@ -206,6 +235,15 @@ impl Builder {
         }
         self.parts.push((s, MeshData::default()));
         &mut self.parts.last_mut().unwrap().1
+    }
+
+    /// A living fire: no shape, only its place (how wide, how tall), left as one corner in the lit glass for whoever draws the
+    /// scene to find ([`Building`]s get moved and joined) and burn there with sparks of light.
+    pub fn fire(&mut self, at: Vec3, r: f32, h: f32) {
+        let m = self.mesh(Surface::LitGlass);
+        let n = m.vertices.len() as u32;
+        m.vertices.push(Vertex { pos: at.into(), normal: [0.0, 0.0, 1.0], uv: [FIRE + r, h] });
+        m.indices.extend([n, n, n]);
     }
 
     /// A box: centre, full size, turned; its faces' picture coordinates in metres over the surface's repeat.
@@ -975,6 +1013,26 @@ fn colour(s: Surface, u: f32, v: f32) -> [f32; 3] {
         Surface::Iron => {
             let k = 0.85 + (fbm(u, v, 105) - 0.5) * 0.5;
             [0.13 * k, 0.125 * k, 0.14 * k]
+        }
+        Surface::Leaf => {
+            let k = 0.80 + noise(u, v, 9, 71) * 0.30 + noise(u, v, 40, 72) * 0.10;
+            mix3([0.20, 0.40, 0.14], [0.36, 0.56, 0.20], noise(u, v, 5, 73)).map(|c| c * k)
+        }
+        Surface::Bloom => {
+            let k = 0.90 + noise(u, v, 14, 74) * 0.16;
+            [[0.86, 0.16, 0.18], [0.95, 0.50, 0.62], [0.97, 0.78, 0.24], [0.56, 0.40, 0.84]][((u.rem_euclid(1.0) * 4.0) as usize).min(3)].map(|c: f32| c * k)
+        }
+        Surface::Thatch => {
+            // straw combed down the slope in thick courses, each one's cut edge dark under it
+            let course = (v * 4.0).fract();
+            let straw = noise2(u, v, 96, 5, 75) * 0.5 + noise2(u, v, 40, 3, 76) * 0.5;
+            let edge = if course > 0.90 { 0.62 + (1.0 - course) * 2.0 } else { 1.0 };
+            let k = (0.72 + straw * 0.44 + (1.0 - course) * 0.06) * edge;
+            mix3([0.70, 0.54, 0.28], [0.80, 0.66, 0.38], noise(u, v, 4, 77)).map(|c| c * k)
+        }
+        Surface::Snow => {
+            let k = 0.95 + (fbm(u, v, 78) - 0.5) * 0.10;
+            [0.93 * k, 0.95 * k, 0.99 * k]
         }
         Surface::Rock => {
             // broad patches of a few flat tones with firm edges, strokes across them, dark cracks lit along one lip

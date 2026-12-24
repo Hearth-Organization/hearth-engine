@@ -237,6 +237,19 @@ impl<B: Backend> Audio<B> {
         self.play_event(name, at, mixer)
     }
 
+    /// Plays a sound file once from a place (somebody speaking): `from:<metres it carries>:<pitch>:<path>`, through the voice bus.
+    pub fn play_from(&mut self, name: &str, at: Vec3, mixer: &Mixer) -> Result<String, String> {
+        let mut parts = name.strip_prefix("from:").unwrap_or_default().splitn(3, ':');
+        let (Some(range), Some(pitch), Some(path)) = (parts.next().and_then(|r| r.parse::<f32>().ok()), parts.next().and_then(|p| p.parse::<f32>().ok()), parts.next()) else {
+            return Err(format!("\"{name}\" isn't a sound from a place"));
+        };
+        if !self.library.contains_key(path) {
+            self.load(path, std::path::Path::new(path))?;
+        }
+        self.add_event(SoundEvent { name: name.to_string(), sounds: vec![path.to_string()], bus: "voice".into(), range, pitch: [pitch, pitch], ..SoundEvent::default() });
+        self.play_event(name, at, mixer)
+    }
+
     /// Plays a sound graph through a bus (heard where the listener is); the handle sets its parameters and stops it
     /// (one that plays until stopped stops when the handle is dropped).
     pub fn play_graph(&mut self, graph: &graph::SoundGraph, bus: &str, mixer: &Mixer) -> Result<graph::GraphHandle, String> {
@@ -254,7 +267,7 @@ impl<B: Backend> Audio<B> {
         let mixer = w.resource::<Mixer>().cloned().unwrap_or_default();
         queued
             .into_iter()
-            .filter_map(|(name, at)| if name.starts_with("voice:") || name.starts_with("file:") { self.play_file(&name, &mixer).err() } else { self.play_event(&name, at, &mixer).err() })
+            .filter_map(|(name, at)| if name.starts_with("from:") { self.play_from(&name, at, &mixer).err() } else if name.starts_with("voice:") || name.starts_with("file:") { self.play_file(&name, &mixer).err() } else { self.play_event(&name, at, &mixer).err() })
             .collect()
     }
 
