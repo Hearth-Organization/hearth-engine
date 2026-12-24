@@ -167,7 +167,7 @@ impl Air {
         if let Some(s) = &mut scene.sky {
             (s.horizon, s.zenith, s.clouds) = ([0.03, 0.025, 0.02], [0.02, 0.018, 0.016], 0.0);
         }
-        scene.ambient = [0.95, 0.86, 0.80];
+        scene.ambient = [1.65, 1.48, 1.36];
         scene.fog = None;
         scene.weather = Default::default();
         scene.wind = Vec3::ZERO;
