@@ -2888,12 +2888,14 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
     }
     // the monsters' lairs
     let mut monsters: Vec<monsters::Place> = Vec::new();
+    let mut walls = monsters::Walls::default();
     for l in &land.f.lairs {
         let Some(made) = l.made() else { continue };
         let (x, y) = (l.at[0] * FT, l.at[1] * FT);
         let turn = (l.facing as f32).to_radians();
         let at = Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y))) * Mat4::from_rotation_z(turn);
         for (s, m) in &made.building.parts {
+            walls.add(m, at, &|x, y| gz(x as f64, y as f64));
             match made.tints.iter().find(|t| t.0 == *s) {
                 Some((_, c)) => {
                     let mut mm = MeshData::default();
@@ -5022,7 +5024,8 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             Some(monsters::Maker { wardrobe: w.into(), parts, motion: std::env::var("MOTION").unwrap_or("../motion".into()).into() })
         });
         match forms.clone().and_then(|f| monsters::Horde::gather(&mut r, &f, [path.parent().unwrap_or(std::path::Path::new(".")).join("monsters"), std::path::PathBuf::from(std::env::var("MONSTER_ART").unwrap_or_default())].iter().find(|p| p.is_dir()).map(|p| p.as_path()), maker.as_ref(), std::mem::take(&mut monsters))) {
-            Ok(h) => {
+            Ok(mut h) => {
+                h.walls = std::mem::take(&mut walls);
                 let (n, k) = h.count();
                 eprintln!("{n} monsters of {k} forms ({:.0} s)", t0.elapsed().as_secs_f32());
                 folk.horde = h;

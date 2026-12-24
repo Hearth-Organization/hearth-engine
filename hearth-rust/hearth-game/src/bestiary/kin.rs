@@ -121,9 +121,50 @@ pub fn gear(f: &Form, k: &Kin, which: usize) -> Gear {
     Gear { wears, weapon: arms[which % arms.len()], colors: vec![(slot::SKIN, k.skin), (slot::HAIR, 0x1c1814), (slot::EYES, 0xa03028), (slot::CLOTH, c[0]), (slot::SECOND, c[1]), (slot::BOTTOM, c[2]), (slot::SHOES, c[3])] }
 }
 
+/// A race a player can start as in the character creator: its parts' file, its name, a man's and a woman's build, its skin.
+pub struct Race {
+    pub parts: &'static str,
+    pub name: &'static str,
+    pub man: &'static str,
+    pub woman: &'static str,
+    pub skin: u32,
+}
+
+/// In the order they're offered; a pack's `creator/folk/<parts>.glb` puts one on the Race page.
+pub const RACES: &[Race] = &[
+    Race { parts: "dark-elf", name: "Dark Elf", man: "height=1.03,head=0.880,neck=1.080,legs=1.120,shoulders=1.080,waist=0.960,hips=0.900,bust=0.6", woman: "height=1.03,head=0.890,neck=1.060,legs=1.120,waist=0.930", skin: 0x8f92a4 },
+    Race { parts: "orc", name: "Orc", man: "height=1.10,neck=0.95,neck_width=1.30,shoulders=1.34,chest=1.25,waist=1.20,hips=1.05,bust=0.6,muscle=1.30,arm_thickness=1.30,hands=1.20,feet=1.15,thighs=1.15", woman: "height=1.14,head=0.95,neck_width=1.15,shoulders=1.18,chest=1.10,waist=1.08,hips=1.06,muscle=1.25,arm_thickness=1.20,hands=1.12,thighs=1.10", skin: 0x7b8a5a },
+    Race { parts: "goblin", name: "Goblin", man: "height=0.80,head=1.20,neck=0.90,legs=0.86,waist=0.95,hips=0.92,bust=0.6,arms=1.12,hands=1.25,feet=1.2", woman: "height=0.80,head=1.15,neck=0.92,legs=0.90,arms=1.10,hands=1.18", skin: 0x647f5e },
+    Race { parts: "kobold", name: "Kobold", man: "height=0.84,head=1.12,neck=0.90,neck_width=1.15,legs=0.88,shoulders=1.18,chest=1.10,waist=1.15,bust=0.6,muscle=1.2,arm_thickness=1.2,hands=1.2,feet=1.2", woman: "height=0.84,head=1.08,legs=0.92,shoulders=1.08,waist=1.06,hands=1.15", skin: 0x76835a },
+    Race { parts: "lizardman", name: "Lizardfolk", man: "height=1.06,neck=1.10,neck_width=1.20,legs=1.04,shoulders=1.22,chest=1.10,hips=0.95,bust=0.6,muscle=1.20,arm_thickness=1.12", woman: "height=1.05,neck=1.08,neck_width=1.12,legs=1.04,shoulders=1.12,muscle=1.15", skin: 0x54705a },
+    Race { parts: "harpy", name: "Harpy", man: "height=1.00,legs=1.05,waist=0.95,bust=0.6", woman: "height=0.98,head=0.92,legs=1.06,waist=0.94", skin: 0xf0cfae },
+    Race { parts: "vampire", name: "Vampire Spawn", man: "height=1.00,neck=0.95,legs=1.02,shoulders=1.14,waist=0.95,hips=0.92,bust=0.6,arms=1.08,hands=1.15", woman: "height=1.00,legs=1.05,shoulders=1.04,waist=0.92,arms=1.06,hands=1.10", skin: 0x8a4240 },
+    Race { parts: "skeleton", name: "Skeleton", man: "height=1.02,head=0.95,legs=1.06,shoulders=1.10,bust=0.6", woman: "height=1.02,head=0.95,legs=1.06", skin: 0x6fa3a4 },
+    Race { parts: "living-armor", name: "Living Armor", man: "height=1.10,head=0.96,neck=0.95,legs=1.06,shoulders=1.28,chest=1.18,hips=0.96,bust=0.6", woman: "height=1.10,head=0.96,legs=1.06,shoulders=1.18", skin: 0x1c1f38 },
+    Race { parts: "doll", name: "Living Doll", man: "height=1.00,head=0.92,legs=1.05,waist=0.95,bust=0.6", woman: "height=1.00,head=0.92,legs=1.08,waist=0.92", skin: 0xf2f0f4 },
+];
+
+/// The race a parts file makes.
+pub fn race(file: &std::path::Path) -> Option<&'static Race> {
+    let stem = file.file_stem()?.to_str()?;
+    RACES.iter().find(|r| r.parts == stem)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_race_has_a_build_of_its_own() {
+        for r in RACES {
+            for spec in [r.man, r.woman] {
+                // (a misspelt slider would be left out without a word)
+                let b = hearth_charmaker::shape::Body::from_spec(spec);
+                assert_eq!(b.to_spec().split(',').filter(|s| !s.is_empty()).count(), spec.split(',').filter(|s| !s.ends_with("=1.00")).count(), "{}: {spec} became {}", r.name, b.to_spec());
+            }
+            assert_eq!(race(std::path::Path::new(&format!("mods/a/creator/folk/{}.glb", r.parts))).unwrap().name, r.name);
+        }
+    }
 
     #[test]
     fn everyone_is_dressed_armed_and_not_all_alike() {

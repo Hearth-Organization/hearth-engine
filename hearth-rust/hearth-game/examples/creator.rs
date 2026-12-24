@@ -158,9 +158,14 @@ fn apply(c: &mut creator::Creator, spec: &str) {
             "hold" => c.held = v.to_string(),
             "extras" => c.extras = hearth_charmaker::extras::Extras::from_spec(v),
     "makeup" => c.makeup = hearth_charmaker::makeup::Makeup::from_spec(&v.replace(';', ",")),
+            "race" => {
+                let p = c.packs.folk.iter().find(|p| p.file_stem().is_some_and(|s| s == v)).cloned();
+                c.become_race(p.as_deref());
+            }
             "colors" => c.colors = hearth_charmaker::colors::Colors::from_spec(v),
             "tab" => {
                 c.tab = match v {
+                    "race" => creator::Tab::Race,
                     "face" => creator::Tab::Face,
                     "hair" => creator::Tab::Hair,
                     "colors" => creator::Tab::Colors,
@@ -325,9 +330,14 @@ fn set(c: &mut creator::Creator, spec: &str) {
                 c.zoom_to = v.parse().unwrap_or(0.0);
                 c.zoom = c.zoom_to;
             }
+            "race" => {
+                let p = c.packs.folk.iter().find(|p| p.file_stem().is_some_and(|s| s == v)).cloned();
+                c.become_race(p.as_deref());
+            }
             "colors" => c.colors = hearth_charmaker::colors::Colors::from_spec(v),
             "tab" => {
                 c.tab = match v {
+                    "race" => creator::Tab::Race,
                     "face" => creator::Tab::Face,
                     "hair" => creator::Tab::Hair,
                     "colors" => creator::Tab::Colors,
@@ -500,6 +510,10 @@ fn thumbs(mut game: Game, base: &Path, force: bool) {
     for p in c.packs.hair.clone() {
         let key = format!("file:{}", p.display());
         list.push(Thumb { set: Box::new(move |c| c.hair = key.clone()), out: p.with_extension("png"), crop: hair, size: (240, 240) });
+    }
+    for p in c.packs.folk.clone() {
+        let q = p.clone();
+        list.push(Thumb { set: Box::new(move |c| c.become_race(Some(&q))), out: p.with_extension("png"), crop: hair, size: (240, 240) });
     }
     for p in c.packs.outfits.clone() {
         let key = format!("file:{}", p.display());

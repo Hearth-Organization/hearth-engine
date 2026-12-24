@@ -136,6 +136,84 @@ impl Maker {
     }
 }
 
+/// What stands in the way in the camps (walls, tents, posts, graves), between knee and head height, in little squares.
+#[derive(Default)]
+pub struct Walls {
+    cells: std::collections::HashSet<(i32, i32)>,
+}
+
+/// A square's side (metres).
+const CELL: f32 = 0.25;
+
+impl Walls {
+    /// Adds a mesh already in its place, over the `ground`.
+    pub fn add(&mut self, m: &hearth_render::MeshData, at: Mat4, ground: &dyn Fn(f32, f32) -> f32) {
+        for t in m.indices.chunks_exact(3) {
+            let p = [0, 1, 2].map(|i| at.transform_point3(Vec3::from(m.vertices[t[i] as usize].pos)));
+            let long = p[0].distance(p[1]).max(p[1].distance(p[2])).max(p[2].distance(p[0]));
+            let n = (long / (CELL * 0.5)).ceil().clamp(1.0, 400.0) as usize;
+            for i in 0..=n {
+                for j in 0..=n - i {
+                    let (a, b) = (i as f32 / n as f32, j as f32 / n as f32);
+                    let q = p[0] + (p[1] - p[0]) * a + (p[2] - p[0]) * b;
+                    let c = ((q.x / CELL).floor() as i32, (q.y / CELL).floor() as i32);
+                    if !self.cells.contains(&c) && (0.40..1.75).contains(&(q.z - ground(q.x, q.y))) {
+                        self.cells.insert(c);
+                    }
+                }
+            }
+        }
+    }
+
+    /// How far to move somebody `r` round so they stand clear.
+    pub fn out(&self, at: Vec2, r: f32) -> Vec2 {
+        if self.cells.is_empty() {
+            return Vec2::ZERO;
+        }
+        let n = (r / CELL).ceil() as i32 + 1;
+        let (cx, cy) = ((at.x / CELL).floor() as i32, (at.y / CELL).floor() as i32);
+        let mut off = Vec2::ZERO;
+        let mut deepest = 0.0f32;
+        for i in -n..=n {
+            for j in -n..=n {
+                if self.cells.contains(&(cx + i, cy + j)) {
+                    let c = Vec2::new((cx + i) as f32 + 0.5, (cy + j) as f32 + 0.5) * CELL;
+                    let d = (r + CELL * 0.5 - at.distance(c)).max(0.0);
+                    off += (at - c).normalize_or(Vec2::X) * d;
+                    deepest = deepest.max(d);
+                }
+            }
+        }
+        off.normalize_or_zero() * deepest
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn nobody_walks_through_a_wall() {
+    // a wall 4 m long and 2 m high along x, walked at from the south, square on and slantwise
+    let mut m = hearth_render::MeshData::default();
+    for (x, z) in [(-2.0, 0.0), (2.0, 0.0), (2.0, 2.0), (-2.0, 2.0)] {
+        m.vertices.push(hearth_render::Vertex { pos: [x, 0.0, z], normal: [0.0, -1.0, 0.0], uv: [0.0; 2] });
+    }
+    m.indices = vec![0, 1, 2, 0, 2, 3];
+    let mut w = Walls::default();
+    w.add(&m, Mat4::IDENTITY, &|_, _| 0.0);
+    for way in [Vec2::new(0.0, 1.0), Vec2::new(0.4, 0.9)] {
+        let mut at = Vec2::new(0.1, -3.0);
+        for _ in 0..60 {
+            at += way * 6.0 / 60.0;
+            at += w.out(at, 0.4);
+        }
+        assert!(at.y < -0.2 || at.x.abs() > 2.0, "through it at {at}");
+    }
+    // (well away from it nothing happens, and something lying low is stepped over)
+    assert_eq!(w.out(Vec2::new(0.0, -2.0), 0.4), Vec2::ZERO);
+    let mut low = Walls::default();
+    low.add(&m, Mat4::from_scale(Vec3::new(1.0, 1.0, 0.15)), &|_, _| 0.0);
+    assert_eq!(low.out(Vec2::ZERO, 0.4), Vec2::ZERO);
+}
+
 struct Kind {
     /// Near and far, a draw for each part.
     draws: [Vec<CrowdOf>; 2],
@@ -220,6 +298,7 @@ pub struct Horde {
     all: Vec<Beast>,
     kinds: Vec<Kind>,
     places: Vec<[Vec<Mat4>; 2]>,
+    pub walls: Walls,
     /// Whether they fight (only when somebody plays), and the blows that reached the player since last asked.
     pub fights: bool,
     pub bites: Vec<Bite>,
@@ -553,7 +632,9 @@ impl Horde {
                 let d = way.length();
                 let ahead = Vec2::new(b.yaw.cos(), b.yaw.sin()).dot(way) > d * 0.2;
                 // (the small and young leave people alone until they're hit)
-                if !b.angry && kind.stage > 2 && d < if ahead { 13.0 } else { 6.0 } + kind.round && (p.z - b.at.z).abs() < 6.0 {
+                // (monster people guard their own from the first; those high on a watchtower stay at their post)
+                let post = b.floor && b.at.z - ground(b.at) > 1.6;
+                if !b.angry && !post && (kind.stage > 2 || kind.folk.is_some()) && d < if ahead { 13.0 } else { 6.0 } + kind.round && (p.z - b.at.z).abs() < 6.0 {
                     b.angry = true;
                     b.blow = -0.6 - rnd(k, 47);
                     roused.push(b.at);
@@ -564,6 +645,9 @@ impl Horde {
                 b.angry = false;
                 b.health = b.whole;
                 b.to = Some(b.home);
+            }
+            if b.angry && b.floor {
+                b.floor = false;
             }
             if let Some(p) = near.filter(|_| b.angry) {
                 let mut way = (p - b.at).truncate();
@@ -670,13 +754,33 @@ impl Horde {
             }
             let turned = (b.yaw - yaw0 + std::f32::consts::PI).rem_euclid(TAU) - std::f32::consts::PI;
             b.play(kind, dt, turned / dt.max(1e-4));
+            if !b.floor && off < FAR * 1.5 {
+                // round what stands in its way: put back outside it, and on along it the way it leans
+                let r = (kind.round * b.size * 0.6).clamp(0.25, 0.9);
+                let out = self.walls.out(b.at.truncate(), r);
+                if out != Vec2::ZERO {
+                    b.at += out.clamp_length_max(0.35).extend(0.0);
+                    if b.speed > 0.3 {
+                        let on = Vec2::new(b.yaw.cos(), b.yaw.sin());
+                        let n = out.normalize();
+                        let side = n.perp() * if n.perp().dot(on).abs() > 0.15 { n.perp().dot(on).signum() } else if k % 2 == 0 { 1.0 } else { -1.0 };
+                        b.at += (side * b.speed * b.size * dt * (1.0 - n.perp().dot(on).abs()).max(0.0)).extend(0.0);
+                        // (somewhere it can't get to while wandering: somewhere else then)
+                        if !b.angry && on.dot(n) < -0.8 {
+                            b.to = None;
+                        }
+                    }
+                }
+            }
             if !b.floor && (off < FAR * 1.5 || b.at.z == 0.0) {
-                b.at.z = ground(b.at);
+                let z = ground(b.at);
+                // (down off a step, not through it at once)
+                b.at.z = if b.at.z > z + 0.06 && b.at.z != 0.0 { z + (b.at.z - z) * (-dt * 12.0).exp() } else { z };
             }
         }
         // one that notices calls the rest of its pack
         for at in roused {
-            for b in self.all.iter_mut().filter(|b| b.fallen.is_none() && !b.angry && b.at.distance(at) < 12.0 && self.kinds[b.kind].stage > 2) {
+            for b in self.all.iter_mut().filter(|b| b.fallen.is_none() && !b.angry && b.at.distance(at) < 12.0 && (self.kinds[b.kind].stage > 2 || self.kinds[b.kind].folk.is_some()) && !(b.floor && b.at.z - ground(b.at) > 1.6)) {
                 b.angry = true;
                 b.blow = -1.0;
             }

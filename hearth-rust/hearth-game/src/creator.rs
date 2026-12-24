@@ -55,6 +55,7 @@ pub struct Character {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Tab {
+    Race,
     Body,
     Face,
     Hair,
@@ -79,6 +80,8 @@ pub struct Packs {
     pub hair: Vec<PathBuf>,
     /// Whole outfits to put on any base: VRoid characters whose clothes are taken (`creator/outfits/*.vrm`).
     pub outfits: Vec<PathBuf>,
+    /// Races to be: monster people's parts to put on any base (`creator/folk/*.glb`; `bestiary::kin::RACES`).
+    pub folk: Vec<PathBuf>,
     /// Packs that couldn't be read, and why.
     pub problems: Vec<String>,
     /// Every pack's name (its folder in `mods/`).
@@ -122,6 +125,7 @@ impl Packs {
             let mut hair: Vec<PathBuf> = std::fs::read_dir(dir.join("hair")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vrm"))).collect();
             hair.sort();
             out.hair.extend(hair);
+            out.folk.extend(std::fs::read_dir(dir.join("folk")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("glb"))));
             // whole outfits (.vrm) and outfits made in Hearth Forge from pieces of several (.json recipes)
             let mut outfits: Vec<PathBuf> = std::fs::read_dir(dir.join("outfits")).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("vrm") || x.eq_ignore_ascii_case("json"))).collect();
             outfits.sort();
@@ -144,6 +148,8 @@ pub struct Creator {
     pub colors: colors::Colors,
     /// The outfit (as in [`Character::outfit`]).
     pub outfit: String,
+    /// The race's own parts (as in [`Character::beast`]); empty for a human.
+    pub beast: String,
     pub makeup: hearth_charmaker::makeup::Makeup,
     pub extras: hearth_charmaker::extras::Extras,
     /// Shoes and accessories taken off (material names).
@@ -296,6 +302,7 @@ impl Creator {
             body: shape::Body::default(),
             face: face::Face::default(),
             hair: String::new(),
+            beast: String::new(),
             outfit: String::new(),
             makeup: Default::default(),
             extras: Default::default(),
@@ -390,7 +397,7 @@ impl Creator {
 
     /// The choices as a saved character.
     pub fn character(&self) -> Character {
-        Character { beast: String::new(), name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), outfit: self.outfit.clone(), makeup: self.makeup.to_spec(), extras: self.extras.to_spec(), hidden: self.hidden.iter().cloned().collect(), held: self.held.clone() }
+        Character { beast: self.beast.clone(), name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), outfit: self.outfit.clone(), makeup: self.makeup.to_spec(), extras: self.extras.to_spec(), hidden: self.hidden.iter().cloned().collect(), held: self.held.clone() }
     }
 
     /// Takes a saved character's choices (its base must be this creator's base).
@@ -403,6 +410,7 @@ impl Creator {
         self.makeup = hearth_charmaker::makeup::Makeup::from_spec(&c.makeup);
         self.extras = hearth_charmaker::extras::Extras::from_spec(&c.extras);
         self.held = c.held.clone();
+        self.beast = c.beast.clone();
         self.colors = colors::Colors::from_spec(&c.colors);
         // only pieces this base lets come off
         let can: Vec<String> = self.optional_pieces().into_iter().map(|(_, m)| m).collect();
@@ -486,6 +494,7 @@ impl Creator {
         self.body = shape::Body::default();
         self.face = face::Face::default();
         self.hair.clear();
+        self.beast.clear();
         self.outfit.clear();
         self.makeup = Default::default();
         self.extras = Default::default();
@@ -684,6 +693,7 @@ pub fn system(world: &mut World) {
         let mut want: Vec<PathBuf> = c.hair.strip_prefix("file:").map(PathBuf::from).into_iter().collect();
         want.extend(outfit_parts(&c.outfit).into_iter().map(|(_, p)| p));
         want.extend(held_parts(&c.held).map(|(p, _)| p));
+        want.extend((!c.beast.is_empty()).then(|| PathBuf::from(&c.beast)));
         c.donors.retain(|k, _| want.contains(k));
         for p in &want {
             if !c.donors.contains_key(p) {
@@ -698,11 +708,12 @@ pub fn system(world: &mut World) {
         let donor: Option<Arc<ModelFile>> = c.hair.strip_prefix("file:").and_then(|p| c.donors.get(Path::new(p)).cloned());
         let outfit: Vec<(String, Arc<ModelFile>)> = outfit_parts(&c.outfit).into_iter().filter_map(|(k, p)| c.donors.get(&p).cloned().map(|m| (k, m))).collect();
         let held: Option<(Arc<ModelFile>, glam::Vec3)> = held_parts(&c.held).and_then(|(p, g)| c.donors.get(&p).cloned().map(|m| (m, g)));
+        let beast: Option<Arc<ModelFile>> = c.donors.get(Path::new(&c.beast)).cloned();
         let old = c.built.as_ref().map(|b| b.gpu.0.clone()).unwrap_or_default();
         let mut pictures = std::mem::take(&mut c.pictures);
         if let Some(jobs) = world.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(move |w: &mut World, r: &mut Renderer| {
-                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &extras, &hidden, donor.as_deref(), &outfit, held, look, clay, &mut pictures);
+                let built = build(r, base, &body, &fc, &hr, &cl, &makeup, &extras, &hidden, donor.as_deref(), &outfit, held, beast.as_deref(), look, clay, &mut pictures);
                 for m in old {
                     r.remove_mesh(m);
                 }
@@ -887,9 +898,38 @@ impl Creator {
         for (k, p) in outfit_parts(&self.outfit) {
             outfits.push((k, Arc::new(hearth_assets::load(&p).map_err(|e| format!("{}: {e}", p.display()))?)));
         }
-        let file = assemble(self.base.clone(), &self.body, &self.face, &self.hair, &self.colors, &self.makeup, &self.extras, donor.as_ref(), &outfits, None);
+        let file = assemble(self.base.clone(), &self.body, &self.face, &self.hair, &self.colors, &self.makeup, &self.extras, donor.as_ref(), &outfits, None, self.beast_parts()?.as_ref());
         let (cloth, inside, by) = hearth_charmaker::held::fit(&file);
         Ok(serde_json::json!({"cloth": cloth, "inside": inside, "where": by}))
+    }
+
+    fn beast_parts(&self) -> Result<Option<ModelFile>, String> {
+        if self.beast.is_empty() {
+            return Ok(None);
+        }
+        hearth_assets::load(Path::new(&self.beast)).map(Some).map_err(|e| format!("{}: {e}", self.beast))
+    }
+
+    /// Whether the base is a woman's body.
+    pub fn woman(&self) -> bool {
+        self.base.nodes.iter().any(|n| n.name.contains("Bust1"))
+    }
+
+    /// Becomes this race (its parts' file; None: human): its own head or horns, its build and its skin. Everything can
+    /// still be changed after.
+    pub fn become_race(&mut self, parts: Option<&Path>) {
+        self.beast = parts.map(|p| p.display().to_string()).unwrap_or_default();
+        match parts.and_then(crate::bestiary::kin::race) {
+            Some(r) => {
+                self.body = shape::Body::from_spec(if self.woman() { r.woman } else { r.man });
+                self.colors.skin = Some([16, 8, 0].map(|s| ((r.skin >> s) & 255) as f32 / 255.0));
+            }
+            None => {
+                self.body = shape::Body::default();
+                self.colors.skin = None;
+            }
+        }
+        self.dirty = true;
     }
 
     /// The character as made now, written out as a .vrm (VRM 1.0): Hearth Forge's "Save as… .vrm". Its hair and
@@ -908,7 +948,7 @@ impl Creator {
             Some((p, g)) => Some((hearth_assets::load(&p).map_err(|e| format!("{}: {e}", p.display()))?, g)),
             None => None,
         };
-        let file = assemble(self.base.clone(), &self.body, &self.face, &self.hair, &self.colors, &self.makeup, &self.extras, donor.as_ref(), &outfits, held.as_ref().map(|(m, g)| (m, *g)));
+        let file = assemble(self.base.clone(), &self.body, &self.face, &self.hair, &self.colors, &self.makeup, &self.extras, donor.as_ref(), &outfits, held.as_ref().map(|(m, g)| (m, *g)), self.beast_parts()?.as_ref());
         let name = if self.name.trim().is_empty() { "Character".to_string() } else { self.name.clone() };
         let bytes = hearth_assets::vrm_write::to_vrm(&file, &name)?;
         let part = out.with_extension("vrm.part");
@@ -920,7 +960,7 @@ impl Creator {
 /// The character as a model file: the base with every choice applied (face, outfit or its pieces, hair, colours,
 /// makeup, extras, the body's swing, skin under clothes hidden, the body reshaped). `build` puts this on the
 /// graphics card; `export` writes it out as a .vrm.
-pub fn assemble(base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)], held: Option<(&ModelFile, glam::Vec3)>) -> ModelFile {
+pub fn assemble(base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)], held: Option<(&ModelFile, glam::Vec3)>, beast: Option<&ModelFile>) -> ModelFile {
     let mut file = base;
     face::apply(&mut file, fc);
     if outfits.len() > 1 {
@@ -962,6 +1002,11 @@ pub fn assemble(base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, 
         }
         None => {}
     }
+    // (a race's own head, horns, tail: before the colours, so they keep their own)
+    let own_head = beast.is_some_and(|b| hearth_charmaker::beast::attach(&mut file, b).unwrap_or_else(|e| {
+        eprintln!("creator: race: {e}");
+        false
+    }));
     colors::apply(&mut file, cl);
     hearth_charmaker::makeup::apply(&mut file, makeup);
     hearth_charmaker::extras::apply(&mut file, extras);
@@ -972,6 +1017,9 @@ pub fn assemble(base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, 
     hearth_charmaker::outfits::hide_covered_skin(&mut file);
     if let Some((item, grip)) = held {
         hearth_charmaker::held::hold(&mut file, item, grip);
+    }
+    if let Some(b) = beast.filter(|_| own_head) {
+        hearth_charmaker::beast::behead(&mut file, hearth_charmaker::beast::bare_bones(b));
     }
     shape::reshape(&file, body)
 }
@@ -984,8 +1032,8 @@ pub fn held_parts(spec: &str) -> Option<(PathBuf, glam::Vec3)> {
     Some((PathBuf::from(path), glam::Vec3::new(g.first().copied().unwrap_or(0.0), g.get(1).copied().unwrap_or(0.0), g.get(2).copied().unwrap_or(0.0))))
 }
 
-fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)], held: Option<(Arc<ModelFile>, glam::Vec3)>, look: Look, clay: bool, pictures: &mut crate::models::KeptPictures) -> Built {
-    let mut file = assemble(base, body, fc, hr, cl, makeup, extras, donor, outfits, held.as_ref().map(|(m, g)| (m.as_ref(), *g)));
+fn build(r: &mut Renderer, base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, cl: &colors::Colors, makeup: &hearth_charmaker::makeup::Makeup, extras: &hearth_charmaker::extras::Extras, hidden: &std::collections::BTreeSet<String>, donor: Option<&ModelFile>, outfits: &[(String, Arc<ModelFile>)], held: Option<(Arc<ModelFile>, glam::Vec3)>, beast: Option<&ModelFile>, look: Look, clay: bool, pictures: &mut crate::models::KeptPictures) -> Built {
+    let mut file = assemble(base, body, fc, hr, cl, makeup, extras, donor, outfits, held.as_ref().map(|(m, g)| (m.as_ref(), *g)), beast);
     hearth_charmaker::outfits::tuck_feet(&mut file, &|name| !hidden.contains(name));
     // finer than the base: limbs and clothes rounded
     hearth_charmaker::refine::round_out(&mut file, 2);
@@ -1369,7 +1417,7 @@ impl Hero {
         if let Some((front, p)) = c.hair.strip_prefix("front:").map(|p| (true, p)).or_else(|| c.hair.strip_prefix("back:").map(|p| (false, p))) {
             let mut donor = read(Path::new(p))?;
             hearth_charmaker::hair_parts::half(&mut donor, front);
-            return Ok(assemble(base, &shape::Body::from_spec(&c.body), &face::Face::default(), &c.hair, &colors::Colors::default(), &Default::default(), &Default::default(), Some(&donor), &[], None));
+            return Ok(assemble(base, &shape::Body::from_spec(&c.body), &face::Face::default(), &c.hair, &colors::Colors::default(), &Default::default(), &Default::default(), Some(&donor), &[], None, None));
         }
         let donor = match c.hair.strip_prefix("mix:").and_then(|p| p.split_once('|')) {
             // one's fringe with another's hair behind
@@ -1381,7 +1429,8 @@ impl Hero {
             outfits.push((piece, Arc::new(read(&p)?)));
         }
         let held = held_parts(&c.held).map(|(p, grip)| read(&p).map(|m| (m, grip))).transpose()?;
-        let mut file = assemble(base, &shape::Body::from_spec(&c.body), &face::Face::from_spec(&c.face), &c.hair, &colors::Colors::from_spec(&c.colors), &hearth_charmaker::makeup::Makeup::from_spec(&c.makeup), &hearth_charmaker::extras::Extras::from_spec(&c.extras), donor.as_ref(), &outfits, held.as_ref().map(|(m, g)| (m, *g)));
+        let beast = (!c.beast.is_empty()).then(|| read(Path::new(&c.beast))).transpose()?;
+        let mut file = assemble(base, &shape::Body::from_spec(&c.body), &face::Face::from_spec(&c.face), &c.hair, &colors::Colors::from_spec(&c.colors), &hearth_charmaker::makeup::Makeup::from_spec(&c.makeup), &hearth_charmaker::extras::Extras::from_spec(&c.extras), donor.as_ref(), &outfits, held.as_ref().map(|(m, g)| (m, *g)), beast.as_ref());
         hearth_charmaker::outfits::tuck_feet(&mut file, &|name| !c.hidden.contains(&name.to_string()));
         hearth_charmaker::refine::round_out(&mut file, if fine { 2 } else { 0 });
         Ok(file)

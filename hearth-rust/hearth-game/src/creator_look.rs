@@ -120,6 +120,7 @@ fn panel(painter: &egui::Painter, rect: Rect, r: f32) {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Icon {
+    Race,
     Body,
     Face,
     Hair,
@@ -158,6 +159,14 @@ fn icon(painter: &egui::Painter, kind: Icon, rect: Rect, color: Color32, width: 
         painter.add(egui::epaint::CubicBezierShape::from_points_stroke([p(a.0, a.1), p(b.0, b.1), p(c.0, c.1), p(d.0, d.1)], false, Color32::TRANSPARENT, st));
     };
     match kind {
+        Icon::Race => {
+            // a head with horns
+            circle(12.0, 14.0, 6.5);
+            poly(&[(7.4, 9.6), (4.6, 7.0), (4.4, 3.2)]);
+            poly(&[(16.6, 9.6), (19.4, 7.0), (19.6, 3.2)]);
+            dot(9.7, 13.4, 1.0);
+            dot(14.3, 13.4, 1.0);
+        }
         Icon::Body => {
             circle(12.0, 4.5, 2.5);
             poly(&[(12.0, 8.0), (12.0, 15.0)]);
@@ -546,7 +555,7 @@ fn rail_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect) {
     let logo = Rect::from_center_size(pos2(rect.center().x, rect.top() + 36.0), vec2(44.0, 44.0));
     accent(ui.painter(), logo, 14.0, true);
     ui.painter().text(logo.center(), Align2::CENTER_CENTER, "HE", font(15.0, W::Black), Color32::WHITE);
-    let items = [(Tab::Body, Icon::Body, "Body"), (Tab::Face, Icon::Face, "Face"), (Tab::Hair, Icon::Hair, "Hair"), (Tab::Outfit, Icon::Outfit, "Outfit"), (Tab::Colors, Icon::Colours, "Colours"), (Tab::Save, Icon::Cards, "Cards")];
+    let items = [(Tab::Race, Icon::Race, "Race"), (Tab::Body, Icon::Body, "Body"), (Tab::Face, Icon::Face, "Face"), (Tab::Hair, Icon::Hair, "Hair"), (Tab::Outfit, Icon::Outfit, "Outfit"), (Tab::Colors, Icon::Colours, "Colours"), (Tab::Save, Icon::Cards, "Cards")];
     let mut y = logo.bottom() + 18.0;
     let item = |ui: &mut egui::Ui, c: &mut Creator, t: Tab, ic: Icon, name: &str, y: f32| {
         let r = Rect::from_min_size(pos2(rect.center().x - 31.0, y), vec2(62.0, 58.0));
@@ -792,6 +801,7 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
     };
     let plural = |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     let (title, note, subs): (&str, String, &[&str]) = match c.tab {
+        Tab::Race => ("Race", "Who you start as".into(), &[]),
         Tab::Body => ("Body", "Shape and size".into(), &["Overall", "Upper body", "Arms", "Legs"]),
         Tab::Face => ("Face", "Features and shape".into(), &["Overall", "Eyes", "Brows", "Nose", "Mouth", "Ears", "Makeup"]),
         Tab::Hair => ("Hair", format!("{} \u{00B7} {}", plural(c.packs.hair.len(), "style", "styles"), plural(packs_with(&c.packs.hair), "pack", "packs")), &["Hairstyle", "Colour"]),
@@ -829,6 +839,35 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
         ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
         ui.set_width(inner.width() - 8.0);
         match (c.tab, sub) {
+            (Tab::Race, _) => {
+                let mut items: Vec<Option<PathBuf>> = vec![None];
+                let place = |p: &PathBuf| crate::bestiary::kin::RACES.iter().position(|r| p.file_stem().is_some_and(|s| s == r.parts)).unwrap_or(99);
+                let mut folk = c.packs.folk.clone();
+                folk.sort_by_key(|p| (place(p), p.clone()));
+                items.extend(folk.into_iter().map(Some));
+                let current = c.beast.clone();
+                grid(ui, 3, 0.0, &items, |ui, size, it| {
+                    let size = vec2(size.x, size.x);
+                    match it {
+                        None => {
+                            if picture_card(ui, size, None, "Human", current.is_empty(), true).clicked() && !current.is_empty() {
+                                c.become_race(None);
+                            }
+                        }
+                        Some(p) => {
+                            let name = crate::bestiary::kin::race(p).map(|r| r.name.to_string()).unwrap_or_else(|| nice_name(p, "Race"));
+                            let tex = thumb(ui.ctx(), &mut c.thumbs, &p.with_extension("png"));
+                            let on = Path::new(&current) == p.as_path();
+                            if picture_card(ui, size, tex.as_ref(), &name, on, false).clicked() && !on {
+                                c.become_race(Some(p));
+                            }
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                let more = if c.packs.folk.is_empty() { "Add races in mods/<pack>/creator/folk/" } else { "Picking a race sets its build and skin. Change anything you like after. Dark Elves, Harpies and Living Dolls have a face and hair to change too; the others have a head of their own." };
+                ui.label(egui::RichText::new(more).font(font(12.0, W::Regular)).color(DIM));
+            }
             (Tab::Body, s) => {
                 let groups: &[(&str, &[&str])] = match s {
                     0 => &[("Overall", &["height", "head", "weight", "muscle"]), ("Figure", &["shoulders", "bust", "waist", "hips", "thighs"]), ("Physics", &["bust_soft", "butt_soft"])],
