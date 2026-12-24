@@ -1126,7 +1126,8 @@ impl Planet {
         let n = people.max(1.0).sqrt();
         let land = self.whose(at) as usize;
         let fields = [1.0, 0.6, 0.42, 0.7, 0.6, 0.0, 0.0][land.min(6)] * match kind { "city" => 11_000.0, "town" => (5400.0 + 36.0 * n).min(9000.0), "village" => 2900.0 + 75.0 * n, "harbor" => 3600.0, "market" => 2800.0, "monastery" => 2100.0, "inn" => 1500.0, "toll" => 1300.0, _ => 0.0 };
-        let dwarf = look.contains("dwarf") || look.contains("Khazrun");
+        // (what the place mostly is comes first: "elven halls...; dwarf stone houses toward the end" is the elves')
+        let dwarf = (look.contains("dwarf") || look.contains("Khazrun")) && look.find("elven").is_none_or(|e| look.find("dwarf").is_some_and(|d| d < e));
         Some(Stop { way: way.way(mile), name, kind: kind.into(), road, mile, at, people, about, dwarf, stilt: look.contains("stilt"), r, fields, seed: seed % 1_000_000_007 })
     }
 
@@ -3145,6 +3146,16 @@ impl Near<'_> {
             "houses": if self.stops.iter().any(|k| pl.stops[*k].dwarf && self.mine(pl.stops[*k].at, 0.0)) { "dwarf" } else if self.stops.iter().any(|k| pl.stops[*k].stilt && self.mine(pl.stops[*k].at, 0.0)) { "stilt" } else { "" },
             "ground": band.ground, "lift": grid_of(17, HALF), "lift_far": grid_of(41, 1_000_000.0), "views": views
         });
+        // each place's walls their own wash of colour, from its land's
+        let washes: &[[f64; 3]] = match land {
+            SAHRUN => &[[1.0, 0.82, 0.56], [1.0, 0.74, 0.55], [1.0, 0.95, 0.84], [0.98, 0.80, 0.62], [1.0, 0.88, 0.64]],
+            KAELTHOS => &[[1.0, 0.70, 0.64], [1.0, 0.90, 0.72], [0.74, 0.93, 0.90], [1.0, 0.82, 0.58]],
+            VALDMERE => &[[1.0, 0.99, 0.95], [1.0, 0.92, 0.76], [1.0, 0.88, 0.80], [0.95, 0.95, 0.86], [1.0, 0.99, 0.95]],
+            _ => &[],
+        };
+        if let Some(st) = self.stops.first().map(|k| &pl.stops[*k]).filter(|_| !washes.is_empty()) {
+            out["tints"] = json!({"Plaster": washes[(st.seed % washes.len() as u64) as usize]});
+        }
         if has_sea {
             let sea = |r: &[Ft], name: &str| json!({"name": name, "outline": round(r), "level": -base, "depth": if land == HRIMGARD { 400 } else { 180 }, "reef": if land == KAELTHOS { 700 } else { 0 }, "shore": match land { HRIMGARD => 300, AURELAN => 250, _ => 700 }});
             // (nothing but water: the land is somewhere over the horizon)
