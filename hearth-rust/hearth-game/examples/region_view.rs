@@ -3272,8 +3272,18 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             let size = if t.kind == "capital" { 1.6 } else if village { 0.8 } else { 1.1 };
             let (x, y) = (cx + 28.0 * size, cy + 6.0);
             let rot = (hash(t.seed as i64, 1, 3) * 4.0).floor() * std::f32::consts::FRAC_PI_2;
-            let temple = own_temple(&lk, t.seed, size as f32);
-            built.add(&temple, Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.4)) * Mat4::from_rotation_z(rot));
+            if let Some(made) = stock.any("temple", t.seed as usize) {
+                // (its doors to the square)
+                let (rot, k) = (-std::f32::consts::FRAC_PI_2, (size as f32 / 1.1).clamp(0.72, 1.4));
+                let m = &stock.made[made];
+                let front = Vec3::new(x as f32, y as f32, gz(x, y) - 0.3);
+                claim(&mut occupied, front, rot, m.wide * k + 3.0, m.deep * k + 2.0, false);
+                let (shutter, awning) = homely(t.seed + 3);
+                built.stood.push(stock::Stood::new(made, Mat4::from_translation(front) * Mat4::from_rotation_z(rot) * Mat4::from_scale(Vec3::splat(k)), shutter, awning));
+            } else {
+                let temple = own_temple(&lk, t.seed, size as f32);
+                built.add(&temple, Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.4)) * Mat4::from_rotation_z(rot));
+            }
             claim(&mut occupied, Vec3::new(x as f32, y as f32 - 14.0, 0.0), 0.0, 30.0 * size as f32, 52.0 * size as f32, false);
             // the square itself stays open, with a fountain in it
             if !village {
@@ -3321,7 +3331,13 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                 let k = *size as f32;
                 // (its long side along the terrace)
                 let rot = rot + std::f32::consts::FRAC_PI_2;
-                built.add(&own_temple(&lk, t.seed + 40 + i as u64, k * if lk.steppe { 0.8 } else { 1.0 }), Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.8)) * Mat4::from_rotation_z(rot));
+                let stands = Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.8)) * Mat4::from_rotation_z(rot);
+                if let Some(made) = stock.any(if i % 3 == 2 { "hall" } else { "temple" }, i).or_else(|| stock.any("temple", i)) {
+                    let (shutter, awning) = homely(t.seed + 40 + i as u64);
+                    built.stood.push(stock::Stood::new(made, stands * Mat4::from_scale(Vec3::splat(k * 15.0 / stock.made[made].wide)), shutter, awning));
+                } else {
+                    built.add(&own_temple(&lk, t.seed + 40 + i as u64, k * if lk.steppe { 0.8 } else { 1.0 }), stands);
+                }
                 claim(&mut occupied, Vec3::new(x as f32, y as f32, 0.0), rot, 14.0 * k, 32.0 * k, false);
             }
         }
@@ -3460,6 +3476,29 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                     let wet_at = |x: f64, y: f64| match land.marsh_level(x, y) { Some(l) => land.height(x, y) < l + if stilts { -1.8 } else { 0.3 }, None => land.water_level_near(x, y).is_some() };
                     let wet = wet_at(back.0, back.1) || wet_at(x, y);
                     let on_other = { let (dd, kk) = cov.road_dist(back.0, back.1); dd - 12.0 < 1.5 && land.roads[kk.min(land.roads.len() - 1)].0.p != l.p };
+                    // now and then an inn, a shop, a smithy or a hall instead of a house, on a plot of its own size
+                    let roll = hash((s * 7.0) as i64, (side * 5.0) as i64 + t.seed as i64, 1481);
+                    if roll < if village { 0.16 } else { 0.07 } && !wet && !on_other {
+                        let which = hash((s * 7.0) as i64, side as i64, 1483);
+                        let kind = if which < 0.24 { "inn" } else if which < 0.62 { "shop" } else if which < 0.84 { "smithy" } else { "hall" };
+                        if let Some(made) = stock.any(kind, (which * 991.0) as usize) {
+                            let (w, dp) = (stock.made[made].wide as f64, stock.made[made].deep as f64);
+                            // (its middle, further along by half of what it's wider)
+                            let (q, dir) = l.at(s + (w - spec.width as f64) / 2.0);
+                            let n = [-dir[1] * side, dir[0] * side];
+                            let (x, y) = (q[0] + n[0] * (set + 0.6), q[1] + n[1] * (set + 0.6));
+                            let rot = (n[1].atan2(n[0]) - std::f64::consts::FRAC_PI_2) as f32;
+                            let zs: Vec<f32> = [(0.0, 0.0), (-0.5, 0.0), (0.5, 0.0), (-0.5, 1.0), (0.5, 1.0)].iter().map(|(a, b): &(f64, f64)| gz(x + n[1] * a * w + n[0] * b * dp, y - n[0] * a * w + n[1] * b * dp)).collect();
+                            let (low, high) = zs.iter().fold((f32::MAX, f32::MIN), |(a, b), z| (a.min(*z), b.max(*z)));
+                            let back = cov.road_dist(x + n[0] * dp * 0.8, y + n[1] * dp * 0.8);
+                            if s + w < len && high - low < 1.6 && back.0 - 12.0 > 1.5 && claim(&mut occupied, Vec3::new(x as f32, y as f32, 0.0), rot, w as f32 + 1.0, dp as f32 + 0.8, true) {
+                                let (shutter, awning) = homely(t.seed + (s * 3.0) as u64);
+                                built.stood.push(stock::Stood::new(made, Mat4::from_translation(Vec3::new(x as f32, y as f32, low - 0.1)) * Mat4::from_rotation_z(rot), shutter, awning));
+                                s += w + gap;
+                                continue;
+                            }
+                        }
+                    }
                     let rows = if t.walls && d < rad * 0.9 { 2 } else { 1 };
                     for row in 0..rows {
                     let back_set = row as f64 * (spec.depth as f64 + 2.5);
@@ -3614,11 +3653,12 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             continue;
         }
         // (one of the Blender ones, where this land has its kind)
-        let kind = match th.kind.as_str() { "inn" => "inn", "watchtower" if !lk.steppe => "tower", "smithy" => "smithy", "shop" => "shop", _ => "" };
+        let kind = match th.kind.as_str() { "inn" => "inn", "watchtower" if !lk.steppe => "tower", "smithy" => "smithy", "shop" => "shop", "toll" => "gate", "temple" => "temple", _ => "" };
         if let Some(made) = stock.any(kind, th.seed as usize) {
             let (shutter, awning) = homely(th.seed + 7);
-            let back = if kind == "tower" { 6.0 - stock.made[made].deep / 2.0 } else { 0.0 };
-            built.stood.push(stock::Stood::new(made, tr * Mat4::from_translation(Vec3::new(0.0, back, 0.0)), shutter, awning));
+            let back = if kind == "tower" { 6.0 - stock.made[made].deep / 2.0 } else if kind == "gate" { -stock.made[made].deep / 2.0 } else { 0.0 };
+            let wide = if kind == "gate" { ((if th.wide > 0.0 { th.wide } else { 24.0 } * FT) as f32 / 7.6).clamp(0.95, 1.7) } else { 1.0 };
+            built.stood.push(stock::Stood::new(made, tr * Mat4::from_translation(Vec3::new(0.0, back, 0.0)) * Mat4::from_scale(Vec3::new(wide, 1.0, 1.0)), shutter, awning));
         }
         let b = match th.kind.as_str() {
             _ if stock.any(kind, 0).is_some() => Building { parts: Vec::new() },

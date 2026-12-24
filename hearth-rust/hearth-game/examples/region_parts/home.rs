@@ -156,7 +156,7 @@ impl Homes {
         let fires: Vec<(Vec3, f32, f32)> = room.smoke.iter().map(|p| (set(p), 0.26, 0.72)).collect();
         let light = |position, intensity, range| PointLight { position, color: [1.0, 0.70, 0.38], intensity, range, spot: None, shadows: false, size: 0.3, along: Vec3::ZERO, across: Vec3::ZERO };
         let mut lights: Vec<PointLight> = fires.iter().map(|f| light(f.0 + Vec3::Z * 0.6, 4.5, 9.0)).collect();
-        lights.extend(room.lamps.iter().map(|p| light(set(p), 4.2, 8.0)));
+        lights.extend(room.lamps.iter().map(|p| light(set(p), 5.5, 9.5)));
         let door = set(room.doors.first().unwrap_or(&Vec3::new(0.0, 0.9, 0.0)));
         // (a few steps in already, so the camera has room behind her)
         let start = door + place.transform_vector3(Vec3::Y) * 1.3;
