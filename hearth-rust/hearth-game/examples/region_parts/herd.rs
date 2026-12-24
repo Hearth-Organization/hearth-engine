@@ -70,7 +70,7 @@ fn suits(name: &str, lk: &crate::Look, cold: bool) -> bool {
     match name {
         "camel" => lk.desert,
         "white-bear" | "reindeer" | "snow-leopard" => cold,
-        "frog" | "turkey" | "carp" if cold => false,
+        "frog" | "turkey" | "carp" | "duck" if cold => false,
         "crow" | "rat" | "mouse" | "fox" | "hound" | "cat" | "goat" | "horse" | "pony" | "donkey" | "mule" | "chicken" | "rooster" | "hawk" | "eagle" | "songbird" | "pigeon" | "carp" | "hare" => !lk.demon || !matches!(name, "songbird" | "pigeon" | "hare" | "pony" | "cat"),
         _ if lk.desert => matches!(name, "sheep" | "trout" | "duck" | "frog" | "mountain-goat"),
         _ if lk.demon => matches!(name, "gray-wolf" | "wild-boar" | "brown-bear" | "badger" | "ram" | "bull" | "ox" | "pig" | "salmon" | "draft-horse" | "stag"),

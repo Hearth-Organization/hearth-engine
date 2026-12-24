@@ -1530,7 +1530,10 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         }
         // rim light round the edge (strongest on the lit side)
         // (none on cut-out leaves and grass: their cards turn edge-on everywhere and would all glow)
-        let rim = smoothstep(0.66, 0.7, 1.0 - nv) * (0.3 + 0.7 * lit) * select(1.0, 0.0, object.motion.y > 0.0);
+        // (the ground and what's laid on it has it all over: seen at a low angle it had it from a few steps off, and a
+        // darker disc went along with the camera)
+        let ground_here = object.kind.w > 0.5 || object.ground_z.z > 0.0;
+        let rim = select(smoothstep(0.66, 0.7, 1.0 - nv), 1.0, ground_here) * (0.3 + 0.7 * lit) * select(1.0, 0.0, object.motion.y > 0.0);
         c += albedo / PI * sun * rim * 0.45;
         // anime hair's shine band (the "angel ring"): a bright ring across the hair where it turns from the top of the
         // head towards the eye, its edges broken into strands; strength from the material (Toon hair's clear coat)

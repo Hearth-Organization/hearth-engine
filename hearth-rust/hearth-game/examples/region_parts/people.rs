@@ -835,5 +835,15 @@ fn make(file: hearth_assets::ModelFile, body: bool) -> Made {
     let tiny = |n: &str| !n.starts_with("cut_") && ["lash", "brow", "eye", "highlight", "mouth", "iris"].iter().any(|w| n.contains(w));
     let far = hearth_game::figure::figures(&file, if body { 0.040 } else { 0.045 }, keys.len(), &|n| if tiny(n) { None } else { mine(n).and_then(|k| keys.iter().position(|x| *x == k)) });
     let faces = body.then(|| Faces::new(&file));
+    let mut file = file;
+    if !body {
+        // (a head of hair needs none of the body's pictures: fifty heads each with a whole body's took 20 GB while they waited)
+        let used: std::collections::HashSet<usize> = file.materials.iter().filter(|m| key(&m.name.to_ascii_lowercase()).as_deref() == Some("hair")).flat_map(|m| [m.texture, m.normal_map, m.metal_rough_map, m.emissive_map]).flatten().collect();
+        for (i, img) in file.images.iter_mut().enumerate() {
+            if !used.contains(&i) && img.rgba.len() > 4 {
+                *img = hearth_assets::Image { rgba: vec![255; 4], width: 1, height: 1 };
+            }
+        }
+    }
     Made { file, keys, far, faces }
 }

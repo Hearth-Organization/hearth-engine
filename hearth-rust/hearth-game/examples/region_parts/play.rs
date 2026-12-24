@@ -1423,14 +1423,14 @@ pub fn test(dir: &std::path::Path) {
             i.set(Control::Key(K::Space), (10.0..10.1).contains(&t));
             i.set(Control::Mouse(winit::event::MouseButton::Left), (12.0..12.1).contains(&t) || (12.6..12.7).contains(&t));
         } else if let Ok(spots) = std::env::var("SPOTS") {
-            // SPOTS=x,y;x,y,yaw...: put down at each of these places (feet) for three seconds, the camera turning a hair a frame
+            // SPOTS=x,y;x,y,yaw,z...: put down at each of these places (feet) for three seconds, the camera turning a hair a frame
             // (what flickers shows). GO=1: running ahead from there.
-            let spots: Vec<(f64, f64, Option<f32>)> = spots.split(';').filter_map(|s| { let v: Vec<f64> = s.split(',').filter_map(|n| n.trim().parse().ok()).collect(); Some((v.first()? * 0.3048, v.get(1)? * 0.3048, v.get(2).map(|y| *y as f32))) }).collect();
+            let spots: Vec<(f64, f64, Option<f32>, Option<f32>)> = spots.split(';').filter_map(|s| { let v: Vec<f64> = s.split(',').filter_map(|n| n.trim().parse().ok()).collect(); Some((v.first()? * 0.3048, v.get(1)? * 0.3048, v.get(2).map(|y| *y as f32), v.get(3).map(|z| *z as f32 * 0.3048))) }).collect();
             let i = k as usize / 180;
             if k % 180 == 0 && i < spots.len() {
-                let (x, y, _) = spots[i];
+                let (x, y, _, z) = spots[i];
                 let p = g.world.resource_mut::<Play>().unwrap();
-                let q = Vec3::new(x as f32, y as f32, p.at.z);
+                let q = Vec3::new(x as f32, y as f32, z.unwrap_or(p.at.z));
                 let z = p.place.stand(q).max(p.place.water(q).filter(|_| std::env::var("GO").is_ok()).map_or(f32::MIN, |l| l + 1.0)) + 0.1;
                 p.at = Vec3::new(x as f32, y as f32, z);
                 p.picked = None;
