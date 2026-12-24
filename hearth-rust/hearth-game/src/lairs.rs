@@ -77,6 +77,9 @@ impl Make {
 
     /// A boulder: a ball knocked out of round, flat-sided.
     fn rock(&mut self, s: Surface, c: Vec3, size: Vec3, fine: u32) {
+        if s == Surface::Stone {
+            return crate::crag::crag(&mut self.b, Surface::Rock, &mut self.s, c, size);
+        }
         let salt = (rnd(&mut self.s) * 9000.0) as i32;
         let bump = |d: Vec3| {
             let q = (d * 40.0).round().as_ivec3();
@@ -108,6 +111,35 @@ impl Make {
                     }
                 }
             }
+        }
+    }
+
+    /// A hole in the rock going back from `c` (its mouth's foot) to +Y, `w` half across, `h` high, `deep` long: rock near the
+    /// mouth, lost in the dark further in.
+    fn tunnel(&mut self, c: Vec3, w: f32, h: f32, deep: f32) {
+        let n = 10;
+        let arch = |k: usize, t: f32| {
+            let a = k as f32 / n as f32 * PI;
+            let j = 1.0 + 0.10 * ((k * 7) as f32 * 1.3 + t * 9.0).sin() - 0.18 * t;
+            c + vec3(-a.cos() * w * j, t * deep, (a.sin().powf(0.75) * h * j).max(0.0) - 0.05)
+        };
+        let rows = 7;
+        for i in 0..rows {
+            let (t, q) = (i as f32 / rows as f32, (i + 1) as f32 / rows as f32);
+            let s = if i < 2 { Surface::Rock } else { Surface::Iron };
+            for k in 0..n {
+                let [a, b, d, e] = [arch(k, t), arch(k + 1, t), arch(k + 1, q), arch(k, q)];
+                let inward = c + vec3(0.0, (t + q) / 2.0 * deep, h * 0.4) - (a + d) / 2.0;
+                for [x, y, z] in [[a, b, d], [a, d, e]] {
+                    let m = (y - x).cross(z - x);
+                    let (y, z) = if m.dot(inward) < 0.0 { (z, y) } else { (y, z) };
+                    self.b.tri(s, x, y, z, inward.normalize());
+                }
+            }
+        }
+        for k in 1..n {
+            self.b.tri(Surface::Iron, arch(0, 1.0), arch(k + 1, 1.0), arch(k, 1.0), Vec3::NEG_Y);
+            self.b.tri(Surface::Iron, arch(0, 1.0), arch(k, 1.0), arch(k + 1, 1.0), Vec3::NEG_Y);
         }
     }
 
@@ -162,24 +194,85 @@ impl Make {
         }
     }
 
-    fn skull(&mut self, c: Vec3, r: f32, yaw: f32, horned: bool) {
-        let s = Surface::PaleStone;
-        let (f, side) = (round(yaw, 1.0), round(yaw + FRAC_PI_2, 1.0));
+/// A smooth round-sided shape through rings, each a middle, half its width and half its height, its ends closed; `up` is
+    /// which way is up on it.
+    fn loft(&mut self, s: Surface, rings: &[(Vec3, f32, f32)], up: Vec3, sides: usize) {
         let was = self.b.mesh(s).vertices.len();
-        dome(&mut self.b, s, c, r, 0.95, 10);
-        self.b.cyl(s, c - Vec3::Z * r * 0.55, r * 0.90, r * 0.56, 10, false);
-        self.b.boxr(s, c + f * r * 0.55 - Vec3::Z * r * 0.72, vec3(r * 0.8, r * 0.9, r * 0.5), Quat::from_rotation_z(yaw));
-        for k in [-1.0f32, 1.0] {
-            self.b.boxr(Surface::Glass, c + f * r * 0.86 + side * k * r * 0.38 + Vec3::Z * r * 0.05, vec3(r * 0.22, r * 0.42, r * 0.40), Quat::from_rotation_z(yaw + k * 0.3));
-            if horned {
-                let (p, q, e) = (c + side * k * r * 0.8 + Vec3::Z * r * 0.4, c + side * k * r * 1.9 + Vec3::Z * r * 0.8, c + side * k * r * 2.2 + Vec3::Z * r * 1.8);
-                bar(&mut self.b, s, p, q, r * 0.36);
-                bar(&mut self.b, s, q, e, r * 0.20);
+        let n = rings.len();
+        let ring: Vec<Vec<(Vec3, Vec3)>> = (0..n).map(|i| {
+            let along = (rings[(i + 1).min(n - 1)].0 - rings[i.max(1) - 1].0).normalize_or(Vec3::X);
+            let across = along.cross(up).try_normalize().unwrap_or_else(|| along.any_orthonormal_vector());
+            let over = across.cross(along);
+            let (c, w, h) = rings[i];
+            // (its sides lean with how fast it widens)
+            let lean = if n > 1 { let (a, b) = (rings[i.max(1) - 1], rings[(i + 1).min(n - 1)]); (a.1 - b.1) / a.0.distance(b.0).max(1e-4) } else { 0.0 };
+            (0..sides).map(|k| { let a = k as f32 / sides as f32 * TAU; let d = across * a.cos() / w.max(1e-4) + over * a.sin() / h.max(1e-4); (c + across * a.cos() * w + over * a.sin() * h, (d.normalize() + along * lean.clamp(-2.0, 2.0)).normalize_or(over)) }).collect()
+        }).collect();
+        let mut tri = |a: (Vec3, Vec3), b: (Vec3, Vec3), c: (Vec3, Vec3)| {
+            let m = (b.0 - a.0).cross(c.0 - a.0);
+            if m.length_squared() < 1e-14 {
+                return;
+            }
+            let (b, c) = if m.dot(a.1 + b.1 + c.1) < 0.0 { (c, b) } else { (b, c) };
+            self.b.tri(s, a.0, b.0, c.0, a.1);
+            let v = &mut self.b.mesh(s).vertices;
+            let k = v.len();
+            for (v, p) in v[k - 3..].iter_mut().zip([a, b, c]) {
+                v.normal = p.1.to_array();
+            }
+        };
+        for i in 0..n - 1 {
+            for k in 0..sides {
+                let q = (k + 1) % sides;
+                tri(ring[i][k], ring[i + 1][k], ring[i + 1][q]);
+                tri(ring[i][k], ring[i + 1][q], ring[i][q]);
+            }
+        }
+        for (e, inner) in [(0, 1), (n - 1, n - 2)] {
+            let out = (rings[e].0 - rings[inner].0).normalize_or(Vec3::Z);
+            for k in 0..sides {
+                tri((rings[e].0, out), (ring[e][k].0, (ring[e][k].1 + out).normalize_or(out)), (ring[e][(k + 1) % sides].0, (ring[e][(k + 1) % sides].1 + out).normalize_or(out)));
             }
         }
         let m = self.b.mesh(s);
-        let n = m.vertices.len() - was;
-        plain(m, n, 0.0);
+        let k = m.vertices.len() - was;
+        plain(m, k, 0.0);
+    }
+
+    /// A bare skull `r` across the head, looking along `yaw`: a beast's, long in the muzzle, when it has horns.
+    fn skull(&mut self, c: Vec3, r: f32, yaw: f32, horned: bool) {
+        let s = Surface::PaleStone;
+        let (f, side, up) = (round(yaw, 1.0), round(yaw + FRAC_PI_2, 1.0), Vec3::Z);
+        let at = |x: f32, y: f32, z: f32| c + (f * x + side * y + up * z) * r;
+        // back of the head, the dome, the brow, the cheeks, down the muzzle
+        let long = if horned { 1.0 } else { 0.42 };
+        let head: Vec<(Vec3, f32, f32)> = [(-1.00f32, 0.12f32, 0.30f32, 0.28f32), (-0.86, 0.14, 0.62, 0.56), (-0.45, 0.16, 0.88, 0.82), (0.05, 0.14, 0.92, 0.84), (0.42, 0.04, 0.80, 0.68), (0.42 + 0.34 * long, -0.12, 0.56, 0.46), (0.42 + 0.90 * long, -0.24, 0.42, 0.33), (0.42 + 1.32 * long, -0.32, 0.36, 0.24), (0.42 + 1.46 * long, -0.34, 0.20, 0.13)]
+            .iter().map(|q| (at(q.0, 0.0, q.1), q.2 * r, q.3 * r)).collect();
+        self.loft(s, &head, up, 14);
+        // the jaw under it, a little open
+        for k in [-1.0f32, 1.0] {
+            let jaw = [(at(-0.10, k * 0.66, -0.36), 0.10 * r, 0.24 * r), (at(0.10, k * 0.62, -0.72), 0.10 * r, 0.20 * r), (at(0.42 + 0.7 * long, k * 0.36, -0.80), 0.11 * r, 0.13 * r), (at(0.42 + 1.36 * long, k * 0.10, -0.78), 0.13 * r, 0.11 * r)];
+            self.loft(s, &jaw, up, 7);
+            // brow and cheekbone round the eye, the dark in it
+            let cheek = [(at(0.06, k * 0.84, -0.02), 0.09 * r, 0.12 * r), (at(0.34, k * 0.90, -0.16), 0.10 * r, 0.11 * r), (at(0.42 + 0.30 * long, k * 0.62, -0.22), 0.09 * r, 0.09 * r)];
+            self.loft(s, &cheek, up, 6);
+            let o = (f * 0.62 + side * k * 0.76 + up * 0.10).normalize();
+            let e = at(0.40, k * 0.55, 0.10);
+            self.loft(Surface::Glass, &[(e, 0.24 * r, 0.22 * r), (e + o * 0.20 * r, 0.25 * r, 0.23 * r), (e + o * 0.23 * r, 0.19 * r, 0.17 * r)], up, 10);
+            let nose = at(0.42 + 1.36 * long, k * 0.12, -0.22);
+            self.loft(Surface::Glass, &[(nose - f * 0.1 * r, 0.07 * r, 0.09 * r), (nose + f * (0.10 * r) + up * 0.03 * r, 0.07 * r, 0.08 * r)], up, 6);
+            for t in 0..if horned { 5 } else { 4 } {
+                let x = 0.42 + (0.35 + 0.24 * t as f32) * long;
+                let w = 0.52 - 0.055 * t as f32 * if horned { 1.0 } else { 0.7 };
+                let h = if horned && t == 3 { 0.34 } else { 0.15 };
+                let p = at(x, k * w * 0.9, -0.40);
+                self.loft(s, &[(p, 0.055 * r, 0.055 * r), (p - up * h * r, 0.008 * r, 0.008 * r)], f, 5);
+            }
+            if horned {
+                let horn: Vec<(Vec3, f32, f32)> = (0..=8).map(|i| { let t = i as f32 / 8.0; (at(-0.15 - 0.5 * t * (1.0 - t), k * (0.62 + 1.45 * (t * 1.9).sin()), 0.55 + 0.35 * t + 1.5 * t * t), r * 0.24 * (1.0 - t) + 0.01 * r, r * 0.24 * (1.0 - t) + 0.01 * r) }).collect();
+                self.loft(s, &horn, f, 8);
+            }
+        }
     }
 
     /// Tongues of flame.
@@ -379,26 +472,40 @@ impl Make {
     /// The ribs and backbone of something great.
     fn bones(&mut self, c: Vec3, yaw: f32, long: f32) {
         let (f, s) = (round(yaw, 1.0), round(yaw + FRAC_PI_2, 1.0));
-        let n = 7;
-        for k in 0..=n * 2 {
-            let y = (k as f32 / (n * 2) as f32 - 0.5) * long;
-            self.b.boxr(Surface::PaleStone, c + f * y + Vec3::Z * 0.16, vec3(long / n as f32 * 0.36, 0.32, 0.34), Quat::from_rotation_z(yaw));
-        }
+        let thick = (long / 6.0).clamp(0.5, 1.6);
+        // the back: a bone to each step, waisted, a spine standing on it, sinking toward the tail
+        let n = 15;
+        let along = |t: f32| c + f * (t - 0.5) * long + s * (t * 4.0).sin() * long * 0.012 + Vec3::Z * (0.10 + 0.17 * (t * PI).sin()) * thick;
         for k in 0..n {
-            let t = k as f32 / (n - 1) as f32;
-            let y = (t - 0.5) * long * 0.8;
-            let r = long * 0.16 * (0.55 + 0.45 * (t * PI).sin());
+            let t = (k as f32 + 0.5) / n as f32;
+            let (p, w) = (along(t), 0.17 * thick * (0.55 + 0.45 * (t * PI).sin()));
+            let h = long / n as f32 * 0.44;
+            self.loft(Surface::PaleStone, &[(p - f * h, w, w), (p, w * 0.72, w * 0.72), (p + f * h, w, w)], Vec3::Z, 8);
+            let top = p + Vec3::Z * w * 2.6 - f * h * 0.7;
+            self.loft(Surface::PaleStone, &[(p, w * 0.34, w * 0.5), (top, w * 0.12, w * 0.3)], f, 5);
+        }
+        let ribs = 8;
+        for k in 0..ribs {
+            let t = k as f32 / (ribs - 1) as f32;
+            let r = long * 0.16 * (0.60 + 0.40 * (t * PI).sin());
+            let from = along(0.18 + 0.68 * t);
             for x in [-1.0f32, 1.0] {
-                let mut p = c + f * y + Vec3::Z * 0.2;
-                for i in 1..=5 {
-                    let a = i as f32 / 5.0 * 2.3;
-                    let q = c + f * (y - 0.03 * long * a) + s * x * r * a.sin() * 1.25 + Vec3::Z * (0.2 + r * 1.2 * (1.0 - a.cos()));
-                    bar(&mut self.b, Surface::PaleStone, p, q, 0.20 * (1.15 - i as f32 * 0.17) * (long / 6.0).min(1.6));
-                    p = q;
+                // (one or two snapped off short)
+                let whole = if self.r(0.0, 1.0) < 0.16 { self.r(0.35, 0.6) } else { 1.0 };
+                let m = (9.0 * whole) as usize;
+                let lean = self.r(-0.05, 0.05);
+                let rib: Vec<(Vec3, f32, f32)> = (0..=m).map(|i| {
+                    let a = i as f32 / 9.0 * 2.35;
+                    let w = 0.085 * thick * (1.0 - 0.72 * i as f32 / 9.0);
+                    (from + f * ((lean - 0.03) * long * a) + s * x * r * a.sin() * 1.25 + Vec3::Z * r * 1.2 * (1.0 - a.cos()), w, w * 1.35)
+                }).collect();
+                if rib.len() > 1 {
+                    self.loft(Surface::PaleStone, &rib, f, 6);
                 }
             }
         }
-        self.skull(c + f * long * 0.62 + Vec3::Z * long * 0.06, long * 0.10, yaw, true);
+        let turn = yaw + self.r(-0.35, 0.35);
+        self.skull(c + f * long * 0.62 + Vec3::Z * long * 0.085, long * 0.075, turn, true);
     }
 
     /// A web between two posts, or rocks, or trees.
@@ -737,17 +844,23 @@ pub fn lair(kind: Kind, seed: u64, size: f32) -> Lair {
                 let a = i as f32 / 33.0 * PI * 1.5 - PI * 0.25;
                 let z = r * m.r(0.13, 0.22) * (0.75 + 0.75 * a.sin().max(0.0));
                 let q = round(a, r * m.r(0.74, 0.92));
-                m.rock(Surface::Stone, q + Vec3::Z * z * 0.2, vec3(z, z, z * 1.15), 4);
+                // (none where the way in goes back)
+                if (a - FRAC_PI_2).abs() * r * 0.83 > r * 0.24 + z * 1.15 {
+                    m.rock(Surface::Stone, q + Vec3::Z * z * 0.2, vec3(z, z, z * 1.15), 4);
+                }
                 if a.sin() > 0.55 {
                     m.rock(Surface::Stone, round(a, r * 0.95) + Vec3::Z * z * 1.3, vec3(z, z, z), 4);
                 }
             }
             let c = vec3(0.0, r * 0.60, 0.0);
-            m.b.cyl(Surface::Glass, c - Vec3::Z * 0.5, r * 0.16, r * 0.24, 14, true);
+            m.tunnel(vec3(0.0, r * 0.48, 0.0), r * 0.18, r * 0.30, r * 0.46);
             for x in [-1.0f32, 1.0] {
-                m.rock(Surface::Stone, c + vec3(x * r * 0.21, -r * 0.04, r * 0.10), vec3(r * 0.10, r * 0.12, r * 0.22), 4);
+                m.rock(Surface::Stone, c + vec3(x * r * 0.36, -r * 0.04, r * 0.12), vec3(r * 0.11, r * 0.13, r * 0.26), 4);
+                m.rock(Surface::Stone, c + vec3(x * r * 0.40, r * 0.20, r * 0.10), vec3(r * 0.14, r * 0.16, r * 0.26), 4);
             }
-            m.rock(Surface::Stone, c + vec3(0.0, 0.0, r * 0.30), vec3(r * 0.32, r * 0.20, r * 0.12), 5);
+            m.rock(Surface::Stone, c + vec3(r * 0.03, r * 0.02, r * 0.44), vec3(r * 0.36, r * 0.17, r * 0.10), 5);
+            m.rock(Surface::Stone, c + vec3(0.0, r * 0.30, r * 0.47), vec3(r * 0.38, r * 0.22, r * 0.13), 5);
+            m.rock(Surface::Stone, c + vec3(0.0, r * 0.50, r * 0.12), vec3(r * 0.34, r * 0.11, r * 0.26), 5);
             m.bones(vec3(-r * 0.36, -r * 0.22, 0.0), 2.4, if hoard { 9.0 } else { 4.0 });
             m.bones(vec3(r * 0.40, -r * 0.40, 0.0), 0.9, if hoard { 7.0 } else { 3.2 });
             for i in 0..7 {
@@ -766,7 +879,9 @@ pub fn lair(kind: Kind, seed: u64, size: f32) -> Lair {
                 m.loot(vec3(-r * 0.34, r * 0.30, 0.0), 9);
                 m.spots.push((vec3(0.0, r * 0.05, 1.2), -FRAC_PI_2));
             }
-            m.scatter(9, r * 0.12, r * 0.66);
+            m.scatter(13, r * 0.12, r * 0.66);
+            // (nobody stands in the cave's mouth, or it can't be seen)
+            m.spots.retain(|s| s.0.z > 0.5 || s.0.x.abs() > r * 0.2 || s.0.y < -r * 0.1);
             r
         }
         Kind::Hive => {
@@ -851,6 +966,7 @@ pub fn lair(kind: Kind, seed: u64, size: f32) -> Lair {
             let r = 18.0 * g;
             tints.insert(Surface::Slate, [0.10, 0.07, 0.08]);
             tints.insert(Surface::Stone, [0.20, 0.13, 0.13]);
+            tints.insert(Surface::Rock, [0.34, 0.20, 0.20]);
             let n = 14;
             for i in 0..n {
                 let a = i as f32 / n as f32 * TAU + 0.11;

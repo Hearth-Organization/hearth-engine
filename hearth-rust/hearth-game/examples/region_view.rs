@@ -3773,7 +3773,11 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         // (the rail stands a little out from the deck)
         if l.x >= -3.0 && l.x <= *len + 3.0 && l.y.abs() < wide / 2.0 + 1.5 { z.max(at.transform_point3(Vec3::new(l.x, l.y, hearth_game::grand::hump(*len, l.x))).z) } else { z }
     });
-    let solids = game.is_some().then(|| play::solids(&built, &land, &mz, &on_foot)).unwrap_or_default();
+    let solids = game.is_some().then(|| {
+        // (started from a picture's place instead of a walk: solid all round there)
+        let start = land.f.views.iter().find(|v| wanted.first() == Some(&v.name) && v.walk.len() < 2).map(|v| land.f.lairs.iter().find(|l| !v.lair.is_empty() && l.name == v.lair).map(|l| (l.at[0] * FT, l.at[1] * FT)).unwrap_or((v.eye[0] * FT, v.eye[1] * FT)));
+        play::solids(&built, &land, start, &mz, &on_foot)
+    }).unwrap_or_default();
     let (mut city, mut count) = (Vec::new(), Default::default());
     for (surf, mesh) in &built.parts {
         if mesh.indices.is_empty() {
@@ -5276,7 +5280,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         if let (Some(g), Some(h)) = (game.take(), hero.take()) {
             let mut scene = scene;
             pour(&mut r, &mut scene, &real_falls);
-            let (at, yaw) = along(&v.walk, v.from * FT);
+            let (at, yaw) = if v.walk.len() > 1 { along(&v.walk, v.from * FT) } else { let d = target - eye; (Vec3::new(eye.x, eye.y, on_foot(eye.x as f64, eye.y as f64)), d.y.atan2(d.x)) };
             play::start(g, h, std::mem::take(&mut folk), at, yaw, scene, solids, grower, Box::new(near_trees), city, plant_mats);
             return;
         }

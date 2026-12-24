@@ -45,6 +45,9 @@ pub struct Character {
     /// Shoes and accessories taken off (their material names; clothing never comes off).
     #[serde(default)]
     pub hidden: Vec<String>,
+    /// What she holds (`file:<path>@x,y,z`: a model and its grip; empty for nothing).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub held: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -384,7 +387,7 @@ impl Creator {
 
     /// The choices as a saved character.
     pub fn character(&self) -> Character {
-        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), outfit: self.outfit.clone(), makeup: self.makeup.to_spec(), extras: self.extras.to_spec(), hidden: self.hidden.iter().cloned().collect() }
+        Character { name: self.name.clone(), base: self.base_path.display().to_string(), body: self.body.to_spec(), face: self.face.to_spec(), hair: self.hair.clone(), colors: self.colors.to_spec(), outfit: self.outfit.clone(), makeup: self.makeup.to_spec(), extras: self.extras.to_spec(), hidden: self.hidden.iter().cloned().collect(), held: self.held.clone() }
     }
 
     /// Takes a saved character's choices (its base must be this creator's base).
@@ -396,6 +399,7 @@ impl Creator {
         self.outfit = c.outfit.clone();
         self.makeup = hearth_charmaker::makeup::Makeup::from_spec(&c.makeup);
         self.extras = hearth_charmaker::extras::Extras::from_spec(&c.extras);
+        self.held = c.held.clone();
         self.colors = colors::Colors::from_spec(&c.colors);
         // only pieces this base lets come off
         let can: Vec<String> = self.optional_pieces().into_iter().map(|(_, m)| m).collect();
@@ -1335,12 +1339,22 @@ pub struct Hero {
     /// How much of the walk is a run.
     running: f32,
     settled: bool,
+    /// Her blows, how far the blade reaches past her hand (metres; 0: nothing held), and where her hand was drawn.
+    pub swing: crate::swing::Swing,
+    blade: f32,
+    hand: Option<(usize, Vec3, Mat4)>,
 }
 
 impl Hero {
     /// `c`'s paths are read as they are (`file:/…/hair.vrm`, `file:/…/outfit.vrm`).
     pub fn new(r: &mut Renderer, c: &Character) -> Result<Hero, String> {
-        Hero::from_model(r, Hero::dressed(c, true)?, c)
+        let mut h = Hero::from_model(r, Hero::dressed(c, true)?, c)?;
+        if let Some((p, grip)) = held_parts(&c.held) {
+            let item = hearth_assets::load(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+            let top = item.meshes.iter().flat_map(|m| &m.parts).flat_map(|(d, _)| &d.vertices).map(|v| v.pos[1]).fold(0.0, f32::max);
+            h.blade = top - grip.y;
+        }
+        Ok(h)
     }
 
     /// The character made and dressed, before anything goes on the graphics card (so many can be made at once, on
@@ -1363,7 +1377,8 @@ impl Hero {
         for (piece, p) in outfit_parts(&c.outfit) {
             outfits.push((piece, Arc::new(read(&p)?)));
         }
-        let mut file = assemble(base, &shape::Body::from_spec(&c.body), &face::Face::from_spec(&c.face), &c.hair, &colors::Colors::from_spec(&c.colors), &hearth_charmaker::makeup::Makeup::from_spec(&c.makeup), &hearth_charmaker::extras::Extras::from_spec(&c.extras), donor.as_ref(), &outfits, None);
+        let held = held_parts(&c.held).map(|(p, grip)| read(&p).map(|m| (m, grip))).transpose()?;
+        let mut file = assemble(base, &shape::Body::from_spec(&c.body), &face::Face::from_spec(&c.face), &c.hair, &colors::Colors::from_spec(&c.colors), &hearth_charmaker::makeup::Makeup::from_spec(&c.makeup), &hearth_charmaker::extras::Extras::from_spec(&c.extras), donor.as_ref(), &outfits, held.as_ref().map(|(m, g)| (m, *g)));
         hearth_charmaker::outfits::tuck_feet(&mut file, &|name| !c.hidden.contains(&name.to_string()));
         hearth_charmaker::refine::round_out(&mut file, if fine { 2 } else { 0 });
         Ok(file)
@@ -1439,7 +1454,9 @@ impl Hero {
     fn of(built: Built) -> Result<Hero, String> {
         let live = built.live.as_ref().ok_or("the character has no bones")?;
         let strides = crate::stride::Strides::new(&live.file, &live.rest)?;
-        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false })
+        let world = crate::vrm::world_matrices(&live.file, &live.rest);
+        let hand = live.file.humanoid.iter().find(|(b, _)| b == "rightHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
+        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, swing: Default::default(), blade: 0.0, hand })
     }
 
     /// Someone else who looks the same, moving on their own (one more person in a crowd: nothing new on the
@@ -1581,6 +1598,8 @@ impl Hero {
             let from = moved.map(|m| m.1).unwrap_or(place);
             moved = Some((at.0, from.lerp(place, self.going)));
         }
+        self.swing.step(dt);
+        self.swing.lay(&live.file, &live.rest, &mut l);
         // leaning into a turn
         if let Some(n) = live.hips {
             l[n] = Quat::from_rotation_z((turn * speed * 0.02).clamp(-0.14, 0.14)) * l[n];
@@ -1596,6 +1615,9 @@ impl Hero {
             }
         }
         let now = live.springs.step_moved(&live.file, &mut l, moved, dt);
+        if let Some((n, _, to)) = &mut self.hand {
+            *to = now[*n] * crate::vrm::world_matrices(&live.file, &live.rest)[*n].inverse();
+        }
         // (parts bending on the same bones: worked out once)
         let mut had: Vec<(usize, usize)> = Vec::new();
         for k in 0..self.built.parts.len() {
@@ -1611,6 +1633,13 @@ impl Hero {
         for (part, &n) in self.built.still.iter_mut().zip(&live.still_nodes) {
             part.2 = now[n];
         }
+    }
+
+    /// The blade she holds, from near the guard to its point, as she stands at `at` facing `yaw`.
+    pub fn blade(&self, at: Vec3, yaw: f32) -> Option<(Vec3, Vec3)> {
+        let (_, palm, to) = self.hand.filter(|_| self.blade > 0.1)?;
+        let m = Mat4::from_translation(at) * Mat4::from_rotation_z(yaw + std::f32::consts::FRAC_PI_2) * self.built.upright * to;
+        Some((m.transform_point3(palm + Vec3::Z * self.blade * 0.3), m.transform_point3(palm + Vec3::Z * self.blade)))
     }
 
     /// Her parts to draw, standing at `at` (her feet) and facing `yaw` (radians; 0 along +x).
@@ -1642,7 +1671,7 @@ mod tests {
     fn a_character_saves_and_loads_the_same() {
         let body = shape::Body { height: 1.05, bust: 1.1, ..shape::Body::default() };
         let f = face::Face { ear_point: 1.0, ..face::Face::default() };
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec(), outfit: String::new(), makeup: String::new(), extras: String::new(), hidden: Vec::new() };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: body.to_spec(), face: f.to_spec(), hair: "bob".into(), colors: colors::Colors::preset("silver").to_spec(), outfit: String::new(), makeup: String::new(), extras: String::new(), hidden: Vec::new(), held: String::new() };
         let text = serde_json::to_string(&c).unwrap();
         let back: Character = serde_json::from_str(&text).unwrap();
         assert_eq!(back, c);
@@ -1676,7 +1705,7 @@ mod tests {
 
     #[test]
     fn a_card_carries_its_character() {
-        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into(), outfit: String::new(), makeup: String::new(), extras: String::new(), hidden: vec!["Shoes".into()] };
+        let c = Character { name: "Ayla".into(), base: "molly.vrm".into(), body: "height=1.050".into(), face: "ear_point=1.000".into(), hair: "bob".into(), colors: "silver".into(), outfit: String::new(), makeup: String::new(), extras: String::new(), hidden: vec!["Shoes".into()], held: String::new() };
         let px = vec![200u8; 4 * 4 * 4];
         let bytes = card_bytes(&px, 4, 4, &c).unwrap();
         assert!(image::load_from_memory(&bytes).is_ok());

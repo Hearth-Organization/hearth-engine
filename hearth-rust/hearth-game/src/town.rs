@@ -41,10 +41,12 @@ pub enum Surface {
     Iron,
     /// Warm white cut stone, every block its own tint.
     PaleStone,
+    /// Living rock: crags, caves, boulders, painted in broad patches with cracks (`crag`).
+    Rock,
 }
 
 impl Surface {
-    pub const ALL: [Surface; 16] = [Surface::Plaster, Surface::Timber, Surface::Stone, Surface::Terracotta, Surface::Slate, Surface::Brick, Surface::Frame, Surface::Glass, Surface::Door, Surface::Shutter, Surface::Awning, Surface::LitGlass, Surface::Gold, Surface::Banner, Surface::Iron, Surface::PaleStone];
+    pub const ALL: [Surface; 17] = [Surface::Plaster, Surface::Timber, Surface::Stone, Surface::Terracotta, Surface::Slate, Surface::Brick, Surface::Frame, Surface::Glass, Surface::Door, Surface::Shutter, Surface::Awning, Surface::LitGlass, Surface::Gold, Surface::Banner, Surface::Iron, Surface::PaleStone, Surface::Rock];
     /// How many metres one repeat of its picture covers.
     pub fn tile(self) -> f32 {
         match self {
@@ -60,6 +62,7 @@ impl Surface {
             Surface::LitGlass => 1.6,
             Surface::Gold | Surface::Iron | Surface::Banner => 1.0,
             Surface::PaleStone => 6.0,
+            Surface::Rock => 7.0,
         }
     }
     /// Whether it shines by its own light (its picture is also where it glows).
@@ -972,6 +975,28 @@ fn colour(s: Surface, u: f32, v: f32) -> [f32; 3] {
         Surface::Iron => {
             let k = 0.85 + (fbm(u, v, 105) - 0.5) * 0.5;
             [0.13 * k, 0.125 * k, 0.14 * k]
+        }
+        Surface::Rock => {
+            // broad patches of a few flat tones with firm edges, strokes across them, dark cracks lit along one lip
+            let tau = std::f32::consts::TAU;
+            let (wu, wv) = (u + (fbm(u, v, 121) - 0.5) * 0.16, v + (fbm(u, v, 122) - 0.5) * 0.16);
+            let tone = noise2(wu, wv, 5, 7, 123) * 0.6 + noise2(wu, wv, 11, 16, 124) * 0.4;
+            let steps = [0.34f32, 0.47, 0.60];
+            let soft = |x: f32, e: f32| ((x - e) / 0.022 + 0.5).clamp(0.0, 1.0);
+            let level = steps.iter().map(|e| soft(tone, *e)).sum::<f32>() / 3.0;
+            let mut c = mix3([0.485, 0.465, 0.50], [0.66, 0.63, 0.595], level);
+            // (strokes run along the beds of the stone, a little downhill)
+            let stroke = noise2(wu + wv * 1.0, wv, 6, 58, 125) - 0.5;
+            let bed = ((wv * 6.0 + wu) * tau).sin() * 0.5 + 0.5;
+            // cracks: where a slow noise crosses its middle, some of the way
+            let line = |salt: u32, a: i32, b: i32, w: f32| { let d = noise2(wu, wv, a, b, salt) - 0.5; (d.abs() < w, d > 0.0 && d < w * 3.2) };
+            let on = fbm(u, v, 128) > 0.52;
+            let (dark, lip) = line(126, 4, 9, 0.010);
+            let (thin, _) = line(127, 13, 9, 0.012);
+            if dark && on { c = [0.23, 0.22, 0.28]; } else if lip && on { c = mix3(c, [0.80, 0.77, 0.72], 0.55); }
+            if thin && !on { c = mix3(c, [0.28, 0.27, 0.33], 0.6); }
+            let k = 1.0 + stroke * 0.16 - bed.powi(6) * 0.09;
+            [c[0] * k, c[1] * k, c[2] * k]
         }
         Surface::PaleStone => {
             // cut blocks 0.5 m high in courses, warm white: each its own tint (cream, rose, grey, honey), fine joints,
