@@ -1,6 +1,7 @@
 //! Walking the region yourself: the hero, the camera behind her, solid walls and ground, and grass and trees that
 //! follow her as she goes.
 
+use crate::herd::Herd;
 use crate::people::People;
 use crate::{append, tuft_mesh, Built, Grower, Land, FT};
 use glam::{Mat4, Vec3};
@@ -22,42 +23,104 @@ const PLOTS: i32 = 5;
 
 pub type NearTrees = Box<dyn Fn(Vec3, &mut Vec<Object>) -> usize>;
 
-/// What's solid: everything built in the hill city and round it, up to a little over her head (nothing higher can
-/// be touched).
-pub fn solids(built: &Built, land: &Land, start: Option<(f64, f64)>, ground: &dyn Fn(f64, f64) -> f32, stand: &dyn Fn(f64, f64) -> f32) -> (Vec<Vec3>, Vec<[u32; 3]>) {
-    let (mut verts, mut tris) = (Vec::new(), Vec::new());
-    // (away from the hill city: all round where she starts)
-    let (cx, cy, reach) = match (start, land.towns.iter().find(|t| t.crown > 0.0)) {
-        (Some((x, y)), _) => (x, y, 260.0),
-        (None, Some(t)) => (t.at[0] * FT, t.at[1] * FT, t.radius * FT * 1.9),
-        _ => return (verts, tris),
-    };
-    for m in built.parts.values().chain(built.tinted.iter().map(|(_, _, m)| m)) {
-        let mut seen: HashMap<u32, u32> = HashMap::new();
+/// What's solid, in squares: everything built in the region, up to a little over her head from whatever she could stand on
+/// (nothing higher can be touched).
+pub type Solids = HashMap<(i32, i32), (Vec<Vec3>, Vec<[u32; 3]>)>;
+const SOLID: f32 = 48.0;
+
+pub fn solids(built: &Built, ground: &(dyn Fn(f64, f64) -> f32 + Sync), stand: &(dyn Fn(f64, f64) -> f32 + Sync)) -> Solids {
+    let one = |m: &MeshData| {
+        let mut out: Solids = HashMap::new();
+        let mut seen: HashMap<(i32, i32, u32), u32> = HashMap::new();
         for k in m.indices.chunks_exact(3) {
             let p = [k[0], k[1], k[2]].map(|i| Vec3::from(m.vertices[i as usize].pos));
             let mid = (p[0] + p[1] + p[2]) / 3.0;
-            if ((mid.x as f64 - cx).powi(2) + (mid.y as f64 - cy).powi(2)).sqrt() > reach {
-                continue;
-            }
             // (from the ground, or from a bridge's deck high over the river's bed)
             let low = p[0].z.min(p[1].z).min(p[2].z);
             let high = p[0].z.max(p[1].z).max(p[2].z);
-            let g = ground(mid.x as f64, mid.y as f64);
-            let deck = stand(mid.x as f64, mid.y as f64);
-            if (low > g + 3.2 || high < g - 1.0) && (low > deck + 3.2 || high < deck - 1.0) {
+            let near = |g: f32| low <= g + 3.2 && high >= g - 1.0;
+            if !near(ground(mid.x as f64, mid.y as f64)) && !near(stand(mid.x as f64, mid.y as f64)) {
                 continue;
             }
-            tris.push([k[0], k[1], k[2]].map(|i| {
-                *seen.entry(i).or_insert_with(|| {
-                    verts.push(Vec3::from(m.vertices[i as usize].pos));
-                    verts.len() as u32 - 1
-                })
-            }));
+            let s = ((mid.x / SOLID).floor() as i32, (mid.y / SOLID).floor() as i32);
+            let (verts, tris) = out.entry(s).or_default();
+            tris.push([0, 1, 2].map(|i| *seen.entry((s.0, s.1, k[i])).or_insert_with(|| {
+                verts.push(p[i]);
+                verts.len() as u32 - 1
+            })));
+        }
+        out
+    };
+    let meshes: Vec<&MeshData> = built.parts.values().chain(built.tinted.iter().map(|(_, _, m)| m)).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).min(12);
+    let made: Vec<Solids> = std::thread::scope(|sc| {
+        let jobs: Vec<_> = (0..threads).map(|_| sc.spawn(|| { let mut mine = Vec::new(); while let Some(m) = meshes.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) { mine.push(one(m)) } mine })).collect();
+        jobs.into_iter().flat_map(|j| j.join().expect("finding what's solid")).collect()
+    });
+    let mut all: Solids = HashMap::new();
+    for one in made {
+        for (s, (v, t)) in one {
+            let (verts, tris) = all.entry(s).or_default();
+            let n = verts.len() as u32;
+            verts.extend(v);
+            tris.extend(t.into_iter().map(|t| t.map(|i| i + n)));
         }
     }
-    eprintln!("solid: {} triangles", tris.len());
-    (verts, tris)
+    eprintln!("solid: {} triangles in {} squares", all.values().map(|s| s.1.len()).sum::<usize>(), all.len());
+    all
+}
+
+/// The solid world round her: the ground and what's built, there where she is and gone behind her.
+struct Footing {
+    solids: Solids,
+    built: HashMap<(i32, i32), Entity>,
+    ground: Option<(Vec3, Entity)>,
+}
+
+impl Footing {
+    /// `all`: everything at once (at the start); else a square a frame.
+    fn follow(&mut self, w: &mut World, at: Vec3, g: &Grower, all: bool) {
+        const REACH: f32 = 330.0;
+        if self.ground.is_none_or(|(c, _)| (c - at).truncate().abs().max_element() > REACH * 0.45) {
+            let step = g.step as f32;
+            let half = (REACH / step).ceil() as i64;
+            let mid = |v: f32| ((v + g.half as f32) / step).round() as i64;
+            let (ci, cj) = (mid(at.x).clamp(half, g.n as i64 - half), mid(at.y).clamp(half, g.n as i64 - half));
+            let side = 2 * half + 1;
+            let mut heights = Vec::with_capacity((side * side) as usize);
+            for j in cj - half..=cj + half {
+                for i in ci - half..=ci + half {
+                    heights.push(g.heights[j as usize * (g.n + 1) + i as usize]);
+                }
+            }
+            let c = Vec3::new(ci as f32 * step - g.half as f32, cj as f32 * step - g.half as f32, 0.0);
+            let e = w.spawn_named("the ground", Transform { translation: c, ..Transform::default() });
+            w.insert(e, Body::Fixed);
+            w.insert(e, Shape::new(ShapeKind::Heights { columns: side as u32, rows: side as u32, heights, size: glam::Vec2::splat((side - 1) as f32 * step) }));
+            // (the old piece goes once the new one's in)
+            if let Some((_, old)) = self.ground.replace((at, e)) {
+                w.despawn(old);
+            }
+        }
+        let (cx, cy) = ((at.x / SOLID).floor() as i32, (at.y / SOLID).floor() as i32);
+        let far = |s: &(i32, i32)| (s.0 - cx).abs().max((s.1 - cy).abs());
+        let gone: Vec<_> = self.built.keys().copied().filter(|s| far(s) > 4).collect();
+        for s in gone {
+            if let Some(e) = self.built.remove(&s) {
+                w.despawn(e);
+            }
+        }
+        let mut near: Vec<(i32, i32)> = (-3..=3).flat_map(|j| (-3..=3).map(move |i| (cx + i, cy + j))).filter(|s| self.solids.contains_key(s) && !self.built.contains_key(s)).collect();
+        near.sort_by_key(|s| (s.0 - cx).pow(2) + (s.1 - cy).pow(2));
+        for s in near.into_iter().take(if all { 99 } else { 1 }) {
+            let (vertices, triangles) = self.solids[&s].clone();
+            let e = w.spawn_named("built", Transform::default());
+            w.insert(e, Body::Fixed);
+            w.insert(e, Shape::new(ShapeKind::Mesh { vertices, triangles }));
+            self.built.insert(s, e);
+        }
+    }
 }
 
 /// A square of the city, one surface of it, at four finenesses: far off, the parts too small to see are left out.
@@ -171,6 +234,9 @@ type Plot = (i32, i32, u8);
 struct Play {
     hero: Hero,
     folk: People,
+    herd: Herd,
+    ride: Ride,
+    footing: Footing,
     walker: Entity,
     /// What the camera looks at.
     seen: Entity,
@@ -195,6 +261,22 @@ struct Play {
     fight: Fight,
     swim: Swim,
 }
+
+/// Her on a horse: getting on and off is a leap from where she was to where she'll be.
+#[derive(Default)]
+struct Ride {
+    /// How far into the saddle (0 to 1), and where she leapt from (or to).
+    on: f32,
+    from: (Vec3, f32),
+    off: bool,
+    /// The camera's distance before.
+    was_far: f32,
+}
+
+/// How long getting on or off takes (seconds).
+const MOUNTS: f32 = 0.62;
+/// A horse's feet under the water's top as it swims.
+const HORSE_FLOATS: f32 = 1.42;
 
 /// Her in the water.
 struct Swim {
@@ -352,7 +434,7 @@ impl Fight {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn start(g: &mut Game, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: Scene, (verts, tris): (Vec<Vec3>, Vec<[u32; 3]>), grower: Grower, near_trees: NearTrees, city: Vec<Block>, mats: Vec<Material>) {
+pub fn start(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32, scene: Scene, solids: Solids, grower: Grower, near_trees: NearTrees, city: Vec<Block>, mats: Vec<Material>) {
     let mut scene = scene;
     let mut folk = folk;
     folk.horde.fights = true;
@@ -366,37 +448,15 @@ pub fn start(g: &mut Game, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: 
     // (a region is small enough to stay where it is; moved, its ground and people would be left behind)
     g.world.insert_resource(hearth_game::FloatingOrigin { on: false, ..Default::default() });
     let w = &mut g.world;
-    if !tris.is_empty() {
-        let e = w.spawn_named("the city", Transform::default());
-        w.insert(e, Body::Fixed);
-        w.insert(e, Shape::new(ShapeKind::Mesh { vertices: verts, triangles: tris }));
+    let mut herd = herd;
+    herd.saddled(at, yaw, &grower);
+    if let Some(i) = w.resource_mut::<Input>() {
+        use hearth_game::input::{Control, PadButton};
+        i.bind("whistle", Control::Key(winit::keyboard::KeyCode::KeyH));
+        i.bind("whistle", Control::Pad(PadButton::Up));
     }
-    // the ground, as it's drawn
-    {
-        let (n, step) = (grower.n, grower.step as f32);
-        let e = w.spawn_named("the ground", Transform::default());
-        w.insert(e, Body::Fixed);
-        // only round where she can get to on foot in a sitting: a mile each way
-        let span = ((1600.0 / step) as usize).min(n / 2);
-        let (ci, cj) = (((at.x + grower.half as f32) / step) as usize, ((at.y + grower.half as f32) / step) as usize);
-        let (i0, j0) = (ci.saturating_sub(span), cj.saturating_sub(span));
-        let (i1, j1) = ((ci + span).min(n), (cj + span).min(n));
-        let row = (i1 - i0 + 1) as u32;
-        let mut vertices = Vec::new();
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                vertices.push(Vec3::new(i as f32 * step - grower.half as f32, j as f32 * step - grower.half as f32, grower.heights[j * (n + 1) + i]));
-            }
-        }
-        let mut triangles = Vec::new();
-        for j in 0..(j1 - j0) as u32 {
-            for i in 0..(i1 - i0) as u32 {
-                let a = j * row + i;
-                triangles.extend([[a, a + 1, a + row], [a + 1, a + row + 1, a + row]]);
-            }
-        }
-        w.insert(e, Shape::new(ShapeKind::Mesh { vertices, triangles }));
-    }
+    let mut footing = Footing { solids, built: HashMap::new(), ground: None };
+    footing.follow(w, at, &grower, true);
     let walker = w.spawn_named("hero", Transform { translation: at + Vec3::Z * (TALL + 0.1), ..Transform::default() });
     w.insert(walker, Body::Moved);
     // (a layer the camera sees through)
@@ -428,7 +488,7 @@ pub fn start(g: &mut Game, hero: Hero, folk: People, at: Vec3, yaw: f32, scene: 
         w.insert_resource(RendererJobs::default());
     }
     w.insert_resource(WholeScene(scene));
-    w.insert_resource(Play { hero, folk, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health: WHOLE, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 } });
+    w.insert_resource(Play { hero, folk, herd, ride: Ride::default(), footing, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health: WHOLE, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 } });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -497,6 +557,66 @@ fn system(w: &mut World) {
     } else if hit {
         p.hero.acting.as_mut().unwrap().strike();
     }
+    // getting on a horse and off it, and whistling for it
+    let (use_it, whistle) = w.resource::<Input>().map(|i| (i.pressed("interact"), i.pressed("whistle"))).unwrap_or_default();
+    let mut put = None;
+    if p.fight.down.is_some() && p.herd.ridden.is_some() {
+        p.herd.leave();
+        p.hero.riding = None;
+        p.ride = Ride::default();
+    } else if use_it && !p.menu {
+        if p.herd.ridden.is_none() && !p.swim.on && p.ride.on == 0.0 {
+            if let Some(k) = p.herd.mountable(p.at).filter(|_| p.hero.acting.as_ref().unwrap().free()) {
+                p.herd.mount(k);
+                let c = p.herd.at(k).0;
+                p.ride = Ride { on: 0.0, from: (p.at, p.yaw), off: false, was_far: 0.0 };
+                (p.at, p.yaw, p.speed) = (c.at, c.yaw, 0.0);
+                put = Some(c.at);
+            }
+        } else if p.herd.ridden.is_some() && !p.ride.off && p.ride.on >= 1.0 && !p.swim.on && p.speed < 6.0 {
+            // down on its left side, or its right if there's no room
+            let left = Vec3::new(-p.yaw.sin(), p.yaw.cos(), 0.0);
+            let room = |s: f32| w.resource::<hearth_physics::Physics>().is_none_or(|f| f.ray(p.at + Vec3::Z * 0.9, left * s, 1.5, Some(p.walker)).is_none());
+            let q = p.at + left * if room(1.0) || !room(-1.0) { 1.05 } else { -1.05 };
+            let z = p.grower.stand(q.x as f64, q.y as f64);
+            p.ride.from = (q.truncate().extend(if (z - p.at.z).abs() < 1.2 { z } else { p.at.z }), p.yaw);
+            p.ride.off = true;
+        }
+    }
+    if whistle && !p.menu {
+        let back = w.query::<Orbit>().next().map(|(_, o)| o.yaw.to_radians()).map_or(Vec3::X, |a| Vec3::new(a.sin(), -a.cos(), 0.0));
+        p.herd.whistle(p.at, back, &p.grower);
+    }
+    if p.herd.ridden.is_some() {
+        p.ride.on += dt / MOUNTS * if p.ride.off { -1.0 } else { 1.0 };
+        if p.ride.off && p.ride.on <= 0.0 {
+            p.herd.leave();
+            (p.at, p.yaw, p.speed) = (p.ride.from.0, p.ride.from.1, 0.0);
+            put = Some(p.at);
+            p.ride = Ride::default();
+            p.hero.riding = None;
+        }
+        p.ride.on = p.ride.on.min(1.0);
+    }
+    if let Some(at) = put {
+        if let Some(t) = w.get_mut::<Transform>(p.walker) {
+            t.translation = at + Vec3::Z * (TALL + 0.05);
+        }
+    }
+    let rides = p.herd.ridden.is_some();
+    // (from the saddle everything's farther off)
+    let cams: Vec<Entity> = w.query::<Orbit>().map(|(e, _)| e).collect();
+    for c in cams {
+        if let Some(o) = w.get_mut::<Orbit>(c) {
+            if !rides && p.ride.was_far == 0.0 && put.is_some() && o.distance > 5.0 {
+                o.distance = 3.9;
+            }
+            if rides && p.ride.was_far == 0.0 {
+                p.ride.was_far = o.distance;
+                o.distance = o.distance.max(6.2);
+            }
+        }
+    }
     let act = p.hero.acting.as_mut().unwrap();
     // (she stands ready while anything's after her, and a while after)
     act.ready = p.folk.horde.bars().next().is_some() || p.fight.hurt < 4.0;
@@ -510,39 +630,53 @@ fn system(w: &mut World) {
     let (walk, run) = p.hero.speeds();
     // (a stroke is slower than a stride)
     let (walk, run) = if p.swim.on { (0.9, 1.6) } else { (walk, run) };
+    let [step, trot, gallop] = p.herd.ridden.map(|k| p.herd.at(k).1.speeds()).unwrap_or_default();
+    // (a horse walks, trots or gallops)
+    let (walk, run) = if !rides { (walk, run) } else if p.swim.on { (1.4, 1.9) } else { (step, trot * 1.15) };
     let top = if push < 0.05 {
         0.0
     } else if slow || push < 0.55 {
         walk
     } else if sprint {
-        run * 1.55
+        if rides && !p.swim.on { gallop } else { run * 1.55 }
     } else {
         run
     };
-    let top = if free { top } else { 0.0 };
-    p.speed += (top - p.speed) * (1.0 - (-dt * if top > p.speed { 7.0 } else { 11.0 }).exp());
+    let top = if rides { if p.ride.on < 1.0 || p.ride.off { 0.0 } else { top } } else if free { top } else { 0.0 };
+    p.speed += (top - p.speed) * (1.0 - (-dt * match (rides, top > p.speed) { (false, true) => 7.0, (false, false) => 11.0, (true, true) => 1.7, (true, false) => 2.6 }).exp());
     let before = p.yaw;
     // striking, she turns to whichever monster is nearest
-    let foe = if aiming { p.folk.horde.nearest(p.at, p.yaw, 4.2) } else { None };
-    if push >= 0.05 && (free || aiming) || foe.is_some() {
+    let foe = if aiming && !rides { p.folk.horde.nearest(p.at, p.yaw, 4.2) } else { None };
+    if push >= 0.05 && (free || aiming || rides) && !(rides && p.ride.on < 1.0) || foe.is_some() {
         let dir = foe.map(|f| (f - p.at).truncate().extend(0.0)).unwrap_or(dir);
         let want = dir.y.atan2(dir.x);
         let off = (want - p.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-        p.yaw += off * (1.0 - (-dt * 10.0).exp());
+        if rides {
+            // (at a gallop it takes a wide turn; standing it steps round)
+            let quick = 3.0 / (1.0 + p.speed * 0.10) * dt;
+            p.yaw += (off * (1.0 - (-dt * 6.0).exp())).clamp(-quick, quick);
+            p.speed *= 1.0 - (off.abs() - 0.8).max(0.0) * 0.9 * dt;
+        } else {
+            p.yaw += off * (1.0 - (-dt * 10.0).exp());
+        }
     }
     let turn = (p.yaw - before) / dt;
     let going = Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0) * p.speed;
     let going = if p.speed > 0.05 { p.folk.round(p.at, going) } else { going };
     // a dodge: a roll the way she's going, nothing touching her meanwhile
-    if dodge && !p.menu && p.fight.down.is_none() && p.hero.acting.as_mut().unwrap().dodge() && push >= 0.05 {
+    if dodge && !rides && !p.menu && p.fight.down.is_none() && p.hero.acting.as_mut().unwrap().dodge() && push >= 0.05 {
         p.yaw = dir.y.atan2(dir.x);
     }
     // out of her own steps, it's her steps that carry her (held back from walking into what she's striking)
-    let d = p.hero.acting.as_ref().unwrap().drive;
+    let d = if rides { Vec3::ZERO } else { p.hero.acting.as_ref().unwrap().drive };
+    // (a wall or a drop in front of its nose stops a horse)
+    let blocked = rides && p.speed > 0.4 && w.resource::<hearth_physics::Physics>().is_some_and(|f| f.ray(p.at + Vec3::Z * 1.25, Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0), 1.45 + p.speed * 0.10, Some(p.walker)).is_some());
+    if blocked { p.speed *= (-dt * 14.0).exp(); }
+    let going = if blocked { going * 0.0 } else { going };
     let (ahead_of, left_of) = (Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0), Vec3::new(-p.yaw.sin(), p.yaw.cos(), 0.0));
     let held = if striking && p.folk.horde.touching(p.at, p.yaw) { 0.0 } else { 1.0 };
     let going = going + (ahead_of * d.z * if d.z > 0.0 { held } else { 1.0 } + left_of * d.x) * if p.fight.hold > 0.0 { 0.0 } else { 1.0 } + p.fight.push;
-    let going = going + if p.fight.down.is_none() { (p.folk.horde.push_out(p.at) * 11.0).clamp_length_max(5.5) } else { Vec3::ZERO };
+    let going = going + if p.fight.down.is_none() { ((p.folk.horde.push_out(p.at) + p.herd.push_out(p.at)) * 11.0).clamp_length_max(5.5) } else { Vec3::ZERO };
     // Water: she wades in, and swims where it's over her chest. (Molten rock stops her.)
     let land = &p.grower.land;
     let next = p.at + going * 0.25;
@@ -555,7 +689,7 @@ fn system(w: &mut World) {
     let was_under = p.swim.under;
     let sw = &mut p.swim;
     sw.top = top.filter(|_| under > -3.0);
-    sw.on = sw.leap <= 0.0 && under > if sw.on { SHALLOW } else { DEEP };
+    sw.on = sw.leap <= 0.0 && under > if sw.on { SHALLOW } else { DEEP } + if rides { 0.05 } else { 0.0 };
     let on = sw.on;
     if let Some(t) = sw.top {
         let here = p.at.truncate();
@@ -573,6 +707,8 @@ fn system(w: &mut World) {
             // each arm goes in ahead of her, one side then the other; her feet churn behind
             let now = p.hero.acting.as_ref().unwrap().stroke();
             let half = |v: f32| (v * 2.0) as i32;
+            // (a horse's legs churn under it)
+            let now = if rides { (sw.stroke + dt * 1.1).fract() } else { now };
             if speed > 0.6 && half(now) != half(sw.stroke) {
                 let left = Vec3::new(-ahead_of.y, ahead_of.x, 0.0) * if half(now) == 0 { 0.34 } else { -0.34 };
                 let hand = here.extend(t) + ahead_of * 0.95 + left;
@@ -600,13 +736,13 @@ fn system(w: &mut World) {
     }
     p.swim.under = under;
     p.swim.step(dt);
-    p.hero.acting.as_mut().unwrap().swims = on;
+    p.hero.acting.as_mut().unwrap().swims = on && !rides;
     let bob = (w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0) * 1.7).sin() * 0.035;
     if let Some(k) = w.get_mut::<Walker>(p.walker) {
         k.wish = if hot { Vec3::ZERO } else { going };
         if on {
             // held up by the water: down in and up again as she falls into it, then floating
-            let want = (top.unwrap_or(0.0) - FLOATS + bob - feet_now.z) * 5.0;
+            let want = (top.unwrap_or(0.0) - if rides { HORSE_FLOATS } else { FLOATS } + bob - feet_now.z) * 5.0;
             k.gravity = 0.0;
             k.fall += (want.clamp(-2.2, 3.2) - k.fall) * (1.0 - (-dt * 7.0).exp());
             // springing up out of it, onto a bank or a quay
@@ -622,6 +758,7 @@ fn system(w: &mut World) {
             k.jump |= jump && !p.menu;
         }
     }
+    p.footing.follow(w, feet_now, &p.grower, false);
     let mut feet = w.get::<Transform>(p.walker).map(|t| t.translation).unwrap_or(p.at) - Vec3::Z * TALL;
     let floor = p.grower.stand(feet.x as f64, feet.y as f64);
     // fallen through the world somehow: back on top of it
@@ -634,7 +771,8 @@ fn system(w: &mut World) {
             k.fall = 0.0;
         }
     }
-    let grounded = w.get::<Walker>(p.walker).is_some_and(|k| k.grounded);
+    let was_grounded = w.get::<Walker>(p.walker).is_some_and(|k| k.grounded);
+    let grounded = was_grounded;
     // drawn between physics' steps: carried on at the speed she's really going, eased to where she really is
     let was = p.at;
     let ease = 1.0 - (-dt * 22.0).exp();
@@ -642,15 +780,35 @@ fn system(w: &mut World) {
     p.at.y += (feet.y - p.at.y) * ease;
     p.at.z += (feet.z - p.at.z) * (1.0 - (-dt * if grounded { 16.0 } else { 40.0 }).exp());
     let moved = ((p.at - was).truncate().length() / dt).min(12.0);
+    let on_foot = p.at;
     p.fight.step(dt);
     p.fight.hold -= dt;
     let slow = if p.fight.hold > 0.0 { 0.06 } else { 1.0 };
+    // on its back: she's where the saddle is, or partway there
+    let (mut hero_at, mut hero_yaw) = (p.at, p.yaw);
+    if rides {
+        p.herd.steer(on_foot, p.yaw, moved, on, jump && grounded && !p.menu && p.ride.on >= 1.0, grounded, &p.grower, dt);
+        let (c, b) = p.herd.at(p.herd.ridden.unwrap());
+        if let Some((seat, lean)) = c.saddle(b) {
+            let k = p.ride.on;
+            let k = k * k * (3.0 - 2.0 * k);
+            let sits = seat - Vec3::Z * (p.hero.hips_high() - 0.09);
+            hero_at = p.ride.from.0.lerp(sits, k) + Vec3::Z * (k * std::f32::consts::PI).sin() * 0.62;
+            let round = (p.yaw - p.ride.from.1 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+            hero_yaw = p.ride.from.1 + round * k;
+            // (she keeps upright while it tips under her, and leans in at a gallop)
+            let lean = lean * 0.45 + (p.speed / 10.5).min(1.0) * 0.16;
+            let hands = if striking { 0.0 } else { 1.0 };
+            let was = p.hero.riding.map_or(1.0, |r| r.reins);
+            p.hero.riding = Some(hearth_game::creator::Astride { on: k, lean, reins: was + (hands - was) * (1.0 - (-dt * 12.0).exp()) });
+        }
+    }
     p.hero.step(dt * slow, if grounded || p.swim.on { moved } else { moved * 0.35 }, turn.clamp(-6.0, 6.0));
     if let Some(t) = w.get_mut::<Transform>(p.seen) {
         // the camera looks past her shoulder
-        t.translation = p.at + right * 0.42;
+        t.translation = p.at + right * 0.42 + Vec3::Z * 0.85 * p.ride.on;
     }
-    if let Some((guard, tip)) = p.hero.blade(p.at, p.yaw) {
+    if let Some((guard, tip)) = p.hero.blade(hero_at, hero_yaw) {
         if p.hero.acting.as_ref().unwrap().cutting() && slow > 0.5 {
             p.fight.trail.push((guard, tip, 0.0));
         }
@@ -661,7 +819,11 @@ fn system(w: &mut World) {
         p.fight.heard.push((now, if k == 2 { "great swing" } else { "swing" }));
         let (reach, half, harm) = BLOWS[k];
         let from = p.at;
-        for b in p.folk.horde.strike(from, p.yaw, reach, half, harm) {
+        // (from the saddle: to either side, and harder the faster she's going)
+        let (reach, half, harm) = if rides { (reach + 0.9, 2.3, (harm * (1.0 + p.speed * 0.08)).round()) } else { (reach, half, harm) };
+        let mut struck = p.folk.horde.strike(from, p.yaw, reach, half, harm);
+        struck.extend(p.herd.strike(from, p.yaw, reach, half, harm));
+        for b in struck {
             p.fight.hold = if k == 2 || b.fell { 0.10 } else { 0.055 };
             p.fight.burst(b.at, from, if b.fell { 46 } else { 20 }, if k == 2 { 7.5 } else { 5.0 });
             p.fight.numbers.push((b.at, b.harm, 0.0, false));
@@ -669,7 +831,9 @@ fn system(w: &mut World) {
             p.fight.heard.push((now, if b.fell { "fell" } else if k == 2 { "great hit" } else { "hit" }));
         }
     }
-    for b in std::mem::take(&mut p.folk.horde.bites) {
+    let mut bites = std::mem::take(&mut p.folk.horde.bites);
+    bites.append(&mut p.herd.bites);
+    for b in bites {
         if p.hero.acting.as_ref().unwrap().safe() || p.fight.down.is_some() || p.fight.hurt < 0.45 {
             continue;
         }
@@ -678,9 +842,10 @@ fn system(w: &mut World) {
         p.fight.hurt = 0.0;
         p.fight.heard.push((now, "bitten"));
         // a flinch, or knocked right over by the great ones (never over and over)
-        let hard = harm >= 17.0 && p.fight.floored > 9.0;
+        let hard = harm >= 17.0 && p.fight.floored > 9.0 && !rides;
+        if rides { p.herd.startle(); }
         if hard { p.fight.floored = 0.0 }
-        if hard || !striking { p.hero.acting.as_mut().unwrap().hit(hard); }
+        if hard || !striking && !rides { p.hero.acting.as_mut().unwrap().hit(hard); }
         let to = b.from - p.at;
         if hard { p.yaw = to.y.atan2(to.x) }
         p.fight.push = (p.at - b.from).truncate().normalize_or_zero().extend(0.0) * if hard { 0.0 } else { 2.2 };
@@ -692,11 +857,16 @@ fn system(w: &mut World) {
             p.hero.acting.as_mut().unwrap().fall();
         }
     }
-    let (mut skinned, mut still) = p.hero.parts(p.at, p.yaw);
+    let (mut skinned, mut still) = p.hero.parts(hero_at, hero_yaw);
     let eye = hearth_game::cameras::final_camera(w).map(|c| (c.eye, c.target)).unwrap_or((p.at, p.at + right));
     {
         let grower = &p.grower;
         p.folk.step(dt, Some(p.at).filter(|_| p.fight.down.is_none()), eye.0, &|q| grower.stand(q.x as f64, q.y as f64) + 0.03);
+    }
+    {
+        let afoot = Some(p.at).filter(|_| p.fight.down.is_none() && !p.menu);
+        p.herd.step(dt, afoot, eye.0, &p.grower, w.resource::<hearth_physics::Physics>());
+        p.herd.draw(eye.0, eye.1, &mut skinned);
     }
     p.folk.draw(eye.0, eye.1, &mut skinned);
     p.folk.horde.draw(eye.0, eye.1, &mut skinned);
@@ -862,6 +1032,15 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
         return;
     }
     fight_shown(&ctx, w);
+    // a horse to get on
+    if let Some(says) = w.resource::<Play>().and_then(|p| (p.herd.ridden.is_none() && p.fight.down.is_none() && p.herd.mountable(p.at).is_some()).then_some("E: ride")) {
+        egui::Area::new(egui::Id::new("ride")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
+            egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
+                ui.label(egui::RichText::new(says).size(26.0).color(egui::Color32::from_rgb(255, 240, 210)));
+            });
+        });
+        return;
+    }
     // whoever she's looking at: their name and what they do
     if let Some(who) = w.resource::<Play>().and_then(|p| p.folk.facing(p.at, p.yaw)) {
         let says = who.talk((t / 7.0) as usize).to_string();
@@ -886,7 +1065,7 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
     if t < 14.0 && std::env::var("FILM").is_err() {
         let fade = ((14.0 - t) / 2.0).clamp(0.0, 1.0);
         egui::Area::new(egui::Id::new("controls")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -36.0]).show(&ctx, |ui| {
-            ui.label(egui::RichText::new("WASD or left stick: run    Shift: sprint    C: walk    Space: jump    Left click: strike    Right click: dodge    Mouse or right stick: look    Esc: menu").size(20.0).color(egui::Color32::from_white_alpha((fade * 235.0) as u8)).background_color(egui::Color32::from_black_alpha((fade * 110.0) as u8)));
+            ui.label(egui::RichText::new("WASD or left stick: run    Shift: sprint    C: walk    Space: jump    Left click: strike    Right click: dodge    E: get on or off a horse    H: whistle for it    Mouse or right stick: look    Esc: menu").size(20.0).color(egui::Color32::from_white_alpha((fade * 235.0) as u8)).background_color(egui::Color32::from_black_alpha((fade * 110.0) as u8)));
         });
     }
 }
@@ -1019,6 +1198,41 @@ pub fn test(dir: &std::path::Path) {
             i.set(Control::Key(K::KeyW), t > 0.5 && !near);
             i.set(Control::Mouse(winit::event::MouseButton::Left), near && k % 20 < 3);
             i.set(Control::Mouse(winit::event::MouseButton::Right), dodge);
+        } else if std::env::var("RIDE").is_ok() {
+            // RIDE=1: up on the nearest horse, a walk, a trot, a gallop, a jump, a blow, and off again; the camera to one side
+            let at = g.world.resource::<Play>().map(|p| p.yaw.to_degrees()).unwrap();
+            let cams: Vec<Entity> = g.world.query::<Orbit>().map(|(e, _)| e).collect();
+            let end = whole as f32 * dt;
+            for c in cams {
+                let o = g.world.get_mut::<Orbit>(c).unwrap();
+                let side = std::env::var("SIDE").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(62.0);
+                if k == 0 { o.yaw = at - 90.0 + side }
+                (o.turn, o.pitch) = (0.0, 6.0);
+            }
+            if k == 20 {
+                let p = g.world.resource_mut::<Play>().unwrap();
+                if let Some(h) = p.herd.hers {
+                    let c = p.herd.at(h).0;
+                    let q = c.at + Vec3::new(-c.yaw.sin(), c.yaw.cos(), 0.0) * 1.3;
+                    p.at = q;
+                    let e = p.walker;
+                    g.world.get_mut::<Transform>(e).unwrap().translation = q + Vec3::Z * (TALL + 0.05);
+                }
+            }
+            // (ahead the way the horse looks, whatever way the camera does)
+            let (yaw, cam) = (at.to_radians(), g.world.query::<Orbit>().next().map(|(_, o)| o.yaw.to_radians()).unwrap());
+            let way = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+            let (f, s) = (way.dot(Vec3::new(-cam.sin(), cam.cos(), 0.0)), way.dot(Vec3::new(cam.cos(), cam.sin(), 0.0)));
+            let go = t > 2.2 && t < end - 2.6;
+            let i = g.world.resource_mut::<Input>().unwrap();
+            i.set(Control::Key(K::KeyE), k == 60 || t > end - 1.6 && t < end - 1.5);
+            for (key, on) in [(K::KeyW, f > 0.38), (K::KeyS, f < -0.38), (K::KeyD, s > 0.38), (K::KeyA, s < -0.38)] {
+                i.set(Control::Key(key), go && on);
+            }
+            i.set(Control::Key(K::KeyC), t < 4.5);
+            i.set(Control::Key(K::ShiftLeft), t > 7.0);
+            i.set(Control::Key(K::Space), (10.0..10.1).contains(&t));
+            i.set(Control::Mouse(winit::event::MouseButton::Left), (12.0..12.1).contains(&t) || (12.6..12.7).contains(&t));
         } else if let Ok(spots) = std::env::var("SPOTS") {
             // SPOTS=x,y;x,y...: put down at each of these places (feet) for three seconds, the camera turning a hair a frame
             // (what flickers shows). GO=1: running ahead from there.

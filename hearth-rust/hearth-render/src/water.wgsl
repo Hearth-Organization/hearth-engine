@@ -335,7 +335,11 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     // and only in the shallows: out in the river the bed's creases would draw dotted lines
     let calm = (1.0 - smoothstep(2.5, 6.0, bank)) * (1.0 - smoothstep(0.8, 1.6, below0));
     // where the bed's slope jumps from one pixel to the next (a crease, a stone) the distance is not to be trusted
-    let calm2 = calm * (1.0 - smoothstep(0.35, 0.8, fwidth(bank) / bank));
+    // something standing in the water (a swimmer's legs, a post, a quay's wall) isn't a shore: a line round it at the
+    // waterline, none on its sides below
+    let side = cross(dpdx(bottom0), dpdy(bottom0));
+    let sheer = smoothstep(0.9, 1.9, length(side.xy) / max(abs(side.z), 1e-9)) * (1.0 - smoothstep(30.0, 60.0, surface_dist));
+    let calm2 = calm * (1.0 - smoothstep(0.35, 0.8, fwidth(bank) / bank)) * (1.0 - sheer * smoothstep(0.05, 0.14, below0));
     let wav = (noise(i.world.xy * 0.09 + vec2<f32>(3.0, 1.0)) - 0.5) * 2.0 + (noise(i.world.xy * 0.31 + vec2<f32>(t * 0.05, 0.0)) - 0.5) * 0.7;
     // the band's outer edge swells and narrows along the shore, so the ground's straight runs read as a curve
     let reach = max(0.45 + 0.2 * lap + wav * 0.35, 0.12);

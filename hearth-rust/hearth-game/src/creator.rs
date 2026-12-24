@@ -1408,6 +1408,15 @@ pub struct CrowdPart {
 
 /// A character from the creator out in the game: dressed and drawn as the creator draws her, standing, walking or
 /// running, her hair, clothes and body swinging as she goes.
+/// Riding: how far into the saddle (0 to 1: mounting), how far the back under her tips forward (radians), and how much
+/// her hands are on the reins (0: they do what they were doing).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Astride {
+    pub on: f32,
+    pub lean: f32,
+    pub reins: f32,
+}
+
 pub struct Hero {
     built: Built,
     strides: crate::stride::Strides,
@@ -1419,6 +1428,8 @@ pub struct Hero {
     settled: bool,
     /// Her moves from animation files (`learn`), how far the blade reaches past her hand (metres; 0: nothing held), and where her hand was drawn.
     pub acting: Option<crate::moves::Acting>,
+    /// On something's back.
+    pub riding: Option<Astride>,
     blade: f32,
     hand: Option<(usize, Vec3, Mat4)>,
 }
@@ -1561,7 +1572,7 @@ impl Hero {
         let strides = crate::stride::Strides::new(&live.file, &live.rest)?;
         let world = crate::vrm::world_matrices(&live.file, &live.rest);
         let hand = live.file.humanoid.iter().find(|(b, _)| b == "rightHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
-        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, blade: 0.0, hand })
+        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand })
     }
 
     /// Someone else who looks the same, moving on their own (one more person in a crowd: nothing new on the
@@ -1657,6 +1668,11 @@ impl Hero {
     }
 
     /// How fast she goes at an easy walk, and at a run (metres a second).
+    /// How high her hips are as she stands (metres).
+    pub fn hips_high(&self) -> f32 {
+        self.built.live.as_ref().and_then(|l| l.hips.map(|h| self.built.upright.transform_point3(crate::vrm::world_matrices(&l.file, &l.rest)[h].w_axis.truncate()).z)).unwrap_or(0.9)
+    }
+
     pub fn speeds(&self) -> (f32, f32) {
         self.acting.as_ref().map(|a| a.speeds()).unwrap_or((self.strides.speed(false), self.strides.speed(true)))
     }
@@ -1706,10 +1722,18 @@ impl Hero {
             moved = Some((at.0, from.lerp(place, self.going)));
         }
         if let Some(a) = &mut self.acting {
-            let (pose, at) = a.step(dt, speed);
+            let (pose, at) = a.step(dt, if self.riding.is_some() { 0.0 } else { speed });
             // (what the moves don't have, hair and skirts, keeps its own)
             l = pose;
             moved = Some((a.hips(), at));
+        }
+        if let Some(a) = self.riding {
+            let mut up = l.clone();
+            crate::steed::seat(&live.file, &live.rest, &mut up, a.lean, a.reins);
+            l.iter_mut().zip(&up).for_each(|(x, y)| *x = x.slerp(*y, a.on));
+            if let (Some(h), Some((_, at))) = (live.hips, &mut moved) {
+                *at = at.lerp(crate::vrm::world_matrices(&live.file, &live.rest)[h].w_axis.truncate(), a.on);
+            }
         }
         live.stir(&mut l, speed, turn);
         // leaning into a turn

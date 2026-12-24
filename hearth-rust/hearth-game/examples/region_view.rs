@@ -20,6 +20,10 @@ mod play;
 mod people;
 #[path = "region_parts/monsters.rs"]
 mod monsters;
+#[path = "region_parts/herd.rs"]
+mod herd;
+#[path = "region_parts/plants.rs"]
+mod plants;
 
 const FT: f64 = 0.3048;
 const R_M: f64 = 6_371_000.0;
@@ -1537,7 +1541,7 @@ fn look(name: &str, time: &str) -> Look {
         ([0.58, 0.55, 0.50], [0.36, 0.33, 0.30], [0.74, 0.71, 0.66]), // cobbles
         ([0.60, 0.50, 0.36], [0.42, 0.34, 0.24], [0.74, 0.64, 0.48]), // a packed earth road
         ([0.62, 0.60, 0.55], [0.40, 0.38, 0.35], [0.80, 0.78, 0.72]), // pebbles at the water
-        ([0.22, 0.24, 0.13], [0.12, 0.13, 0.08], [0.36, 0.34, 0.18]), // the woods' floor
+        ([0.35, 0.38, 0.19], [0.24, 0.27, 0.13], [0.50, 0.47, 0.25]), // the woods' floor
         ([0.44, 0.55, 0.24], [0.28, 0.38, 0.14], [0.62, 0.70, 0.34]), // lush meadow with flowers
         ([0.32, 0.54, 0.18], [0.18, 0.38, 0.10], [0.48, 0.68, 0.27]), // green by a waterfall's pool
     ];
@@ -2366,12 +2370,12 @@ impl Grower {
         let mut w = ground.base_weights(x, y);
         ground.cover(x, y, &mut w);
         let grass = w[GRASS] + w[MEADOW] + w[SCRUB] * 0.6;
-        let (kind, amount, tall) = if w[WHEAT] > 0.5 { (1, w[WHEAT], 1.05) } else if w[CROP] > 0.5 { (2, w[CROP], 0.5) } else if w[GOLDEN] > grass.max(0.3) { (4, w[GOLDEN], 0.55) } else if w[MEADOW] > 0.45 && hash(x as i64, y as i64, 229) < 0.35 { (3, w[MEADOW], 0.5) } else { {
+        let (kind, amount, tall) = if w[WHEAT] > 0.5 { (1, w[WHEAT], 0.98) } else if w[CROP] > 0.5 { (2, w[CROP], 0.5) } else if w[GOLDEN] > grass.max(0.3) { (4, w[GOLDEN], 0.55) } else if w[MEADOW] > 0.45 && hash(x as i64, y as i64, 229) < 0.35 { (3, w[MEADOW], 0.5) } else { {
             // open grass: knee-high here, ankle-high there, with drifts of flowers in it
             let drift = fbm(x / 13.0, y / 13.0, 251, 3) + (fbm(x / 60.0, y / 60.0, 253, 2) - 0.5) * 0.5;
             let low = 0.22 + 0.40 * fbm(x / 22.0, y / 22.0, 257, 2);
             let bloom = !lk.desert && !lk.demon && drift > 0.52 && hash((x * 2.0) as i64, (y * 2.0) as i64, 229) < ((drift - 0.52) * 6.0).min(0.75);
-            (if bloom { 3 } else { 0 }, grass + w[LITTER] * 0.3, if bloom { low + 0.16 } else { low })
+            (if bloom { 3 } else { 0 }, grass + w[LITTER] * 0.72, if bloom { low + 0.16 } else { low })
         } };
         // the desert's sand grows only a thin scatter of grass; fields and crops keep theirs
         let amount = if kind == 0 || kind == 4 || (lk.desert && kind == 3) { amount * lk.tufts } else { amount };
@@ -2456,70 +2460,6 @@ fn append(dst: &mut MeshData, m: &MeshData, t: Mat4) {
 }
 
 // ------------------------------------------------------------------------------------------------ grass and crops
-
-/// A painted card of plants (sRGB RGBA, cut out by alpha, the bottom at v = 1): 0 grass blades, 1 wheat stalks with
-/// their ears, 2 a low leafy crop, 3 grass with flowers, 4 dry golden grass.
-fn plants_picture(kind: usize, n: usize, colours: ([f32; 3], [f32; 3])) -> Vec<u8> {
-    let mut img = vec![[0f32; 4]; n * n];
-    let mut seed = 0xA11CEu64 + kind as u64 * 977;
-    let mut rnd = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); ((seed >> 33) as f32) / (1u64 << 31) as f32 };
-    let (dark, lite) = colours;
-    let blades = match kind { 1 => 70, 2 => 26, _ => 90 };
-    for b in 0..blades {
-        let x0 = 0.04 + rnd() * 0.92;
-        let tall = match kind { 1 => 0.7 + rnd() * 0.25, 2 => 0.35 + rnd() * 0.3, _ => 0.45 + rnd() * 0.5 };
-        let lean = (rnd() - 0.5) * 0.35;
-        let width = match kind { 2 => 0.05, 1 => 0.012, _ => 0.018 } * (0.8 + rnd() * 0.5);
-        let shade = 0.75 + rnd() * 0.25 + if b % 3 == 0 { -0.15 } else { 0.0 };
-        let steps = n;
-        for st in 0..steps {
-            let f = st as f32 / steps as f32; // 0 at the root, 1 at the tip
-            if f > tall {
-                break;
-            }
-            let ft = f / tall;
-            let x = x0 + lean * ft * ft;
-            let half = width * (1.0 - ft * if kind == 2 { 0.3 } else { 0.95 }) * 0.5;
-            let c = [dark[0] + (lite[0] - dark[0]) * ft, dark[1] + (lite[1] - dark[1]) * ft, dark[2] + (lite[2] - dark[2]) * ft];
-            let y = 1.0 - f;
-            let (i0, i1) = (((x - half) * n as f32) as i64, ((x + half) * n as f32) as i64 + 1);
-            for i in i0..=i1 {
-                if i < 0 || i >= n as i64 {
-                    continue;
-                }
-                let j = ((y * n as f32) as usize).min(n - 1);
-                img[j * n + i as usize] = [c[0] * shade, c[1] * shade, c[2] * shade, 1.0];
-            }
-        }
-        if kind == 1 {
-            // the ear: a fat golden head at the stalk's tip
-            let x = x0 + lean;
-            let (cy, h) = (1.0 - tall + 0.06, 0.12);
-            for j in ((cy - h / 2.0) * n as f32) as i64..((cy + h / 2.0) * n as f32) as i64 {
-                for i in ((x - 0.022) * n as f32) as i64..((x + 0.022) * n as f32) as i64 {
-                    if i >= 0 && j >= 0 && (i as usize) < n && (j as usize) < n {
-                        let grain = if (j / 3 + i / 2) % 2 == 0 { 1.0 } else { 0.86 };
-                        img[j as usize * n + i as usize] = [(lite[0] * 1.05).min(1.0) * grain, lite[1] * 0.98 * grain, lite[2] * 0.9 * grain, 1.0];
-                    }
-                }
-            }
-        }
-        if kind == 3 && b % 5 == 0 {
-            let x = x0 + lean;
-            let cy = 1.0 - tall;
-            let col = [[0.98, 0.97, 0.94], [0.98, 0.84, 0.34], [0.72, 0.58, 0.96], [0.98, 0.56, 0.70]][b / 5 % 4];
-            for j in ((cy - 0.045) * n as f32) as i64..((cy + 0.045) * n as f32) as i64 {
-                for i in ((x - 0.045) * n as f32) as i64..((x + 0.045) * n as f32) as i64 {
-                    let (dx, dy) = (i as f32 / n as f32 - x, j as f32 / n as f32 - cy);
-                    if i >= 0 && j >= 0 && (i as usize) < n && (j as usize) < n && dx * dx + dy * dy < 0.0019 * (0.55 + 0.45 * (dy.atan2(dx) * 5.0).cos()) {
-                        img[j as usize * n + i as usize] = [col[0], col[1], col[2], 1.0];
-                    }
-                }
-            }
-        }
-    }
-    img.iter().flat_map(|c| [(c[0].clamp(0.0, 1.0) * 255.0) as u8, (c[1].clamp(0.0, 1.0) * 255.0) as u8, (c[2].clamp(0.0, 1.0) * 255.0) as u8, (c[3] * 255.0) as u8]).collect()
-}
 
 /// A tuft: three crossed upright cards 1 wide and 1 tall, lit as if facing up (so a field of them shades as one).
 /// A street's paving as anime paints it: rows of rounded setts, each its own shade, a light upper edge, dark joints.
@@ -2616,6 +2556,15 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
     std::fs::create_dir_all(&out).expect("the pictures' folder");
     let (w, ht) = std::env::var("SIZE").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((1920u32, 1080u32));
     let t0 = std::time::Instant::now();
+    // (what loading has finished with goes back to the PC as it goes, not all at the end)
+    let loading = std::sync::Arc::new(());
+    {
+        let still = std::sync::Arc::downgrade(&loading);
+        std::thread::spawn(move || while still.upgrade().is_some() {
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            hearth_render::give_back_memory();
+        });
+    }
     let mut land = load(&path);
     let half = land.f.half * FT;
     let lk = std::sync::Arc::new({
@@ -3804,9 +3753,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         if l.x >= -3.0 && l.x <= *len + 3.0 && l.y.abs() < wide / 2.0 + 1.5 { z.max(at.transform_point3(Vec3::new(l.x, l.y, hearth_game::grand::hump(*len, l.x))).z) } else { z }
     });
     let solids = game.is_some().then(|| {
-        // (started from a picture's place instead of a walk: solid all round there)
-        let start = land.f.views.iter().find(|v| wanted.first() == Some(&v.name) && v.walk.len() < 2).map(|v| land.f.lairs.iter().find(|l| !v.lair.is_empty() && l.name == v.lair).map(|l| (l.at[0] * FT, l.at[1] * FT)).unwrap_or((v.eye[0] * FT, v.eye[1] * FT)));
-        play::solids(&built, &land, start, &mz, &on_foot)
+        play::solids(&built, &mz, &on_foot)
     }).unwrap_or_default();
     let (mut city, mut count) = (Vec::new(), Default::default());
     for (surf, mesh) in &built.parts {
@@ -4041,7 +3988,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 continue; // not in the water
             }
             let s = 0.8 + hash(x as i64, y as i64, 43) * 0.6;
-            hedges.push(Mat4::from_scale_rotation_translation(Vec3::new(s * 1.2, s * 1.2, s * 1.1), Quat::from_rotation_z(hash(x as i64, y as i64, 47) * 6.0), Vec3::new(x as f32, y as f32, mz(x, y) - 0.4)));
+            hedges.push(Mat4::from_scale_rotation_translation(Vec3::new(s * 2.4, s * 2.4, s * 2.7), Quat::from_rotation_z(hash(x as i64, y as i64, 47) * 6.0), Vec3::new(x as f32, y as f32, mz(x, y) - 0.12)));
         }
         gy += hstep;
     }
@@ -4089,7 +4036,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
                 trees.push(Tree { p: Vec3::new(x as f32, y as f32, mz(x, y) - 0.3), size: (if lk.desert { 10.0 } else { 9.0 } + hh(4) * 8.0) as f32, pine: false, palm: lk.desert, giant: false, k, dead: false, blood: false });
             } else {
                 let s = (0.9 + hh(5) * 0.9) as f32;
-                hedges.push(Mat4::from_scale_rotation_translation(Vec3::new(s * 1.3, s * 1.3, s), Quat::from_rotation_z(hh(6) as f32 * 6.0), Vec3::new(x as f32, y as f32, mz(x, y) - 0.4)));
+                hedges.push(Mat4::from_scale_rotation_translation(Vec3::new(s * 2.7, s * 2.7, s * 2.5), Quat::from_rotation_z(hh(6) as f32 * 6.0), Vec3::new(x as f32, y as f32, mz(x, y) - 0.12)));
             }
         }
     }
@@ -4196,12 +4143,33 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         instanced.push(Instanced { mesh: r.add_mesh(&fronds).unwrap(), material: Material { shade: Some([0.30, 0.42, 0.62]), double_sided: true, ..toon(lk.palm) }, set, max_distance: 9000.0, min_distance: 0.0, crowd: None });
         instanced.push(Instanced { mesh: r.add_mesh(&trunk).unwrap(), material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) }, set, max_distance: 3000.0, min_distance: 0.0, crowd: None });
     }
-    if !hedges.is_empty() {
-        let set = r.add_instances(&hedges).unwrap();
-        instanced.push(Instanced { mesh: crown_b, material: leaf_far([lk.leaf[0][0] * 0.65, lk.leaf[0][1] * 0.68, lk.leaf[0][2] * 0.8]), set, max_distance: 4000.0, min_distance: 0.0, crowd: None });
-    }
     // near broadleaf trees: the full anime trees (bark, dark cores, painted leaf clumps)
     let leaf_tex = r.add_texture(&hearth_game::anime_trees::leaf_picture(256), 256, 256).unwrap();
+    // the hedges: leafy bushes (three kinds), plain mounds far off
+    if !hedges.is_empty() {
+        for k in 0..3usize {
+            let places: Vec<Mat4> = hedges.iter().skip(k).step_by(3).copied().collect();
+            if places.is_empty() {
+                continue;
+            }
+            let set = r.add_instances(&places).unwrap();
+            let b = hearth_game::anime_trees::flower_bush(k as u64 * 13 + 5, 1.0);
+            let mut mound = hearth_game::landmarks::far_crown(9 + k as u64 * 4);
+            for v in &mut mound.vertices {
+                v.pos = [v.pos[0] * 0.44, v.pos[1] * 0.40, v.pos[2] * 0.31];
+            }
+            let leaf = |c: [f32; 3], shade: [f32; 3]| Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, ink: false, shade: Some(shade), ..toon(c) };
+            let green = lk.leaf[k % lk.leaf.len()].map(|v| v * 0.86);
+            for (m, material, from, to) in [
+                (&b.core, Material { ink: false, shade: Some([0.55, 0.65, 0.85]), ..toon(lk.leaf_dark) }, 0.0, 240.0),
+                (&b.leaves, leaf(green, [0.18, 0.32, 0.58]), 0.0, 240.0),
+                (&b.shadow_leaves, leaf(lk.leaf_dark, [0.6, 0.7, 0.85]), 0.0, 240.0),
+                (&mound, Material { ink: false, ..leaf_far(green) }, 240.0, 4000.0),
+            ] {
+                instanced.push(Instanced { mesh: r.add_mesh(m).unwrap(), material, set, max_distance: to, min_distance: from, crowd: None });
+            }
+        }
+    }
     let variants: Vec<[hearth_render::MeshId; 5]> = (0..6u64).map(|k| {
         let t = hearth_game::anime_trees::anime_tree(k * 31 + 7, 1.0);
         if game.is_some() {
@@ -4852,8 +4820,8 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
 
     // the plants up close: one picture and material each
     let plant_mats: Vec<Material> = (0..5).map(|k| {
-        let t = r.add_texture(&plants_picture(k, 256, lk.plants[k]), 256, 256).unwrap();
-        Material { texture: Some(t), alpha_cutoff: 0.45, double_sided: true, no_shadow: true, shade: Some([0.45, 0.55, 0.78]), ..toon([1.0, 1.0, 1.0]) }
+        let t = r.add_texture(&plants::picture(k, 512, lk.plants[k]), 512, 512).unwrap();
+        Material { texture: Some(t), alpha_cutoff: 0.32, double_sided: true, no_shadow: true, ink: false, shade: Some([0.45, 0.55, 0.78]), ..toon([1.0, 1.0, 1.0]) }
     }).collect();
 
     // ---------------------------------------------------------------- the views
@@ -5326,7 +5294,8 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             let was = rss();
             let gone = r.keep_no_copies();
             eprintln!("memory: {was:.1} GB; {:.1} GB of second copies let go: {:.1} GB", gone as f64 / 1e9, rss());
-            play::start(g, h, std::mem::take(&mut folk), at, yaw, scene, solids, grower, Box::new(near_trees), city, plant_mats);
+            let herd = herd::Herd::gather(&mut r, &path.parent().unwrap_or(std::path::Path::new(".")).join("animals"));
+            play::start(g, h, herd, std::mem::take(&mut folk), at, yaw, scene, solids, grower, Box::new(near_trees), city, plant_mats);
             return;
         }
         // CLIP=frames,fps[,dx,dy,dz]: a clip instead of a still: <out>/<view>/0000.png ..., the scene's time running
