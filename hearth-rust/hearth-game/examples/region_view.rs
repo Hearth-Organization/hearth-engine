@@ -4470,10 +4470,11 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         }
     }
     let mut instanced = Vec::new();
-    if !built.stood.is_empty() {
-        stock.show(&mut r, &built.stood, &mats, &mut instanced);
+    let copies = if built.stood.is_empty() { Vec::new() } else { stock.show(&mut r, &built.stood, &mats) };
+    if game.is_none() {
+        instanced.extend(copies.iter().map(|c| c.drawn.clone()));
     }
-    let insides = std::sync::Arc::new(home::Homes::gather(&stock, &built.stood, rooms, &mats));
+    let insides = std::sync::Arc::new(home::Homes::gather(&stock, &built.stood, rooms, &mats, copies));
     // (played: whole trees only close by, lighter ones out to where the plain crowns begin)
     let near_reach = if game.is_some() { 80.0 } else { 520.0 };
     for (i, places) in broad_places.iter().enumerate() {

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// Out to where each level's drawn (metres): near, middle, and the far one from there on.
-const REACH: [f32; 2] = [55.0, 260.0];
+const REACH: [f32; 2] = [45.0, 240.0];
 const FAR: f32 = 9000.0;
 
 pub struct Made {
@@ -31,6 +31,20 @@ pub struct Made {
 #[derive(Default)]
 pub struct Stock {
     pub made: Vec<Made>,
+}
+
+/// One surface of one building at one fineness, and where all its copies stand.
+pub struct Copies {
+    pub drawn: Instanced,
+    feet: std::sync::Arc<Vec<Vec3>>,
+}
+
+impl Copies {
+    /// Whether any copy could be drawn from within `slack` metres of `eye`: the rest needn't be asked about at all.
+    pub fn near(&self, eye: Vec3, slack: f32) -> bool {
+        let (from, to) = (self.drawn.min_distance - slack, self.drawn.max_distance + slack);
+        self.feet.iter().any(|p| { let d = p.distance(eye); d >= from && d <= to })
+    }
 }
 
 /// A building of the stock's, standing somewhere.
@@ -146,7 +160,8 @@ impl Stock {
     }
 
     /// Put on the graphics card: every kind once, drawn wherever it stands.
-    pub fn show(&self, r: &mut Renderer, stood: &[Stood], mats: &HashMap<Surface, Material>, out: &mut Vec<Instanced>) {
+    pub fn show(&self, r: &mut Renderer, stood: &[Stood], mats: &HashMap<Surface, Material>) -> Vec<Copies> {
+        let mut out = Vec::new();
         let mut by: HashMap<usize, Vec<&Stood>> = HashMap::new();
         for s in stood {
             by.entry(s.made).or_default().push(s);
@@ -166,6 +181,7 @@ impl Stock {
                 }).collect()
             };
             let mut sets: HashMap<Option<usize>, hearth_render::InstancesId> = HashMap::new();
+            let feet: std::sync::Arc<Vec<Vec3>> = std::sync::Arc::new(stood.iter().map(|s| s.at.w_axis.truncate()).collect());
             for (lv, b) in self.made[i].levels.iter().enumerate() {
                 let (from, to) = [(0.0, REACH[0]), (REACH[0], REACH[1]), (REACH[1], FAR)][lv];
                 for (surf, m) in &b.parts {
@@ -181,10 +197,11 @@ impl Stock {
                     let material = if matches!(slot, Some(4 | 5)) { Material { color: [1.0; 4], ..*mat } } else { *mat };
                     tris[lv] += m.indices.len() / 3 * stood.len();
                     draws += 1;
-                    out.push(Instanced { mesh, material, set, max_distance: to, min_distance: from, crowd: None });
+                    out.push(Copies { drawn: Instanced { mesh, material, set, max_distance: to, min_distance: from, crowd: None }, feet: feet.clone() });
                 }
             }
         }
         eprintln!("from Blender: {} buildings of {} kinds, {tris:?} triangles near, middle and far, {draws} draws", stood.len(), self.made.len());
+        out
     }
 }

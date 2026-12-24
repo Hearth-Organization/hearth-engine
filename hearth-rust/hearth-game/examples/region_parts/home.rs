@@ -68,6 +68,8 @@ pub struct Homes {
     pub doors: Vec<Doorway>,
     rooms: Vec<Made>,
     mats: HashMap<Surface, Material>,
+    /// The buildings' outsides, to be drawn where any stand near enough.
+    pub copies: Vec<crate::stock::Copies>,
 }
 
 /// Where she is indoors.
@@ -91,7 +93,7 @@ pub fn flipped(m: &MeshData) -> MeshData {
 }
 
 impl Homes {
-    pub fn gather(stock: &Stock, stood: &[Stood], rooms: Vec<Made>, mats: &HashMap<Surface, Material>) -> Homes {
+    pub fn gather(stock: &Stock, stood: &[Stood], rooms: Vec<Made>, mats: &HashMap<Surface, Material>, copies: Vec<crate::stock::Copies>) -> Homes {
         let mut doors = Vec::new();
         for s in stood {
             let m = &stock.made[s.made];
@@ -111,7 +113,7 @@ impl Homes {
         }
         let first = doors.first().map(|d: &Doorway| { let a = d.turn - std::f32::consts::FRAC_PI_2; let p = (d.at + Vec3::new(a.cos(), a.sin(), 0.0) * 0.6) / 0.3048; format!("; one at {:.1},{:.1}", p.x, p.y) }).unwrap_or_default();
         eprintln!("{} front doors to go in by, {} kinds of rooms{first}", doors.len(), rooms.len());
-        Homes { doors, rooms, mats: mats.clone() }
+        Homes { doors, rooms, mats: mats.clone(), copies }
     }
 
     /// The door she's at, and what to say.

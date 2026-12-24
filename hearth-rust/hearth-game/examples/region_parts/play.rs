@@ -326,6 +326,9 @@ struct Play {
     /// What people say; who she's talking to and since when.
     talk: crate::talk::Talk,
     with: (String, f32, usize),
+    /// Every lamp out of doors (only the nearest burn), and how many copied things there are besides the buildings.
+    lamps: Vec<hearth_render::PointLight>,
+    copied: usize,
     /// The weather, out of doors.
     air: Option<crate::weather::Air>,
     /// Indoors, the rooms she's in; and a door just opened (in or out).
@@ -615,6 +618,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
     if w.resource::<RendererJobs>().is_none() {
         w.insert_resource(RendererJobs::default());
     }
+    let (lamps, copied) = (if place.country().is_some() { scene.lights.clone() } else { Vec::new() }, scene.instanced.len());
     w.insert_resource(WholeScene(scene));
     let purse = trip.purse;
     let talk = {
@@ -623,7 +627,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
         let land = std::fs::read_to_string(&trip.file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["continent"].as_str().map(str::to_string)).unwrap_or_default();
         crate::talk::Talk::read(&regions.join("voices/lines.json"), &land, &stem)
     };
-    w.insert_resource(Play { hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), air, inside: None, knock: None });
+    w.insert_resource(Play { hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, inside: None, knock: None });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -1112,7 +1116,15 @@ fn system(w: &mut World) {
                 }
             }
             let at = p.at;
-            s.0.lights.sort_by(|a, b| ((a.position - at).length() - a.range).total_cmp(&((b.position - at).length() - b.range)));
+            // (the nearest couple of hundred lamps, and only the buildings that stand near enough for each fineness)
+            let off = |l: &hearth_render::PointLight| (l.position - at).length() - l.range;
+            s.0.lights = p.lamps.iter().filter(|l| off(l) < 240.0).cloned().collect();
+            s.0.lights.sort_by(|a, b| off(a).total_cmp(&off(b)));
+            s.0.lights.truncate(220);
+            if let Place::Country(g) = &p.place {
+                s.0.instanced.truncate(p.copied);
+                s.0.instanced.extend(g.homes.copies.iter().filter(|c| c.near(eye.0, 14.0)).map(|c| c.drawn.clone()));
+            }
         }
     }
     if p.knock.is_some() {
