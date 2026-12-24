@@ -865,7 +865,7 @@ fn side_ui(ui: &mut egui::Ui, c: &mut Creator, rect: Rect, changed: &mut bool) {
                     }
                 });
                 ui.add_space(8.0);
-                let more = if c.packs.folk.is_empty() { "Add races in mods/<pack>/creator/folk/" } else { "Picking a race sets its build and skin. Change anything you like after. Dark Elves, Harpies and Living Dolls have a face and hair to change too; the others have a head of their own." };
+                let more = if c.packs.folk.is_empty() { "Add races in mods/<pack>/creator/folk/" } else { "Picking a race sets its build and skin. Change anything you like after. Skeletons, Living Armor and the Beasts have a head of their own; everyone else has a face and hair to change too." };
                 ui.label(egui::RichText::new(more).font(font(12.0, W::Regular)).color(DIM));
             }
             (Tab::Body, s) => {

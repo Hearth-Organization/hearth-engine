@@ -922,11 +922,12 @@ impl Creator {
         match parts.and_then(crate::bestiary::kin::race) {
             Some(r) => {
                 self.body = shape::Body::from_spec(if self.woman() { r.woman } else { r.man });
-                self.colors.skin = Some([16, 8, 0].map(|s| ((r.skin >> s) & 255) as f32 / 255.0));
+                let col = |c: u32| (c != 0).then(|| [16, 8, 0].map(|s| ((c >> s) & 255) as f32 / 255.0));
+                (self.colors.skin, self.colors.hair, self.colors.eyes, self.colors.brows) = (col(r.skin), col(r.hair), col(r.eyes), None);
             }
             None => {
                 self.body = shape::Body::default();
-                self.colors.skin = None;
+                (self.colors.skin, self.colors.hair, self.colors.eyes, self.colors.brows) = (None, None, None, None);
             }
         }
         self.dirty = true;
@@ -1001,6 +1002,10 @@ pub fn assemble(base: ModelFile, body: &shape::Body, fc: &face::Face, hr: &str, 
             hair::apply(&mut file, &hair::Style::preset(hr));
         }
         None => {}
+    }
+    // (a race has ears or horns of its own: an outfit's cat and rabbit ears stay off)
+    if beast.is_some() {
+        hearth_charmaker::beast::lose_costume_ears(&mut file);
     }
     // (a race's own head, horns, tail: before the colours, so they keep their own)
     let own_head = beast.is_some_and(|b| hearth_charmaker::beast::attach(&mut file, b).unwrap_or_else(|e| {

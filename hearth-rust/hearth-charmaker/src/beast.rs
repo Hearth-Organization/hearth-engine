@@ -6,7 +6,9 @@
 //! The model (a .glb): each node is named for the bone it rides (`head`, `hips`, `leftHand`…, a VRM's names, anything
 //! after a `.` or `_` left out), its points where they belong on the base standing in its rest pose, metres, y up,
 //! facing +z. A node named `head…` takes the place of the base's own face and hair; `headAdd…` is ears or horns on the
-//! base's own face. A head bigger than a person's says how much roomier its helmets are cut: `head_Orc.helm128` (1.28).
+//! base's own face. `headFace…` goes on the base's own face too, and `headOwn…` in place of it, but both are fitted to that
+//! face (its box, `FACE_BOX`), so tusks sit at the mouth and ears where its ears are on any base. A part whose material is
+//! called `Skin` has the base's own skin, whatever colour that's given; `Fine` is too small for an ink line. A head bigger than a person's says how much roomier its helmets are cut: `head_Orc.helm128` (1.28).
 
 use crate::hair_parts::rest_world;
 use glam::{Mat4, Quat, Vec3};
@@ -31,7 +33,60 @@ fn moved(file: &ModelFile, world: &[Mat4], bone: &str, b: usize) -> Mat4 {
     // (its left arm is on its left: +x when it faces +z, as the parts do; an older VRM faces -z)
     let turn = if at("leftHand").is_some_and(|p| p.x < 0.0) { Quat::from_rotation_y(std::f32::consts::PI) } else { Quat::IDENTITY };
     let size = at("head").zip(at("leftFoot")).map_or(1.0, |(h, f)| ((h.y - f.y) / (1.572 - 0.133)).clamp(0.3, 3.0));
-    Mat4::from_scale_rotation_translation(Vec3::splat(size), turn, world[b].w_axis.truncate()) * Mat4::from_translation(-from)
+    // (a limb's piece is as long as this body's own limb, so bones and plates meet at the joints)
+    let next = [("UpperArm", "LowerArm"), ("LowerArm", "Hand"), ("UpperLeg", "LowerLeg"), ("LowerLeg", "Foot")].iter().find_map(|(a, n)| bone.strip_suffix(a).map(|side| format!("{side}{n}")));
+    let mut scale = Vec3::splat(size);
+    if let Some((there, made)) = next.and_then(|n| Some((at(&n)?, made_at(&n)?))) {
+        let long = (there.distance(world[b].w_axis.truncate()) / made.distance(from)).clamp(size * 0.5, size * 2.0);
+        if bone.ends_with("Arm") { scale.x = long } else { scale.y = long }
+    }
+    Mat4::from_scale_rotation_translation(scale, turn, world[b].w_axis.truncate()) * Mat4::from_translation(-from)
+}
+
+/// The face the `headFace` parts were made on (its skin's box: the default woman's, on the body in `MADE_ON`).
+const FACE_BOX: (Vec3, Vec3) = (Vec3::new(-0.122, 1.534, -0.034), Vec3::new(0.122, 1.795, 0.129));
+
+fn is_face_skin(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    n.contains("face") && n.contains("skin")
+}
+
+/// From the face the parts were made on to this one's.
+fn onto_face(file: &ModelFile, world: &[Mat4]) -> Option<Mat4> {
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for (d, m) in file.meshes.iter().flat_map(|m| &m.parts) {
+        if m.and_then(|m| file.materials.get(m)).is_some_and(|m| is_face_skin(&m.name)) {
+            for i in &d.indices {
+                let p = Vec3::from(d.vertices[*i as usize].pos);
+                (lo, hi) = (lo.min(p), hi.max(p));
+            }
+        }
+    }
+    if lo.x >= hi.x || lo.y >= hi.y || lo.z >= hi.z {
+        return None;
+    }
+    let back = file.humanoid.iter().any(|(n, i)| n == "leftHand" && world[*i].w_axis.x < 0.0);
+    let turn = if back { Quat::from_rotation_y(std::f32::consts::PI) } else { Quat::IDENTITY };
+    let (a, b) = FACE_BOX;
+    Some(Mat4::from_translation((lo + hi) * 0.5) * Mat4::from_quat(turn) * Mat4::from_scale((hi - lo) / (b - a)) * Mat4::from_translation(-(a + b) * 0.5))
+}
+
+/// A spot of plain skin on the face's picture (the middle of the forehead), and the picture.
+fn plain_skin(file: &ModelFile) -> Option<(usize, [f32; 2])> {
+    let mut best: Option<(f32, usize, [f32; 2])> = None;
+    let parts = || file.meshes.iter().flat_map(|m| &m.parts).filter_map(|(d, m)| Some((d, file.materials.get((*m)?)?))).filter(|(_, m)| is_face_skin(&m.name));
+    let (lo, hi) = parts().flat_map(|(d, _)| d.indices.iter().map(|i| d.vertices[*i as usize].pos[1])).fold((f32::MAX, f32::MIN), |(a, b), y| (a.min(y), b.max(y)));
+    for (d, m) in parts() {
+        let Some(t) = m.texture else { continue };
+        for i in &d.indices {
+            let v = &d.vertices[*i as usize];
+            let off = v.pos[0].abs() + (v.pos[1] - (lo + (hi - lo) * 0.76)).abs();
+            if best.is_none_or(|b| off < b.0) {
+                best = Some((off, t, v.uv));
+            }
+        }
+    }
+    best.map(|(_, t, uv)| (t, uv))
 }
 
 fn bone_of(name: &str) -> &str {
@@ -45,6 +100,7 @@ pub fn attach(file: &mut ModelFile, parts: &ModelFile) -> Result<bool, String> {
     let theirs = rest_world(parts);
     // (shaded like the base's own skin)
     let skin = file.materials.iter().find(|m| { let n = m.name.to_ascii_lowercase(); n.contains("body") && n.contains("skin") }).cloned();
+    let plain = plain_skin(file);
     let images = file.images.len();
     file.images.extend(parts.images.iter().cloned());
     let mats = file.materials.len();
@@ -54,23 +110,38 @@ pub fn attach(file: &mut ModelFile, parts: &ModelFile) -> Result<bool, String> {
         c.name = format!("Beast_{i:02}");
         (c.texture, c.normal_map, c.metal_rough_map, c.emissive_map) = (shift(m.texture), None, None, shift(m.emissive_map));
         c.emissive = m.emissive;
+        if m.name == "Skin" {
+            if let Some((t, _)) = plain {
+                c.name = format!("Beast_{i:02}_Skin");
+                c.texture = Some(t);
+            }
+        }
+        if let Some(t) = c.toon.as_mut().filter(|_| m.name == "Fine") {
+            // (fangs, scales, painted marks: an ink line round them would be all there is to see)
+            t.outline = false;
+        }
         file.materials.push(c);
     }
+    let onto = onto_face(file, &world);
     let mut own_head = false;
     let mut any = false;
     for (ni, node) in parts.nodes.iter().enumerate() {
         let Some(k) = node.mesh else { continue };
         let name = bone_of(&node.name);
-        own_head |= name == "head";
-        let bone = if name == "headAdd" { "head" } else { name };
+        own_head |= name == "head" || name == "headOwn";
+        let bone = if name.starts_with("head") { "head" } else { name };
         let Some(b) = file.humanoid.iter().find(|(n, _)| n == bone).map(|(_, n)| *n) else { return Err(format!("no bone called {bone} (for {})", node.name)) };
-        let place = moved(file, &world, bone, b) * theirs[ni];
+        let fitted = if matches!(name, "headFace" | "headOwn") { onto } else { None };
+        let place = fitted.unwrap_or_else(|| moved(file, &world, bone, b)) * theirs[ni];
         let mut out = Vec::new();
         for (data, mat) in &parts.meshes[k].parts {
             let mut d = data.clone();
             for v in &mut d.vertices {
                 v.pos = place.transform_point3(Vec3::from(v.pos)).into();
                 v.normal = place.transform_vector3(Vec3::from(v.normal)).normalize_or_zero().into();
+                if let (Some((_, uv)), true) = (plain, mat.is_some_and(|m| parts.materials[m].name == "Skin")) {
+                    v.uv = uv;
+                }
             }
             d.joints = vec![[0; 4]; d.vertices.len()];
             d.weights = vec![[1.0, 0.0, 0.0, 0.0]; d.vertices.len()];
@@ -118,6 +189,17 @@ pub fn behead(file: &mut ModelFile, bones: bool) -> usize {
         let n = m.name.to_ascii_lowercase();
         !n.starts_with("beast_") && !n.starts_with("cut_") && (!n.contains("body") || bones) && (bones && n.contains("body") || n.contains("face") || n.contains("eye") || n.contains("hair") || n.contains("brow"))
     }).collect();
+    take_out(file, &own)
+}
+
+/// Takes an outfit's cat, fox and rabbit ears off (a race has ears or horns of its own). Gives how many pieces went.
+pub fn lose_costume_ears(file: &mut ModelFile) -> usize {
+    let ears: Vec<bool> = file.materials.iter().map(|m| { let n = m.name.to_ascii_lowercase(); n.contains("accessory") && n.contains("ear") }).collect();
+    take_out(file, &ears)
+}
+
+/// Takes the pieces with these materials out, whole (a piece left with no triangles upsets what's drawn after it).
+fn take_out(file: &mut ModelFile, own: &[bool]) -> usize {
     let mut gone = 0;
     for mesh in &mut file.meshes {
         let keep: Vec<bool> = mesh.parts.iter().map(|(_, m)| !m.is_some_and(|m| own[m])).collect();
@@ -181,8 +263,31 @@ mod tests {
         assert_eq!(roomier_hats(&mut hatted, 1.5, &|n| n.contains("helms")), 1);
         let (hat, face) = (hatted.meshes[0].parts[3].0.vertices[0].pos, hatted.meshes[0].parts[1].0.vertices[0].pos);
         assert!((Vec3::from(hat) - Vec3::new(0.0, 1.65, 0.15)).length() < 1e-5 && face == [0.0, 1.6, 0.1], "{hat:?}");
+        // an outfit's cat ears come off whole, nothing left behind
+        let mut cat = base.clone();
+        cat.materials[2].name = "N00_Accessory_CatEar_00_CLOTH".into();
+        assert_eq!((lose_costume_ears(&mut cat), cat.meshes[0].parts.len(), cat.meshes[0].morphs.len()), (1, 2, 2));
         let mut elf = base.clone();
         assert!(!attach(&mut elf, &part(&["headAdd_Ears"])).unwrap(), "ears aren't a head");
+        // ears made on the usual face go to this one's, and are its own skin
+        let mut fairy = base.clone();
+        fairy.meshes[0].parts[1].0 = {
+            let mut d = tri();
+            for (v, p) in d.vertices.iter_mut().zip([[-0.061, 1.4, 0.0], [0.061, 1.4, 0.1], [0.0, 1.6, 0.05]]) {
+                (v.pos, v.uv) = (p, [p[1], 0.25]);
+            }
+            d
+        };
+        fairy.materials[1].texture = Some(7);
+        let mut ears = part(&["headFace_Ears"]);
+        ears.materials[0].name = "Skin".into();
+        for v in &mut ears.meshes[0].parts[0].0.vertices {
+            v.pos = [0.122, 1.795, 0.129];
+        }
+        assert!(!attach(&mut fairy, &ears).unwrap());
+        let (d, m) = &fairy.meshes[1].parts[0];
+        assert!((Vec3::from(d.vertices[0].pos) - Vec3::new(0.061, 1.6, 0.1)).length() < 1e-4, "{:?}", d.vertices[0].pos);
+        assert_eq!((fairy.materials[m.unwrap()].texture, d.vertices[0].uv), (Some(7), [1.6, 0.25]), "its own skin");
         assert!(attach(&mut base, &part(&["leftWing"])).is_err());
     }
 }

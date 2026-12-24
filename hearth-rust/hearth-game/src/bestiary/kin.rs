@@ -35,7 +35,7 @@ pub fn kin(f: &Form) -> Option<Kin> {
         "Tribe" | "Hob" | "Hex" | "Knife" => of("goblin", "height=0.80,head=1.20,neck=0.90,legs=0.86,shoulders=1.02,chest=0.95,waist=0.95,hips=0.92,bust=0.6,arms=1.12,hands=1.25,feet=1.2,arm_thickness=0.95", WOMAN, 0x647f5e, false),
         "Tunnels" => of("kobold", "height=0.84,head=1.12,neck=0.90,neck_width=1.15,legs=0.88,shoulders=1.18,chest=1.10,waist=1.15,bust=0.6,muscle=1.2,arm_thickness=1.2,hands=1.2,feet=1.2", WOMAN, 0x76835a, false),
         "Lizard" | "Scale" => of("lizardman", "height=1.06,neck=1.10,neck_width=1.20,legs=1.04,shoulders=1.22,chest=1.10,hips=0.95,bust=0.6,muscle=1.20,arm_thickness=1.12", WOMAN, 0x54705a, false),
-        "Bone" => of("skeleton", "height=1.02,head=0.95,legs=1.06,shoulders=1.10,bust=0.6", WOMAN, 0x6fa3a4, false),
+        "Bone" => of("skeleton", "height=1.04,bust=0.6", WOMAN, 0x6fa3a4, false),
         _ if has(&["cursed armor", "living armor", "knight shell"]) => of("living-armor", "height=1.10,head=0.96,neck=0.95,legs=1.06,shoulders=1.28,chest=1.18,waist=1.02,hips=0.96,bust=0.6", WOMAN, 0x1c1f38, false),
         _ => None,
     }
@@ -128,20 +128,28 @@ pub struct Race {
     pub man: &'static str,
     pub woman: &'static str,
     pub skin: u32,
+    /// Its hair and eyes, for one with a person's face (0: left as they are).
+    pub hair: u32,
+    pub eyes: u32,
 }
 
 /// In the order they're offered; a pack's `creator/folk/<parts>.glb` puts one on the Race page.
 pub const RACES: &[Race] = &[
-    Race { parts: "dark-elf", name: "Dark Elf", man: "height=1.03,head=0.880,neck=1.080,legs=1.120,shoulders=1.080,waist=0.960,hips=0.900,bust=0.6", woman: "height=1.03,head=0.890,neck=1.060,legs=1.120,waist=0.930", skin: 0x8f92a4 },
-    Race { parts: "orc", name: "Orc", man: "height=1.10,neck=0.95,neck_width=1.30,shoulders=1.34,chest=1.25,waist=1.20,hips=1.05,bust=0.6,muscle=1.30,arm_thickness=1.30,hands=1.20,feet=1.15,thighs=1.15", woman: "height=1.14,head=0.95,neck_width=1.15,shoulders=1.18,chest=1.10,waist=1.08,hips=1.06,muscle=1.25,arm_thickness=1.20,hands=1.12,thighs=1.10", skin: 0x7b8a5a },
-    Race { parts: "goblin", name: "Goblin", man: "height=0.80,head=1.20,neck=0.90,legs=0.86,waist=0.95,hips=0.92,bust=0.6,arms=1.12,hands=1.25,feet=1.2", woman: "height=0.80,head=1.15,neck=0.92,legs=0.90,arms=1.10,hands=1.18", skin: 0x647f5e },
-    Race { parts: "kobold", name: "Kobold", man: "height=0.84,head=1.12,neck=0.90,neck_width=1.15,legs=0.88,shoulders=1.18,chest=1.10,waist=1.15,bust=0.6,muscle=1.2,arm_thickness=1.2,hands=1.2,feet=1.2", woman: "height=0.84,head=1.08,legs=0.92,shoulders=1.08,waist=1.06,hands=1.15", skin: 0x76835a },
-    Race { parts: "lizardman", name: "Lizardfolk", man: "height=1.06,neck=1.10,neck_width=1.20,legs=1.04,shoulders=1.22,chest=1.10,hips=0.95,bust=0.6,muscle=1.20,arm_thickness=1.12", woman: "height=1.05,neck=1.08,neck_width=1.12,legs=1.04,shoulders=1.12,muscle=1.15", skin: 0x54705a },
-    Race { parts: "harpy", name: "Harpy", man: "height=1.00,legs=1.05,waist=0.95,bust=0.6", woman: "height=0.98,head=0.92,legs=1.06,waist=0.94", skin: 0xf0cfae },
-    Race { parts: "vampire", name: "Vampire Spawn", man: "height=1.00,neck=0.95,legs=1.02,shoulders=1.14,waist=0.95,hips=0.92,bust=0.6,arms=1.08,hands=1.15", woman: "height=1.00,legs=1.05,shoulders=1.04,waist=0.92,arms=1.06,hands=1.10", skin: 0x8a4240 },
-    Race { parts: "skeleton", name: "Skeleton", man: "height=1.02,head=0.95,legs=1.06,shoulders=1.10,bust=0.6", woman: "height=1.02,head=0.95,legs=1.06", skin: 0x6fa3a4 },
-    Race { parts: "living-armor", name: "Living Armor", man: "height=1.10,head=0.96,neck=0.95,legs=1.06,shoulders=1.28,chest=1.18,hips=0.96,bust=0.6", woman: "height=1.10,head=0.96,legs=1.06,shoulders=1.18", skin: 0x1c1f38 },
-    Race { parts: "doll", name: "Living Doll", man: "height=1.00,head=0.92,legs=1.05,waist=0.95,bust=0.6", woman: "height=1.00,head=0.92,legs=1.08,waist=0.92", skin: 0xf2f0f4 },
+    Race { parts: "dark-elf", name: "Dark Elf", man: "height=1.03,head=0.880,neck=1.080,legs=1.120,shoulders=1.080,waist=0.960,hips=0.900,bust=0.6", woman: "height=1.03,head=0.890,neck=1.060,legs=1.120,waist=0.930", skin: 0x9c94b0, hair: 0xe6e2ee, eyes: 0xb04ac0 },
+    Race { parts: "orc", name: "Orc", man: "height=1.10,neck=0.95,neck_width=1.30,shoulders=1.34,chest=1.25,waist=1.20,hips=1.05,bust=0.6,muscle=1.30,arm_thickness=1.30,hands=1.20,feet=1.15,thighs=1.15", woman: "height=1.14,head=0.95,neck_width=1.15,shoulders=1.18,chest=1.10,waist=1.08,hips=1.06,muscle=1.25,arm_thickness=1.20,hands=1.12,thighs=1.10", skin: 0x9ab57a, hair: 0x3a2a26, eyes: 0xe09a28 },
+    Race { parts: "goblin", name: "Goblin", man: "height=0.80,head=1.20,neck=0.90,legs=0.86,waist=0.95,hips=0.92,bust=0.6,arms=1.12,hands=1.25,feet=1.2", woman: "height=0.80,head=1.15,neck=0.92,legs=0.90,arms=1.10,hands=1.18", skin: 0xa9c47e, hair: 0xb8623a, eyes: 0xf0c030 },
+    Race { parts: "kobold", name: "Kobold", man: "height=0.84,head=1.12,neck=0.90,neck_width=1.15,legs=0.88,shoulders=1.18,chest=1.10,waist=1.15,bust=0.6,muscle=1.2,arm_thickness=1.2,hands=1.2,feet=1.2", woman: "height=0.84,head=1.08,legs=0.92,shoulders=1.08,waist=1.06,hands=1.15", skin: 0xe0bf94, hair: 0x7a4e30, eyes: 0x5aa84a },
+    Race { parts: "lizardman", name: "Lizardfolk", man: "height=1.06,neck=1.10,neck_width=1.20,legs=1.04,shoulders=1.22,chest=1.10,hips=0.95,bust=0.6,muscle=1.20,arm_thickness=1.12", woman: "height=1.05,neck=1.08,neck_width=1.12,legs=1.04,shoulders=1.12,muscle=1.15", skin: 0xa6cdb8, hair: 0x23524e, eyes: 0xe8b828 },
+    Race { parts: "harpy", name: "Harpy", man: "height=1.00,legs=1.05,waist=0.95,bust=0.6", woman: "height=0.98,head=0.92,legs=1.06,waist=0.94", skin: 0xf0cfae, hair: 0xf0dc90, eyes: 0x3f8fa6 },
+    Race { parts: "vampire", name: "Vampire", man: "height=1.03,legs=1.08,shoulders=1.10,waist=0.92,hips=0.92,bust=0.6", woman: "height=1.03,head=0.94,legs=1.08,waist=0.92", skin: 0xf3e4e6, hair: 0xd8d6e2, eyes: 0xd02840 },
+    Race { parts: "skeleton", name: "Skeleton", man: "height=1.04,bust=0.6", woman: "height=1.04", skin: 0xe6dcc2, hair: 0x000000, eyes: 0x000000 },
+    Race { parts: "living-armor", name: "Living Armor", man: "height=1.10,head=0.90,shoulders=1.28,chest=1.18,hips=0.96,bust=0.6", woman: "height=1.10,head=0.88,shoulders=1.18", skin: 0x1c1f38, hair: 0x000000, eyes: 0x000000 },
+    Race { parts: "doll", name: "Living Doll", man: "height=1.00,head=0.92,legs=1.05,waist=0.95,bust=0.6", woman: "height=1.00,head=0.92,legs=1.08,waist=0.92", skin: 0xf2f0f4, hair: 0x8fa6e0, eyes: 0xc8323c },
+    Race { parts: "orc-beast", name: "Orc Beast", man: "height=1.10,neck=0.95,neck_width=1.30,shoulders=1.34,chest=1.25,waist=1.20,hips=1.05,bust=0.6,muscle=1.30,arm_thickness=1.30,hands=1.20,feet=1.15,thighs=1.15", woman: "height=1.14,head=0.95,neck_width=1.15,shoulders=1.18,chest=1.10,waist=1.08,hips=1.06,muscle=1.25,arm_thickness=1.20,hands=1.12,thighs=1.10", skin: 0x7b8a5a, hair: 0x000000, eyes: 0x000000 },
+    Race { parts: "goblin-beast", name: "Goblin Beast", man: "height=0.80,head=1.20,neck=0.90,legs=0.86,waist=0.95,hips=0.92,bust=0.6,arms=1.12,hands=1.25,feet=1.2", woman: "height=0.80,head=1.15,neck=0.92,legs=0.90,arms=1.10,hands=1.18", skin: 0x647f5e, hair: 0x000000, eyes: 0x000000 },
+    Race { parts: "kobold-beast", name: "Kobold Beast", man: "height=0.84,head=1.12,neck=0.90,neck_width=1.15,legs=0.88,shoulders=1.18,chest=1.10,waist=1.15,bust=0.6,muscle=1.2,arm_thickness=1.2,hands=1.2,feet=1.2", woman: "height=0.84,head=1.08,legs=0.92,shoulders=1.08,waist=1.06,hands=1.15", skin: 0x76835a, hair: 0x000000, eyes: 0x000000 },
+    Race { parts: "lizardman-beast", name: "Lizard Beast", man: "height=1.06,neck=1.10,neck_width=1.20,legs=1.04,shoulders=1.22,chest=1.10,hips=0.95,bust=0.6,muscle=1.20,arm_thickness=1.12", woman: "height=1.05,neck=1.08,neck_width=1.12,legs=1.04,shoulders=1.12,muscle=1.15", skin: 0x54705a, hair: 0x000000, eyes: 0x000000 },
+    Race { parts: "vampire-beast", name: "Night Ghoul", man: "height=1.00,neck=0.95,legs=1.02,shoulders=1.14,waist=0.95,hips=0.92,bust=0.6,arms=1.08,hands=1.15", woman: "height=1.00,legs=1.05,shoulders=1.04,waist=0.92,arms=1.06,hands=1.10", skin: 0x8a4240, hair: 0x000000, eyes: 0x000000 },
 ];
 
 /// The race a parts file makes.
