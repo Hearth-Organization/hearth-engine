@@ -138,7 +138,8 @@ impl Homes {
             let turned = if flip { Some(flipped(m)) } else { None };
             let m = turned.as_ref().unwrap_or(m);
             let mut material = *self.mats.get(surf)?;
-            if let Some(slot) = Tints::slot(*surf) {
+            // (planks indoors are floors and tables: the household's wood, never the front door's paint)
+            if let Some(slot) = Tints::slot(*surf).map(|k| if k == 3 { 2 } else { k }) {
                 let t = tints.0[slot];
                 material.color = if slot == 4 || slot == 5 { [t[0], t[1], t[2], 1.0] } else { [material.color[0] * t[0], material.color[1] * t[1], material.color[2] * t[2], 1.0] };
             }

@@ -66,6 +66,8 @@ impl Stood {
 }
 
 fn read(path: &Path) -> Result<(serde_json::Value, Building), String> {
+    // (the kit lays a beam's length up the picture, the painted grain runs across it: turned here. The rooms' maker turns its own)
+    let turned = !path.file_name().is_some_and(|n| n.to_string_lossy().contains("room-"));
     let b = std::fs::read(path).map_err(|e| e.to_string())?;
     let four = |at: usize| b.get(at..at + 4).map(|q| [q[0], q[1], q[2], q[3]]).ok_or("it's cut short");
     if four(0)? != *b"BLD1" {
@@ -80,7 +82,7 @@ fn read(path: &Path) -> Result<(serde_json::Value, Building), String> {
         let (nv, nt) = (p[1].as_u64().unwrap_or(0) as usize, p[2].as_u64().unwrap_or(0) as usize);
         let body = b.get(at..at + nv * 32 + nt * 12).ok_or("it's cut short")?;
         let f = |i: usize| f32::from_le_bytes([body[i], body[i + 1], body[i + 2], body[i + 3]]);
-        let vertices = (0..nv).map(|v| { let o = v * 32; Vertex { pos: [f(o), f(o + 4), f(o + 8)], normal: [f(o + 12), f(o + 16), f(o + 20)], uv: [f(o + 24), f(o + 28)] } }).collect();
+        let vertices = (0..nv).map(|v| { let o = v * 32; Vertex { pos: [f(o), f(o + 4), f(o + 8)], normal: [f(o + 12), f(o + 16), f(o + 20)], uv: if turned && surf == Surface::Timber { [f(o + 28), f(o + 24)] } else { [f(o + 24), f(o + 28)] } } }).collect();
         let indices: Vec<u32> = body[nv * 32..].chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
         if indices.iter().any(|i| *i as usize >= nv) {
             return Err("a corner it hasn't got".into());
