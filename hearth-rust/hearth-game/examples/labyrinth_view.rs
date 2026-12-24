@@ -634,6 +634,35 @@ impl Floor {
     pub fn called(&self, at: Vec3) -> &str {
         self.ways_down.iter().find(|w| Vec3::from(w.at) == at).map_or("", |w| w.what.as_str())
     }
+    /// What can be stood on or walked into that isn't the rock itself: the rope bridges' decks and the columns.
+    pub fn standing(&self) -> MeshData {
+        let mut m = MeshData::default();
+        for b in &self.bridges {
+            let (a, c) = (Vec3::from(b.from), Vec3::from(b.to));
+            let len = a.distance(c);
+            let side = (c - a).cross(Vec3::Z).normalize_or(Vec3::X);
+            let at = |t: f32| a + (c - a) * t - Vec3::Z * len * 0.06 * (std::f32::consts::PI * t).sin();
+            let n = ((len / 1.5) as usize).max(4);
+            for k in 0..n {
+                let (p, q) = (at(k as f32 / n as f32), at((k + 1) as f32 / n as f32));
+                add_box(&mut m, (p + q) * 0.5 - Vec3::Z * 0.06, (q - p) * 0.52, side * b.width * 0.5, Vec3::Z * 0.10);
+            }
+        }
+        for p in &self.pillars {
+            let (tall, r) = (if p.height > 0.0 { p.height } else { 40.0 } * if p.broken > 0.0 { p.broken } else { 1.0 }, p.radius);
+            let c = Vec3::from(p.at) + Vec3::Z * (tall * 0.5 - 2.0);
+            // (two boxes crossed: near enough to round to slide along)
+            for t in [0.0f32, std::f32::consts::FRAC_PI_4] {
+                let x = Vec3::new(t.cos(), t.sin(), 0.0) * r * 0.93;
+                add_box(&mut m, c, x, Vec3::new(-x.y, x.x, 0.0), Vec3::Z * (tall * 0.5 + 2.0));
+            }
+        }
+        m
+    }
+    /// Each ladder: its top (in the open, beside the wall it hangs on), how far down it goes, and which way the wall is.
+    pub fn climbs(&self) -> impl Iterator<Item = (Vec3, f32, Vec2)> + '_ {
+        self.ladders.iter().map(|l| (Vec3::from(l.top), l.depth, Vec2::from(l.toward).normalize_or_zero()))
+    }
     /// Somewhere to stand when no way in is marked.
     pub fn first_view(&self) -> (Vec3, f32) {
         self.views.values().next().map(|v| { let (e, l) = (Vec3::from(v.eye), Vec3::from(v.look)); (e, (l.y - e.y).atan2(l.x - e.x)) }).unwrap_or_default()

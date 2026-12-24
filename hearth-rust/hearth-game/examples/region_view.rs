@@ -232,8 +232,10 @@ struct Castle {
 struct Thing {
     name: String,
     at: [f64; 2],
-    /// windmill, temple, farm.
+    /// windmill, temple, farm, camp, inn, toll, watchtower...
     kind: String,
+    /// The road through it (feet), for a toll gate.
+    wide: f64,
     facing: f64,
     seed: u64,
     /// Where it leads (a labyrinth's floor), for one that can be gone into.
@@ -2550,9 +2552,17 @@ impl Grower {
             return None;
         }
         let sc = (0.75 + hash((x * 3.0) as i64, (y * 3.0) as i64, 239) * 0.6) * (1.0 + d / 110.0 * 0.6);
-        let width = if kind == 1 { 0.55 } else { 0.6 } * sc;
+        // (a short one is narrow too: pressed flat, its three cards lay on the road's edge like a star)
+        let width = if kind == 1 { 0.55 } else { 0.6 * (tall / 0.27).clamp(0.3, 1.0) } * sc;
         Some((kind, Mat4::from_scale_rotation_translation(Vec3::new(width, width, tall * sc), Quat::from_rotation_z(hash((x * 5.0) as i64, (y * 5.0) as i64, 241) * 6.28), Vec3::new(x as f32, y as f32, self.ground_at(x, y) - 0.05))))
     }
+}
+
+/// A country home's own paint: its shutters', and its window boxes' flowers'.
+fn homely(seed: u64) -> ([f32; 3], [f32; 3]) {
+    const SHUTTERS: [[f32; 3]; 7] = [[0.24, 0.42, 0.34], [0.22, 0.36, 0.56], [0.62, 0.24, 0.20], [0.80, 0.62, 0.28], [0.42, 0.30, 0.50], [0.30, 0.50, 0.52], [0.50, 0.33, 0.20]];
+    const FLOWERS: [[f32; 3]; 5] = [[0.90, 0.32, 0.34], [0.95, 0.62, 0.78], [0.96, 0.78, 0.30], [0.62, 0.48, 0.88], [0.95, 0.52, 0.28]];
+    (SHUTTERS[(hash(seed as i64, 1, 991) * 6.99) as usize].map(|v| v.powf(1.6)), FLOWERS[(hash(seed as i64, 2, 991) * 4.99) as usize].map(|v| v.powf(1.6)))
 }
 
 /// Everything built, one mesh per surface (each house, wall and tower moved into place and added in).
@@ -3445,7 +3455,9 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                         } else if village && (lk.tropical || stilts) {
                             built.add(&hearth_game::landmarks::stilt_hut(spec.width, spec.depth, k as u64 * 7 + t.seed), tr);
                         } else if village && !lk.desert && !lk.elven && hash(s as i64, 9, t.seed) < 0.5 {
-                            built.add(&hearth_game::landmarks::cottage(k as u64 * 31 + t.seed), tr * Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0)));
+                            let of = k as u64 * 31 + t.seed + (s / 40.0) as u64;
+                            let (shutter, awning) = homely(of);
+                            built.add_tinted(&hearth_game::landmarks::cottage(of), tr * Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0)), shutter, awning);
                         } else {
                             built.add_tinted(&houses[k], tr, spec.shutter_tint, spec.awning_tint);
                         }
@@ -3543,7 +3555,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     // windmills, farms and temples standing alone
     for th in &land.f.things {
         let (x, y) = (th.at[0] * FT, th.at[1] * FT);
-        let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.3)) * Mat4::from_rotation_z((th.facing as f32).to_radians());
+        let tr = Mat4::from_translation(Vec3::new(x as f32, y as f32, mz(x, y) - 0.3)) * Mat4::from_rotation_z((th.facing as f32).to_radians());
         if matches!(th.kind.as_str(), "boat" | "wreck" | "pier" | "lighthouse" | "iceberg") {
             let sea = land.coast.as_ref().map(|c| c.1.level).or(land.islands.first().map(|c| c.1.level)).unwrap_or(0.0) * FT;
             let at_sea = (sea - Land::drop(x, y)) as f32;
@@ -3559,7 +3571,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                     built.add(&ice, Mat4::from_translation(Vec3::new(x as f32, y as f32, at_sea)) * rot);
                 }
                 _ => {
-                    built.add_tinted(&hearth_game::landmarks::lighthouse(th.seed), Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.3)) * rot, [1.0, 1.0, 1.0], [0.82, 0.18, 0.16]);
+                    built.add_tinted(&hearth_game::landmarks::lighthouse(th.seed), Mat4::from_translation(Vec3::new(x as f32, y as f32, mz(x, y) - 0.3)) * rot, [1.0, 1.0, 1.0], [0.82, 0.18, 0.16]);
                     claim(&mut occupied, Vec3::new(x as f32, y as f32 - 30.0, 0.0), 0.0, 60.0, 60.0, false);
                 }
             }
@@ -3567,6 +3579,33 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         }
         let b = match th.kind.as_str() {
             "windmill" => hearth_game::landmarks::windmill(th.seed + 3),
+            // (by the great roads: each land in its own way)
+            "camp" => hearth_game::wayside::camp(th.seed + 3, 12.0 + (th.seed % 5) as f32, lk.steppe),
+            "pavilion" if lk.steppe => hearth_game::landmarks::yurt(2.6, th.seed + 3),
+            "pavilion" => hearth_game::wayside::pavilion(th.seed + 3),
+            "wayside" if lk.steppe => hearth_game::landmarks::standing_stones(th.seed + 5, 3.4),
+            "wayside" => hearth_game::wayside::shrine(th.seed + 3),
+            "signpost" => hearth_game::wayside::signpost(th.seed + 3),
+            "landing" => hearth_game::wayside::landing(th.seed + 3),
+            "toll" if lk.desert => hearth_game::landmarks::desert_gate(th.seed + 3),
+            "toll" if lk.demon => hearth_game::landmarks::demon_gate(th.seed + 3),
+            "toll" if lk.northern => hearth_game::landmarks::palisade_gate(th.seed + 3),
+            "toll" => hearth_game::wayside::toll_gate(th.seed + 3, (if th.wide > 0.0 { th.wide } else { 24.0 } * FT) as f32),
+            "watchtower" if lk.northern => hearth_game::landmarks::timber_tower(th.seed + 3, 15.0),
+            "watchtower" if lk.demon => hearth_game::landmarks::demon_wall_tower(th.seed + 3, 17.0),
+            "watchtower" if lk.desert || lk.steppe || lk.tropical || lk.elven => {
+                let mut b = hearth_game::town::Builder::new();
+                let c = Vec3::new(0.0, 6.0, 0.0);
+                if lk.elven { hearth_game::landmarks::elf_tower(&mut b, c, 2.8, 20.0) } else { hearth_game::landmarks::desert_tower(&mut b, c, 3.4, 16.0, &mut (th.seed | 1)) }
+                b.finish()
+            }
+            "inn" if lk.desert => hearth_game::landmarks::desert_house(15.0, 13.0, th.seed + 7),
+            "inn" if lk.northern => hearth_game::landmarks::longhouse(16.0, 9.0, th.seed + 7),
+            "inn" if lk.steppe => hearth_game::landmarks::yurt(6.0, th.seed + 7),
+            "inn" if lk.elven => hearth_game::landmarks::elf_house(14.0, 13.0, th.seed + 7),
+            "inn" if lk.tropical => hearth_game::landmarks::island_house(14.0, 10.0, th.seed + 7),
+            "inn" if lk.demon => hearth_game::landmarks::demon_house(13.0, 11.0, th.seed + 7),
+            "inn" => hearth_game::wayside::inn(th.seed + 7),
             "spire" => hearth_game::landmarks::sun_spire(th.seed + 3),
             "ruins" => hearth_game::landmarks::sand_ruins(th.seed + 3, 1.0),
             "dark_spire" => hearth_game::landmarks::dark_spire(th.seed + 3),
@@ -3583,11 +3622,20 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             _ if lk.northern => hearth_game::landmarks::longhouse(10.0, 8.0, th.seed + 7),
             _ if lk.steppe => hearth_game::landmarks::yurt(4.2, th.seed + 7),
             _ if lk.elven => hearth_game::landmarks::elf_house(10.0, 11.0, th.seed + 7),
+            "watchtower" => hearth_game::wayside::watchtower(th.seed + 3),
             _ => hearth_game::landmarks::cottage(th.seed + 7),
         };
-        built.add(&b, tr);
-        let room = match th.kind.as_str() { "spire" => 150.0, "ruins" => 90.0, "dark_spire" => 60.0, "hold_gate" => 180.0, "mine" => 30.0, _ => 24.0 };
-        claim(&mut occupied, Vec3::new(x as f32, y as f32 - if room > 30.0 { 0.0 } else { 10.0 }, 0.0), 0.0, room, room, false);
+        let (shutter, awning) = homely(th.seed + 7);
+        built.add_tinted(&b, tr, shutter, if matches!(th.kind.as_str(), "camp" | "pavilion" | "toll" | "wayside" | "watchtower" | "landing") { [0.62, 0.16, 0.16] } else { awning });
+        let room = match th.kind.as_str() { "spire" => 150.0, "ruins" => 90.0, "dark_spire" => 60.0, "hold_gate" => 180.0, "mine" => 30.0, "camp" => 32.0, "inn" => 30.0, "watchtower" => 58.0, "toll" => 14.0, "pavilion" | "wayside" => 9.0, "signpost" => 2.0, _ => 24.0 };
+        if matches!(th.kind.as_str(), "camp" | "inn" | "watchtower" | "toll" | "pavilion" | "wayside" | "signpost" | "landing") {
+            // (its own ground, turned as it's turned)
+            let turn = (th.facing as f32).to_radians();
+            let back = if matches!(th.kind.as_str(), "toll" | "signpost") { room / 2.0 } else { 3.0 };
+            claim(&mut occupied, Vec3::new(x as f32 + turn.sin() * back, y as f32 - turn.cos() * back, 0.0), turn, room, room, false);
+        } else {
+            claim(&mut occupied, Vec3::new(x as f32, y as f32 - if room > 30.0 { 0.0 } else { 10.0 }, 0.0), 0.0, room, room, false);
+        }
         if th.kind == "farm" {
             // a barn beside the house
             let mut s = th.seed | 1;
@@ -5213,6 +5261,69 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             let rows = (0..40).map(|k| people::Stand { at: on(x + ((k % 10) as f64 - 4.5) * 0.95 + (k / 10 % 2) as f64 * 0.47, y + (k / 10) as f64 * 1.5), yaw: -std::f32::consts::FRAC_PI_2, guard: false, floor: false });
             standing.splice(0..0, rows);
         }
+        // by the roads: round a camp's fire, before an inn's door, at a toll gate, on a tower's watch, at a trader's tent, at
+        // a shrine, on a landing, out in a farm's yard
+        for th in &land.f.things {
+            let (rot, seed) = (th.facing.to_radians(), th.seed as i64);
+            let mut put = |lx: f64, ly: f64, look: [f64; 2], guard: bool| {
+                let turned = |v: [f64; 2]| [th.at[0] * FT + v[0] * rot.cos() - v[1] * rot.sin(), th.at[1] * FT + v[0] * rot.sin() + v[1] * rot.cos()];
+                let (p, q) = (turned([lx, ly]), turned(look));
+                standing.push(people::Stand { at: on(p[0], p[1]), yaw: ((q[1] - p[1]) as f32).atan2((q[0] - p[0]) as f32), guard, floor: false });
+            };
+            let r = |k: i64| hash(seed, k, 977) as f64;
+            match th.kind.as_str() {
+                "camp" => {
+                    let deep = 12.0 + (th.seed % 5) as f64;
+                    let n = 7 + th.seed as i64 % 5;
+                    for k in 0..n {
+                        let a = (k as f64 + r(k) * 0.6) / n as f64 * std::f64::consts::TAU;
+                        let off = 2.9 + r(k + 40) * 0.9;
+                        put(a.cos() * off, deep + a.sin() * off, [0.0, deep], false);
+                    }
+                    put(2.4, -0.5, [2.4, -9.0], true);
+                }
+                "inn" => {
+                    // (a knot of guests before the door, one coming out)
+                    let (cx, cy) = (3.4 + r(1) * 2.0, -4.6);
+                    for k in 0..3 + th.seed as i64 % 3 {
+                        let a = k as f64 * 1.35 + r(2);
+                        put(cx + a.cos() * 0.85, cy + a.sin() * 0.85, [cx, cy], false);
+                    }
+                    put(-1.0, -3.0, [-3.0, -12.0], false);
+                }
+                "toll" => {
+                    let w = th.wide.max(16.0) * FT / 2.0 - 0.7;
+                    for (side, y) in [(-1.0, -4.2), (1.0, -4.2), (-1.0, 4.2), (1.0, 4.2)] {
+                        put(side * w, y, [side * w, y * 6.0], true);
+                    }
+                }
+                "watchtower" => {
+                    for side in [-1.7, 1.7] {
+                        put(side, -4.6, [side, -30.0], true);
+                    }
+                }
+                "pavilion" => {
+                    put(0.0, -3.6, [0.4, -9.0], false);
+                    put(0.5, -5.2, [0.0, -3.6], false);
+                    if r(1) < 0.6 {
+                        put(-0.8, -5.3, [0.0, -3.6], false);
+                    }
+                }
+                "wayside" if r(1) < 0.6 => put(0.1, -2.4, [0.0, 0.0], false),
+                "landing" => {
+                    put(-1.5, -5.0, [0.0, -5.5], false);
+                    put(-0.2, -6.0, [-1.5, -5.0], false);
+                }
+                "house" if r(6) < 0.4 => {}
+                "farm" | "house" => {
+                    put(4.0 + r(1) * 5.0, -9.0 - r(2) * 4.0, [r(3) * 20.0, -30.0], false);
+                    if r(4) < 0.5 {
+                        put(-4.0 - r(5) * 4.0, -8.0, [0.0, 0.0], false);
+                    }
+                }
+                _ => {}
+            }
+        }
         // the castles: the watch and the court on a palace's terraces, a pair of guards before any other's door
         for c in &land.castles {
             let (x, y) = (c.at[0] * FT, c.at[1] * FT);
@@ -5244,14 +5355,14 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         let near = |p: Vec3, t: &Town| (((p.x as f64 - t.at[0] * FT).powi(2) + (p.y as f64 - t.at[1] * FT).powi(2)).sqrt() - t.radius * FT).max(0.0);
         let town_of = |p: Vec3| (0..land.towns.len()).min_by(|a, b| near(p, &land.towns[*a]).total_cmp(&near(p, &land.towns[*b]))).unwrap_or(0);
         let mut busy = vec![0usize; land.towns.len()];
-        for s in &standing {
+        for s in standing.iter().filter(|_| !land.towns.is_empty()) {
             busy[town_of(s.at)] += 1;
         }
-        for r in &rounds {
+        for r in rounds.iter().filter(|_| !land.towns.is_empty()) {
             busy[town_of(r.line[0])] += r.people;
         }
         let mut household = vec![0usize; land.towns.len()];
-        for c in &land.castles {
+        for c in land.castles.iter().filter(|_| !land.towns.is_empty()) {
             household[town_of(Vec3::new((c.at[0] * FT) as f32, (c.at[1] * FT) as f32, 0.0))] += if c.grand { 420 } else { (90.0 * c.size.max(0.5)) as usize };
         }
         let mut streets = Vec::new();
@@ -5282,6 +5393,26 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             eprintln!("{}: {} homes, {living} people ({} of them the castle's); {} out at {hour:.0}:00, {} of them at market, at court and on watch", t.name, homes[ti], household[ti], out.max(busy[ti]), busy[ti]);
             strollers.push(out.saturating_sub(busy[ti]));
         }
+        // travellers on the great roads between the towns: one to every 350 feet or so by day
+        let before = streets.len();
+        for (l, r, _) in land.roads.iter().filter(|(l, r, _)| r.kind != "dirt" && r.width >= 14.0 && l.len() > 300.0) {
+            let mut line = Vec::new();
+            let mut s = 0.0;
+            while s <= l.len() + 5.0 {
+                let (p, _) = l.at(s.min(l.len()));
+                let town = land.towns.iter().any(|t| ((p[0] - t.at[0] * FT).powi(2) + (p[1] - t.at[1] * FT).powi(2)).sqrt() < t.radius * FT + if t.walls { 130.0 } else { 20.0 });
+                if !town && s <= l.len() {
+                    line.push(glam::Vec2::new(p[0] as f32, p[1] as f32));
+                } else if line.len() > 40 {
+                    streets.push(people::Street::new(std::mem::take(&mut line), (r.width * FT) as f32, land.towns.len()));
+                } else {
+                    line.clear();
+                }
+                s += 5.0;
+            }
+        }
+        let miles: f32 = streets[before..].iter().map(|s| s.line.windows(2).map(|w| w[0].distance(w[1])).sum::<f32>()).sum();
+        strollers.push((miles / 107.0 * (people::out_of_doors(hour) / people::out_of_doors(13.0)).min(1.0)).min(90.0) as usize);
         // (monsters that have grown into people are dressed with everyone else)
         let strangers = forms.as_ref().map(|f| monsters::people_among(f, &mut monsters)).unwrap_or_default();
         let known: Vec<people::Known> = land.f.known.iter().filter_map(|q| {
@@ -5295,7 +5426,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                 let hex = u32::from_str_radix(c.trim_start_matches('#'), 16).ok()?;
                 Some((slot as u8, [16, 8, 0].map(|s| (((hex >> s) & 255) as f32 / 255.0).powf(2.2))))
             }).collect();
-            Some(people::Known { at: Vec3::new(at[0] as f32, at[1] as f32, gz(at[0], at[1])), yaw: yaw as f32, name: q.name.clone(), trade: q.trade.clone(), says: q.says.clone(), people: match q.people.as_str() { "elf" => P::Elf, "dwarf" => P::Dwarf, "beastfolk" => P::Beastfolk, "demon" => P::Demon, _ => P::Human }, man: q.man, old: q.old, colors, role: if q.role.is_empty() { "folk".into() } else { q.role.clone() }, cloak: q.cloak, tall: if q.tall > 0.0 { q.tall as f32 } else { 1.0 } })
+            Some(people::Known { at: Vec3::new(at[0] as f32, at[1] as f32, stand(at[0], at[1])), yaw: yaw as f32, name: q.name.clone(), trade: q.trade.clone(), says: q.says.clone(), people: match q.people.as_str() { "elf" => P::Elf, "dwarf" => P::Dwarf, "beastfolk" => P::Beastfolk, "demon" => P::Demon, _ => P::Human }, man: q.man, old: q.old, colors, role: if q.role.is_empty() { "folk".into() } else { q.role.clone() }, cloak: q.cloak, tall: if q.tall > 0.0 { q.tall as f32 } else { 1.0 } })
         }).collect();
         match people::People::gather(&mut r, &f, &land.f.continent, &hearth_game::folk::land(&land.f.continent, &land.f.name), land.towns.first().map(|t| t.seed).unwrap_or(1), &standing, std::mem::take(&mut rounds), streets, &strollers, &strangers, &known) {
             Ok(p) => {

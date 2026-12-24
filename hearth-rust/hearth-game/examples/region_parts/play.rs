@@ -690,6 +690,9 @@ fn system(w: &mut World) {
             p.purse += gold;
             p.found = (gold, 0.0);
         }
+    } else if let Some(to) = (match &p.place { Place::Under(b) => b.ladder(p.at).map(|l| l.0), _ => None }).filter(|_| use_it && !p.menu) {
+        (p.at, p.speed) = (to, 0.0);
+        put = Some(to);
     } else if use_it && !p.menu && (match &mut p.place { Place::Under(b) => b.turn(p.at), _ => false }) {
         // (a way somewhere else on the floor stands open now)
     } else if let Some((to, _)) = p.way().filter(|_| use_it && !p.menu && p.herd.ridden.is_none()) {
@@ -1218,7 +1221,7 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
     if let Some(says) = w.resource::<Play>().and_then(|p| if p.fight.down.is_some() || p.herd.ridden.is_some() { None } else { p.chest().map(|_| "E: open the chest".to_string()).or(match &p.place { Place::Under(b) => b.says(p.at), _ => p.way().map(|w| w.1) }).or(p.herd.mountable(p.at).map(|_| "E: ride".into())) }) {
         egui::Area::new(egui::Id::new("ride")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
             egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
-                ui.label(egui::RichText::new(says).size(26.0).color(egui::Color32::from_rgb(255, 240, 210)));
+                ui.add(egui::Label::new(egui::RichText::new(says).size(26.0).color(egui::Color32::from_rgb(255, 240, 210))).extend());
             });
         });
         return;

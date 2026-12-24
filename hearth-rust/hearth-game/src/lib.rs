@@ -88,6 +88,7 @@ pub mod anime_trees;
 pub mod town;
 pub mod lairs;
 pub mod landmarks;
+pub mod wayside;
 pub mod grand;
 pub mod trees;
 pub mod testing;

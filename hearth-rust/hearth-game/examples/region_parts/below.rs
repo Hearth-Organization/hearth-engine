@@ -37,6 +37,10 @@ pub struct Below {
     pictures: Pictures,
     pub changed: bool,
     chests: Vec<Chest>,
+    /// Where each ladder's head and foot are.
+    ladders: Vec<[Vec3; 2]>,
+    /// The bridges and columns to stand on and bump into, put into the world the first time.
+    solid: Option<MeshData>,
     /// The shut ways she's opened (where each is).
     opened: Vec<Vec3>,
     /// A chest: its body, its bands, its lid, the lid's bands, the gold in it.
@@ -79,7 +83,7 @@ impl Below {
                 }
             });
         }
-        let mut b = Below { floor, cuts, near: Mutex::default(), pieces: HashMap::new(), asked: HashSet::new(), ask, made: Mutex::new(made), ready: Vec::new(), pictures: Pictures::new(), changed: false, chests: Vec::new(), opened: Vec::new(), parts: chest(r) };
+        let mut b = Below { floor, cuts, near: Mutex::default(), pieces: HashMap::new(), asked: HashSet::new(), ask, made: Mutex::new(made), ready: Vec::new(), pictures: Pictures::new(), changed: false, chests: Vec::new(), ladders: Vec::new(), solid: None, opened: Vec::new(), parts: chest(r) };
         // the chests: each with its back to the nearest wall, richer the deeper
         b.chests = b.floor.chests.iter().enumerate().map(|(k, c)| {
             let c = Vec3::from(*c);
@@ -87,7 +91,32 @@ impl Below {
             let yaw = (0..12).map(|i| i as f32 * std::f32::consts::TAU / 12.0).max_by(|p, q| { let f = |a: f32| b.room(at + Vec3::new(a.cos(), a.sin(), 0.6) * Vec3::new(1.6, 1.6, 1.0)); f(*p).total_cmp(&f(*q)) }).unwrap_or(0.0);
             Chest { at, yaw, open: false, gold: 12 + (crate::people::rnd(k, 91) * 40.0) as u32 + (-c.z).max(0.0) as u32 / 4 }
         }).collect();
+        b.solid = Some(b.floor.standing()).filter(|m| !m.indices.is_empty());
+        // somewhere sound to stand: room for her, the floor level about it, and no molten rock over it
+        let sound = |p: Vec3, z: f32, within: f32| {
+            let f = b.stand(p);
+            let q = p.truncate().extend(f);
+            let hot = b.floor.lava_at().any(|(c, s)| (q.x - c.x).abs() < s.x / 2.0 + 0.5 && (q.y - c.y).abs() < s.y / 2.0 + 0.5 && f < c.z + 0.6 && f > c.z - 40.0);
+            let level = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y].iter().all(|o| (b.stand(q + *o * 0.55 + Vec3::Z * 0.3) - f).abs() < 0.5);
+            ((f - z).abs() < within && !hot && level && b.room(q + Vec3::Z * 0.9) > 0.45).then_some(q)
+        };
+        let ladders: Vec<[Vec3; 2]> = b.floor.climbs().filter_map(|(top, deep, wall)| {
+            // the head: on over the edge, on whatever floor the ladder comes up to; the foot: about straight below it
+            let side = Vec2::new(-wall.y, wall.x);
+            let about = |from: f32, to: f32, n: i32| (0..=n).flat_map(move |k| [0.0f32, 0.9, -0.9, 1.8, -1.8].map(|s| (wall * (from + (to - from) * k as f32 / n as f32) + side * s).extend(0.0))).collect::<Vec<_>>();
+            let head = about(1.0, 7.0, 20).into_iter().chain(about(0.0, -4.0, 12)).find_map(|o| sound(top + o + Vec3::Z * 0.6, top.z, 1.8))?;
+            let low = top - Vec3::Z * (deep - 0.8);
+            let foot = about(0.3, -4.5, 14).into_iter().find_map(|o| sound(low + o, low.z - 0.8, 4.0))?;
+            Some([head, foot])
+        }).collect();
+        b.ladders = ladders;
+        eprintln!("{} of {} ladders can be climbed", b.ladders.len(), b.floor.climbs().count());
         b
+    }
+
+    /// The ladder she's at: where it takes her, and whether that's up.
+    pub fn ladder(&self, at: Vec3) -> Option<(Vec3, bool)> {
+        self.ladders.iter().find_map(|[head, foot]| if head.distance(at) < 1.9 { Some((*foot, false)) } else if foot.distance(at) < 1.9 { Some((*head, true)) } else { None })
     }
 
     /// The shut chest she's standing at.
@@ -153,6 +182,11 @@ impl Below {
     pub fn follow(&mut self, w: &mut World, r: &mut Renderer, at: Vec3, all: bool) {
         // (never without a floor under her: where there's none made yet, it's waited for)
         let all = all || !self.pieces.contains_key(&key(at));
+        if let Some(m) = self.solid.take() {
+            let e = w.spawn_named("bridges and columns", Transform::default());
+            w.insert(e, Body::Fixed);
+            w.insert(e, Shape::new(ShapeKind::Mesh { vertices: m.vertices.iter().map(|v| Vec3::from(v.pos)).collect(), triangles: m.indices.chunks(3).map(|t| [t[0], t[1], t[2]]).collect() }));
+        }
         for k in self.wants(at) {
             if !self.pieces.contains_key(&k) && self.asked.insert(k) {
                 let _ = self.ask.send(k);
@@ -247,6 +281,9 @@ impl Below {
 
     /// What there is to say where she stands: a way that's shut, one to go down, or the wheel or chain that opens one.
     pub fn says(&self, at: Vec3) -> Option<String> {
+        if let Some((_, up)) = self.ladder(at) {
+            return Some(if up { "E: climb up".into() } else { "E: climb down".into() });
+        }
         if let Some((way, what, _)) = self.floor.locks().find(|l| l.2.distance(at) < 3.5 && !self.opened.contains(&l.0)) {
             let _ = way;
             return Some(format!("E: {what}"));

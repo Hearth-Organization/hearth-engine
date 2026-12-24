@@ -2548,25 +2548,40 @@ impl Near<'_> {
                     }
                 }
             }
-            "inn" | "toll" => {
-                side(s, self, &st.name, "farm", 55.0, 85.0, 1);
-                side(s, self, if st.kind == "inn" { "stables" } else { "the toll keeper's" }, "house", 35.0, 75.0, 2);
-                side(s, self, "cottage", "house", 35.0, 80.0, 3);
+            "inn" => {
+                side(s, self, &st.name, "inn", 50.0, 72.0, 1);
+                side(s, self, "cottage", "house", 35.0, 95.0, 3);
+            }
+            "toll" => {
+                // the gate stands over the road itself, square to it, wherever near its mile the ground is dry and level
+                let way = &self.pl.roads[st.road];
+                if let Some(m) = (0..16).map(|k| st.mile + (k / 2) as f64 * 0.04 * if k % 2 == 0 { 1.0 } else { -1.0 }).find(|m| { let p = way.point(*m); self.mine(p, 60.0) && self.dry(p, 40.0) && self.level(p, 40.0) }) {
+                    let d = way.way(m);
+                    let at = self.json(way.point(m));
+                    s.things.push(json!({"name": st.name, "at": at, "kind": "toll", "facing": facing(d), "seed": seed, "wide": way.wide()}));
+                    s.taken.push((way.point(m), 45.0));
+                }
+                side(s, self, "the toll keeper's", "house", 35.0, 85.0, 2);
+                side(s, self, "cottage", "house", 35.0, 95.0, 3);
             }
             "monastery" => {
                 side(s, self, &st.name, "temple", 80.0, 230.0, 1);
                 side(s, self, "guest house", "farm", 55.0, 110.0, 2);
                 side(s, self, "cells", "house", 35.0, 140.0, 3);
             }
-            "shrine" => side(s, self, &st.name, "temple", 60.0, 120.0, 1),
+            // (a few keep a temple; most are a niche and a lamp by the way)
+            "shrine" if st.people >= 12.0 => side(s, self, &st.name, "temple", 60.0, 120.0, 1),
+            "shrine" => side(s, self, &st.name, "wayside", 16.0, 36.0, 1),
             "ruin" => side(s, self, &st.name, "ruins", 150.0, 330.0, 1),
             "camp" => {
-                side(s, self, &st.name, "farm", 55.0, 110.0, 1);
-                side(s, self, "tents", "farm", 55.0, 210.0, 2);
-                side(s, self, "tents", "house", 35.0, 90.0, 3);
+                side(s, self, &st.name, "camp", 62.0, 88.0, 1);
+                if st.people > 60.0 {
+                    side(s, self, "tents", "camp", 62.0, 190.0, 2);
+                }
             }
-            "fort" | "watchtower" => {
-                let size = if st.kind == "fort" { 0.62 } else { 0.32 };
+            "watchtower" => side(s, self, &st.name, "watchtower", 48.0, 92.0, 1),
+            "fort" => {
+                let size = 0.62;
                 let r = 250.0 * size + 40.0;
                 if let Some((p, turn)) = self.beside(s, st, r, r + 130.0, key) {
                     let at = self.json(p);
@@ -2576,7 +2591,7 @@ impl Near<'_> {
             }
             "bridge" | "ferry" => {
                 // the bridge is where the road meets the river; its keepers live on both banks
-                side(s, self, &st.name, "house", 35.0, 80.0, 1);
+                side(s, self, &st.name, if st.kind == "ferry" { "landing" } else { "house" }, 35.0, 80.0, 1);
                 side(s, self, "the keeper's", "house", 35.0, 85.0, 2);
                 if st.people > 60.0 {
                     side(s, self, "farm", "farm", 55.0, 100.0, 3);
@@ -2584,6 +2599,15 @@ impl Near<'_> {
             }
             "labyrinth-mouth" => side(s, self, &st.name, "mine", 60.0, 260.0, 1),
             _ => side(s, self, &st.name, "house", 35.0, 80.0, 1),
+        }
+        // a market has traders' tents along the road, and every stop a signpost
+        if st.kind == "market" {
+            for k in 0..6 {
+                side(s, self, "a trader's tent", "pavilion", 14.0, 34.0 + (k % 2) as f64 * 8.0, 20 + k);
+            }
+        }
+        if st.kind != "city" {
+            side(s, self, "signpost", "signpost", 6.0, self.pl.roads[st.road].wide() / 2.0 + 9.0, 31);
         }
         // farms: at the lanes' ends and here and there along them
         if st.fields > 100.0 && st.r > 300.0 {

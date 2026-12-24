@@ -432,18 +432,190 @@ pub fn far_crown(seed: u64) -> MeshData {
     m
 }
 
-/// A farm cottage: whitewashed walls, a steep roof, one chimney (smaller than a townhouse).
+/// A country cottage as an anime village has them: a stone foot, whitewashed walls in a dark timber frame, a steep roof
+/// with its ridge and bargeboards (some with a dormer or a cross gable), windows lit warm between painted shutters with
+/// a box of flowers under them, a hooded door, a stone chimney, and what stands about a home: a stack of firewood, a
+/// barrel, a bench, a lean-to. Fronts on -y, its middle at the origin.
 pub fn cottage(seed: u64) -> Building {
-    let mut s = seed | 1;
+    let mut s = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
     let mut b = Builder::new();
-    let (w, d, h) = (8.0 + rnd(&mut s) * 4.0, 6.0 + rnd(&mut s) * 1.5, 3.2 + rnd(&mut s) * 0.6);
-    b.boxa(Surface::Stone, Vec3::new(-w / 2.0, -d / 2.0, -1.0), Vec3::new(w / 2.0, d / 2.0, 0.6));
-    b.boxa(Surface::Plaster, Vec3::new(-w / 2.0 + 0.05, -d / 2.0 + 0.05, 0.6), Vec3::new(w / 2.0 - 0.05, d / 2.0 - 0.05, h));
-    let roof = if rnd(&mut s) < 0.5 { Surface::Terracotta } else { Surface::Slate };
-    gable_roof(&mut b, Vec3::ZERO, w, d, h, d * 0.55, 0.5, roof, Surface::Plaster);
-    window_row(&mut b, Vec3::new(-w / 2.0 + 1.0, -d / 2.0, 1.0), Vec3::new(w / 2.0 - 1.0, -d / 2.0, 1.0), -Vec3::Y, 2, 0.9, 1.2, false);
-    b.boxa(Surface::Door, Vec3::new(-0.5, -d / 2.0 - 0.1, 0.0), Vec3::new(0.5, -d / 2.0 + 0.1, 2.1));
-    b.boxa(Surface::Brick, Vec3::new(w / 2.0 - 1.6, -0.5, h), Vec3::new(w / 2.0 - 0.8, 0.4, h + d * 0.55 + 0.8));
+    let (w, d, h) = (8.4 + rnd(&mut s) * 3.4, 6.0 + rnd(&mut s) * 1.4, 3.2 + rnd(&mut s) * 0.5);
+    let foot = 0.5 + rnd(&mut s) * 0.5;
+    // (some have the whole wall of stone up to the sills, some brick)
+    let base = if rnd(&mut s) < 0.75 { Surface::Stone } else { Surface::Brick };
+    let (hw, hd) = (w / 2.0, d / 2.0);
+    b.boxa(base, Vec3::new(-hw - 0.05, -hd - 0.05, -1.2), Vec3::new(hw + 0.05, hd + 0.05, foot));
+    b.boxa(Surface::Plaster, Vec3::new(-hw, -hd, foot - 0.02), Vec3::new(hw, hd, h));
+    let roof = match (rnd(&mut s) * 10.0) as u32 { 0..=5 => Surface::Terracotta, 6..=8 => Surface::Slate, _ => Surface::Timber };
+    let (rise, over) = (d * (0.62 + rnd(&mut s) * 0.14), 0.55);
+    gable_roof(&mut b, Vec3::ZERO, w, d, h, rise, over, roof, Surface::Plaster);
+    // where the roof's upper face is, so far from the ridge
+    let top = |y: f32| h + rise * (1.0 - y.abs() / (hd + over)) + 0.22;
+    b.boxa(roof, Vec3::new(-hw - over, -0.18, h + rise + 0.02), Vec3::new(hw + over, 0.18, h + rise + 0.30));
+    let t = Surface::Timber;
+    let beam = |b: &mut Builder, p: Vec3, q: Vec3, thick: f32| {
+        let v = q - p;
+        b.boxr(t, (p + q) * 0.5, Vec3::new(thick, thick, v.length()), Quat::from_rotation_arc(Vec3::Z, v.normalize_or(Vec3::Z)));
+    };
+    // the frame: sills and heads along the walls, posts, a brace in each end bay
+    let n = (w / 2.0).round() as i32;
+    for side in [-1.0f32, 1.0] {
+        let y = side * (hd + 0.02);
+        for z in [foot + 0.08, h - 0.12] {
+            b.boxa(t, Vec3::new(-hw - 0.08, y - 0.07, z - 0.12), Vec3::new(hw + 0.08, y + 0.07, z + 0.12));
+        }
+        for k in 0..=n {
+            let x = -hw + w * k as f32 / n as f32;
+            b.boxa(t, Vec3::new(x - 0.10, y - 0.06, foot), Vec3::new(x + 0.10, y + 0.06, h));
+        }
+        let bay = w / n as f32;
+        for q in [-1.0f32, 1.0] {
+            beam(&mut b, Vec3::new(q * (hw - 0.1), y, foot + 0.2), Vec3::new(q * (hw - bay + 0.1), y, h - 0.2), 0.12);
+        }
+        // the ends: a tie beam, a king post and struts up into the gable, bargeboards under the roof's edge
+        let x = side * (hw + 0.02);
+        for z in [foot + 0.08, h - 0.05] {
+            b.boxa(t, Vec3::new(x - 0.07, -hd - 0.05, z - 0.12), Vec3::new(x + 0.07, hd + 0.05, z + 0.12));
+        }
+        for y in [-hd, 0.0, hd] {
+            b.boxa(t, Vec3::new(x - 0.06, y - 0.10, foot), Vec3::new(x + 0.06, y + 0.10, h));
+        }
+        beam(&mut b, Vec3::new(x, 0.0, h), Vec3::new(x, 0.0, h + rise * 0.84), 0.17);
+        for q in [-1.0f32, 1.0] {
+            beam(&mut b, Vec3::new(x, q * hd * 0.56, h), Vec3::new(x, 0.0, h + rise * 0.44), 0.13);
+            let e = side * (hw + over + 0.03);
+            let foot = Vec3::new(e, q * (hd + over), h - 0.02);
+            let head = Vec3::new(e, 0.0, h + rise);
+            let v = head - foot;
+            b.boxr(t, (foot + head) * 0.5, Vec3::new(0.10, 0.34, v.length()), Quat::from_rotation_x(-(v.y.atan2(v.z))));
+        }
+        // a small window in each gable, over the tie beam
+        b.boxr(Surface::Frame, Vec3::new(x + side * 0.03, 0.62, h + 0.72), Vec3::new(0.12, 0.70, 0.90), Quat::IDENTITY);
+        b.boxr(Surface::LitGlass, Vec3::new(x + side * 0.07, 0.62, h + 0.72), Vec3::new(0.12, 0.52, 0.72), Quat::IDENTITY);
+    }
+    // the front: a door in one bay, windows in the others
+    let door = 1 + (rnd(&mut s) * (n - 2).max(1) as f32) as i32;
+    let face = -hd - 0.04;
+    let window = |b: &mut Builder, x: f32, y: f32, z: f32, ww: f32, hh: f32, out: f32, flowers: bool| {
+        let near = |a: f32, c: f32| (y + out * a, y + out * c);
+        let mut slab = |sf: Surface, x0: f32, x1: f32, (a, c): (f32, f32), z0: f32, z1: f32| b.boxa(sf, Vec3::new(x0, a.min(c), z0), Vec3::new(x1, a.max(c), z1));
+        slab(Surface::Frame, x - ww / 2.0 - 0.09, x + ww / 2.0 + 0.09, near(-0.05, 0.07), z - 0.09, z + hh + 0.09);
+        slab(Surface::LitGlass, x - ww / 2.0, x + ww / 2.0, near(-0.05, 0.10), z, z + hh);
+        for q in [-1.0f32, 1.0] {
+            let c = x + q * (ww / 2.0 + 0.28);
+            slab(Surface::Shutter, c - 0.18, c + 0.18, near(-0.05, 0.12), z - 0.05, z + hh + 0.05);
+        }
+        if flowers {
+            slab(Surface::Timber, x - ww / 2.0 - 0.05, x + ww / 2.0 + 0.05, near(0.05, 0.34), z - 0.34, z - 0.12);
+            for k in 0..4 {
+                let c = x + (k as f32 - 1.5) * ww * 0.27;
+                slab(if k % 2 == 0 { Surface::Awning } else { Surface::Shutter }, c - 0.10, c + 0.10, near(0.09, 0.30), z - 0.14, z + 0.05 + (k % 3) as f32 * 0.03);
+            }
+        }
+    };
+    for k in 0..n {
+        let x = -hw + w * (k as f32 + 0.5) / n as f32;
+        if k == door {
+            continue;
+        }
+        let sill = foot.max(0.75) + 0.35;
+        window(&mut b, x, face, sill, 0.78, 1.10, -1.0, k % 2 == door % 2 || k + 1 == door || k == door + 1);
+        if k % 2 == 0 {
+            window(&mut b, x, hd + 0.04, sill, 0.74, 1.0, 1.0, false);
+        }
+    }
+    let x = -hw + w * (door as f32 + 0.5) / n as f32;
+    b.boxa(Surface::Frame, Vec3::new(x - 0.66, face - 0.10, 0.0), Vec3::new(x + 0.66, face + 0.06, 2.34));
+    b.boxa(Surface::Door, Vec3::new(x - 0.52, face - 0.15, 0.0), Vec3::new(x + 0.52, face, 2.2));
+    b.boxa(Surface::Iron, Vec3::new(x + 0.32, face - 0.19, 1.0), Vec3::new(x + 0.40, face - 0.14, 1.12));
+    for (k, z) in [(0, -0.05f32), (1, -0.25)] {
+        b.boxa(Surface::Stone, Vec3::new(x - 0.8, face - 0.55 - 0.4 * k as f32, -0.9), Vec3::new(x + 0.8, face, z + 0.12));
+    }
+    // the hood over it on its two brackets, a lantern beside it
+    b.boxr(roof, Vec3::new(x, face - 0.55, 2.62), Vec3::new(1.9, 1.25, 0.11), Quat::from_rotation_x(0.38));
+    for q in [-1.0f32, 1.0] {
+        beam(&mut b, Vec3::new(x + q * 0.78, face, 1.95), Vec3::new(x + q * 0.78, face - 0.75, 2.45), 0.09);
+    }
+    b.boxa(Surface::LitGlass, Vec3::new(x + 0.86, face - 0.26, 1.72), Vec3::new(x + 1.02, face - 0.10, 1.96));
+    b.boxa(Surface::Iron, Vec3::new(x + 0.83, face - 0.29, 1.96), Vec3::new(x + 1.05, face - 0.04, 2.02));
+    // up in the roof: a dormer or two, or one cross gable, or nothing
+    let up = rnd(&mut s);
+    let gable = |b: &mut Builder, x: f32, ww: f32, wall: f32, tall: f32| {
+        // from `wall` (its front, y) back into the roof
+        let (z0, z1) = (h - 0.1, h + tall);
+        b.boxa(Surface::Plaster, Vec3::new(x - ww / 2.0, wall, z0), Vec3::new(x + ww / 2.0, 0.0, z1));
+        let r = ww * 0.62;
+        let half = ww / 2.0 + 0.25;
+        let ang = r.atan2(half);
+        for q in [-1.0f32, 1.0] {
+            b.boxr(roof, Vec3::new(x + q * half / 2.0, wall / 2.0 - 0.15, z1 + r / 2.0), Vec3::new((half * half + r * r).sqrt() + 0.08, -wall + 0.3, 0.16), Quat::from_rotation_y(q * ang));
+        }
+        let up = r * (ww / 2.0) / half;
+        b.tri(Surface::Plaster, Vec3::new(x + ww / 2.0, wall, z1), Vec3::new(x - ww / 2.0, wall, z1), Vec3::new(x, wall, z1 + up), -Vec3::Y);
+        for q in [-1.0f32, 1.0] {
+            b.boxa(t, Vec3::new(x + q * ww / 2.0 - 0.07, wall - 0.05, z0), Vec3::new(x + q * ww / 2.0 + 0.07, wall + 0.05, z1));
+        }
+        b.boxa(t, Vec3::new(x - ww / 2.0 - 0.05, wall - 0.05, z1 - 0.08), Vec3::new(x + ww / 2.0 + 0.05, wall + 0.05, z1 + 0.06));
+    };
+    if up < 0.45 {
+        let two = w > 10.0;
+        for q in if two { vec![-0.25f32, 0.25] } else { vec![0.0] } {
+            gable(&mut b, q * w, 1.5, -hd * 0.92, 2.05);
+            window(&mut b, q * w, -hd * 0.92 - 0.01, h + 1.02, 0.62, 0.82, -1.0, false);
+        }
+    } else if up < 0.75 {
+        let q = if door * 2 < n { 0.24 } else { -0.24 };
+        gable(&mut b, q * w, 2.9, -hd - 0.42, 1.0);
+        b.boxa(Surface::Plaster, Vec3::new(q * w - 1.45, -hd - 0.42, h - 0.12), Vec3::new(q * w + 1.45, -hd, h + 0.05));
+        for e in [-1.25f32, 1.25] {
+            beam(&mut b, Vec3::new(q * w + e, -hd, h - 0.75), Vec3::new(q * w + e, -hd - 0.40, h - 0.1), 0.13);
+        }
+        window(&mut b, q * w, -hd - 0.43, h + 0.30, 0.9, 0.95, -1.0, true);
+    }
+    // the chimney, up through the roof by one end or built onto it
+    let end = if rnd(&mut s) < 0.5 { -1.0f32 } else { 1.0 };
+    let stone = if base == Surface::Brick { Surface::Brick } else { Surface::Stone };
+    if rnd(&mut s) < 0.5 {
+        let x = end * (hw + 0.38);
+        b.boxa(stone, Vec3::new(x - 0.42, -1.0, -1.0), Vec3::new(x + 0.42, 0.55, h * 0.75));
+        b.boxa(stone, Vec3::new(x - 0.36, -0.72, h * 0.75), Vec3::new(x + 0.36, 0.28, h + rise + 0.95));
+        b.boxa(stone, Vec3::new(x - 0.45, -0.82, h + rise + 0.75), Vec3::new(x + 0.45, 0.38, h + rise + 0.98));
+        for k in 0..2 {
+            b.cyl(Surface::Terracotta, Vec3::new(x, -0.45 + k as f32 * 0.46, h + rise + 0.95), 0.14, 0.42, 8, false);
+        }
+    } else {
+        let (x, y) = (end * (hw - 1.5), hd * 0.35);
+        b.boxa(stone, Vec3::new(x - 0.45, y - 0.4, h), Vec3::new(x + 0.45, y + 0.4, top(0.0) + 0.75));
+        b.boxa(stone, Vec3::new(x - 0.54, y - 0.49, top(0.0) + 0.55), Vec3::new(x + 0.54, y + 0.49, top(0.0) + 0.78));
+        b.cyl(Surface::Terracotta, Vec3::new(x, y, top(0.0) + 0.75), 0.16, 0.42, 8, false);
+    }
+    // a lean-to against the other end, open in front, the firewood stacked in it
+    let side = -end;
+    if rnd(&mut s) < 0.55 {
+        let (x0, deep) = (side * hw, 2.3);
+        let rot = Quat::from_rotation_y(side * 0.42);
+        b.boxr(roof, Vec3::new(x0 + side * (deep / 2.0 + 0.1), 0.2, 2.25), Vec3::new(deep + 0.75, d * 0.72, 0.13), rot);
+        for y in [-d * 0.28, d * 0.40] {
+            b.boxa(t, Vec3::new(x0 + side * deep - 0.09, y - 0.09, -0.8), Vec3::new(x0 + side * deep + 0.09, y + 0.09, 1.85));
+        }
+        for row in 0..4 {
+            for k in 0..5 {
+                let y = -d * 0.14 + k as f32 * 0.29 + (row % 2) as f32 * 0.14;
+                b.boxr(t, Vec3::new(x0 + side * 0.75, y, 0.14 + row as f32 * 0.25), Vec3::new(0.95, 0.23, 0.23), Quat::from_rotation_x(0.4 + k as f32));
+            }
+        }
+    }
+    // by the door: a bench under a window, a barrel at the corner
+    if rnd(&mut s) < 0.6 {
+        let x = -hw + w * ((if door > n / 2 { 0 } else { n - 1 }) as f32 + 0.5) / n as f32;
+        b.boxa(t, Vec3::new(x - 0.75, face - 0.75, 0.40), Vec3::new(x + 0.75, face - 0.38, 0.48));
+        for e in [-0.6f32, 0.6] {
+            b.boxa(t, Vec3::new(x + e - 0.05, face - 0.70, -0.3), Vec3::new(x + e + 0.05, face - 0.43, 0.40));
+        }
+    }
+    for k in 0..(rnd(&mut s) * 2.9) as i32 {
+        b.cyl(t, Vec3::new(end * (hw - 0.35 - k as f32 * 0.72), face - 0.42, -0.2), 0.30, 1.05 - k as f32 * 0.12, 9, true);
+    }
     b.finish()
 }
 
