@@ -60,6 +60,9 @@ pub struct Colossus {
     rest: f32,
     pub voyage: Option<Voyage>,
     here: String,
+    /// What goes by its windows, and where its beasts are kept.
+    pub outside: Option<crate::deep::Deep>,
+    pub kept: PathBuf,
 }
 
 fn regions() -> PathBuf {
@@ -104,7 +107,7 @@ impl Colossus {
         let mesh = r.add_mesh(&made.mesh).ok()?;
         let way = (on - at).truncate();
         eprintln!("the Fortress Colossus stands at {:.0},{:.0} ft; its gate {:.0} ft from its middle", at.x / 0.3048, at.y / 0.3048, gate.truncate().length() / 0.3048);
-        Some(Colossus { made, mesh, material, gate, at, yaw: way.y.atan2(way.x), walk: [at.truncate(), on.truncate()], to: 1, speed: 0.0, through: 0.0, breath: 0.0, rest: 25.0, voyage: None, here })
+        Some(Colossus { made, mesh, material, gate, at, yaw: way.y.atan2(way.x), walk: [at.truncate(), on.truncate()], to: 1, speed: 0.0, through: 0.0, breath: 0.0, rest: 25.0, voyage: None, here, outside: None, kept: dir })
     }
 
     fn place(&self) -> Mat4 {
@@ -159,6 +162,11 @@ impl Colossus {
         let k = k * k * (3.0 - 2.0 * k);
         let bones = row(0, self.breath).into_iter().zip(row(1, self.through)).map(|(a, b)| a * (1.0 - k) + b * k).collect();
         out.push(SkinnedObject { object: Object { mesh: self.mesh, transform: self.place(), material: self.material }, bones });
+    }
+
+    /// What's seen from inside: how fast it's going, and whether that's under the sea.
+    pub fn going(&self) -> (f32, bool) {
+        self.voyage.as_ref().map_or((0.0, false), |v| (11.2, v.under_the_sea()))
     }
 
     /// Off to a city.

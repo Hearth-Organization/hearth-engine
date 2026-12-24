@@ -1107,8 +1107,15 @@ fn system(w: &mut World) {
     for (_, o) in p.plots.values() {
         still.extend(o.iter().cloned());
     }
+    let mut motes = Vec::new();
     if let Some(i) = &p.inside {
         i.draw(&mut still);
+        if let Some(c) = p.trip.colossus.as_mut().filter(|_| i.town) {
+            let (pace, sea) = c.going();
+            if let Some(o) = &mut c.outside {
+                o.draw(dt, i.place, pace, sea, &mut still, &mut skinned, &mut motes);
+            }
+        }
     }
     if let (Some(air), Place::Country(_)) = (&mut p.air, &p.place) {
         if let Some(s) = w.resource_mut::<WholeScene>() {
@@ -1116,6 +1123,9 @@ fn system(w: &mut World) {
             air.step(dt, eye.0, &mut s.0, &|q| place.stand(q), &|q| place.water(q));
             if p.inside.is_some() {
                 air.shut_out(&mut s.0);
+                if let (Some(c), true) = (&p.trip.colossus, p.inside.as_ref().is_some_and(|i| i.town)) {
+                    crate::deep::light(&mut s.0, c.going().1);
+                }
             }
         }
     }
@@ -1133,6 +1143,7 @@ fn system(w: &mut World) {
     if let Some(b) = w.resource_mut::<WholeScene>().and_then(|s| s.0.particles.get_mut(p.swim.batch)) {
         b.particles.clear();
         b.particles.extend(p.swim.drops.iter().map(|(at, _, t, size)| Particle { position: *at, size: *size, color: [0.93, 0.96, 1.0, 0.92 * (1.0 - (t - 1.5).max(0.0) * 2.0)], rotation: 0.0 }));
+        b.particles.append(&mut motes);
     }
     if let Some(m) = w.resource_mut::<MoreSkinned>() {
         m.0 = skinned;
@@ -1590,6 +1601,34 @@ pub fn test(dir: &std::path::Path) {
             i.set(Control::Key(K::ShiftLeft), t > 7.0);
             i.set(Control::Key(K::Space), (10.0..10.1).contains(&t));
             i.set(Control::Mouse(winit::event::MouseButton::Left), (12.0..12.1).contains(&t) || (12.6..12.7).contains(&t));
+        } else if let Ok(spots) = std::env::var("INDOORS") {
+            // INDOORS=x,y,z,yaw;...: stood at each of these places of the rooms she's in (their own metres; yaw 0 looks further in) for
+            // three seconds. TO=city: the Colossus on its way there, AWAY=miles already.
+            let spots: Vec<Vec<f32>> = spots.split(';').map(|s| s.split(',').filter_map(|n| n.trim().parse().ok()).collect()).collect();
+            let i = k as usize / 180;
+            let p = g.world.resource_mut::<Play>().unwrap();
+            if let (Some(c), Ok(to)) = (p.trip.colossus.as_mut().filter(|c| c.voyage.is_none() && k == 0), std::env::var("TO")) {
+                if let Some(q) = crate::colossus::ports().into_iter().find(|q| q.name == to) {
+                    c.set_course(q);
+                    if let Some(v) = &mut c.voyage {
+                        v.done = std::env::var("AWAY").ok().and_then(|a| a.parse().ok()).unwrap_or(0.0);
+                    }
+                }
+            }
+            if let (Some(room), Some(v)) = (p.inside.as_ref().map(|i| i.place), spots.get(i).filter(|v| v.len() > 3 && k % 180 == 5)) {
+                let at = room.transform_point3(Vec3::new(v[0], v[1], v[2] + 0.05));
+                p.at = at;
+                let e = p.walker;
+                g.world.get_mut::<Transform>(e).unwrap().translation = at + Vec3::Z * TALL;
+                let ahead = room.transform_vector3(Vec3::Y);
+                let yaw = ahead.y.atan2(ahead.x).to_degrees() - 90.0 + v[3];
+                let cams: Vec<Entity> = g.world.query::<Orbit>().map(|(e, _)| e).collect();
+                for c in cams {
+                    if let Some(o) = g.world.get_mut::<Orbit>(c) {
+                        (o.yaw, o.pitch) = (yaw, v.get(4).copied().unwrap_or(6.0));
+                    }
+                }
+            }
         } else if let Ok(spots) = std::env::var("SPOTS") {
             // SPOTS=x,y;x,y,yaw,z...: put down at each of these places (feet) for three seconds, the camera turning a hair a frame
             // (what flickers shows). GO=1: running ahead from there.
@@ -1741,7 +1780,11 @@ fn through_the_door(w: &mut World, r: &mut Renderer) {
                 p.picked = None;
                 Some((at, yaw, far))
             }
-            None => (if k == crate::colossus::GATE { p.gate_step().and_then(|(at, yaw)| homes.gate(at, yaw)) } else { homes.doors.get(k).cloned() }).and_then(|d| homes.enter(w, r, k, &d)).map(|(mut i, at, yaw)| {
+            None => (if k == crate::colossus::GATE {
+                if let Some(c) = p.trip.colossus.as_mut().filter(|c| c.outside.is_none()) {
+                    c.outside = crate::deep::Deep::new(r, &c.kept.clone());
+                }
+                p.gate_step().and_then(|(at, yaw)| homes.gate(at, yaw)) } else { homes.doors.get(k).cloned() }).and_then(|d| homes.enter(w, r, k, &d)).map(|(mut i, at, yaw)| {
                 i.far = was;
                 p.folk.invite(&i.folk, i.seed, p.at);
                 p.inside = Some(i);

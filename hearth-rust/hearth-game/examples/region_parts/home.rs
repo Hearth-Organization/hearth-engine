@@ -14,6 +14,8 @@ use std::collections::HashMap;
 
 /// How far under the ground the rooms are (metres): anything that deep is indoors.
 const UNDER: f32 = 160.0;
+/// The Colossus's town far deeper: nothing of the country above shows through its windows.
+const DEEP: f32 = 2400.0;
 
 /// Whether `z` is indoors, where the ground is at `ground`.
 pub fn indoors(z: f32, ground: f32) -> bool {
@@ -81,6 +83,9 @@ pub struct Inside {
     way: Doorway,
     /// Where its helm stands, if it's somewhere that has one.
     pub helm: Option<Vec3>,
+    /// Where its rooms stand, and whether they're the Colossus's.
+    pub place: Mat4,
+    pub town: bool,
     objects: Vec<Object>,
     solid: Entity,
     lamps: usize,
@@ -140,7 +145,7 @@ impl Homes {
         let town = d.kind == "colossus";
         let flip = !town && crate::hash(d.seed as i64, 7, 1459) < 0.5;
         let sign = if flip { -1.0 } else { 1.0 };
-        let place = Mat4::from_translation(d.at - Vec3::Z * UNDER) * Mat4::from_rotation_z(d.turn);
+        let place = Mat4::from_translation(d.at - Vec3::Z * if town { DEEP } else { UNDER }) * Mat4::from_rotation_z(d.turn);
         let set = |p: &Vec3| place.transform_point3(Vec3::new(p.x * sign, p.y, p.z));
         // (its walls inside another colour than out, its cloths its own)
         let tints = Tints::of(d.seed ^ 0x5bd1, d.tints.0[4], [[0.62, 0.20, 0.18], [0.22, 0.40, 0.52], [0.30, 0.46, 0.26], [0.70, 0.52, 0.20], [0.46, 0.28, 0.50], [0.76, 0.42, 0.24]][d.seed as usize % 6]);
@@ -168,7 +173,11 @@ impl Homes {
         let fires: Vec<(Vec3, f32, f32)> = room.smoke.iter().map(|p| (set(p), 0.26, 0.72)).collect();
         let light = |position, intensity, range| PointLight { position, color: [1.0, 0.70, 0.38], intensity, range, spot: None, shadows: false, size: 0.3, along: Vec3::ZERO, across: Vec3::ZERO };
         let mut lights: Vec<PointLight> = fires.iter().map(|f| light(f.0 + Vec3::Z * 0.6, 4.5, 9.0)).collect();
-        lights.extend(room.lamps.iter().map(|p| light(set(p), 5.5, 9.5)));
+        lights.extend(room.lamps.iter().map(|p| if town { light(set(p), 8.0, 13.0) } else { light(set(p), 5.5, 9.5) }));
+        if town {
+            // (its great lamps, out over the ground ahead)
+            lights.extend([-9.0, 9.0].map(|x| PointLight { color: [1.0, 0.86, 0.62], ..light(set(&Vec3::new(x, 54.0, 14.0)), 420.0, 130.0) }));
+        }
         let door = set(room.doors.first().unwrap_or(&Vec3::new(0.0, 0.9, 0.0)));
         // (a few steps in already, so the camera has room behind her)
         let start = door + place.transform_vector3(Vec3::Y) * 1.3;
@@ -179,7 +188,7 @@ impl Homes {
         }
         // (yaw 0 faces the front door, 90 along +x; hers and theirs are measured from the world's +x)
         let folk = room.folk.iter().map(|(p, yaw, trade)| { let a = yaw.to_radians(); let way = place.transform_vector3(Vec3::new(a.sin() * sign, -a.cos(), 0.0)); (set(p), way.y.atan2(way.x), trade.clone()) }).collect();
-        Some((Inside { door: k, out: door, way: d.clone(), helm: room.helm.map(|p| set(&p)), objects, solid, lamps, fires, far: 3.9, folk, seed: d.seed }, start, d.turn + std::f32::consts::FRAC_PI_2))
+        Some((Inside { place, town, door: k, out: door, way: d.clone(), helm: room.helm.map(|p| set(&p)), objects, solid, lamps, fires, far: 3.9, folk, seed: d.seed }, start, d.turn + std::f32::consts::FRAC_PI_2))
     }
 }
 

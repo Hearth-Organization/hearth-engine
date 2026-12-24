@@ -22,6 +22,8 @@ mod people;
 mod monsters;
 #[path = "region_parts/talk.rs"]
 mod talk;
+#[path = "region_parts/deep.rs"]
+mod deep;
 #[path = "region_parts/colossus.rs"]
 mod colossus;
 #[path = "region_parts/home.rs"]
