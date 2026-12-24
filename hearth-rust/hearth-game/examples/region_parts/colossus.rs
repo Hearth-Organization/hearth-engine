@@ -172,7 +172,7 @@ impl Colossus {
     /// Off to a city.
     pub fn set_course(&mut self, to: Port) {
         let all = ports();
-        let Some(from) = all.iter().find(|p| p.region == self.here).map(|p| p.at) else { return };
+        let Some(from) = all.iter().find(|p| p.region == self.here).map(|p| p.at).filter(|_| !self.is_here(&to)) else { return };
         let (a, b) = (ball(from), ball(to.at));
         let turn = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0).acos();
         let dir = PathBuf::from(std::env::var("PLANET").unwrap_or("planet".into()));

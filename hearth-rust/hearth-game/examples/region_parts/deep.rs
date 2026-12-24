@@ -287,6 +287,6 @@ pub fn light(scene: &mut Scene, sea: bool) {
     }
     scene.fog = Some(hearth_render::Fog { color: if sea { [0.006, 0.060, 0.100] } else { [0.60, 0.74, 0.86] }, density: if sea { 0.0034 } else { 0.0008 }, height_falloff: 0.0, max: 1.0, sun_glow: 0.0, ..Default::default() });
     // (a town of lamps and a great lit heart: bright enough to live in)
-    scene.ambient = [3.1, 2.8, 2.5];
+    scene.ambient = if sea { [4.3, 3.8, 3.4] } else { [3.1, 2.8, 2.5] };
     scene.wind = Vec3::new(2.0, 1.0, 0.0);
 }

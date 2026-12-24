@@ -12,6 +12,7 @@ use std::path::Path;
 struct Read {
     mesh: MeshData,
     skin: Vec<u8>,
+    glow: Vec<u8>,
     side: u32,
     node: usize,
     bones: Option<usize>,
@@ -25,7 +26,7 @@ fn read(file: &ModelFile) -> Result<Read, String> {
     let (node, n) = file.nodes.iter().enumerate().find(|(_, n)| n.mesh.is_some()).ok_or("no model in it")?;
     let mesh = file.meshes.get(n.mesh.unwrap_or(0)).ok_or("no model in it")?;
     let mut out = MeshData::default();
-    let mut picture = None;
+    let (mut picture, mut shining) = (None, None);
     for (part, material) in &mesh.parts {
         let from = out.vertices.len() as u32;
         out.vertices.extend_from_slice(&part.vertices);
@@ -33,12 +34,13 @@ fn read(file: &ModelFile) -> Result<Read, String> {
         out.weights.extend_from_slice(&part.weights);
         out.indices.extend(part.indices.iter().map(|i| i + from));
         picture = picture.or(material.and_then(|m| file.materials.get(m)).and_then(|m| m.texture).and_then(|t| file.images.get(t)));
+        shining = shining.or(material.and_then(|m| file.materials.get(m)).filter(|m| m.emissive != [0.0; 3]).and_then(|m| m.emissive_map).and_then(|t| file.images.get(t)));
     }
     let p = picture.ok_or("no picture on it")?;
     if p.width != p.height || out.vertices.is_empty() {
         return Err("its picture isn't square, or it's empty".into());
     }
-    Ok(Read { mesh: out, skin: p.rgba.clone(), side: p.width, node, bones: n.skin, place: world[node] })
+    Ok(Read { mesh: out, skin: p.rgba.clone(), glow: shining.filter(|g| (g.width, g.height) == (p.width, p.height)).map(|g| g.rgba.clone()).unwrap_or_default(), side: p.width, node, bones: n.skin, place: world[node] })
 }
 
 /// How fast its walk goes (the model's own lengths a second), as Forge wrote it beside the move.
@@ -62,7 +64,6 @@ fn halved(rgba: &[u8], side: u32) -> Vec<u8> {
     }))).collect()
 }
 
-/// The monster in `near` (and the small one in `far`, for far off), `size_ft` along its longest side.
 /// A place marked in a model's file (`extras`: `{"gate": [x, y, z]}`, in its own units), where it is once the model stands to
 /// its size as `load` stands it.
 pub fn mark(near: &Path, size_ft: f32, name: &str) -> Option<Vec3> {
@@ -78,6 +79,7 @@ pub fn mark(near: &Path, size_ft: f32, name: &str) -> Option<Vec3> {
     Some((up.transform_point3(p) - Vec3::new((lo.x + hi.x) / 2.0, (lo.y + hi.y) / 2.0, lo.z)) * scale)
 }
 
+/// The monster in `near` (and the small one in `far`, for far off), `size_ft` along its longest side.
 pub fn load(near: &Path, far: &Path, size_ft: f32) -> Result<(Monster, Monster), String> {
     let bytes = std::fs::read(near).map_err(|e| format!("{}: {e}", near.display()))?;
     let file = hearth_assets::from_bytes(&bytes)?;
@@ -132,6 +134,9 @@ pub fn load(near: &Path, far: &Path, size_ft: f32) -> Result<(Monster, Monster),
         }
     };
     if size_ft < 5.0 && a.side >= 2048 {
+        if !a.glow.is_empty() {
+            a.glow = halved(&a.glow, a.side);
+        }
         (a.skin, a.side) = (halved(&a.skin, a.side), a.side / 2);
     }
     let done = |mut r: Read, into: Mat4, moves: BakedFrames, acts: Vec<(String, usize, f32)>| -> Monster {
@@ -140,7 +145,7 @@ pub fn load(near: &Path, far: &Path, size_ft: f32) -> Result<(Monster, Monster),
             v.normal = into.transform_vector3(v.normal.into()).normalize_or(Vec3::Z).into();
         }
         let round = r.mesh.vertices.iter().map(|v| v.pos[0].abs().max(v.pos[1].abs())).fold(0.0, f32::max);
-        Monster { mesh: r.mesh, skin: r.skin, glow: Vec::new(), side: r.side, moves, stride, pace, tall: (hi.z - lo.z) * scale, round, acts }
+        Monster { mesh: r.mesh, skin: r.skin, glow: r.glow, side: r.side, moves, stride, pace, tall: (hi.z - lo.z) * scale, round, acts }
     };
     Ok((done(a, into[0], moves, acts), done(b, into[1], BakedFrames::default(), Vec::new())))
 }
