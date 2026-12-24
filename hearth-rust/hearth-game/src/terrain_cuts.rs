@@ -489,15 +489,41 @@ impl GroundCuts {
             return None;
         }
         let mut field = vec![0.0f32; nx * ny * nz];
-        for z in 0..nz {
-            for y in 0..ny {
-                for x in 0..nx {
-                    let p = lo + Vec3::new(x as f32, y as f32, z as f32) * cell;
-                    let f = p.z - ground_grid[y * nx + x];
-                    field[(z * ny + y) * nx + x] = self.cuts.iter().fold(f, |f, c| c.apply(f, p));
-                }
+        // a slab at a time on every core, each block of voxels asking only the cuts that come near it (in their order)
+        const BLOCK: usize = 12;
+        let near = cell * 4.0;
+        let reaches: Vec<(Vec3, Vec3)> = self.cuts.iter().map(|c| c.reach()).collect();
+        let slabs: Vec<(usize, &mut [f32])> = field.chunks_mut(nx * ny * BLOCK).enumerate().collect();
+        let todo = std::sync::Mutex::new(slabs);
+        std::thread::scope(|sc| {
+            for _ in 0..std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2) {
+                sc.spawn(|| {
+                    let mut mine: Vec<&CutEdit> = Vec::new();
+                    loop {
+                        let Some((k, slab)) = todo.lock().unwrap().pop() else { return };
+                        let z0 = k * BLOCK;
+                        let zn = slab.len() / (nx * ny);
+                        for by in (0..ny).step_by(BLOCK) {
+                            for bx in (0..nx).step_by(BLOCK) {
+                                let a = lo + Vec3::new(bx as f32, by as f32, z0 as f32) * cell - Vec3::splat(near);
+                                let b = lo + Vec3::new((bx + BLOCK) as f32, (by + BLOCK) as f32, (z0 + BLOCK) as f32) * cell + Vec3::splat(near);
+                                mine.clear();
+                                mine.extend(self.cuts.iter().zip(&reaches).filter(|(_, (l, h))| l.cmple(b).all() && h.cmpge(a).all()).map(|c| c.0));
+                                for z in 0..zn {
+                                    for y in by..(by + BLOCK).min(ny) {
+                                        for x in bx..(bx + BLOCK).min(nx) {
+                                            let p = lo + Vec3::new(x as f32, y as f32, (z0 + z) as f32) * cell;
+                                            let f = p.z - ground_grid[y * nx + x];
+                                            slab[(z * ny + y) * nx + x] = mine.iter().fold(f, |f, c| c.apply(f, p));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
             }
-        }
+        });
         let dist = |p: Vec3| self.field_at(ground, p);
         let (positions, all) = hearth_charmaker::nets(&field, [nx, ny, nz], lo, cell, &dist, 1);
         // drawn: the triangles over the hole (the ground's own mesh draws the rest)

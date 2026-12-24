@@ -27,6 +27,12 @@ pub type NearTrees = Box<dyn Fn(Vec3, &mut Vec<Object>) -> usize>;
 /// (nothing higher can be touched).
 pub type Solids = HashMap<(i32, i32), (Vec<Vec3>, Vec<[u32; 3]>)>;
 const SOLID: f32 = 48.0;
+/// The trees' trunks by the same squares: where each stands and how thick.
+pub type Trunks = HashMap<(i32, i32), Vec<(Vec3, f32)>>;
+
+pub fn square(p: Vec3) -> (i32, i32) {
+    ((p.x / SOLID).floor() as i32, (p.y / SOLID).floor() as i32)
+}
 
 pub fn solids(built: &Built, ground: &(dyn Fn(f64, f64) -> f32 + Sync), stand: &(dyn Fn(f64, f64) -> f32 + Sync)) -> Solids {
     let one = |m: &MeshData| {
@@ -74,6 +80,7 @@ pub fn solids(built: &Built, ground: &(dyn Fn(f64, f64) -> f32 + Sync), stand: &
 /// The solid world round her: the ground and what's built, there where she is and gone behind her.
 struct Footing {
     solids: Solids,
+    trunks: Trunks,
     built: HashMap<(i32, i32), Entity>,
     ground: Option<(Vec3, Entity)>,
 }
@@ -111,10 +118,20 @@ impl Footing {
                 w.despawn(e);
             }
         }
-        let mut near: Vec<(i32, i32)> = (-3..=3).flat_map(|j| (-3..=3).map(move |i| (cx + i, cy + j))).filter(|s| self.solids.contains_key(s) && !self.built.contains_key(s)).collect();
+        let mut near: Vec<(i32, i32)> = (-3..=3).flat_map(|j| (-3..=3).map(move |i| (cx + i, cy + j))).filter(|s| (self.solids.contains_key(s) || self.trunks.contains_key(s)) && !self.built.contains_key(s)).collect();
         near.sort_by_key(|s| (s.0 - cx).pow(2) + (s.1 - cy).pow(2));
         for s in near.into_iter().take(if all { 99 } else { 1 }) {
-            let (vertices, triangles) = self.solids[&s].clone();
+            let (mut vertices, mut triangles) = self.solids.get(&s).cloned().unwrap_or_default();
+            for (at, r) in self.trunks.get(&s).into_iter().flatten() {
+                let n = vertices.len() as u32;
+                for k in 0..6u32 {
+                    let a = k as f32 / 6.0 * std::f32::consts::TAU;
+                    let side = Vec3::new(a.cos(), a.sin(), 0.0) * *r * 1.15;
+                    vertices.extend([*at + side - Vec3::Z * 0.5, *at + side + Vec3::Z * 2.6]);
+                    let (i, j) = (n + k * 2, n + (k + 1) % 6 * 2);
+                    triangles.extend([[i, j, i + 1], [j, j + 1, i + 1]]);
+                }
+            }
             let e = w.spawn_named("built", Transform::default());
             w.insert(e, Body::Fixed);
             w.insert(e, Shape::new(ShapeKind::Mesh { vertices, triangles }));
@@ -237,6 +254,7 @@ struct Play {
     herd: Herd,
     ride: Ride,
     footing: Footing,
+    trip: crate::journey::Journey,
     walker: Entity,
     /// What the camera looks at.
     seen: Entity,
@@ -434,7 +452,7 @@ impl Fight {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn start(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32, scene: Scene, solids: Solids, grower: Grower, near_trees: NearTrees, city: Vec<Block>, mats: Vec<Material>) {
+pub fn start(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32, scene: Scene, (solids, trunks): (Solids, Trunks), grower: Grower, near_trees: NearTrees, city: Vec<Block>, mats: Vec<Material>, trip: crate::journey::Journey) {
     let mut scene = scene;
     let mut folk = folk;
     folk.horde.fights = true;
@@ -449,13 +467,19 @@ pub fn start(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: 
     g.world.insert_resource(hearth_game::FloatingOrigin { on: false, ..Default::default() });
     let w = &mut g.world;
     let mut herd = herd;
-    herd.saddled(at, yaw, &grower);
+    let on_horse = trip.from.as_ref().and_then(|f| f.rides);
+    if let Some(coat) = on_horse {
+        herd.her_own(at, yaw, coat);
+    } else if trip.from.is_none() {
+        herd.saddled(at, yaw, &grower);
+    }
+    let health = trip.from.as_ref().map_or(WHOLE, |f| f.health.clamp(1.0, WHOLE));
     if let Some(i) = w.resource_mut::<Input>() {
         use hearth_game::input::{Control, PadButton};
         i.bind("whistle", Control::Key(winit::keyboard::KeyCode::KeyH));
         i.bind("whistle", Control::Pad(PadButton::Up));
     }
-    let mut footing = Footing { solids, built: HashMap::new(), ground: None };
+    let mut footing = Footing { solids, trunks, built: HashMap::new(), ground: None };
     footing.follow(w, at, &grower, true);
     let walker = w.spawn_named("hero", Transform { translation: at + Vec3::Z * (TALL + 0.1), ..Transform::default() });
     w.insert(walker, Body::Moved);
@@ -488,7 +512,7 @@ pub fn start(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: 
         w.insert_resource(RendererJobs::default());
     }
     w.insert_resource(WholeScene(scene));
-    w.insert_resource(Play { hero, folk, herd, ride: Ride::default(), footing, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health: WHOLE, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 } });
+    w.insert_resource(Play { hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, grower, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 } });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -774,6 +798,13 @@ fn system(w: &mut World) {
     let was_grounded = w.get::<Walker>(p.walker).is_some_and(|k| k.grounded);
     let grounded = was_grounded;
     // drawn between physics' steps: carried on at the speed she's really going, eased to where she really is
+    // over the square's edge: on into the one beside it
+    let (fx, fy) = (feet.x as f64 / crate::FT, feet.y as f64 / crate::FT);
+    if fx.abs().max(fy.abs()) > crate::planet::HALF - 55.0 && p.trip.goes_on(fx, fy) && std::env::var("PLAY").is_ok() {
+        // (well over, so it's the square beside she comes out in)
+        let over = |v: f64| if v.abs() > crate::planet::HALF - 60.0 { v.signum() * (crate::planet::HALF + 95.0) } else { v };
+        p.trip.go(over(fx), over(fy), p.yaw, p.herd.ridden.map(|k| p.herd.at(k).0.coat), p.fight.health);
+    }
     let was = p.at;
     let ease = 1.0 - (-dt * 22.0).exp();
     p.at.x += (feet.x - p.at.x) * ease;

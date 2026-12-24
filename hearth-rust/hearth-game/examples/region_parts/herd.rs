@@ -89,8 +89,8 @@ pub struct Herd {
 }
 
 /// A square of country with its own animals (metres), and how many squares out they're there.
-const SQUARE: f32 = 100.0;
-const OUT: i32 = 3;
+const SQUARE: f32 = 72.0;
+const OUT: i32 = 4;
 
 impl Herd {
     pub fn gather(r: &mut Renderer, dir: &std::path::Path) -> Herd {
@@ -137,6 +137,15 @@ impl Herd {
             if n == 0 {
                 self.hers = Some(i);
             }
+        }
+    }
+
+    /// The horse she came on, and she's on it.
+    pub fn her_own(&mut self, at: Vec3, yaw: f32, coat: usize) {
+        if let Some(k) = self.kind("horse") {
+            let i = self.add(k, at, yaw, Mild, 90.0);
+            (self.all[i].c.tack, self.all[i].c.coat) = (true, coat);
+            self.mount(i);
         }
     }
 

@@ -24,6 +24,10 @@ mod monsters;
 mod herd;
 #[path = "region_parts/plants.rs"]
 mod plants;
+#[path = "region_parts/planet.rs"]
+mod planet;
+#[path = "region_parts/journey.rs"]
+mod journey;
 
 const FT: f64 = 0.3048;
 const R_M: f64 = 6_371_000.0;
@@ -2535,6 +2539,9 @@ pub(crate) fn tuft_mesh(n: [f32; 3]) -> MeshData {
 
 fn main() {
     // PLAY=1: walk it yourself, in a window. PLAY_TEST=folder: the same with nobody at the controls, for pictures.
+    // (nothing here is ray traced: without it the graphics card needn't keep a second copy of every mesh)
+    // SAFETY: nothing else is running yet.
+    unsafe { std::env::set_var("HEARTH_NO_RAY_TRACING", "1") };
     if let Ok(dir) = std::env::var("PLAY_TEST") {
         play::test(std::path::Path::new(&dir));
     } else if std::env::var("PLAY").is_ok() {
@@ -2549,13 +2556,16 @@ fn main() {
 }
 
 /// Builds the region and draws its views, or with a `game` sets it up to be walked in.
-fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>) {
+fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>) {
     let args: Vec<String> = std::env::args().collect();
-    let path = std::path::PathBuf::from(args.get(1).expect("the region's file"));
+    // (the region's file, or any spot of the planet: `journey`)
+    let trip = journey::Journey::open(args.get(1).expect("the region's file"));
+    let path = trip.file.clone();
     let out = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| "region".into()));
     std::fs::create_dir_all(&out).expect("the pictures' folder");
     let (w, ht) = std::env::var("SIZE").ok().and_then(|v| v.split_once('x').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).unwrap_or((1920u32, 1080u32));
     let t0 = std::time::Instant::now();
+    let mut cover = given.as_mut().filter(|_| game.is_some()).and_then(|r| journey::Cover::new(r, &path));
     // (what loading has finished with goes back to the PC as it goes, not all at the end)
     let loading = std::sync::Arc::new(());
     {
@@ -2771,6 +2781,9 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
     let near_tex = r.add_texture(&picture(half, 2048), 2048, 2048).expect("near ground");
     let far_tex = r.add_texture(&picture(far_half, 2048), 2048, 2048).expect("far ground");
     eprintln!("ground pictures ({:.0} s)", t0.elapsed().as_secs_f32());
+    if let Some(c) = &mut cover {
+        c.show(r, 0.36);
+    }
     r.set_virtual_texture(ground.clone(), hearth_render::vt::VtArea { min: glam::Vec2::splat(-half as f32), size: glam::Vec2::splat(2.0 * half as f32) });
     let shade = Some([0.62, 0.68, 0.86]);
     let mut near_mat = Material { texture: Some(near_tex), virtual_texture: true, shade, ..toon([1.0, 1.0, 1.0]) };
@@ -3718,6 +3731,9 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         eprintln!("the market: {} stalls, {} triangles of goods in {} colours", stall_lights.len(), goods.0.values().map(|m| m.indices.len() / 3).sum::<usize>(), goods.0.len());
     }
     eprintln!("{house_count} houses, {bridges} bridges ({:.0} s, {:.1} GB)", t0.elapsed().as_secs_f32(), rss());
+    if let Some(c) = &mut cover {
+        c.show(r, 0.42);
+    }
     if !paving.indices.is_empty() {
         let pic = r.add_texture(&setts_picture(1024), 1024, 1024).unwrap();
         let mesh = r.add_mesh(&paving).unwrap();
@@ -4041,6 +4057,9 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         }
     }
     eprintln!("{} trees, {} hedge bushes ({:.0} s)", trees.len(), hedges.len(), t0.elapsed().as_secs_f32());
+    if let Some(c) = &mut cover {
+        c.show(r, 0.52);
+    }
     // the elves' giant trees in their towns: ring platforms up the trunk, a stair winding up to the first, walkways
     // across to the neighbours
     if lk.elven {
@@ -4145,6 +4164,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
     }
     // near broadleaf trees: the full anime trees (bark, dark cores, painted leaf clumps)
     let leaf_tex = r.add_texture(&hearth_game::anime_trees::leaf_picture(256), 256, 256).unwrap();
+    let bark_tex = r.add_texture(&hearth_game::anime_trees::bark_picture(512), 512, 512).unwrap();
     // the hedges: leafy bushes (three kinds), plain mounds far off
     if !hedges.is_empty() {
         for k in 0..3usize {
@@ -4187,7 +4207,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             let set = r.add_instances(&places).unwrap();
             let leaf = |c: [f32; 3], shade: [f32; 3]| Material { texture: Some(leaf_tex), alpha_cutoff: 0.5, double_sided: true, shade: Some(shade), ..toon(c) };
             for (m, material) in [
-                (&t.bark, Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) }),
+                (&t.bark, Material { texture: Some(bark_tex), shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) }),
                 (&t.cores, Material { shade: Some([0.55, 0.65, 0.85]), ..toon(lk.leaf_dark) }),
                 (&t.leaves, leaf(lk.leaf[k % 3], [0.18, 0.32, 0.58])),
                 (&t.shadow_leaves, leaf(lk.leaf_dark, [0.6, 0.7, 0.85])),
@@ -4853,6 +4873,13 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         eye.z = eye.z.max(stand(eye.x as f64, eye.y as f64) + 0.5);
         (eye, p + ahead * 7.0 + left * 0.5 + Vec3::Z * 1.75)
     };
+    // their trunks, to bump into
+    let mut trunks: play::Trunks = HashMap::new();
+    if game.is_some() {
+        for t in trees.iter().filter(|t| t.size > 2.0) {
+            trunks.entry(play::square(t.p)).or_default().push((t.p, if t.palm { 0.22 } else { t.size * 0.036 }));
+        }
+    }
     // the trees near an eye, whole (bark, leaves, flecks); further off they're the instanced crowns
     let near_trees = {
         let (variants, lk) = (variants.clone(), lk.clone());
@@ -4866,7 +4893,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             let tr = Mat4::from_scale_rotation_translation(Vec3::splat(t.size), Quat::from_rotation_z(t.k as f32 * 1.7), t.p);
             let lit = if t.blood { lk.blood } else { lk.leaf[t.k % 3] };
             let sh = Some([0.18, 0.32, 0.58]);
-            out.push(Object { mesh: bark, transform: tr, material: Material { shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) } });
+            out.push(Object { mesh: bark, transform: tr, material: Material { texture: Some(bark_tex), shade: Some([0.62, 0.52, 0.48]), ..toon(lk.trunk) } });
             if t.dead {
                 near += 1;
                 continue;
@@ -4886,6 +4913,9 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         eprintln!("{} is dressed ({:.0} s)", c.name, t0.elapsed().as_secs_f32());
         h
     });
+    if let Some(c) = &mut cover {
+        c.show(r, 0.6);
+    }
     // Every town's people: counted from its homes, as many out as the hour has. A castle's household besides: a great
     // palace has some 420 living in it (the watch, the court, the kitchens and stables), a hold or a keep 90 to its size.
     let mut folk = people::People::default();
@@ -5006,7 +5036,7 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
         }).collect();
         match people::People::gather(&mut r, &f, &land.f.continent, &hearth_game::folk::land(&land.f.continent, &land.f.name), land.towns.first().map(|t| t.seed).unwrap_or(1), &standing, std::mem::take(&mut rounds), streets, &strollers, &strangers, &known) {
             Ok(p) => {
-                eprintln!("{} people are out ({:.0} s)", p.count(), t0.elapsed().as_secs_f32());
+                eprintln!("{} people are out ({:.0} s, {:.1} GB)", p.count(), t0.elapsed().as_secs_f32(), rss());
                 folk = p;
             }
             Err(e) => eprintln!("no townspeople: {e}"),
@@ -5294,8 +5324,11 @@ fn region(given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::Game>
             let was = rss();
             let gone = r.keep_no_copies();
             eprintln!("memory: {was:.1} GB; {:.1} GB of second copies let go: {:.1} GB", gone as f64 / 1e9, rss());
+            eprintln!("on the graphics card: {}", r.holds());
             let herd = herd::Herd::gather(&mut r, &path.parent().unwrap_or(std::path::Path::new(".")).join("animals"));
-            play::start(g, h, herd, std::mem::take(&mut folk), at, yaw, scene, solids, grower, Box::new(near_trees), city, plant_mats);
+            // (come over from the square before: on from there)
+            let (at, yaw) = trip.from.as_ref().map_or((at, yaw), |f| { let (x, y) = (f.at[0] * FT, f.at[1] * FT); (Vec3::new(x as f32, y as f32, on_foot(x, y)), f.yaw) });
+            play::start(g, h, herd, std::mem::take(&mut folk), at, yaw, scene, (solids, trunks), grower, Box::new(near_trees), city, plant_mats, trip);
             return;
         }
         // CLIP=frames,fps[,dx,dy,dz]: a clip instead of a still: <out>/<view>/0000.png ..., the scene's time running

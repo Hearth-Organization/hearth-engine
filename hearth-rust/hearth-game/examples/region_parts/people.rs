@@ -330,7 +330,7 @@ impl People {
         let next = std::sync::atomic::AtomicUsize::new(0);
         let made: Vec<std::sync::Mutex<Option<Result<Made, String>>>> = jobs.iter().map(|_| Default::default()).collect();
         std::thread::scope(|s| {
-            for _ in 0..std::thread::available_parallelism().map(|n| n.get().min(12)).unwrap_or(4) {
+            for _ in 0..std::thread::available_parallelism().map(|n| n.get().min(7)).unwrap_or(4) {
                 s.spawn(|| {
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

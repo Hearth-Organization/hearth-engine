@@ -2080,6 +2080,22 @@ impl Renderer {
         self.add_texture_as(rgba, width, height, None)
     }
 
+    /// What it holds on the graphics card, in words: meshes and pictures, how many and how much.
+    pub fn holds(&self) -> String {
+        let gb = |b: u64| b as f64 / 1e9;
+        let meshes: u64 = self.meshes.values().map(|m| m.vertices.size() + m.indices.size() + m.skin.size()).sum();
+        let mut pictures = 0u64;
+        let mut big: std::collections::BTreeMap<u32, (u32, u64)> = Default::default();
+        for v in self.textures.values() {
+            let t = v.texture();
+            let b: u64 = (0..t.mip_level_count()).map(|k| (t.width() >> k).max(1) as u64 * (t.height() >> k).max(1) as u64 * t.depth_or_array_layers() as u64).sum::<u64>() * 4;
+            pictures += b;
+            let e = big.entry(t.width().max(t.height())).or_default();
+            (e.0, e.1) = (e.0 + 1, e.1 + b);
+        }
+        format!("{} meshes {:.2} GB, {} pictures {:.2} GB ({})", self.meshes.len(), gb(meshes), self.textures.len(), gb(pictures), big.iter().rev().map(|(s, (n, b))| format!("{n} of {s}: {:.2}", gb(*b))).collect::<Vec<_>>().join(", "))
+    }
+
     /// A texture of data, not colours: a normal map, or a rough-and-metal map.
     pub fn add_data_texture(&mut self, rgba: &[u8], width: u32, height: u32, kind: DataKind) -> Result<TextureId, String> {
         self.add_texture_as(rgba, width, height, Some(kind))

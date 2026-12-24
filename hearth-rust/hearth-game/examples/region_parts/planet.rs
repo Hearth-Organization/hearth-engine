@@ -476,7 +476,7 @@ impl Planet {
     /// The square a spot is in.
     pub fn square_at(&self, lat: f64, lon: f64) -> Square {
         let (row, col) = self.row_col(self.cell_at([lat, lon]));
-        Square { continent: self.whose([lat, lon]), row, col }
+        Square { continent: self.whose(self.mid(self.start[row as usize] + col as usize)), row, col }
     }
     /// A square's middle: latitude and longitude.
     pub fn middle(&self, s: Square) -> (f64, f64) {
@@ -614,16 +614,17 @@ impl Planet {
         let d = self.drawn(p);
         let mut l = (d - 0.5) * 14_000.0;
         if d > 0.002 && d < 0.998 {
-            l += (noise(p, 15_000.0, 301, 3) - 0.5) * 6400.0 + (noise(p, 3600.0, 307, 2) - 0.5) * 1300.0;
+            l += (noise(p, 15_000.0, 301, 3) - 0.5) * 6400.0 + (noise(p, 4300.0, 307, 3) - 0.5) * 2600.0;
         }
         for (line, wide, b) in &self.sounds {
             if p[0] < b[0] - 0.4 || p[0] > b[1] + 0.4 || p[1] < b[2] - 0.8 || p[1] > b[3] + 0.8 {
                 continue;
             }
-            let (d, k, t) = off_line(p, line);
+            // (winding, not a canal)
+            let (d, k, t) = off_line(step(p, [(noise(p, 60_000.0, 315, 2) - 0.5) * 46_000.0 * smooth(20_000.0, 90_000.0, far(p, line[0])), (noise(p, 60_000.0, 317, 2) - 0.5) * 46_000.0 * smooth(20_000.0, 90_000.0, far(p, line[0]))]), line);
             let w = lerp(wide[k], wide[k + 1], t);
             if d < w * 1.4 + 9000.0 {
-                l = l.min(d - w * (0.72 + 0.56 * noise(p, 26_000.0, 311, 3)) + (noise(p, 5200.0, 313, 3) - 0.5) * 2600.0);
+                l = l.min(d - w * (0.72 + 0.56 * noise(p, 26_000.0, 311, 3)) + (noise(p, 6500.0, 313, 3) - 0.5) * 5200.0);
             }
         }
         l
@@ -647,7 +648,9 @@ impl Planet {
         }
         let c = [q[0].clamp(-HALF, HALF), q[1].clamp(-HALF, HALF)];
         let own = if h.coast.is_empty() { 7000.0 } else { h.coast.iter().map(|r| inside_by(c[0], c[1], r)).fold(f64::MIN, f64::max).clamp(-7000.0, 7000.0) };
-        lerp(own, l.clamp(-7000.0, 7000.0), smooth(0.0, 15_000.0, out))
+        let t = smooth(0.0, 15_000.0, out);
+        let rough = if h.coast.is_empty() { 0.0 } else { 4.0 * t * (1.0 - t) * ((noise(p, 8000.0, 321, 3) - 0.5) * 7000.0) };
+        lerp(own, l.clamp(-7000.0, 7000.0), t) + rough
     }
     /// The even height of the land (feet above the sea): the map's, smooth from square to square.
     pub fn lift(&self, lat: f64, lon: f64) -> f64 {
@@ -1249,8 +1252,8 @@ impl Planet {
         let mut down = vec![0u8; total];
         let key = |h: f32| (h as usize).min(20_000);
         for j in self.joins.iter().filter(|j| j.enters && !j.lava && land[j.cell]) {
+            // (closed until the rest has found its way to the sea: what leaves a region must never come round to it again)
             down[j.cell] = 255;
-            wait[key(high[j.cell])].push(j.cell as u32);
         }
         for c in self.by_hand.keys() {
             down[*c] = 254;
@@ -1295,6 +1298,54 @@ impl Planet {
             }
         }
         self.down = down;
+        let mut on: HashSet<usize> = HashSet::new();
+        for j in self.joins.iter().filter(|j| !j.enters && !j.lava) {
+            let mut c = j.cell;
+            while on.insert(c) {
+                match self.runs_to(c) { Some(d) if land[d] => c = d, _ => break }
+            }
+        }
+        // the water that comes into a region: the land behind its square, away from the region
+        for k in 0..self.joins.len() {
+            let j = &self.joins[k];
+            if !j.enters || j.lava {
+                continue;
+            }
+            let (b, n) = self.beside(j.cell);
+            let up = b[..n].iter().copied().filter(|q| land[*q] && !on.contains(q) && self.down[*q] != 254 && self.down[*q] != 255).max_by(|p, q| {
+                let on = |c: usize| { let d = unit(off(j.at, self.mid(c))); d[0] * j.dir[0] + d[1] * j.dir[1] };
+                on(*p).total_cmp(&on(*q))
+            });
+            if let Some(q) = up {
+                let (b, n) = self.beside(q);
+                let cell = j.cell;
+                if let Some(i) = b[..n].iter().position(|x| *x == cell) {
+                    self.down[q] = i as u8 + 1;
+                }
+            }
+        }
+        // a named bridge stands over a river, not at its spring: some land above it drains to it
+        for first in &bridged {
+            let mut c = *first;
+            for _ in 0..4 {
+                let (b, n) = self.beside(c);
+                if let Some(up) = b[..n].iter().copied().find(|q| land[*q] && self.runs_to(*q) == Some(c)) {
+                    c = up;
+                    continue;
+                }
+                let (mut below, mut d) = (HashSet::new(), c);
+                while below.insert(d) {
+                    match self.runs_to(d) { Some(e) if land[e] => d = e, _ => break }
+                }
+                let on = self.runs_to(c).map(|d| off(self.mid(d), self.mid(c))).unwrap_or([1.0, 0.0]);
+                let free = b[..n].iter().copied().filter(|q| land[*q] && !below.contains(q) && self.down[*q] < 15 && !self.near_hand.contains_key(q) && !drawn.contains(q));
+                let Some(q) = free.max_by(|p, q| { let k = |x: usize| { let d = unit(off(self.mid(c), self.mid(x))); d[0] * on[0] + d[1] * on[1] }; k(*p).total_cmp(&k(*q)) }) else { break };
+                let (b, n) = self.beside(q);
+                let Some(i) = b[..n].iter().position(|x| *x == c) else { break };
+                self.down[q] = i as u8 + 1;
+                c = q;
+            }
+        }
         // rain runs together on its way down, and cuts its valleys
         for c in 0..total {
             if land[c] {
@@ -1332,6 +1383,26 @@ impl Planet {
                 }
                 let (b, n) = self.beside(c);
                 up.extend(b[..n].iter().copied().filter(|q| land[*q] && self.runs_to(*q) == Some(c)));
+            }
+        }
+        for first in &bridged {
+            let mut c = *first;
+            for k in 0..5 {
+                self.flow[c] = self.flow[c].max(7.0 * (1.0 - k as f32 / 5.5));
+                let (b, n) = self.beside(c);
+                let Some(up) = b[..n].iter().copied().filter(|q| land[*q] && self.runs_to(*q) == Some(c)).max_by(|p, q| self.flow[*p].total_cmp(&self.flow[*q]).then(p.cmp(q))) else { break };
+                c = up;
+            }
+        }
+        // and no less: a river too small for it has springs enough on the way
+        for j in self.joins.iter().filter(|j| j.enters && !j.lava) {
+            let need = flow_for(j.width);
+            let mut c = j.cell;
+            for k in 0..14 {
+                self.flow[c] = self.flow[c].max(need * (1.0 - k as f32 / 14.0).powi(2));
+                let (b, n) = self.beside(c);
+                let Some(up) = b[..n].iter().copied().filter(|q| land[*q] && self.runs_to(*q) == Some(c)).max_by(|p, q| self.flow[*p].total_cmp(&self.flow[*q]).then(p.cmp(q))) else { break };
+                c = up;
             }
         }
         for c in 0..total {
@@ -1576,7 +1647,7 @@ impl<'a> Near<'a> {
         self.land(p) > r + 60.0 && self.river(p, r + 60.0) >= r + 40.0 && self.lake(p, r + 60.0) >= r + 40.0 && self.hand(p) > r + 200.0
     }
     fn level(&self, p: At, r: f64) -> bool {
-        self.rises.iter().all(|h| h.high < 200.0 || off_line(p, &h.line).0 > r + h.wide * if h.high > 600.0 { 0.8 } else { 0.5 })
+        self.rises.iter().all(|h| h.high < 200.0 || (h.sharp == 0.0 && !h.mesa && h.high < 500.0) || off_line(p, &h.line).0 > r + h.wide * if h.high > 600.0 { 0.8 } else { 0.5 })
     }
 
     // -------------------------------------------------------------------------------------------- rivers
@@ -1683,9 +1754,6 @@ impl<'a> Near<'a> {
                 continue;
             };
             line.iter_mut().for_each(|p| *p = self.wander(*p));
-            if let Some(j) = enters.filter(|_| down.is_none()) {
-                line.push(j.inside);
-            }
             if down.is_some_and(|d| pl.band[d] == 255) {
                 // out into the sea, however far off the shore is
                 let mut p = line[line.len() - 1];
@@ -1704,12 +1772,30 @@ impl<'a> Near<'a> {
                     line.truncate(k + 1);
                 }
             }
-            let line = fewer(&self.round_towns(line, end.max(start)), 22.0);
+            // (round a region built by hand, never through it)
+            if enters.is_none() || down.is_some() {
+                for p in line.iter_mut() {
+                    if let Some((h, q, _)) = pl.hand_near(*p) {
+                        // (by a square with its corners well rounded, so it doesn't turn like a wall)
+                        let m = (q[0].powi(4) + q[1].powi(4)).powf(0.25).max(1.0);
+                        if m < HALF * 1.55 {
+                            let k = lerp(HALF * 1.28, HALF * 1.55, m / (HALF * 1.55)) / m;
+                            let to = pl.spot(h.square, q[0] * k, q[1] * k);
+                            *p = [to.0, to.1];
+                        }
+                    }
+                }
+            }
+            let mut line = fewer(&self.round_towns(line, end.max(start)), 22.0);
+            if let Some(j) = enters.filter(|_| down.is_none()) {
+                line.push(j.inside);
+            }
             if line.len() > 1 {
                 // (on the lava fields what runs isn't water)
-                let lava = pl.band_of(c).name.contains("lava");
+                let molten = |c: usize| pl.band_of(c).name.contains("lava") && !pl.near_hand.contains_key(&c);
+                let lava = molten(c);
                 let wide = if lava { [start.min(170.0), end.min(170.0)] } else { [start, end] };
-                let next = next.filter(|n| pl.band_of(n.1).name.contains("lava") == lava);
+                let next = next.filter(|n| molten(n.1) == lava);
                 reaches.push(Reach { id: (0, c), next, b: bounds(&line), line, wide, high: [pl.water[c] as f64, last], lava, name: self.stem(c) });
             }
         }
@@ -1717,7 +1803,7 @@ impl<'a> Near<'a> {
         for k in joins {
             let j = &pl.joins[k];
             if j.lava {
-                let mut line = vec![j.inside, j.at];
+                let mut line = vec![j.at];
                 let mut p = j.at;
                 let mut turn = j.dir[1].atan2(j.dir[0]);
                 let key = mix(k as u64, 5);
@@ -1730,7 +1816,8 @@ impl<'a> Near<'a> {
                     line.push(p);
                     turn = j.dir[1].atan2(j.dir[0]) + (noise1(i as f64 / 5.0, key) - 0.5) * if i < 2 { 0.1 } else { 1.7 };
                 }
-                let line = fewer(&self.round_towns(line, j.width), 22.0);
+                let mut line = fewer(&self.round_towns(line, j.width), 22.0);
+                line.insert(0, j.inside);
                 let high = pl.hands[j.hand].base + j.level;
                 reaches.push(Reach { id: (1, k), next: None, b: bounds(&line), line, wide: [j.width, j.width * if j.enters { 0.3 } else { 0.6 }], high: [high, high], lava: true, name: mix(j.hand as u64, 17) });
             } else if !j.enters && shown(j.cell) {
@@ -1738,8 +1825,8 @@ impl<'a> Near<'a> {
                 let on = pl.runs_to(j.cell).map(|d| meet(self, d)).unwrap_or(b);
                 let mut line = curve(j.at, b, half(j.dir, 9000.0), half(off(j.at, on), 0.5), 40);
                 line.iter_mut().skip(1).for_each(|p| *p = self.wander(*p));
+                let mut line = fewer(&self.round_towns(line, j.width), 22.0);
                 line.insert(0, j.inside);
-                let line = fewer(&self.round_towns(line, j.width), 22.0);
                 reaches.push(Reach { id: (2, k), next: Some((0, j.cell)), b: bounds(&line), line, wide: [j.width, wide_for(pl.flow[j.cell])], high: [pl.hands[j.hand].base + j.level, pl.water[j.cell] as f64], lava: false, name: self.stem(j.cell) });
             }
         }
@@ -2023,12 +2110,15 @@ impl Near<'_> {
                 }
             }
             // broken where a road, a river, a town or the sea needs the room: that's a pass, a gap, a headland
-            let name = high_name(b.land, key, mesa);
+            let name = high_name(b.land, key, mesa, b.hills[1] < 500.0);
             let mut run: Vec<At> = Vec::new();
             let mut low: f64 = f64::MAX;
             for i in 0..=line.len() {
                 let ok = line.get(i).copied().filter(|p| {
-                    self.road(*p).0 > wide * 0.8 + 500.0 && self.river(*p, wide * 0.5 + 200.0) >= wide * 0.5 + 200.0 && self.stop(*p).0 > wide * 0.95 + 500.0 && self.mark(*p) > wide * 0.8
+                    // (a road climbs over a low green down, never over a crag)
+                    let soft = b.hills[1] < 500.0 && !mesa;
+                    let bank = wide * if soft { 0.38 } else { 0.5 } + 200.0;
+                    (soft || self.road(*p).0 > wide * 0.8 + 500.0) && self.river(*p, bank) >= bank && self.stop(*p).0 > wide * if soft { 0.6 } else { 0.95 } + 500.0 && self.mark(*p) > wide * 0.8
                         && self.land(*p) > wide * 0.3 && self.lake(*p, wide * 0.7) >= wide * 0.7 && self.hand(*p) > wide * 1.3 + 600.0
                 });
                 if let Some(p) = ok {
@@ -2038,8 +2128,8 @@ impl Near<'_> {
                 }
                 if run.len() > 2 {
                     // (a shorter one stands lower)
-                    let k = (run.len() as f64 / 7.0).min(1.0).sqrt() * smooth(0.4, 2.2, low).max(0.45);
-                    rises.push(Rise { line: std::mem::take(&mut run), high: high * k, wide: wide * (0.6 + 0.4 * k), sharp: if mesa { 0.75 } else if b.hills[1] < 500.0 { 0.0 } else { b.sharp }, mesa, name: name.clone() });
+                    let k = (run.len() as f64 / 7.0).min(1.0).sqrt() * if b.hills[1] < 500.0 && !mesa { 1.0 } else { smooth(0.4, 2.2, low).max(0.45) };
+                    rises.push(Rise { line: fewer(&std::mem::take(&mut run), 170.0), high: high * k, wide: wide * (0.6 + 0.4 * k), sharp: if mesa { 0.75 } else if b.hills[1] < 500.0 { 0.0 } else { b.sharp }, mesa, name: name.clone() });
                 }
                 run.clear();
                 low = f64::MAX;
@@ -2332,7 +2422,7 @@ fn water_name(land: u8, key: u64, what: &str) -> String {
     let n = format!("{}{}", pick(a, key, 201), pick(b, key, 202));
     match what { "lake" => format!("{n} Mere"), "pond" => format!("{n} Pool"), _ => format!("the {n}") }
 }
-fn high_name(land: u8, key: u64, mesa: bool) -> String {
+fn high_name(land: u8, key: u64, mesa: bool, low: bool) -> String {
     let a: &[&str] = match land {
         MORDESSA => &["Fang", "Cinder", "Gallows", "Black", "Broken", "Howling", "Ember", "Thorn"],
         SAHRUN => &["Red", "Copper", "Lion", "Burnt", "Amber", "Vulture", "Sunstruck", "Jackal"],
@@ -2342,7 +2432,7 @@ fn high_name(land: u8, key: u64, mesa: bool) -> String {
         AURELAN => &["Eagle", "Wind", "Horse", "Gold", "Sky", "Hawk", "Banner", "Saddle"],
         _ => &["Raven", "Shepherd", "Crown", "Bracken", "Stag", "Gorse", "Barley", "Kestrel", "Long", "Fox"],
     };
-    let b: &[&str] = if mesa { &["Tables", "Steps", "Benches", "Bluffs"] } else { &["Fells", "Ridge", "Heights", "Crags", "Downs", "Edge"] };
+    let b: &[&str] = if mesa { &["Tables", "Steps", "Benches", "Bluffs"] } else if low { &["Downs", "Wolds", "Rise", "Hills", "Bank", "Hump"] } else { &["Fells", "Ridge", "Heights", "Crags", "Teeth", "Edge"] };
     format!("the {} {}", pick(a, key, 211), pick(b, key, 212))
 }
 
@@ -2898,16 +2988,22 @@ impl Near<'_> {
                 continue;
             }
             for (kind, other) in [(w.kind, 1.0), (w.also, -1.0)].into_iter().take(if w.also == w.kind { 1 } else { 2 }) {
-            for r in outlines(&grid, &grid, &|x, y| {
+            // (in nine pieces that overlap a little: region_view tries every point against each outline whose box it's in)
+            for r in (0..9).flat_map(|t| outlines(&grid[t % 3 * 12..(t % 3 * 12 + 14).min(grid.len())], &grid[t / 3 * 12..(t / 3 * 12 + 14).min(grid.len())], &|x, y| {
                 let p = self.at(x, y);
                 let n = noise(p, 8200.0, 861, 4) * 0.62 + noise(p, 46_000.0, 867, 2) * 0.38;
                 // (the land along a great road is more cleared than not)
                 let open = 0.07 * (1.0 - smooth(1200.0, 7000.0, self.road(p).0));
                 let mut own = ((n - 0.5 - open + (w.wood - 0.5) * 0.34) * 20_000.0).min(holds(p, *b));
+                if land == SAHRUN && w.name.contains("river") {
+                    // (green keeps to the water)
+                    own = own.max(1500.0 * noise(p, 5200.0, 879, 2) - 150.0 - self.river(p, 2500.0)).min(holds(p, *b));
+                }
                 if w.also != w.kind {
                     own = own.min(other * (0.60 - noise(p, 12_000.0, 877, 3)) * 20_000.0);
                 }
-                let mut v = from_hand(p, own, &|h| h.woods.iter().map(|w| &w.0).collect(), 8000.0);
+                // (round a region built by hand its own woods come first, below)
+                let mut v = own.min((self.hand(p) - 3200.0) * 0.8 + (noise(p, 5000.0, 873, 2) - 0.5) * 4000.0);
                 v = v.min(self.stop(p).0 - 180.0).min(self.land(p) - 260.0);
                 for (ring, _) in &fields {
                     if v > 0.0 {
@@ -2915,13 +3011,26 @@ impl Near<'_> {
                     }
                 }
                 v
-            }, 1400.0, 130.0, 900.0) {
+            }, 600.0, 130.0, 900.0)) {
                 woods.push(json!({"name": if kind == "jungle" { "the jungle" } else { "the wood" }, "outline": round(&r), "kind": kind, "density": (w.close * 100.0).round() / 100.0}));
             }
             }
         }
+        for h in pl.hands.iter().filter(|h| far(mid, h.mid) < SIDE * 1.6) {
+            for (ring, kind, close) in &h.woods {
+                for r in outlines(&grid, &grid, &|x, y| {
+                    let p = self.at(x, y);
+                    let q = pl.feet(h.square, p[0], p[1]);
+                    let out = (q.0.abs() - HALF).max(0.0).hypot((q.1.abs() - HALF).max(0.0));
+                    let v = inside_by(q.0.clamp(-HALF, HALF), q.1.clamp(-HALF, HALF), ring).min(3000.0) - out * (0.05 + 0.75 * noise(p, 5600.0, 875, 2));
+                    v.min(self.land(p) - 200.0)
+                }, 900.0, 130.0, 900.0) {
+                    woods.push(json!({"name": "the wood", "outline": round(&r), "kind": kind, "density": close}));
+                }
+            }
+        }
         woods.sort_by_key(|w| std::cmp::Reverse(w["outline"].as_array().map(|a| a.len()).unwrap_or(0)));
-        woods.truncate(40);
+        woods.truncate(240);
         let mut farmland: Vec<Value> = fields.iter().filter(|f| boxed(&f.0, OVER)).map(|(r, f)| json!({"name": f.name, "outline": round(r), "kind": f.kind, "density": f.size.round(), "angle": f.angle})).collect();
         // the fields of a region built by hand run on a little over its edge
         for h in pl.hands.iter().filter(|h| far(mid, h.mid) < SIDE * 1.6) {
@@ -3119,7 +3228,7 @@ impl Near<'_> {
             let way = &self.pl.roads[st.road];
             let m = st.mile + (st.r + 260.0) / MILE * if rnd(key, 2) < 0.5 { 1.0 } else { -1.0 };
             let d = way.way(m);
-            let Some(q) = [90.0, -90.0].iter().map(|e| step(way.point(m), [-d[1] * e, d[0] * e])).find(|q| self.mine(*q, 100.0) && self.dry(*q, 40.0) && s.free(*q, 50.0)) else { continue };
+            let Some(q) = [90.0, -90.0].iter().map(|e| step(way.point(m), [-d[1] * e, d[0] * e])).find(|q| self.mine(*q, 100.0) && self.dry(*q, 40.0) && s.free(*q, 50.0) && self.tracks.iter().all(|t| off_line(*q, &t.line).0 > 45.0)) else { continue };
             let (kind, trade, says): (&str, &str, [&str; 2]) = [
                 ("cabbages", "carter", ["Mind the wheel. It has opinions about hills.", "I only stopped to tie a boot. That was Tuesday."]),
                 ("noodle-cart", "cook", ["One bowl is a meal. Two is a decision.", "The secret is the broth. The other secret is I forgot the first one."]),
@@ -3217,5 +3326,396 @@ impl Near<'_> {
             out.push(json!({"name": format!("known-{}", k + 1), "lair": l["name"], "eye": [-2.5, -11, 5.4], "look": [0, 0, 3.6], "fov": 40}));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde::Deserialize;
+    use std::path::PathBuf;
+    use std::sync::OnceLock;
+
+    /// The world's folder and height map: PLANET_WORLD and PLANET_HEIGHTS, or beside the engine.
+    fn planet() -> &'static Planet {
+        static PLANET: OnceLock<Planet> = OnceLock::new();
+        PLANET.get_or_init(open)
+    }
+    fn open() -> Planet {
+        let near = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../neverdeep");
+        let world = std::env::var("PLANET_WORLD").map(PathBuf::from).unwrap_or(near.join("data/world"));
+        let heights = std::env::var("PLANET_HEIGHTS").map(PathBuf::from).unwrap_or(near.join("heights.bin"));
+        Planet::open(&world, &heights).expect("the world (PLANET_WORLD, PLANET_HEIGHTS say where)")
+    }
+    /// Some land squares, always the same: half anywhere, half where a road's places are.
+    fn some(n: usize, salt: u64) -> Vec<Square> {
+        let pl = planet();
+        let total = pl.band.len() as f64;
+        let mut out = Vec::new();
+        let mut k = 0;
+        while out.len() < n {
+            k += 1;
+            let c = if k % 2 == 0 { (rnd(salt, k) * total) as usize } else { pl.cell_at(pl.stops[(rnd(salt, k) * pl.stops.len() as f64) as usize].at) };
+            let m = pl.mid(c);
+            let s = pl.square_at(m[0], m[1]);
+            if pl.is_land(s) && pl.by_hand(s).is_none() {
+                out.push(s);
+            }
+        }
+        out
+    }
+    /// Where a file's lines cross one of its edges (feet along it), with what each is.
+    fn crossings(v: &Value, side: usize, at: f64) -> Vec<(&'static str, f64)> {
+        let mut out = Vec::new();
+        let mut line = |what: &'static str, l: &[Ft]| {
+            for w in l.windows(2) {
+                let (a, b) = (w[0], w[1]);
+                if (a[side] > at) != (b[side] > at) {
+                    let q = lerp(a[1 - side], b[1 - side], (at - a[side]) / (b[side] - a[side]));
+                    if q.abs() < HALF {
+                        out.push((what, q));
+                    }
+                }
+            }
+        };
+        for r in list(v, "roads") {
+            line("road", &pairs(&r["points"]));
+        }
+        for r in list(v, "rivers") {
+            line(if r["lava"] == true { "lava" } else { "river" }, &pairs(&r["points"]));
+        }
+        for c in std::iter::once(&v["coast"]).chain(list(v, "islands")).filter(|c| c.is_object()) {
+            let mut l = pairs(&c["outline"]);
+            l.extend(l.first().copied());
+            line("coast", &l);
+        }
+        out
+    }
+    /// What crosses the shared edge of two squares on one side and not on the other: how many, of how many.
+    fn unmet(a: Square, b: Square, va: &Value, vb: &Value, east: bool, says: &mut Vec<String>) -> usize {
+        let pl = planet();
+        let side = if east { 0 } else { 1 };
+        let (one, two) = (crossings(va, side, HALF), crossings(vb, side, -HALF));
+        let to = |s: Square, t: Square, q: f64, edge: f64| if east { q } else { let p = pl.spot(s, q, edge); pl.feet(t, p.0, p.1).0 };
+        let two: Vec<(&str, f64)> = two.into_iter().map(|(w, q)| (w, to(b, a, q, -HALF))).collect();
+        let reach = |q: f64| { let o = to(a, b, q, HALF); q.abs() < HALF - 40.0 && o.abs() < HALF - 40.0 };
+        let count = one.iter().filter(|q| reach(q.1)).count();
+        for (from, other, who) in [(&one, &two, a), (&two, &one, b)] {
+            for (what, q) in from.iter().filter(|q| reach(q.1)) {
+                if other.iter().any(|(w, o)| w == what && (o - q).abs() < 10.0) {
+                    continue;
+                }
+                // (a point of land or water too thin for the other's grid)
+                if *what == "coast" && from.iter().any(|(w, o)| w == what && o != q && (o - q).abs() < 700.0) {
+                    continue;
+                }
+                // (where a region's own road stops short of its edge)
+                let p = pl.spot(a, if east { HALF } else { *q }, if east { *q } else { HALF });
+                if *what == "road" && pl.roads.iter().any(|w| (0..2).any(|e| w.into[e].is_none() && far([p.0, p.1], w.point(e as f64 * w.miles)) < 30.0)) {
+                    continue;
+                }
+                says.push(format!("{what} at {q:.0} of {who:?}, {} edge", if east { "east" } else { "north" }));
+            }
+        }
+        count
+    }
+
+    #[test]
+    fn neighbours_meet() {
+        let pl = planet();
+        let (mut met, mut pairs, mut says) = (0, 0, Vec::new());
+        let mut squares = some(150, 11);
+        // the coasts too, and the edges of every region built by hand
+        squares.extend((0..).map(|k| (rnd(13, k) * pl.band.len() as f64) as usize).filter(|c| pl.sea[*c] == 1 || pl.sea[*c] == 0).take(60).map(|c| { let m = pl.mid(c); pl.square_at(m[0], m[1]) }));
+        for h in &pl.hands {
+            squares.extend([h.square, pl.next(h.square, -1, 0), pl.next(h.square, 0, -1)]);
+        }
+        for s in squares {
+            let v = pl.region(s);
+            let e = pl.next(s, 1, 0);
+            met += unmet(s, e, &v, &pl.region(e), true, &mut says);
+            pairs += 1;
+            for k in [0, 1] {
+                let n = pl.next(s, k, 1);
+                met += unmet(s, n, &v, &pl.region(n), false, &mut says);
+                pairs += 1;
+            }
+        }
+        eprintln!("{pairs} pairs of neighbours, {met} crossings");
+        assert!(pairs >= 200 && met > 200);
+        assert!(says.is_empty(), "{} don't meet:\n{}", says.len(), says[..says.len().min(40)].join("\n"));
+    }
+
+    #[test]
+    fn the_same_every_time() {
+        let other = open();
+        for s in some(25, 17) {
+            assert_eq!(planet().region(s).to_string(), other.region(s).to_string());
+        }
+    }
+
+    // the fields region_view reads, as it reads them
+    #[derive(Deserialize)]
+    struct Line {
+        points: Vec<Ft>,
+    }
+    #[derive(Deserialize)]
+    struct River {
+        points: Vec<Ft>,
+        width: [f64; 2],
+        level: f64,
+        depth: f64,
+        plain: f64,
+        #[allow(dead_code)]
+        lava: bool,
+        rise: Vec<f64>,
+    }
+    #[derive(Deserialize)]
+    struct Ring {
+        outline: Vec<Ft>,
+    }
+    #[derive(Deserialize)]
+    struct Cover {
+        outline: Vec<Ft>,
+        kind: String,
+        density: f64,
+    }
+    #[derive(Deserialize)]
+    struct Road {
+        points: Vec<Ft>,
+        width: f64,
+        kind: String,
+    }
+    #[derive(Deserialize)]
+    struct Town {
+        name: String,
+        at: Ft,
+        kind: String,
+        radius: f64,
+        #[allow(dead_code)]
+        walls: bool,
+        #[allow(dead_code)]
+        rings: u32,
+        #[allow(dead_code)]
+        seed: u64,
+    }
+    #[derive(Deserialize)]
+    struct Thing {
+        name: String,
+        at: Ft,
+        #[serde(default)]
+        kind: String,
+        #[allow(dead_code)]
+        facing: f64,
+        #[allow(dead_code)]
+        seed: u64,
+        #[serde(default)]
+        folk: Vec<(String, u32)>,
+        #[serde(default)]
+        size: f64,
+    }
+    #[derive(Deserialize)]
+    struct Wild {
+        #[allow(dead_code)]
+        at: Ft,
+        radius: f64,
+        folk: Vec<(String, u32)>,
+    }
+    #[derive(Deserialize)]
+    struct View {
+        name: String,
+        #[allow(dead_code)]
+        eye: [f64; 3],
+        #[allow(dead_code)]
+        look: [f64; 3],
+        fov: f64,
+        #[serde(default)]
+        walk: Vec<Ft>,
+    }
+    #[derive(Deserialize)]
+    struct Known {
+        by: String,
+        says: Vec<String>,
+        #[allow(dead_code)]
+        off: Ft,
+    }
+    #[derive(Deserialize)]
+    struct Region {
+        name: String,
+        look: String,
+        place: [f64; 2],
+        half: f64,
+        base: f64,
+        rolling: f64,
+        ridges: Vec<Line>,
+        rivers: Vec<River>,
+        lakes: Vec<Ring>,
+        coast: Option<Ring>,
+        #[serde(default)]
+        islands: Vec<Ring>,
+        woods: Vec<Cover>,
+        farmland: Vec<Cover>,
+        roads: Vec<Road>,
+        towns: Vec<Town>,
+        castles: Vec<Thing>,
+        things: Vec<Thing>,
+        lairs: Vec<Thing>,
+        eggs: Vec<Thing>,
+        wilds: Vec<Wild>,
+        known: Vec<Known>,
+        views: Vec<View>,
+        lift: Vec<Vec<f64>>,
+    }
+
+    fn off_points(p: Ft, l: &[Ft]) -> f64 {
+        l.windows(2).map(|w| near_origin([w[0][0] - p[0], w[0][1] - p[1]], [w[1][0] - p[0], w[1][1] - p[1]]).0).fold(f64::MAX, f64::min)
+    }
+
+    #[test]
+    fn a_region_file_with_nothing_in_the_water() {
+        let mut wrong = Vec::new();
+        let (mut towns, mut things, mut lairs, mut bridges, mut most) = (0, 0, 0, 0, (0, 0));
+        for s in some(300, 19) {
+            let r: Region = serde_json::from_value(planet().region(s)).unwrap_or_else(|e| panic!("{s:?}: {e}"));
+            assert!(!r.name.is_empty() && r.half == HALF && r.base >= 0.0 && r.rolling > 0.0 && LANDS.contains(&r.look.as_str()) && r.place[1].abs() < 90.0 && r.lift.len() == 17);
+            assert!(r.ridges.iter().all(|l| l.points.len() > 1) && r.farmland.len() < 14 && r.woods.len() < 250 && r.roads.len() < 200);
+            assert!(r.woods.iter().chain(&r.farmland).all(|c| c.outline.len() > 2 && c.density > 0.0 && !c.kind.is_empty()));
+            let mut wet = |what: &str, p: Ft, room: f64, road: bool| {
+                let dry = r.rivers.iter().all(|v| off_points(p, &v.points) > v.width[0].max(v.width[1]) / 2.0 + room)
+                    && r.lakes.iter().all(|l| inside_by(p[0], p[1], &l.outline) < -room)
+                    && r.coast.iter().chain(&r.islands).map(|c| inside_by(p[0], p[1], &c.outline)).reduce(f64::max).is_none_or(|d| d > room);
+                if !dry {
+                    wrong.push(format!("{what} in the water at {p:?} of {s:?} ({})", r.name));
+                }
+                if road && r.roads.iter().any(|l| off_points(p, &l.points) < l.width / 2.0 + 12.0) {
+                    wrong.push(format!("{what} on a road at {p:?} of {s:?} ({})", r.name));
+                }
+            };
+            for t in &r.towns {
+                wet(&t.name, t.at, t.radius * 0.95, false);
+                assert!(!t.kind.is_empty());
+                towns += 1;
+            }
+            for t in &r.castles {
+                wet(&t.name, t.at, 90.0 * t.size, true);
+            }
+            for t in r.things.iter().filter(|t| !matches!(t.kind.as_str(), "boat" | "pier" | "iceberg" | "wreck")) {
+                wet(&t.name, t.at, 20.0, true);
+                things += 1;
+            }
+            for t in r.lairs.iter().chain(&r.eggs) {
+                wet(&t.name, t.at, 20.0, true);
+                assert!(t.size > 0.0 && t.at[0].abs() < HALF && t.at[1].abs() < HALF);
+            }
+            for l in &r.lairs {
+                lairs += 1;
+                assert!(!l.folk.is_empty(), "{} is empty", l.name);
+            }
+            let real = |f: &[(String, u32)]| f.iter().all(|(n, c)| *c > 0 && planet().forms.values().flatten().any(|m| m.name == *n));
+            assert!(r.wilds.iter().all(|w| w.radius > 100.0 && real(&w.folk)) && r.lairs.iter().all(|l| real(&l.folk)));
+            assert!(r.known.iter().all(|k| !k.says.is_empty() && r.eggs.iter().any(|e| e.name == k.by)));
+            assert!(r.rivers.iter().all(|v| v.points.len() == v.rise.len() && v.depth > 0.0 && v.plain >= 0.0 && v.level < 60.0));
+            assert!(r.roads.iter().all(|v| v.points.len() > 1 && !v.kind.is_empty()));
+            let walk = r.views.iter().find(|v| v.name == "walk").expect("somewhere to start");
+            assert!(walk.walk.len() > 1 && walk.fov > 0.0 && r.views.iter().any(|v| v.name == "vista"));
+            for p in &walk.walk {
+                wet("the walk", *p, 10.0, false);
+            }
+            // (how often a great road crosses the same square's water)
+            let mut over = 0;
+            for l in r.roads.iter().filter(|l| l.kind == "paved" || l.width > 14.5) {
+                for v in &r.rivers {
+                    for a in l.points.windows(2) {
+                        for b in v.points.windows(2) {
+                            let side = |p: Ft, q: Ft, c: Ft| (q[0] - p[0]) * (c[1] - p[1]) - (q[1] - p[1]) * (c[0] - p[0]) > 0.0;
+                            over += (side(a[0], a[1], b[0]) != side(a[0], a[1], b[1]) && side(b[0], b[1], a[0]) != side(b[0], b[1], a[1])) as usize;
+                        }
+                    }
+                }
+            }
+            bridges += over;
+            most = most.max((over, s.row * 10_000 + s.col));
+        }
+        eprintln!("{towns} towns, {things} things, {lairs} lairs, {bridges} bridges, the most in one square {most:?}");
+        assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong[..wrong.len().min(40)].join("\n"));
+    }
+
+    #[test]
+    fn regions_built_by_hand_keep_their_squares() {
+        let pl = planet();
+        assert_eq!(pl.by_hand.len(), 18);
+        for h in &pl.hands {
+            assert_eq!(pl.by_hand(h.square), Some(h.file.as_str()));
+            assert_eq!(pl.hand_square(&h.file), Some(h.square));
+            assert_eq!(pl.region(h.square), h.text);
+            let place = pair(&h.text["place"]);
+            let f = pl.feet(h.square, place[1], place[0]);
+            assert!(f.0.abs() <= HALF && f.1.abs() <= HALF);
+            // and every great road that starts there goes on from its edge
+            let (la, lo) = pl.spot(h.square, HALF + 10.0, 0.0);
+            assert_eq!(pl.square_at(la, lo), pl.next(h.square, 1, 0));
+        }
+    }
+
+    #[test]
+    fn squares_tile_the_planet() {
+        let pl = planet();
+        for k in 0..2000u64 {
+            let (la, lo) = (rnd(23, k) * 176.0 - 88.0, rnd(29, k) * 360.0 - 180.0);
+            let s = pl.square_at(la, lo);
+            let f = pl.feet(s, la, lo);
+            assert!(f.0.abs() <= HALF + 0.01 && f.1.abs() <= HALF + 0.01, "{s:?} {f:?}");
+            let p = pl.spot(s, f.0, f.1);
+            assert!((p.0 - la).abs() < 1e-9 && wrap(p.1 - lo).abs() < 1e-9);
+            assert_eq!(pl.next(pl.next(s, 3, 0), -3, 0), s);
+            let (n, x, y) = pl.over_edge(s, HALF + 5.0, 100.0);
+            assert!(n == pl.next(s, 1, 0) && (x + HALF - 5.0).abs() < 0.01 && (y - 100.0).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn the_plans_bridges_and_places_are_there() {
+        let pl = planet();
+        let (mut all, mut missing) = (0, Vec::new());
+        for st in pl.stops.iter().filter(|s| s.kind == "bridge") {
+            let v = pl.region(pl.square_at(st.at[0], st.at[1]));
+            let f = pl.feet(pl.square_at(st.at[0], st.at[1]), st.at[0], st.at[1]);
+            all += 1;
+            let road = list(&v, "roads").iter().filter(|r| r["name"] == pl.roads[st.road].name.as_str()).flat_map(|r| pairs(&r["points"]).windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>()).collect::<Vec<_>>();
+            let over = list(&v, "rivers").iter().any(|r| pairs(&r["points"]).windows(2).any(|b| road.iter().any(|a| {
+                let side = |p: Ft, q: Ft, c: Ft| (q[0] - p[0]) * (c[1] - p[1]) - (q[1] - p[1]) * (c[0] - p[0]) > 0.0;
+                side(a[0], a[1], b[0]) != side(a[0], a[1], b[1]) && side(b[0], b[1], a[0]) != side(b[0], b[1], a[1]) && (a[0][0] - f.0).hypot(a[0][1] - f.1) < 5000.0
+            })));
+            if !over {
+                missing.push(format!("{} ({:.3}, {:.3})", st.name, st.at[0], st.at[1]));
+            }
+        }
+        eprintln!("{} places on the roads; {all} named bridges, {} without a river: {}", pl.stops.len(), missing.len(), missing.join(", "));
+        assert!(pl.stops.len() > 2850 && missing.len() * 8 <= all);
+        // every town, village and fort stands in the file of its square
+        for k in 0..150u64 {
+            let st = &pl.stops[(rnd(41, k) * pl.stops.len() as f64) as usize];
+            let v = pl.region(pl.square_at(st.at[0], st.at[1]));
+            let has = |l: &str| list(&v, l).iter().any(|t| t["name"] == st.name.as_str());
+            if matches!(st.kind.as_str(), "city" | "town" | "village" | "harbor" | "market") {
+                assert!(has("towns"), "{} isn't in its square", st.name);
+            } else if !has("castles") && !has("things") {
+                eprintln!("no room for {} ({}) at {:.3}, {:.3}", st.name, st.kind, st.at[0], st.at[1]);
+            }
+        }
+    }
+
+    #[test]
+    fn quick_enough() {
+        let all = some(60, 31);
+        let t = std::time::Instant::now();
+        let mut worst = 0.0f64;
+        for s in &all {
+            let one = std::time::Instant::now();
+            planet().region(*s);
+            worst = worst.max(one.elapsed().as_secs_f64());
+        }
+        eprintln!("{:.3} s a square, {worst:.3} s the slowest", t.elapsed().as_secs_f64() / all.len() as f64);
+        assert!(worst < 2.0);
     }
 }

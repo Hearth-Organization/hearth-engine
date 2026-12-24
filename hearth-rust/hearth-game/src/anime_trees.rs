@@ -42,7 +42,7 @@ fn limb(m: &mut MeshData, a: Vec3, b: Vec3, ra: f32, rb: f32) {
         for j in 0..=sides {
             let t = j as f32 / sides as f32 * std::f32::consts::TAU;
             let n = u * t.cos() + v * t.sin();
-            m.vertices.push(Vertex { pos: (*p + n * *r).into(), normal: n.into(), uv: [j as f32 / sides as f32 * 2.0, k as f32 * len / 1.5] });
+            m.vertices.push(Vertex { pos: (*p + n * *r).into(), normal: n.into(), uv: [j as f32 / sides as f32 * 2.0, k as f32 * len / (std::f32::consts::PI * (ra + rb) * 0.5).max(1e-4)] });
         }
     }
     for j in 0..sides as u32 {
@@ -50,6 +50,70 @@ fn limb(m: &mut MeshData, a: Vec3, b: Vec3, ra: f32, rb: f32) {
         let (k0, k1) = (i0 + sides as u32 + 1, i1 + sides as u32 + 1);
         m.indices.extend([i0, k0, i1, i1, k0, k1]);
     }
+}
+
+/// The trunk: a slow bend up to where it forks, spreading into roots at its foot.
+fn trunk(m: &mut MeshData, top: Vec3, r: f32, seed: u64) {
+    let mut s = seed.wrapping_mul(0xA24B_AED4_963E_E407) | 1;
+    let (rows, sides) = ([-0.02f32, 0.015, 0.05, 0.11, 0.22, 0.42, 0.68, 1.0], 12u32);
+    let roots = 4.0 + (rnd(&mut s) * 2.99).floor();
+    let (turn, bend) = (rnd(&mut s) * 6.28, Vec3::new(rnd(&mut s) - 0.5, rnd(&mut s) - 0.5, 0.0) * r * 2.4);
+    let base = m.vertices.len() as u32;
+    let place = |t: f32, a: f32| {
+        let mid = top * t + bend * (t.max(0.0) * std::f32::consts::PI).sin();
+        // (each root a ridge running down out of the trunk, widest at the ground)
+        let foot = (1.0 - t / 0.24).clamp(0.0, 1.0).powi(2);
+        let ridge = (0.5 + 0.5 * (a * roots + turn).cos()).powf(1.6);
+        let wide = r * (1.0 - 0.32 * t) * (1.0 + foot * (0.25 + 1.55 * ridge) + 0.05 * (a * 3.0 + t * 9.0).sin());
+        mid + Vec3::new(a.cos(), a.sin(), 0.0) * wide
+    };
+    for t in rows {
+        for j in 0..=sides {
+            let a = j as f32 / sides as f32 * std::f32::consts::TAU;
+            let (p, e) = (place(t, a), 0.02);
+            let n = (place(t, a + e) - place(t, a - e)).cross(place(t + 0.01, a) - place(t - 0.01, a)).normalize_or(Vec3::new(a.cos(), a.sin(), 0.0));
+            m.vertices.push(Vertex { pos: p.into(), normal: n.into(), uv: [j as f32 / sides as f32 * 2.0, t * top.length() / (r * std::f32::consts::PI)] });
+        }
+    }
+    for i in 0..rows.len() as u32 - 1 {
+        for j in 0..sides {
+            let a = base + i * (sides + 1) + j;
+            let b = a + sides + 1;
+            m.indices.extend([a, a + 1, b, a + 1, b + 1, b]);
+        }
+    }
+}
+
+/// Bark as it's painted: long plates between wandering dark cracks, a light edge on one side of each. White: the trunk's
+/// colour tints it. Repeats every picture.
+pub fn bark_picture(n: usize) -> Vec<u8> {
+    let tau = std::f32::consts::TAU;
+    let h = |a: i32, b: i32| { let mut k = (a.rem_euclid(9) as u64 * 73_856_093) ^ (b.rem_euclid(64) as u64 * 19_349_663) ^ 0x9E37_79B9_7F4A_7C15; rnd(&mut k); rnd(&mut k) };
+    let mut out = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        for x in 0..n {
+            let (u, v) = (x as f32 / n as f32, y as f32 / n as f32);
+            // nine plates round, their edges wandering
+            let w = u + 0.020 * (v * tau * 2.0 + u * tau).sin() + 0.011 * (v * tau * 5.0 + 1.3).sin() + 0.006 * (v * tau * 11.0 + u * tau * 2.0).sin();
+            let c = (w * 9.0).rem_euclid(9.0);
+            let (col, f) = (c.floor() as i32, c.fract());
+            // each cut across now and then
+            let along = v * 4.0 + h(col, 1) * 4.0;
+            let (row, g) = (along.floor() as i32, along.fract());
+            let cut = (g.min(1.0 - g) * 0.25 + 0.012 * (f * 7.0 + h(col, row) * 6.0).sin()) * 9.0;
+            let crack = 0.018 + 0.045 * h(col, 2 + row.rem_euclid(4));
+            let edge = f.min(1.0 - f).min(cut);
+            let ink = ((edge - crack) / 0.05).clamp(0.0, 1.0);
+            let light = if f < 0.5 && edge < crack + 0.16 { 0.13 } else if f > 0.72 { -0.09 } else { 0.0 };
+            let grain = 0.035 * (v * tau * 23.0 + f * 9.0 + h(col, 7) * 6.0).sin() * (f * tau * 2.0).sin();
+            let k = (0.80 + 0.16 * h(col, 20 + row.rem_euclid(4)) + light + grain) * (0.60 + 0.40 * ink);
+            for c in [1.0, 0.985 - 0.03 * (1.0 - ink), 0.96 - 0.07 * (1.0 - ink)] {
+                out.push((k * c * 255.0).clamp(0.0, 255.0) as u8);
+            }
+            out.push(255);
+        }
+    }
+    out
 }
 
 /// A ball (a cluster's dark core), its normals pointing out.
@@ -125,7 +189,7 @@ pub fn anime_tree(seed: u64, height: f32) -> AnimeTree {
     let spread = Vec3::new(0.8 + rnd(&mut s) * 0.4, 0.8 + rnd(&mut s) * 0.4, 1.0);
     let trunk_top = Vec3::new(0.0, 0.0, height * (0.38 + rnd(&mut s) * 0.1)) + lean * height * 0.3;
     let r0 = height * 0.035;
-    limb(&mut bark, Vec3::ZERO, trunk_top, r0, r0 * 0.7);
+    trunk(&mut bark, trunk_top, r0, seed);
     // the crown's middle and size
     let crown_c = trunk_top + Vec3::new(0.0, 0.0, height * 0.27) + lean * height * 0.2;
     let crown_r = Vec3::new(height * 0.33 * spread.x, height * 0.33 * spread.y, height * 0.3);
