@@ -763,21 +763,28 @@ pub enum Front {
 }
 
 fn neck_keep(d: &Dummy, n: Neckline) -> impl Fn(Vec3) -> f32 + '_ {
+    neckline(d.neck, n)
+}
+
+/// Where a garment is kept (over 0) round the neck, whose foot is at `neck`.
+fn neckline(neck: Vec3, n: Neckline) -> impl Fn(Vec3) -> f32 {
     move |p| {
-        let front = smooth(-0.02, 0.05, p.z - d.neck.z);
+        let front = smooth(-0.02, 0.05, p.z - neck.z);
         let across = p.x.abs();
-        let base = d.neck.y - 0.012 - 0.045 * front;
+        let base = neck.y - 0.012 - 0.045 * front;
         // (a circle round the neck, tilted forward)
-        let round = |low: f32, wide: f32| ((across / wide).powi(2) + ((p.z - d.neck.z - 0.005) / (wide * 0.95)).powi(2)).sqrt() - 1.0 + ((low - p.y) * 9.0).max(0.0);
-        match n {
+        let round = |low: f32, wide: f32| ((across / wide).powi(2) + ((p.z - neck.z - 0.005) / (wide * 0.95)).powi(2)).sqrt() - 1.0 + ((low - p.y) * 9.0).max(0.0);
+        // (never up on the head: the back of the skull is outside the circle too)
+        let head = neck.y + 0.062 - p.y;
+        let k: f32 = match n {
             Neckline::Round => round(base, 0.075) * 0.06,
-            Neckline::High => (d.neck.y + 0.038 - p.y).min(0.3),
+            Neckline::High => (neck.y + 0.038 - p.y).min(0.3),
             Neckline::Vee(deep) => {
                 let v = (base - deep + across * (deep / 0.060) - p.y) * 0.5;
-                (round(base, 0.074) * 0.06).min(if p.z > d.neck.z + 0.005 { v } else { 1.0 })
+                (round(base, 0.074) * 0.06).min(if p.z > neck.z + 0.005 { v } else { 1.0 })
             }
             Neckline::Square => {
-                let open = if front > 0.4 { (across - 0.092).max(d.neck.y - 0.115 - p.y) } else { 1.0 };
+                let open = if front > 0.4 { (across - 0.092).max(neck.y - 0.115 - p.y) } else { 1.0 };
                 (round(base, 0.082) * 0.06).min(open)
             }
             Neckline::Wrap => {
@@ -785,7 +792,8 @@ fn neck_keep(d: &Dummy, n: Neckline) -> impl Fn(Vec3) -> f32 + '_ {
                 let v = (across / 0.075) * deep - (p.y - (base - deep));
                 (round(base, 0.076) * 0.06).min(if front > 0.4 && p.y > base - deep { v * 0.35 } else { 1.0 })
             }
-        }
+        };
+        k.min(head)
     }
 }
 
@@ -3313,6 +3321,17 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    /// A patch of a vest's cloth sat on the back of the head.
+    #[test]
+    fn necklines_stay_off_the_head() {
+        let neck = vec3(0.0, 1.46, 0.0);
+        for n in [Neckline::Round, Neckline::High, Neckline::Vee(0.05), Neckline::Square, Neckline::Wrap] {
+            let keep = neckline(neck, n);
+            assert!(keep(vec3(0.02, 1.62, -0.11)) < 0.0 && keep(vec3(0.0, 1.70, -0.09)) < 0.0, "{n:?} covers the back of the head");
+            assert!(keep(vec3(0.12, 1.42, -0.01)) > 0.0 && keep(vec3(0.0, 1.38, -0.09)) > 0.0, "{n:?} leaves the shoulders bare");
         }
     }
 

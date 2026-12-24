@@ -1402,9 +1402,9 @@ impl Hero {
             hearth_charmaker::garments::skin_picture(&mut file, &donor);
         }
         hearth_charmaker::extras::apply(&mut file, &hearth_charmaker::extras::Extras::from_spec(&c.extras));
-        let (own_head, helm) = if c.beast.is_empty() { (false, 1.0) } else {
+        let (own_head, bones, helm) = if c.beast.is_empty() { (false, false, 1.0) } else {
             let parts = read(Path::new(&c.beast))?;
-            (hearth_charmaker::beast::attach(&mut file, &parts).map_err(|e| format!("{}: {e}", c.beast))?, hearth_charmaker::beast::helmet(&parts))
+            (hearth_charmaker::beast::attach(&mut file, &parts).map_err(|e| format!("{}: {e}", c.beast))?, hearth_charmaker::beast::bare_bones(&parts), hearth_charmaker::beast::helmet(&parts))
         };
         let mut file = shape::reshape(&file, &shape::Body::from_spec(&c.body));
         if hearth_charmaker::garments::put_on(&mut file, man, names).is_empty() {
@@ -1415,7 +1415,7 @@ impl Hero {
             hearth_charmaker::beast::roomier_hats(&mut file, helm, &on_head);
         }
         if own_head {
-            hearth_charmaker::beast::behead(&mut file);
+            hearth_charmaker::beast::behead(&mut file, bones);
         }
         Ok(file)
     }

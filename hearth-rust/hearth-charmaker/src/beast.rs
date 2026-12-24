@@ -12,6 +12,28 @@ use crate::hair_parts::rest_world;
 use glam::{Mat4, Quat, Vec3};
 use hearth_assets::{MeshAsset, ModelFile, NodeAsset, SkinAsset};
 
+/// Where the bones are on the body the parts were made on (a man, 5 ft 9 in, facing +z); on another they're moved to its
+/// own bones, turned the way it faces and sized to it. The left side; the right is its mirror.
+const MADE_ON: &[(&str, [f32; 3])] = &[
+    ("hips", [0.0, 0.989, 0.004]), ("chest", [0.0, 1.181, -0.006]), ("upperChest", [0.0, 1.307, -0.007]), ("neck", [0.0, 1.466, 0.002]), ("head", [0.0, 1.572, 0.001]),
+    ("UpperArm", [0.152, 1.434, 0.0]), ("LowerArm", [0.370, 1.434, 0.0]), ("Hand", [0.620, 1.434, 0.0]), ("UpperLeg", [0.089, 0.943, 0.005]), ("LowerLeg", [0.089, 0.575, 0.005]), ("Foot", [0.089, 0.133, 0.008]),
+];
+
+fn made_at(bone: &str) -> Option<Vec3> {
+    let find = |n: &str| MADE_ON.iter().find(|(b, _)| *b == n).map(|(_, p)| Vec3::from(*p));
+    find(bone).or_else(|| find(bone.strip_prefix("left")?)).or_else(|| find(bone.strip_prefix("right")?).map(|p| p * Vec3::new(-1.0, 1.0, 1.0)))
+}
+
+/// From the body the parts were made on to this one, for a piece riding `bone` (its node `b`).
+fn moved(file: &ModelFile, world: &[Mat4], bone: &str, b: usize) -> Mat4 {
+    let at = |n: &str| file.humanoid.iter().find(|(x, _)| x == n).map(|(_, i)| world[*i].w_axis.truncate());
+    let Some(from) = made_at(bone) else { return Mat4::IDENTITY };
+    // (its left arm is on its left: +x when it faces +z, as the parts do; an older VRM faces -z)
+    let turn = if at("leftHand").is_some_and(|p| p.x < 0.0) { Quat::from_rotation_y(std::f32::consts::PI) } else { Quat::IDENTITY };
+    let size = at("head").zip(at("leftFoot")).map_or(1.0, |(h, f)| ((h.y - f.y) / (1.572 - 0.133)).clamp(0.3, 3.0));
+    Mat4::from_scale_rotation_translation(Vec3::splat(size), turn, world[b].w_axis.truncate()) * Mat4::from_translation(-from)
+}
+
 fn bone_of(name: &str) -> &str {
     name.split(['.', '_']).next().unwrap_or(name)
 }
@@ -42,12 +64,13 @@ pub fn attach(file: &mut ModelFile, parts: &ModelFile) -> Result<bool, String> {
         own_head |= name == "head";
         let bone = if name == "headAdd" { "head" } else { name };
         let Some(b) = file.humanoid.iter().find(|(n, _)| n == bone).map(|(_, n)| *n) else { return Err(format!("no bone called {bone} (for {})", node.name)) };
+        let place = moved(file, &world, bone, b) * theirs[ni];
         let mut out = Vec::new();
         for (data, mat) in &parts.meshes[k].parts {
             let mut d = data.clone();
             for v in &mut d.vertices {
-                v.pos = theirs[ni].transform_point3(Vec3::from(v.pos)).into();
-                v.normal = theirs[ni].transform_vector3(Vec3::from(v.normal)).normalize_or_zero().into();
+                v.pos = place.transform_point3(Vec3::from(v.pos)).into();
+                v.normal = place.transform_vector3(Vec3::from(v.normal)).normalize_or_zero().into();
             }
             d.joints = vec![[0; 4]; d.vertices.len()];
             d.weights = vec![[1.0, 0.0, 0.0, 0.0]; d.vertices.len()];
@@ -84,11 +107,16 @@ pub fn roomier_hats(file: &mut ModelFile, by: f32, is_hat: &dyn Fn(&str) -> bool
     done
 }
 
-/// Takes the base's own face, eyes and hair off (a monster's head is in their place).
-pub fn behead(file: &mut ModelFile) -> usize {
+/// Whether there's nothing under the clothes but the parts themselves (`head_Skull.bones`: a skeleton).
+pub fn bare_bones(parts: &ModelFile) -> bool {
+    parts.nodes.iter().any(|n| n.name.split('.').skip(1).any(|w| w == "bones"))
+}
+
+/// Takes the base's own face, eyes and hair off (a monster's head is in their place), and its whole body when it's `bones`.
+pub fn behead(file: &mut ModelFile, bones: bool) -> usize {
     let own: Vec<bool> = file.materials.iter().map(|m| {
         let n = m.name.to_ascii_lowercase();
-        !n.starts_with("beast_") && !n.starts_with("cut_") && !n.contains("body") && (n.contains("face") || n.contains("eye") || n.contains("hair") || n.contains("brow"))
+        !n.starts_with("beast_") && !n.starts_with("cut_") && (!n.contains("body") || bones) && (bones && n.contains("body") || n.contains("face") || n.contains("eye") || n.contains("hair") || n.contains("brow"))
     }).collect();
     let mut gone = 0;
     for mesh in &mut file.meshes {
@@ -141,7 +169,9 @@ mod tests {
         let mut orc = base.clone();
         assert!(attach(&mut orc, &part(&["head_Skull", "hips_Tail"])).unwrap());
         assert_eq!((orc.skins[0].joints.clone(), orc.skins[1].joints.clone()), (vec![1], vec![0]));
-        assert_eq!(behead(&mut orc), 2);
+        let mut bones = orc.clone();
+        assert_eq!((behead(&mut orc, false), behead(&mut bones, true)), (2, 3));
+        assert!(bare_bones(&part(&["head_Skull.helm105.bones"])) && !bare_bones(&part(&["head_Orc.helm124"])));
         assert_eq!((orc.meshes[0].parts.len(), orc.meshes[1].parts.len()), (1, 1), "its body and its own head stay");
         // its helmets are cut to its own head: a hat's points go out from the head bone, nothing else moves
         let mut hatted = base.clone();
