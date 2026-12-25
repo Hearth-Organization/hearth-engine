@@ -1647,7 +1647,8 @@ pub fn test(dir: &std::path::Path) {
             let cams: Vec<Entity> = g.world.query::<Orbit>().map(|(e, _)| e).collect();
             for c in cams {
                 let o = g.world.get_mut::<Orbit>(c).unwrap();
-                (o.distance, o.pitch) = (4.2, 9.0);
+                // (PITCH=degrees: looking down on her that much, or up past her when it's under 0)
+                (o.distance, o.pitch) = (4.2, std::env::var("PITCH").ok().and_then(|p| p.parse().ok()).unwrap_or(9.0));
                 if let Some(y) = spots.get(i).and_then(|s| s.2).filter(|_| k % 180 == 0) {
                     o.yaw = y;
                 }

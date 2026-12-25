@@ -107,7 +107,10 @@ impl Colossus {
         let mesh = r.add_mesh(&made.mesh).ok()?;
         let way = (on - at).truncate();
         eprintln!("the Fortress Colossus stands at {:.0},{:.0} ft; its gate {:.0} ft from its middle", at.x / 0.3048, at.y / 0.3048, gate.truncate().length() / 0.3048);
-        Some(Colossus { made, mesh, material, gate, at, yaw: way.y.atan2(way.x), walk: [at.truncate(), on.truncate()], to: 1, speed: 0.0, through: 0.0, breath: 0.0, rest: 25.0, voyage: None, here, outside: None, kept: dir })
+        let c = Colossus { made, mesh, material, gate, at, yaw: way.y.atan2(way.x), walk: [at.truncate(), on.truncate()], to: 1, speed: 0.0, through: 0.0, breath: 0.0, rest: 25.0, voyage: None, here, outside: None, kept: dir };
+        let g = c.place().transform_point3(gate) / 0.3048;
+        eprintln!("its gate is at {:.1},{:.1} ft", g.x, g.y);
+        Some(c)
     }
 
     fn place(&self) -> Mat4 {

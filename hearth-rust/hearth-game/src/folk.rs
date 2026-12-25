@@ -315,15 +315,17 @@ impl Someone {
             *v = v.clamp(lo, hi);
         }
         // tall and short, slight and stout
-        let mut up = d.about(land.tall, 0.06) * if man { 1.03 } else { 1.0 } * if old { 0.975 } else { 1.0 };
+        // (the models everyone's made from stand about 6 ft; as the owner has them, everybody's own height at random: women about
+        // 5 ft 6, men 5 ft 10, elves 6 ft, five or six inches either way; a tall land's people a little over that)
+        let mut up = d.about(if man { 0.972 } else { 0.917 }, 0.085) * (1.0 + (land.tall - 1.0) * 0.6) * if old { 0.975 } else { 1.0 };
         let mut wide = d.about(1.0, 0.085);
         match people {
             People::Dwarf => {
-                // (4 ft 6 to 5 ft, as the owner has them; the models everyone's made from stand about 6 ft)
+                // (4 ft 6 to 5 ft)
                 up = d.about(0.80, 0.03);
                 wide = d.about(1.26, 0.05);
             }
-            People::Elf if !native => up *= 1.03,
+            People::Elf => up = d.about(if man { 1.015 } else { 0.985 }, 0.06),
             _ => {}
         }
         let name = format!("{} {}", d.pick(if man { land.men } else { land.women }), d.pick(land.families));
@@ -366,7 +368,7 @@ mod tests {
             assert!(seen.insert((face, colors)), "person {k} is somebody else's double");
             let again = Someone::new(k, &l, None);
             assert_eq!((again.name, again.colors, again.size), (p.name, p.colors, p.size));
-            assert!((0.8..1.25).contains(&p.size[1]) && (0.8..1.35).contains(&p.size[0]), "{:?}", p.size);
+            assert!((0.76..1.12).contains(&p.size[1]) && (0.8..1.35).contains(&p.size[0]), "{:?}", p.size);
         }
     }
 
