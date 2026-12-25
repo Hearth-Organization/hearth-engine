@@ -6092,6 +6092,8 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             let even = std::env::var("EVEN").is_ok();
             let (frames, fps) = (p.first().copied().unwrap_or(72.0) as usize, p.get(1).copied().unwrap_or(24.0));
             let glide = Vec3::new(p.get(2).copied().unwrap_or(0.0) as f32, p.get(3).copied().unwrap_or(0.0) as f32, p.get(4).copied().unwrap_or(0.0) as f32) * FT as f32;
+            // (AHEAD=0.2: instead, straight on by that much of the way to what's looked at, 50 to 260 ft, rising a little)
+            let glide = std::env::var("AHEAD").ok().and_then(|a| a.parse::<f32>().ok()).map_or(glide, |a| { let way = target - eye; let far = (way.length() * a).clamp(50.0 * FT as f32, 260.0 * FT as f32); way.truncate().normalize_or_zero().extend(0.0) * far + Vec3::Z * far * 0.08 });
             let dir = out.join(&v.name);
             std::fs::create_dir_all(&dir).expect("the clip's folder");
             let mut scene = scene;

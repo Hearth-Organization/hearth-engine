@@ -368,6 +368,8 @@ struct Play {
     quests: Vec<crate::quests::Quest>,
     booking: Option<crate::voyage::Craft>,
     outside: Option<crate::voyage::Outside>,
+    /// Filmed by `takes`: which way she goes when she goes, whatever way the camera looks.
+    heads: Option<f32>,
 }
 
 /// The bag: its screen (which filter, which thing, how far down), its pictures, and what's in her hands and on her back.
@@ -1004,7 +1006,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
         let land = std::fs::read_to_string(&trip.file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["continent"].as_str().map(str::to_string)).unwrap_or_default();
         crate::talk::Talk::read(&regions.join("voices/lines.json"), &land, &stem)
     };
-    w.insert_resource(Play { called, vigor: (1.0, 9.0, false), life: (life, false, 0.0), rose: (0, 99.0), chart: Default::default(), photos: [None, None], posed: false, kit: crate::arms::Kit::new(), pack, edge, torch: None, talks: None, shouts: Shouts::default(), quests: crate::quests::all(), booking: None, outside: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, sea: crate::sea::Sea::new(), inside: None, knock, helm: false });
+    w.insert_resource(Play { called, vigor: (1.0, 9.0, false), life: (life, false, 0.0), rose: (0, 99.0), chart: Default::default(), photos: [None, None], posed: false, kit: crate::arms::Kit::new(), pack, edge, torch: None, talks: None, shouts: Shouts::default(), quests: crate::quests::all(), booking: None, outside: None, heads: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, sea: crate::sea::Sea::new(), inside: None, knock, helm: false });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -1386,6 +1388,7 @@ fn system(w: &mut World) {
     let ahead = Vec3::new(-cam_yaw.sin(), cam_yaw.cos(), 0.0);
     let right = Vec3::new(cam_yaw.cos(), cam_yaw.sin(), 0.0);
     let dir = (ahead * my + right * mx).normalize_or_zero();
+    let dir = p.heads.map_or(dir, |a| Vec3::new(a.cos(), a.sin(), 0.0) * dir.length());
     let (walk, run) = p.hero.speeds();
     // (a stroke is slower than a stride)
     let (walk, run) = if p.swim.on { (0.9, 1.6) } else { (walk, run) };
@@ -1623,7 +1626,7 @@ fn system(w: &mut World) {
     }
     if let Some(t) = w.get_mut::<Transform>(p.seen) {
         // the camera looks past her shoulder
-        t.translation = p.at + right * 0.42 + Vec3::Z * (0.85 * p.ride.on + boat.as_ref().map_or(0.0, |b| b.lifted));
+        t.translation = p.at + right * if p.heads.is_some() { 0.0 } else { 0.42 } + Vec3::Z * (0.85 * p.ride.on + boat.as_ref().map_or(0.0, |b| b.lifted));
     }
     if let Some((guard, tip)) = p.hero.blade(hero_at, hero_yaw) {
         if p.hero.acting.as_ref().unwrap().cutting() && slow > 0.5 {
@@ -1736,12 +1739,13 @@ fn system(w: &mut World) {
         still.clear();
     }
     // (what's in her hands is drawn by itself, so it can be changed)
-    if boats || p.pack.hands[0].1.is_some() || !p.life.0.bag.iter().any(|t| t.on && t.design == crate::things::FIRST_BLADE) {
+    // (filmed, everyone holds their own)
+    if boats || p.heads.is_none() && (p.pack.hands[0].1.is_some() || !p.life.0.bag.iter().any(|t| t.on && t.design == crate::things::FIRST_BLADE)) {
         let mut held = p.hero.part_names().map(|(_, n)| n.starts_with("held_"));
         skinned.retain(|_| !held.next().unwrap_or(false));
     }
     if !boats {
-        if let Some(h) = &p.pack.hands[0].1 { if let Some(at) = p.hero.in_hand(hero_at, hero_yaw, h.grip) { h.draw(at, &mut still) } }
+        if let Some(h) = p.pack.hands[0].1.as_ref().filter(|_| p.heads.is_none()) { if let Some(at) = p.hero.in_hand(hero_at, hero_yaw, h.grip) { h.draw(at, &mut still) } }
     }
     if let Some(h) = &p.pack.hands[1].1 { if let Some(at) = p.hero.on_arm(hero_at, hero_yaw) { h.draw(at, &mut still) } }
     if let Some(b) = boat.as_ref().filter(|_| p.inside.is_none()) {
@@ -2504,6 +2508,7 @@ pub fn test(dir: &std::path::Path) {
     let mut g = Game::new("Neverdeep");
     crate::region(Some(&mut r), Some(&mut g));
     let mut scene = Scene::default();
+    if let Ok(list) = std::env::var("TAKES") { return takes(&list, tall, r, g, dir) }
     // SLOW=n: a film that much slower than life
     let slow = std::env::var("SLOW").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).max(1.0);
     let dt = 1.0 / 60.0 / (slow / 2.0).max(1.0);
@@ -2845,6 +2850,107 @@ pub fn test(dir: &std::path::Path) {
         let p = g.world.resource::<Play>().unwrap();
         println!("filmed {file}: health {:.0}, beaten {}", p.fight.health, p.fight.beaten);
         std::fs::write(format!("{file}.heard"), p.fight.heard.iter().map(|(t, what)| format!("{t:.3} {what}\n")).collect::<String>()).expect("what was heard");
+    }
+}
+
+/// One take of a film: who, where (feet), which way she faces, the camera and what she does.
+#[derive(serde::Deserialize)]
+struct Take {
+    name: String,
+    secs: f32,
+    /// Someone else in her place from here on (a character's file).
+    #[serde(default)]
+    hero: String,
+    at: [f64; 2],
+    /// Which way she faces (degrees, 0 = east, 90 = north).
+    yaw: f32,
+    /// The camera: how far, looking down how much, round from straight behind her, its lens, how high it looks on her, and
+    /// to her side; and where it ends (eased there) when it moves.
+    cam: [f32; 6],
+    #[serde(default)]
+    to: Option<[f32; 6]>,
+    /// The upright picture's own.
+    #[serde(default)]
+    tall: Option<[f32; 6]>,
+    #[serde(default)]
+    tall_to: Option<[f32; 6]>,
+    /// 1: jogging, 2: flat out.
+    #[serde(default)]
+    go: u8,
+    #[serde(default)]
+    slow: f32,
+    #[serde(default)]
+    wind: [f32; 3],
+    /// Keys, and when: ("1", 0.5), (" ", 1.0) (seconds of her own time).
+    #[serde(default)]
+    press: Vec<(char, f32)>,
+}
+
+/// TAKES=list.json: films each take in the list into `dir`, all in one land.
+fn takes(list: &str, tall: bool, mut r: Renderer, mut g: Game, dir: &std::path::Path) {
+    use hearth_game::input::Control;
+    use std::io::Write;
+    use winit::keyboard::KeyCode as K;
+    let list: Vec<Take> = serde_json::from_str(&std::fs::read_to_string(list).expect("the takes")).expect("the takes");
+    let (w, h) = if tall { (1080u32, 1920u32) } else { (1920u32, 1080u32) };
+    let mut shooter = hearth_game::ui::Shooter::new(&mut r);
+    for t in &list {
+        if !t.hero.is_empty() {
+            let c: hearth_game::creator::Character = serde_json::from_str(&std::fs::read_to_string(&t.hero).expect("the character")).expect("the character");
+            let mut new = Hero::new(&mut r, &c).expect("the character");
+            let p = g.world.resource_mut::<Play>().unwrap();
+            let motion = std::path::PathBuf::from(std::env::var("MOTION").unwrap_or("../motion".into()));
+            new.learn(&[motion.join("ual1.glb"), motion.join("ual2.glb")]).expect("her moves");
+            p.hero = new;
+        }
+        let e = {
+            let p = g.world.resource_mut::<Play>().unwrap();
+            let q = Vec3::new((t.at[0] * crate::FT) as f32, (t.at[1] * crate::FT) as f32, 9000.0);
+            let z = p.place.stand(q) + 0.1;
+            (p.at, p.yaw, p.heads, p.speed, p.picked) = (q.truncate().extend(z), t.yaw.to_radians(), Some(t.yaw.to_radians()), 0.0, None);
+            p.hero.breeze = Vec3::from(t.wind);
+            (p.walker, q.truncate().extend(z + TALL))
+        };
+        g.world.get_mut::<Transform>(e.0).unwrap().translation = e.1;
+        let file = dir.join(format!("{}{}.mp4", t.name, if tall { "-tall" } else { "" }));
+        let mut c = std::process::Command::new("ffmpeg").args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &format!("{w}x{h}"), "-r", "30", "-i", "-", "-c:v", "libx264", "-crf", "14", "-preset", "fast", "-pix_fmt", "yuv420p"]).arg(&file).stdin(std::process::Stdio::piped()).spawn().expect("ffmpeg");
+        let mut into = c.stdin.take().unwrap();
+        let slow = t.slow.max(1.0);
+        let (dt, every) = if slow > 1.0 { (1.0 / 30.0 / slow, 1) } else { (1.0 / 60.0, 2) };
+        let (from, to) = if tall { (t.tall.unwrap_or(t.cam), t.tall_to.or(t.to.filter(|_| t.tall.is_none()))) } else { (t.cam, t.to) };
+        let whole = (t.secs * 30.0) as i32 * every;
+        // (a moment first for the grass, the trees and her hair to settle)
+        for k in -90..whole {
+            let clock = k as f32 * dt;
+            let u = (k.max(0) as f32 / whole as f32).clamp(0.0, 1.0);
+            let u = u * u * (3.0 - 2.0 * u);
+            let v: [f32; 6] = std::array::from_fn(|i| from[i] + to.map_or(0.0, |b| (b[i] - from[i]) * u));
+            let cams: Vec<Entity> = g.world.query::<Orbit>().map(|(e, _)| e).collect();
+            for c in cams {
+                let o = g.world.get_mut::<Orbit>(c).unwrap();
+                (o.distance, o.pitch, o.yaw, o.min_distance, o.max_distance, o.turn, o.min_pitch, o.keep_clear) = (v[0], v[1], t.yaw - 90.0 + v[2], 0.3, 80.0, 0.0, -60.0, false);
+                let side = (o.yaw).to_radians();
+                o.look_at = Vec3::new(side.cos() * v[5], side.sin() * v[5], v[4]);
+                if let Some(s) = g.world.get_mut::<View>(c) { s.fov = v[3] }
+            }
+            let i = g.world.resource_mut::<Input>().unwrap();
+            i.set(Control::Key(K::KeyW), t.go > 0 && k > -60);
+            i.set(Control::Key(K::ShiftLeft), t.go > 1);
+            for (key, at) in &t.press {
+                let on = clock >= *at && clock < at + 0.06_f32.max(dt * 2.5);
+                let key = match key { '1' => Control::Key(K::Digit1), '2' => Control::Key(K::Digit2), '3' => Control::Key(K::Digit3), '4' => Control::Key(K::Digit4), 'j' => Control::Key(K::Space), 't' => Control::Key(K::KeyT), _ => Control::Mouse(winit::event::MouseButton::Left) };
+                i.set(key, on);
+            }
+            g.tick(if k < 0 { 1.0 / 60.0 } else { dt });
+            if k >= 0 && k % every == 0 {
+                into.write_all(&shooter.shoot(&mut g, &mut r, 1).expect("a frame")).expect("the film");
+            } else {
+                RendererJobs::run(&mut g.world, &mut r);
+            }
+        }
+        drop(into);
+        c.wait().expect("ffmpeg");
+        println!("took {}", file.display());
     }
 }
 

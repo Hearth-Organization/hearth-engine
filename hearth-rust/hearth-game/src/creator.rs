@@ -1452,6 +1452,8 @@ pub struct Hero {
     pub bulky: bool,
     /// How much she holds her left hand up before her, as with a torch (0 to 1), and where that hand was drawn.
     pub carries: f32,
+    /// Wind on her hair and clothes on top of the usual breeze: (from her right to her left, up, ahead), as she faces.
+    pub breeze: Vec3,
     left: Option<(usize, Vec3, Mat4)>,
     /// Her left elbow as it was drawn.
     elbow: Option<Mat4>,
@@ -1720,7 +1722,7 @@ impl Hero {
         let world = crate::vrm::world_matrices(&live.file, &live.rest);
         let hand = live.file.humanoid.iter().find(|(b, _)| b == "rightHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
         let left = live.file.humanoid.iter().find(|(b, _)| b == "leftHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
-        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, head_at: None, sits_up: false, shambles: 0.0, shoots: None, aims: 0.0, drawn: 0.0, bulky: false, carries: 0.0, left, elbow: None })
+        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, head_at: None, sits_up: false, shambles: 0.0, shoots: None, aims: 0.0, drawn: 0.0, bulky: false, carries: 0.0, breeze: Vec3::ZERO, left, elbow: None })
     }
 
     /// Someone else who looks the same, moving on their own (one more person in a crowd: nothing new on the
@@ -1927,7 +1929,7 @@ impl Hero {
         crate::vrm::apply_constraints(&live.file, &live.rest, &mut l, moved);
         // the air she moves through, and a breeze
         let gust = 0.6 + 0.4 * (t * 0.7).sin() * (t * 1.9 + 1.0).sin();
-        live.springs.set_wind(Vec3::new(0.35 * (t * 0.4).sin() - turn * 0.08, 0.02, -0.5 * gust - speed * 0.35) * 0.18);
+        live.springs.set_wind(Vec3::new(0.35 * (t * 0.4).sin() - turn * 0.08, 0.02, -0.5 * gust - speed * 0.35) * 0.18 + self.breeze * (0.75 + 0.25 * (t * 3.1).sin() + 0.18 * (t * 7.7 + 1.3).sin()));
         if !self.settled {
             self.settled = true;
             for _ in 0..60 {
