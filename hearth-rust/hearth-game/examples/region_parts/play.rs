@@ -4,7 +4,7 @@
 use crate::herd::Herd;
 use crate::people::People;
 use crate::{append, tuft_mesh, Built, Grower, Land, FT};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use hearth_game::cameras::{Cameras, Orbit};
 use hearth_game::creator::Hero;
 use hearth_game::{Game, Input, MoreObjects, MoreSkinned, RendererJobs, View, Walker, WholeScene};
@@ -360,11 +360,151 @@ struct Play {
     kit: crate::arms::Kit,
     edge: crate::arms::Edge,
     torch: Option<[(MeshId, Material); 2]>,
+    /// Whom she's talking to, and everything that's asked of anybody.
+    talks: Option<Talks>,
+    quests: Vec<crate::quests::Quest>,
     booking: Option<crate::voyage::Craft>,
     outside: Option<crate::voyage::Outside>,
 }
 
+/// A talk under way: with whom, what they've just said and how long ago, how many small things they've said, what she can say back,
+/// which one's picked, and the camera on them.
+struct Talks {
+    who: hearth_game::folk::Someone,
+    says: String,
+    ago: f32,
+    turn: usize,
+    answers: Vec<(&'static str, String, Say)>,
+    on: usize,
+    /// A click on one, from the screen.
+    clicked: bool,
+    camera: Entity,
+    sound: Option<(crate::talk::Take, Vec3)>,
+    leaves: Option<f32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Say { Work, Deep, Bye, Take(String), Not, Done(String) }
+
+/// The camera back behind her, the pointer put away.
+fn end_talk(w: &mut World, _: Entity) {
+    let back = w.query::<Orbit>().next().map(|(e, _)| e);
+    if let (Some(e), Some(c)) = (back, w.resource_mut::<Cameras>()) { c.blend_to(e, 0.45) }
+    steady(w, false);
+}
+
 impl Play {
+    fn busy(&self) -> bool { self.menu || self.talks.is_some() }
+
+    /// Learns by doing; a level reached is shown.
+    fn learn(&mut self, much: u32) {
+        let was = self.life.0.level();
+        self.life.0.learned += much;
+        self.life.1 = true;
+        if self.life.0.level() > was { self.rose = (self.life.0.level(), 0.0) }
+    }
+
+    fn quest(&self, id: &str) -> Option<&crate::quests::Quest> { self.quests.iter().find(|q| q.id == id) }
+
+    /// Whether she's done all that was asked, and only the telling's left.
+    fn finished(&self, q: &crate::quests::Quest) -> bool { self.life.0.quests.get(&q.id).is_some_and(|t| !t.done && t.count >= q.many) }
+
+    /// Where a quest sends her: where the monsters are, or back to who asked.
+    fn quest_at(&self, q: &crate::quests::Quest) -> Option<Vec3> {
+        if self.finished(q) { return self.folk.whereabouts(&q.giver) }
+        let g = self.place.country()?;
+        self.folk.whereabouts(&q.giver)?;
+        let at = g.land.f.lairs.iter().find(|l| !q.lair.is_empty() && l.name == q.lair).map_or(q.at, |l| l.at);
+        Some(Vec3::new((at[0] * crate::FT) as f32, (at[1] * crate::FT) as f32, 0.0))
+    }
+
+    /// One's fallen: whatever quest it counts for.
+    fn fell(&mut self, name: &str) {
+        for q in &self.quests {
+            if let Some(t) = self.life.0.quests.get_mut(&q.id).filter(|t| !t.done && t.count < q.many && q.counts(name)) {
+                t.count += 1;
+                self.life.1 = true;
+            }
+        }
+    }
+
+    /// What can be said to `who` first.
+    fn answers(&self, who: &str) -> Vec<(&'static str, String, Say)> {
+        let mut out: Vec<(&'static str, String, Say)> = self.quests.iter().filter(|q| q.giver == who && self.finished(q)).map(|q| ("check", "It's done".to_string(), Say::Done(q.id.clone()))).collect();
+        out.push(("paper", "Any work for me?".into(), Say::Work));
+        out.push(("book", "What do you know about the Neverdeep?".into(), Say::Deep));
+        out.push(("leaf", "Goodbye".into(), Say::Bye));
+        out
+    }
+
+    /// She says `it`; what comes of it.
+    fn say(&mut self, it: Say) {
+        let Some(mut t) = self.talks.take() else { return };
+        let name = t.who.name.clone();
+        let mut tells = |t: &mut Talks, says: String, sound: Option<crate::talk::Take>| (t.says, t.ago, t.sound) = (says, 0.0, sound.map(|s| (s, Vec3::ZERO)));
+        match it {
+            Say::Work => {
+                let mine: Vec<&crate::quests::Quest> = self.quests.iter().filter(|q| q.giver == name && !self.life.0.quests.get(&q.id).is_some_and(|t| t.done)).collect();
+                if let Some(q) = mine.iter().find(|q| !self.life.0.quests.contains_key(&q.id)) {
+                    tells(&mut t, q.asks.clone(), None);
+                    t.answers = vec![("check", format!("I'll do it ({})", q.reward()), Say::Take(q.id.clone())), ("leaf", "Not now".into(), Say::Not)];
+                    t.on = 0;
+                } else if let Some(q) = mine.first() {
+                    let says = if self.finished(q) { "Is it done, then?".into() } else { q.still.clone() };
+                    tells(&mut t, says, None);
+                } else {
+                    // (somebody else here has some)
+                    let other = self.quests.iter().find(|q| !self.life.0.quests.contains_key(&q.id) && self.folk.whereabouts(&q.giver).is_some());
+                    let says = match other {
+                        Some(q) => {
+                            let to = self.folk.whereabouts(&q.giver).unwrap() - self.at;
+                            let way = ["east", "north-east", "north", "north-west", "west", "south-west", "south", "south-east"][((to.y.atan2(to.x) / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(8) as usize];
+                            let feet = to.truncate().length() / crate::FT as f32;
+                            let far = if feet < 150.0 { "just over there".into() } else if feet < 2600.0 { format!("about {} feet {way} of here", ((feet / 100.0).round() * 100.0) as i32) } else { format!("{:.1} miles {way} of here", feet / 5280.0) };
+                            format!("Not from me. But {} was asking around for somebody like you, {far}.", q.giver)
+                        }
+                        None => "Nothing just now. It's a quiet sort of day, and I'd like to keep it.".into(),
+                    };
+                    tells(&mut t, says, None);
+                }
+            }
+            Say::Take(id) => {
+                self.life.0.quests.insert(id.clone(), Default::default());
+                self.life.0.follows = Some(id);
+                self.life.1 = true;
+                tells(&mut t, "Good. I've marked it on your map.".into(), None);
+                (t.answers, t.on) = (self.answers(&name), 0);
+            }
+            Say::Not => {
+                tells(&mut t, "Fair enough. It'll still be there.".into(), None);
+                (t.answers, t.on) = (self.answers(&name), 0);
+            }
+            Say::Done(id) => {
+                if let Some(q) = self.quest(&id).cloned() {
+                    self.life.0.quests.entry(id.clone()).or_default().done = true;
+                    self.purse += q.crowns;
+                    self.life.0.potions += q.potions;
+                    self.life.0.torches += q.torches;
+                    self.found = (q.crowns, 0.0);
+                    self.learn(q.learn);
+                    // (on to the next she's taken, if there is one)
+                    if self.life.0.follows.as_ref() == Some(&id) {
+                        self.life.0.follows = self.life.0.quests.iter().find(|(_, t)| !t.done).map(|(k, _)| k.clone());
+                    }
+                    tells(&mut t, q.thanks, None);
+                }
+                (t.answers, t.on) = (self.answers(&name), 0);
+            }
+            Say::Deep => tells(&mut t, crate::quests::of_the_deep(&name).into(), None),
+            Say::Bye => {
+                let (says, take) = self.talk.moment(&t.who, "farewell").unwrap_or(("Safe roads.".into(), None));
+                tells(&mut t, says, take);
+                (t.answers, t.leaves) = (Vec::new(), Some(1.7));
+            }
+        }
+        self.talks = Some(t);
+    }
+
     /// The shut chest she's at.
     fn chest(&self) -> Option<usize> {
         match &self.place { Place::Under(b) => b.chest(self.at), _ => None }
@@ -679,6 +819,11 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
             i.bind(&format!("move {}", k + 1), Control::Key(key));
             i.bind(&format!("pad move {}", k + 1), Control::Pad(pad));
         }
+        for (what, a, b, pad) in [("say up", Code::KeyW, Code::ArrowUp, PadButton::Up), ("say down", Code::KeyS, Code::ArrowDown, PadButton::Down)] {
+            i.bind(what, Control::Key(a));
+            i.bind(what, Control::Key(b));
+            i.bind(what, Control::Pad(pad));
+        }
         i.bind("moves", Control::Pad(PadButton::LeftBumper));
         i.bind("potion", Control::Key(Code::KeyQ));
         i.bind("potion", Control::Pad(PadButton::Down));
@@ -731,7 +876,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
         let land = std::fs::read_to_string(&trip.file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["continent"].as_str().map(str::to_string)).unwrap_or_default();
         crate::talk::Talk::read(&regions.join("voices/lines.json"), &land, &stem)
     };
-    w.insert_resource(Play { called, vigor: (1.0, 9.0, false), life: (life, false, 0.0), rose: (0, 99.0), chart: Default::default(), photos: [None, None], posed: false, kit: crate::arms::Kit::new(), edge, torch: None, booking: None, outside: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, sea: crate::sea::Sea::new(), inside: None, knock, helm: false });
+    w.insert_resource(Play { called, vigor: (1.0, 9.0, false), life: (life, false, 0.0), rose: (0, 99.0), chart: Default::default(), photos: [None, None], posed: false, kit: crate::arms::Kit::new(), edge, torch: None, talks: None, quests: crate::quests::all(), booking: None, outside: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, sea: crate::sea::Sea::new(), inside: None, knock, helm: false });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -764,7 +909,10 @@ fn system(w: &mut World) {
     let mut boats = boat.as_ref().is_some_and(|b| b.aboard);
     let (mut mx, mut my, sprint, slow, jump, menu) = w.resource::<Input>().map(|i| (i.axis("move_x"), i.axis("move_y"), i.held("sprint"), i.held("crouch") && !i.held("moves"), i.pressed("jump") && !i.held("moves"), i.pressed("menu"))).unwrap_or_default();
     let jump = jump && !boats;
-    if menu {
+    if menu && p.talks.is_some() {
+        p.talks = None;
+        end_talk(w, p.seen);
+    } else if menu {
         p.menu = !p.menu;
         if let Some(c) = w.resource_mut::<hearth_game::ui::Pointer>() {
             c.free = p.menu;
@@ -802,15 +950,58 @@ fn system(w: &mut World) {
             }
         }
     }
-    if p.menu || p.fight.down.is_some() {
+    if p.busy() || p.fight.down.is_some() {
         (mx, my) = (0.0, 0.0);
     } else if hit {
         p.hero.acting.as_mut().unwrap().strike();
     }
+    // a talk under way: what she says, by keys or by pointer
+    if p.talks.is_some() {
+        let (up, down, pick, next) = w.resource::<Input>().map(|i| (i.pressed("say up"), i.pressed("say down"), i.pressed("interact"), i.pressed("jump"))).unwrap_or_default();
+        let (at, health) = (p.at, p.fight.hurt < 0.1);
+        let t = p.talks.as_mut().unwrap();
+        t.ago += dt;
+        let n = t.answers.len();
+        if n > 0 { t.on = (t.on + n + down as usize - (up && !down) as usize) % n }
+        let said = ((pick && t.ago > 0.25 || std::mem::take(&mut t.clicked)) && n > 0).then(|| t.answers[t.on.min(n - 1)].2.clone());
+        if let Some(l) = &mut t.leaves { *l -= dt }
+        let over = health || t.leaves.is_some_and(|l| l <= 0.0 || next || pick && l < 1.4);
+        let (name, camera) = (t.who.name.clone(), t.camera);
+        let stands = p.folk.attend(&name, at, dt);
+        if let Some((q, tall)) = stands {
+            // beside her, looking at them: they're on the left of the picture, seen from the hips up
+            let d = (at - q).truncate().normalize_or(Vec2::X);
+            let eye = q + (Vec2::from_angle(0.40).rotate(d) * 2.65 * (tall / 1.68)).extend(tall * 0.80);
+            let to = (q - eye).truncate().normalize_or(Vec2::X);
+            let look = Vec2::from_angle(-0.150).rotate(to);
+            let look = eye + look.extend(-0.02);
+            if let Some(t) = w.get_mut::<Transform>(camera) { (t.translation, t.rotation) = (eye, hearth_game::cameras::look_rotation(eye, look)) }
+            let want = (q - at).truncate();
+            p.yaw = crate::people::turn_to(p.yaw, want.y.atan2(want.x), 1.0 - (-dt * 9.0).exp());
+        }
+        if over || stands.is_none_or(|(q, _)| q.distance(at) > 5.0) {
+            p.talks = None;
+            end_talk(w, p.seen);
+        } else if let Some(it) = said {
+            p.say(it);
+        } else if next {
+            // something else they have to say, or all of it at once
+            let t = p.talks.as_mut().unwrap();
+            if (t.ago * 62.0) < t.says.chars().count() as f32 { t.ago = 99.0 } else {
+                t.turn += 1;
+                let (says, take) = p.talk.line(&t.who, t.turn, false, false);
+                (t.says, t.ago, t.sound) = (says, 0.0, take.map(|k| (k, Vec3::ZERO)));
+            }
+        }
+        if let Some((take, _)) = p.talks.as_mut().and_then(|t| t.sound.take()) {
+            let mouth = stands.map_or(at, |(q, tall)| q + Vec3::Z * tall * 0.9);
+            hearth_audio::events::play_later(w, &format!("from:22:{:.3}:{}", take.pitch, take.file.display()), mouth);
+        }
+    }
     // her own moves, a potion, a torch
     let asked = w.resource::<Input>().and_then(|i| (1..=hearth_game::moves::SKILLS).find(|k| i.pressed(&format!("move {k}")) || i.held("moves") && i.pressed(&format!("pad move {k}")))).map(|k| k - 1);
     let (potion, torch) = w.resource::<Input>().map(|i| (i.pressed("potion"), i.pressed("torch"))).unwrap_or_default();
-    let able = !p.menu && p.fight.down.is_none();
+    let able = !p.busy() && p.fight.down.is_none();
     if let Some(k) = asked.filter(|_| able) {
         let s = &crate::arms::SKILL[k];
         if boats || p.herd.ridden.is_some() { p.kit.refuse("Not while riding or sailing") }
@@ -849,17 +1040,17 @@ fn system(w: &mut World) {
         if p.fight.down.is_some() {
             (b.aboard, b.on, b.speed) = (false, 0.0, 0.0);
             p.hero.riding = None;
-        } else if use_it && !p.menu && b.on >= 1.0 && !b.leaving && b.speed.abs() < 2.0 {
+        } else if use_it && !p.busy() && b.on >= 1.0 && !b.leaving && b.speed.abs() < 2.0 {
             // out onto the quay or the shore, or over the side
             let (water, solid) = round(&p, w);
             let to = b.ashore(&crate::skiff::Round { water: &water, solid: &solid });
             (b.from, b.leaving) = ((to, p.yaw), true);
         }
-    } else if let Some(b) = boat.as_mut().filter(|b| use_it && !p.menu && p.inside.is_none() && p.booking.is_none() && p.herd.ridden.is_none() && b.near(p.at) && p.hero.acting.as_ref().unwrap().free()) {
+    } else if let Some(b) = boat.as_mut().filter(|b| use_it && !p.busy() && p.inside.is_none() && p.booking.is_none() && p.herd.ridden.is_none() && b.near(p.at) && p.hero.acting.as_ref().unwrap().free()) {
         b.board(p.at, p.yaw);
         (p.speed, p.swim.on) = (0.0, false);
         boats = true;
-    } else if let Some(k) = p.chest().filter(|_| use_it && !p.menu) {
+    } else if let Some(k) = p.chest().filter(|_| use_it && !p.busy()) {
         if let Place::Under(b) = &mut p.place {
             let gold = b.unlock(k);
             p.purse += gold;
@@ -868,15 +1059,15 @@ fn system(w: &mut World) {
             match crate::people::rnd(p.frames as usize, 31) { q if q < 0.40 => p.life.0.potions += 1, q if q < 0.70 => p.life.0.torches += 1, _ => {} }
             p.life.1 = true;
         }
-    } else if let Some(to) = (match &p.place { Place::Under(b) => b.ladder(p.at).map(|l| l.0), _ => None }).filter(|_| use_it && !p.menu) {
+    } else if let Some(to) = (match &p.place { Place::Under(b) => b.ladder(p.at).map(|l| l.0), _ => None }).filter(|_| use_it && !p.busy()) {
         (p.at, p.speed) = (to, 0.0);
         put = Some(to);
-    } else if use_it && !p.menu && (match &mut p.place { Place::Under(b) => b.turn(p.at), _ => false }) {
+    } else if use_it && !p.busy() && (match &mut p.place { Place::Under(b) => b.turn(p.at), _ => false }) {
         // (a way somewhere else on the floor stands open now)
-    } else if use_it && !p.menu && p.at_helm() {
+    } else if use_it && !p.busy() && p.at_helm() {
         p.helm = !p.helm;
         steady(w, p.helm);
-    } else if let Some((k, _)) = p.front_door().filter(|_| use_it && !p.menu && p.knock.is_none() && (p.inside.is_none() || p.trip.colossus.as_ref().is_none_or(|c| c.voyage.is_none()))) {
+    } else if let Some((k, _)) = p.front_door().filter(|_| use_it && !p.busy() && p.knock.is_none() && (p.inside.is_none() || p.trip.colossus.as_ref().is_none_or(|c| c.voyage.is_none()))) {
         if let Some(c) = crate::voyage::Craft::ALL.into_iter().find(|c| c.door() == k) {
             p.booking = if p.booking.is_some() { None } else { Some(c) };
             let open = p.booking.is_some();
@@ -884,9 +1075,20 @@ fn system(w: &mut World) {
         } else {
             p.knock = Some(k);
         }
-    } else if let Some((to, _)) = p.way().filter(|_| use_it && !p.menu && p.herd.ridden.is_none()) {
+    } else if let Some((to, _)) = p.way().filter(|_| use_it && !p.busy() && p.herd.ridden.is_none()) {
         p.trip.through(&to, p.fight.health, p.purse, [p.at.x as f64 / crate::FT, p.at.y as f64 / crate::FT]);
-    } else if use_it && !p.menu {
+    } else if let Some(who) = p.folk.facing(p.at, p.yaw).cloned().filter(|_| use_it && !p.busy() && !p.swim.on && p.herd.ridden.is_none() && p.herd.mountable(p.at).is_none() && p.fight.hurt > 2.0) {
+        // a talk
+        let (says, take) = p.talk.line(&who, 0, p.fight.health < WHOLE * 0.35, false);
+        let camera = w.query::<hearth_world::Name>().find(|(_, n)| n.0 == "talk camera").map(|(e, _)| e);
+        let camera = match camera { Some(e) => e, None => w.spawn_named("talk camera", Transform::default()) };
+        w.insert(camera, View { fov: 25.0, near: 0.10, far: 30_000.0 });
+        if let Some(c) = w.resource_mut::<Cameras>() { c.blend_to(camera, 0.5) }
+        steady(w, true);
+        let answers = p.answers(&who.name);
+        p.talks = Some(Talks { who, says, ago: 0.0, turn: 0, answers, on: 0, clicked: false, camera, sound: take.map(|k| (k, Vec3::ZERO)), leaves: None });
+        p.speed = 0.0;
+    } else if use_it && !p.busy() {
         if p.herd.ridden.is_none() && !p.swim.on && p.ride.on == 0.0 {
             if let Some(k) = p.herd.mountable(p.at).filter(|_| p.hero.acting.as_ref().unwrap().free()) {
                 p.herd.mount(k);
@@ -962,7 +1164,7 @@ fn system(w: &mut World) {
             }
         }
     }
-    if whistle && !p.menu && !boats {
+    if whistle && !p.busy() && !boats {
         let back = w.query::<Orbit>().next().map(|(_, o)| o.yaw.to_radians()).map_or(Vec3::X, |a| Vec3::new(a.sin(), -a.cos(), 0.0));
         if let Some(g) = p.place.country() {
             p.herd.whistle(p.at, back, g);
@@ -997,7 +1199,7 @@ fn system(w: &mut World) {
                     b.was_far = 0.0;
                 }
                 // (it comes round with the boat)
-                if boats && !p.menu { o.yaw += (b.turning * dt).to_degrees() }
+                if boats && !p.busy() { o.yaw += (b.turning * dt).to_degrees() }
             }
         }
     }
@@ -1096,7 +1298,7 @@ fn system(w: &mut World) {
     let going = Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0) * p.speed;
     let going = if p.speed > 0.05 { p.folk.round(p.at, going) } else { going };
     // a dodge: a roll the way she's going, nothing touching her meanwhile
-    if dodge && !rides && !p.menu && p.fight.down.is_none() && p.hero.acting.as_mut().unwrap().dodge() {
+    if dodge && !rides && !p.busy() && p.fight.down.is_none() && p.hero.acting.as_mut().unwrap().dodge() {
         (p.vigor.0, p.vigor.1) = ((p.vigor.0 - 0.20).max(0.0), 0.0);
         if push >= 0.05 { p.yaw = dir.y.atan2(dir.x) }
     }
@@ -1185,7 +1387,7 @@ fn system(w: &mut World) {
             k.gravity = 0.0;
             k.fall += (want.clamp(-2.2, 3.2) - k.fall) * (1.0 - (-dt * 7.0).exp());
             // springing up out of it, onto a bank or a quay
-            if jump && !p.menu {
+            if jump && !p.busy() {
                 (k.fall, k.gravity) = (5.6, 20.0);
                 p.swim.leap = 0.55;
                 let at = p.at.truncate().extend(top.unwrap_or(p.at.z));
@@ -1194,7 +1396,7 @@ fn system(w: &mut World) {
             }
         } else {
             k.gravity = 20.0;
-            k.jump |= jump && !p.menu;
+            k.jump |= jump && !p.busy();
         }
     }
     if let Place::Country(g) = &p.place {
@@ -1241,7 +1443,7 @@ fn system(w: &mut World) {
     if let Place::Country(g) = &p.place { if p.inside.is_none() { p.chart.follow(p.at, g) } }
     p.fight.step(dt);
     // what's come over her: a potion mends, fire and poison hurt
-    if !p.menu {
+    if !p.busy() {
         let more = p.kit.step(dt, p.swim.on) * WHOLE;
         if p.fight.down.is_none() {
             p.fight.health = (p.fight.health + more).min(WHOLE);
@@ -1261,7 +1463,7 @@ fn system(w: &mut World) {
     // on its back: she's where the saddle is, or partway there
     let (mut hero_at, mut hero_yaw) = (p.at, p.yaw);
     if rides {
-        p.herd.steer(on_foot, p.yaw, moved, on, jump && grounded && !p.menu && p.ride.on >= 1.0, grounded, p.place.country().expect("horses stay above"), dt);
+        p.herd.steer(on_foot, p.yaw, moved, on, jump && grounded && !p.busy() && p.ride.on >= 1.0, grounded, p.place.country().expect("horses stay above"), dt);
         let (c, b) = p.herd.at(p.herd.ridden.unwrap());
         if let Some((seat, lean)) = c.saddle(b) {
             let k = p.ride.on;
@@ -1313,10 +1515,8 @@ fn system(w: &mut World) {
             p.fight.numbers.push((b.at, b.harm, 0.0, if b.worst { Told::Worst } else { Told::Harm }));
             p.fight.beaten += b.fell as u32;
             if b.fell {
-                let was = p.life.0.level();
-                p.life.0.learned += crate::hud::teaches(b.stage);
-                p.life.1 = true;
-                if p.life.0.level() > was { p.rose = (p.life.0.level(), 0.0) }
+                p.learn(crate::hud::teaches(b.stage));
+                p.fell(&b.name);
             }
             p.fight.heard.push((now, if b.fell { "fell" } else if k == 2 { "great hit" } else { "hit" }));
         }
@@ -1378,7 +1578,7 @@ fn system(w: &mut World) {
         p.folk.step(dt, Some(p.at).filter(|_| p.fight.down.is_none() && p.inside.is_none()), eye.0, &|q| place.stand(q) + 0.03);
     }
     if let Place::Country(g) = &p.place {
-        let afoot = Some(p.at).filter(|_| p.fight.down.is_none() && !p.menu && p.inside.is_none());
+        let afoot = Some(p.at).filter(|_| p.fight.down.is_none() && !p.busy() && p.inside.is_none());
         p.herd.step(dt, afoot, eye.0, g, w.resource::<hearth_physics::Physics>());
         for (at, hard) in p.herd.splashes.drain(..) {
             p.swim.splash(at, (hard * 12.0) as usize, 1.6 * hard, 0.6, Vec3::ZERO);
@@ -1845,10 +2045,17 @@ fn play_shown(ctx: &egui::Context, w: &mut World) {
     marks.extend(p.trip.docks.iter().filter(|d| d.craft == crate::voyage::Craft::Ship).map(|d| (d.at, Mark::Harbor)));
     // (those far away stay at the map's edge, but only what's worth going to: a mile at most)
     marks.retain(|(q, m)| *m == Mark::Foe || q.truncate().distance(p.at.truncate()) < 1600.0);
+    let quest = p.life.0.follows.clone().and_then(|id| p.quest(&id).cloned());
+    marks.extend(quest.as_ref().and_then(|q| p.quest_at(q)).map(|q| (q, Mark::Quest)));
+    let quest = quest.map(|q| {
+        let count = p.life.0.quests.get(&q.id).map_or(0, |t| t.count);
+        let (what, far) = if p.finished(&q) { (format!("Go back to {}", q.giver), String::new()) } else { (q.what.clone(), format!("{count} / {}", q.many)) };
+        (q.name.clone(), what, far, format!("Reward: {}", q.reward()))
+    });
     marks.extend(p.trip.boat.as_ref().filter(|b| !b.aboard).and_then(|b| b.at).map(|q| (q, Mark::Boat)));
     marks.extend(p.herd.hers.filter(|k| Some(*k) != p.herd.ridden).map(|k| (p.herd.at(k).0.at, Mark::Horse)));
     let place = p.place_name();
-    let shown = hud::Shown { name: &p.called, level: p.life.0.level(), grown: p.life.0.on_the_way(), health: p.fight.health / WHOLE, whole: WHOLE, vigor: p.vigor.0, place: &place, clock: hud::clock(p.trip.hour), crowns: p.purse, at: p.at, yaw: p.yaw, looks, marks, great, arm: "", upon: p.kit.upon(p.vigor.2), waits: std::array::from_fn(|k| (p.kit.waits[k], p.vigor.0 >= crate::arms::SKILL[k].breath)), pad, things: [p.life.0.potions, p.life.0.torches], no: Some(p.kit.no).filter(|n| n.1 < 1.6) };
+    let shown = hud::Shown { name: &p.called, level: p.life.0.level(), grown: p.life.0.on_the_way(), health: p.fight.health / WHOLE, whole: WHOLE, vigor: p.vigor.0, place: &place, clock: hud::clock(p.trip.hour), crowns: p.purse, at: p.at, yaw: p.yaw, looks, marks, great, arm: "", upon: p.kit.upon(p.vigor.2), waits: std::array::from_fn(|k| (p.kit.waits[k], p.vigor.0 >= crate::arms::SKILL[k].breath)), pad, things: [p.life.0.potions, p.life.0.torches], no: Some(p.kit.no).filter(|n| n.1 < 1.6), quest };
     if p.inside.is_some() || p.place.country().is_none() {
         // (no country to see from indoors or under the ground)
         let mut none = hud::Chart::default();
@@ -1857,6 +2064,20 @@ fn play_shown(ctx: &egui::Context, w: &mut World) {
         hud::show(ctx, &shown, photos, &mut chart);
     }
     p.chart = chart;
+}
+
+/// Crowns just come by.
+fn found_shown(ctx: &egui::Context, w: &World) {
+    let Some((gold, ago)) = w.resource::<Play>().map(|p| p.found).filter(|f| f.1 < 3.0) else { return };
+    let (rect, k) = (ctx.content_rect(), crate::hud::scale(ctx.content_rect()));
+    let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("found")));
+    crate::hud::text(&paint, rect.center() - egui::vec2(0.0, (170.0 + ago * 14.0) * k), egui::Align2::CENTER_CENTER, &format!("+{gold} crowns"), crate::hud::title(46.0 * k), crate::hud::GOLD.gamma_multiply(((3.0 - ago) / 0.8).clamp(0.0, 1.0)));
+}
+
+/// What somebody does, as it's said: their people when they aren't human, and their trade.
+fn does(who: &hearth_game::folk::Someone) -> String {
+    let s = format!("{} {}", if who.people == hearth_game::folk::People::Human { "" } else { who.people.name() }, who.trade).trim().to_string();
+    hearth_title(&s)
 }
 
 /// The controls for the first moments, and the menu.
@@ -1897,19 +2118,24 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
         });
         return;
     }
+    if let Some((name, does, says, ago, answers, on)) = w.resource::<Play>().and_then(|p| p.talks.as_ref()).map(|t| (t.who.name.clone(), does(&t.who), t.says.clone(), t.ago, t.answers.iter().map(|a| (a.0, a.1.clone())).collect::<Vec<_>>(), t.on)) {
+        let pad = w.resource::<Input>().is_some_and(|i| i.gamepad);
+        let moved = ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+        let (over, clicked) = crate::hud::talking(&ctx, &name, &does, &says, ago, &answers, on, pad);
+        if let Some(t) = w.resource_mut::<Play>().and_then(|p| p.talks.as_mut()) {
+            // (the pointer picks only when it's moved, so the keys can too)
+            if let Some(k) = over.filter(|_| moved || clicked) { t.on = k }
+            t.clicked |= clicked;
+        }
+        found_shown(&ctx, w);
+        return;
+    }
     fight_shown(&ctx, w);
     helm_shown(&ctx, w);
     compass_shown(&ctx, w);
     // her purse, and what's just been found
     play_shown(&ctx, w);
-    if let Some((gold, ago)) = w.resource::<Play>().map(|p| p.found) {
-        if ago < 3.0 {
-            let a = ((3.0 - ago) / 0.8).clamp(0.0, 1.0);
-            egui::Area::new(egui::Id::new("found")).anchor(egui::Align2::CENTER_CENTER, [0.0, -150.0 - ago * 14.0]).show(&ctx, |ui| {
-                ui.label(egui::RichText::new(format!("+{gold} crowns")).font(crate::hud::title(40.0)).color(crate::hud::GOLD.gamma_multiply(a)));
-            });
-        }
-    }
+    found_shown(&ctx, w);
     // a door to go through, a horse to get on, her boat
     let sails = w.resource::<Play>().and_then(|p| p.trip.boat.as_ref().filter(|b| b.aboard)).map(|b| if b.edge < 4.0 { "Nothing but open ocean that way: too far for a small boat" } else if b.bumped < 2.0 { "Too shallow, or something's in the way" } else if b.speed.abs() < 0.8 { "W: sail    Shift: all sail    A and D: steer    S: slow down, row back    E: get out" } else { "" }.to_string());
     if let Some(says) = w.resource::<Play>().and_then(|p| if p.fight.down.is_some() || p.herd.ridden.is_some() { None } else { sails.clone().or(p.trip.boat.as_ref().filter(|b| p.inside.is_none() && b.near(p.at)).map(|_| "E: sail your boat".to_string())).or(p.chest().map(|_| "E: open the chest".to_string()).or(p.at_helm().then(|| if p.helm { "E: leave the helm".to_string() } else { "E: take the helm".to_string() })).or(match &p.place { Place::Under(b) => b.says(p.at), _ => p.front_door().map(|d| d.1).or(p.way().map(|w| w.1)) }).or(p.herd.mountable(p.at).map(|_| "E: ride".into()))) }) {
@@ -1933,14 +2159,18 @@ let turn = ((t - p.with.1) / 6.5).max(0.0) as usize;
         // (heard once each, from their mouth)
         let say = take.filter(|_| p.with.2 != turn + 1).map(|k| format!("from:22:{:.3}:{}", k.pitch, k.file.display()));
         let mouth = p.at + Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0) * 1.3 + Vec3::Z * 1.5;
-        let (name, does) = (who.name.clone(), format!("{} {}", if who.people == hearth_game::folk::People::Human { "" } else { who.people.name() }, who.trade).trim().to_string());
-        egui::Area::new(egui::Id::new("who")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
-            egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
+        let (name, does) = (who.name.clone(), does(who));
+        let k = crate::hud::scale(ctx.content_rect());
+        egui::Area::new(egui::Id::new("who")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -206.0 * k]).show(&ctx, |ui| {
+            ui.set_max_width(760.0 * k);
+            egui::Frame::new().fill(crate::hud::GLASS).stroke(egui::Stroke::new(1.5 * k, crate::hud::LINE.gamma_multiply(0.42))).corner_radius(6.0 * k).inner_margin(egui::Margin::symmetric((26.0 * k) as i8, (12.0 * k) as i8)).show(ui, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new(name).size(26.0).color(egui::Color32::from_rgb(255, 240, 210)));
-                    ui.label(egui::RichText::new(does).size(17.0).color(egui::Color32::from_white_alpha(210)));
-                    ui.add_space(4.0);
-                    ui.label(egui::RichText::new(says).size(21.0).color(egui::Color32::WHITE));
+                    use crate::hud::{plain, title, GOLD, INK};
+                    ui.label(egui::RichText::new(name).font(title(28.0 * k)).color(INK));
+                    ui.label(egui::RichText::new(does).font(plain(20.0 * k)).color(INK.gamma_multiply(0.75)));
+                    ui.add_space(4.0 * k);
+                    ui.label(egui::RichText::new(says).font(plain(25.0 * k)).color(egui::Color32::WHITE));
+                    ui.label(egui::RichText::new("E  Talk").font(crate::hud::strong(21.0 * k)).color(GOLD));
                 });
             });
         });
@@ -2221,6 +2451,32 @@ pub fn test(dir: &std::path::Path) {
                     }
                 }
             }
+        } else if let Ok(name) = std::env::var("TALK") {
+            // TALK=name: put down in front of them; asks for work, takes it, leaves; then (the counting done for her) back with the news
+            if k == 20 || k == 40 {
+                let p = g.world.resource_mut::<Play>().unwrap();
+                let at = p.folk.whereabouts(&name).unwrap_or_else(|| panic!("nobody called {name} here"));
+                let to = at + Vec3::new(0.3, -1.9, 0.0);
+                let z = p.place.stand(to.truncate().extend(at.z + 0.5)) + 0.1;
+                p.at = to.truncate().extend(z);
+                p.yaw = (at - p.at).truncate().to_angle();
+                p.picked = None;
+                let (e, at) = (p.walker, p.at);
+                g.world.get_mut::<Transform>(e).unwrap().translation = at + Vec3::Z * TALL;
+            }
+            if k == 960 {
+                let p = g.world.resource_mut::<Play>().unwrap();
+                p.yaw = p.folk.whereabouts(&name).map_or(p.yaw, |q| (q - p.at).truncate().to_angle());
+                for t in p.life.0.quests.values_mut() { t.count = 99 }
+            }
+            let cams: Vec<Entity> = g.world.query::<Orbit>().map(|(e, _)| e).collect();
+            for c in cams { let o = g.world.get_mut::<Orbit>(c).unwrap(); (o.distance, o.pitch) = (4.2, 9.0) }
+            let i = g.world.resource_mut::<Input>().unwrap();
+            // (greeted, work asked for, taken; news told; something else said, the Neverdeep asked about, goodbye)
+            i.set(Control::Key(K::KeyE), [150, 330, 600, 1080, 1260, 1620, 1860].iter().any(|f| (*f..*f + 4).contains(&k)));
+            i.set(Control::Key(K::KeyS), [1560, 1800].iter().any(|f| (*f..*f + 4).contains(&k)));
+            i.set(Control::Key(K::Space), (1440..1444).contains(&k));
+            i.set(Control::Key(K::Escape), (780..784).contains(&k));
         } else if let Ok(spots) = std::env::var("SPOTS") {
             // SPOTS=x,y;x,y,yaw,z...: put down at each of these places (feet) for three seconds, the camera turning a hair a frame
             // (what flickers shows). GO=1: running ahead from there.

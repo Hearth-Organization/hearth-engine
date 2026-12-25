@@ -819,6 +819,20 @@ impl People {
     }
 
     /// Whoever `at` is facing (`yaw`), close enough to talk to: their name, and what they do.
+    /// Where somebody known by name is.
+    pub fn whereabouts(&self, name: &str) -> Option<Vec3> {
+        self.all.iter().find(|p| p.who.name == name).map(|p| p.at)
+    }
+
+    /// Somebody stops, and turns to whoever's talking to them: where they stand, and how tall they are.
+    pub fn attend(&mut self, name: &str, to: Vec3, dt: f32) -> Option<(Vec3, f32)> {
+        let p = self.all.iter_mut().filter(|p| p.who.name == name).min_by(|a, b| a.at.distance(to).total_cmp(&b.at.distance(to)))?;
+        let d = (to - p.at).truncate();
+        p.yaw = turn_to(p.yaw, d.y.atan2(d.x), 1.0 - (-dt * 7.0).exp());
+        (p.speed, p.waited) = (0.0, 0.0);
+        Some((p.at, 1.68 * p.who.size[1]))
+    }
+
     pub fn facing(&self, at: Vec3, yaw: f32) -> Option<&Someone> {
         let ahead = Vec2::new(yaw.cos(), yaw.sin());
         self.all

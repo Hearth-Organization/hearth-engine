@@ -143,7 +143,7 @@ fn paint(g: &Grower, mid: [f32; 2]) -> egui::ColorImage {
 
 /// What the round map marks.
 #[derive(Clone, Copy, PartialEq)]
-pub enum Mark { Foe, Boat, Horse, Harbor, Labyrinth }
+pub enum Mark { Quest, Foe, Boat, Horse, Harbor, Labyrinth }
 
 /// A great foe she's fighting.
 pub struct Great { pub name: String, pub left: f32, pub level: u32, pub worst: &'static str }
@@ -173,6 +173,8 @@ pub struct Shown<'a> {
     pub pad: bool,
     pub things: [u32; 2],
     pub no: Option<(&'static str, f32)>,
+    /// The quest she follows: its name, what to do, how far she is, and what it brings.
+    pub quest: Option<(String, String, String, String)>,
 }
 
 /// The pictures the screen keeps on the graphics card.
@@ -232,6 +234,9 @@ const ICONS: &[(&str, &str)] = &[
     ("moon", "M20 14.5 C18 19 14 21 11 20.4 C6 19.6 3 16 3 11.5 C3 8 6 4.4 10 3.6 C8.6 8 11 14.6 20 14.5 M17 4 L17 7 M15.5 5.5 L18.5 5.5"),
     ("potion", "M9.5 3 L14.5 3 M10.5 3 L10.5 8 L6 16.5 C5 19 6.5 21 8.7 21 L15.3 21 C17.5 21 19 19 18 16.5 L13.5 8 L13.5 3 M7.5 15 L16.5 15"),
     ("torch", "M12 21 L12 12 M9 12 L15 12 L14 15 L10 15 L9 12 M12 11 C9 9 10 6 12 3 C14 6 15 9 12 11"),
+    ("paper", "M6 3 L18 3 L18 21 L9 21 C7 21 6 20 6 18 L6 3 M9 8 L15 8 M9 12 L15 12 M6 17 L14 17"),
+    ("book", "M12 6 C10 4 7 3.6 4 4.5 L4 18.5 C7 17.6 10 18 12 20 C14 18 17 17.6 20 18.5 L20 4.5 C17 3.6 14 4 12 6 L12 20"),
+    ("check", "M5 12.5 L10 17.5 L19 7"),
     ("sun", "O12 12 3.6 0 6.2832 M12 3 L12 5 M12 19 L12 21 M3 12 L5 12 M19 12 L21 12 M5.6 5.6 L7 7 M17 17 L18.4 18.4 M5.6 18.4 L7 17 M17 7 L18.4 5.6"),
     ("leaf", "M20 4 C10 4 5 8 5 14 C5 17 7 19 10 19 C16 19 20 14 20 4 M4 21 C6 16 10 12 14 10"),
     ("flame", "M12 21 C7 21 5 17.5 6 14 C7 11 10 9 10.5 3 C14 6 14 9 14.5 11 C15.5 10.5 16 9.5 16 8.5 C19 12 19.5 21 12 21"),
@@ -270,6 +275,70 @@ pub fn icon(p: &egui::Painter, what: &str, mid: Pos2, size: f32, c: Color32) {
         for q in [l[0], *l.last().unwrap()] { p.circle_filled(q, k, c); }
         p.add(Shape::line(l, stroke));
     }
+}
+
+/// A panel of the look: glass, a line round it and another inside, a gold diamond at each corner.
+pub fn panel(p: &egui::Painter, r: Rect, s: f32) {
+    p.rect_filled(r, 5.0 * s, Color32::from_rgba_unmultiplied(13, 16, 35, 225));
+    let line = LINE.gamma_multiply(0.42);
+    p.rect_stroke(r, 5.0 * s, Stroke::new(1.5 * s, line), egui::StrokeKind::Inside);
+    p.rect_stroke(r.shrink(6.0 * s), 3.0 * s, Stroke::new(1.5 * s, line), egui::StrokeKind::Inside);
+    for c in [r.left_top(), r.right_top(), r.left_bottom(), r.right_bottom()] { diamond(p, c, 9.5 * s, LINE, Stroke::NONE) }
+}
+
+/// Talking with somebody: what they say, and what can be said back (its picture, its words). Gives which one the pointer's on, and whether
+/// it was clicked.
+pub fn talking(ctx: &egui::Context, name: &str, does: &str, says: &str, ago: f32, answers: &[(&'static str, String)], on: usize, pad: bool) -> (Option<usize>, bool) {
+    let rect = ctx.content_rect();
+    let s = scale(rect);
+    let mid = rect.center().x;
+    let at = |x: f32, y: f32| pos2(mid + (x - 960.0) * s, rect.bottom() - (1080.0 - y) * s);
+    let mut over = (None, false);
+    egui::Area::new(egui::Id::new("talking")).order(egui::Order::Foreground).fixed_pos(rect.min).show(ctx, |ui| {
+        ui.set_min_size(rect.size());
+        let p = ui.painter().clone();
+        // darker towards the bottom, where it's read
+        let mut m = egui::Mesh::default();
+        for (y, a) in [(rect.top(), 40u8), (rect.bottom() - 420.0 * s, 70), (rect.bottom(), 205)] { for x in [rect.left(), rect.right()] { m.colored_vertex(pos2(x, y), Color32::from_rgba_unmultiplied(6, 8, 24, a)) } }
+        for k in [0, 2] { m.add_triangle(k, k + 1, k + 2); m.add_triangle(k + 1, k + 2, k + 3) }
+        p.add(Shape::mesh(m));
+        // what they say, a few words at a time
+        let r = Rect::from_min_max(at(400.0, 786.0), at(1520.0, 982.0));
+        panel(&p, r, s);
+        let shown: String = says.chars().take((ago * 62.0) as usize).collect();
+        let mut job = egui::text::LayoutJob::simple(says.to_string(), plain(32.0 * s), INK, r.width() - 106.0 * s);
+        let whole = p.layout_job(job.clone());
+        // (smaller if it wouldn't fit)
+        let small = if whole.size().y > r.height() - 76.0 * s { 26.0 } else { 32.0 };
+        job = egui::text::LayoutJob::simple(shown, plain(small * s), INK, r.width() - 106.0 * s);
+        let words = p.layout_job(job);
+        p.galley(r.min + vec2(53.0, 46.0) * s, words, INK);
+        // who
+        let (n, d) = (p.layout_no_wrap(name.to_string(), title(34.0 * s), INK), p.layout_no_wrap(does.to_string(), plain(23.0 * s), INK.gamma_multiply(0.7)));
+        let tag = Rect::from_min_size(at(440.0, 752.0), vec2(n.size().x + d.size().x + 72.0 * s, 62.0 * s));
+        p.rect_filled(tag, 4.0 * s, DEEP);
+        p.rect_stroke(tag, 4.0 * s, Stroke::new(2.0 * s, LINE), egui::StrokeKind::Inside);
+        let x = tag.left() + 32.0 * s;
+        let (nw, nh, dh) = (n.size().x, n.size().y, d.size().y);
+        p.galley(pos2(x, tag.center().y - nh / 2.0), n, INK);
+        p.galley(pos2(x + nw + 9.0 * s, tag.center().y - dh / 2.0 + 3.0 * s), d, INK);
+        // what she can say
+        let from = 714.0 - 74.5 * answers.len() as f32 + 15.0;
+        for (k, (what, words)) in answers.iter().enumerate() {
+            let r = Rect::from_min_size(at(1130.0, from + 74.5 * k as f32), vec2(640.0, 59.5) * s);
+            let said = ui.interact(r, egui::Id::new(("answer", k)), egui::Sense::click());
+            if said.hovered() { over.0 = Some(k) }
+            if said.clicked() { over = (Some(k), true) }
+            let lit = k == on;
+            p.rect_filled(r, 5.0 * s, if lit { GOLD } else { Color32::from_rgba_unmultiplied(13, 16, 35, 225) });
+            if !lit { p.rect_stroke(r, 5.0 * s, Stroke::new(1.5 * s, LINE.gamma_multiply(0.42)), egui::StrokeKind::Inside); }
+            let c = if lit { DEEP } else { INK };
+            icon(&p, what, pos2(r.left() + 42.0 * s, r.center().y), 28.0 * s, c);
+            p.text(pos2(r.left() + 72.0 * s, r.center().y), Align2::LEFT_CENTER, words, if lit { strong(26.0 * s) } else { plain(26.0 * s) }, c);
+        }
+        keys(&p, at(1640.0, 1026.0), if pad { "X: choose    A: next    Start: leave" } else { "E: choose    Space: next    Esc: leave" }, s * 0.86, false);
+    });
+    over
 }
 
 /// How big everything is on this screen.
@@ -440,6 +509,7 @@ pub fn show(ctx: &egui::Context, d: &Shown, photos: [Option<egui::ColorImage>; 2
             if far { q = q.normalized() * (r - 9.0 * s) }
             let dark = Stroke::new(1.8 * s, Color32::from_rgb(34, 30, 44));
             match what {
+                Mark::Quest => diamond(&p, m + q, 12.0 * s, Color32::from_rgb(255, 211, 77), dark),
                 Mark::Foe => { p.circle(m + q, 6.5 * s, Color32::from_rgb(226, 87, 74), dark); }
                 Mark::Boat => diamond(&p, m + q, 10.0 * s, Color32::from_rgb(110, 190, 255), dark),
                 Mark::Horse => diamond(&p, m + q, 9.0 * s, Color32::from_rgb(222, 170, 110), dark),
@@ -465,6 +535,24 @@ pub fn show(ctx: &egui::Context, d: &Shown, photos: [Option<egui::ColorImage>; 2
     text(&p, pos2(words, top), Align2::RIGHT_TOP, d.place, title(31.0 * s), Color32::WHITE);
     text(&p, pos2(words, top + 40.0 * s), Align2::RIGHT_TOP, &d.clock, plain(24.0 * s), INK);
     text(&p, pos2(words, top + 80.0 * s), Align2::RIGHT_TOP, &format!("{} crowns", thousands(d.crowns)), strong(24.0 * s), GOLD);
+
+    // what she's after
+    if let Some((name, what, far, brings)) = &d.quest {
+        // (darker behind it: it's read over lamps and snow)
+        let mut m = egui::Mesh::default();
+        let (w, h) = (560.0 * s, 210.0 * s);
+        for (y, a) in [(0.0, 150u8), (0.62 * h, 120), (h, 0)] { for (x, k) in [(0.0, 1.0), (0.55 * w, 0.75), (w, 0.0)] { m.colored_vertex(rect.min + vec2(x, y), Color32::from_rgba_unmultiplied(6, 8, 24, (a as f32 * k) as u8)) } }
+        for j in 0..2 { for i in 0..2 { let q = j * 3 + i; m.add_triangle(q, q + 1, q + 3); m.add_triangle(q + 1, q + 3, q + 4) } }
+        p.add(Shape::mesh(m));
+        let (x, y) = (rect.left() + 68.0 * s, rect.top() + 68.0 * s);
+        let tall = [vec2(0.0, -17.0), vec2(10.0, 0.0), vec2(0.0, 17.0), vec2(-10.0, 0.0)].map(|v| pos2(x, y) + v * s);
+        p.add(Shape::convex_polygon(tall.to_vec(), Color32::from_rgb(255, 211, 77), Stroke::new(1.8 * s, Color32::from_rgb(90, 66, 16))));
+        let x = x + 28.0 * s;
+        text(&p, pos2(x, y), Align2::LEFT_CENTER, name, title(29.0 * s), Color32::WHITE);
+        let w = text(&p, pos2(x, y + 38.0 * s), Align2::LEFT_CENTER, what, plain(24.0 * s), INK);
+        text(&p, pos2(w.right() + 12.0 * s, y + 38.0 * s), Align2::LEFT_CENTER, far, strong(24.0 * s), Color32::WHITE);
+        text(&p, pos2(x, y + 70.0 * s), Align2::LEFT_CENTER, brings, plain(22.0 * s), INK.gamma_multiply(0.85));
+    }
 
     // the great foe
     if let Some(g) = &d.great {
@@ -492,12 +580,17 @@ pub struct Life {
     pub potions: u32,
     #[serde(default = "three")]
     pub torches: u32,
+    /// What she's been asked to do and how far she is, and which of it she's following.
+    #[serde(default)]
+    pub quests: std::collections::BTreeMap<String, crate::quests::Taken>,
+    #[serde(default)]
+    pub follows: Option<String>,
 }
 
 fn three() -> u32 { 3 }
 
 impl Default for Life {
-    fn default() -> Life { Life { learned: 0, crowns: None, potions: 3, torches: 3 } }
+    fn default() -> Life { Life { learned: 0, crowns: None, potions: 3, torches: 3, quests: Default::default(), follows: None } }
 }
 
 /// All that's been learned by the time a level's reached.

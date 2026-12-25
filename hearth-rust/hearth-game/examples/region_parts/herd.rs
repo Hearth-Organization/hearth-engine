@@ -564,7 +564,7 @@ impl Herd {
                 a.fallen = Some(0.0);
             }
             a.c.once(b, if fell { "Death" } else { "Hit" });
-            out.push(Struck { at: a.c.at + Vec3::Z * 0.6, harm, fell, stage: 1, worst: false });
+            out.push(Struck { at: a.c.at + Vec3::Z * 0.6, harm, fell, stage: 1, worst: false, name: String::new() });
         }
         out
     }

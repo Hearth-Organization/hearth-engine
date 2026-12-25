@@ -112,6 +112,16 @@ impl Talk {
         done
     }
 
+    /// Something for a moment of its own (`farewell`, `thanks`), as they'd say it.
+    pub fn moment(&self, who: &Someone, when: &str) -> Option<(String, Option<Take>)> {
+        let of: Vec<&Line> = self.lines.iter().filter(|l| l.when == when).filter(|l| l.people.is_empty() || l.people.iter().any(|p| p == who.people.name())).filter(|l| l.trade.is_empty() || l.trade.contains(&who.trade)).collect();
+        if of.is_empty() { return None }
+        let voice = self.voice(who);
+        let first = number(&who.name, 17) % of.len();
+        let take = |l: &Line| { let v = voice?; let file = self.sound.join(&v.id).join(format!("{}.ogg", l.id)); file.exists().then(|| Take { file, pitch: 1.0 + (v.pitch + (number(&who.name, 5) % 61) as f32 / 10.0 - 3.0).clamp(-12.0, 12.0) / 100.0 }) };
+        Some((0..of.len()).map(|k| of[(first + k) % of.len()]).find_map(|l| take(l).map(|t| (l.text.clone(), Some(t)))).unwrap_or_else(|| (of[first].text.clone(), None)))
+    }
+
     /// (`hurt`: she's badly hurt; `night`: it's dark out.)
     fn choose(&self, who: &Someone, turn: usize, hurt: bool, night: bool) -> (String, Option<Take>) {
         if self.lines.is_empty() || !who.says.is_empty() {

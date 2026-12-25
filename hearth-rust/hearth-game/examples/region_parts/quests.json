@@ -1,0 +1,20 @@
+{"valdmere-varenhold": [
+ {"id": "crooktooth", "lair": "Crooktooth Stockade", "name": "The Second Way Out", "giver": "Gray Harl", "beat": ["goblin"], "many": 10, "what": "Clear goblins from Crooktooth Stockade", "at": [-9800, -5200], "crowns": 120, "learn": 120, "potions": 2, "torches": 0,
+  "asks": "Goblins. Crooktooth Stockade, west past Millbrook. Ten fewer and the farms sleep again. Mind the back: they always dig a second way out.",
+  "still": "It isn't quiet out there yet. Count them twice, then look behind the shed.", "thanks": "Ten. You checked behind the shed? Good. Most people don't, and then there are eleven."},
+ {"id": "greyfang", "lair": "Greyfang Den", "name": "Wolves at Elmcross", "giver": "Marta Stone", "beat": ["wolf"], "many": 6, "what": "Drive off the wolves of Greyfang Den", "at": [-11200, 7600], "crowns": 90, "learn": 90, "potions": 0, "torches": 2,
+  "asks": "My mutton comes down from Elmcross, or it did. The Greyfang pack has had the last three carts. Six wolves fewer and supper's back on.",
+  "still": "Still no cart. The den's west of Elmcross, and it smells like you'd expect.", "thanks": "I heard the cart bell this morning! There's a bowl here with your name on it. Not really, but I'll have it done."},
+ {"id": "orlan", "lair": "Saint Orlan's Rest", "name": "Saint Orlan's Restless", "giver": "Kelda Fairpaw", "beat": ["skeleton", "rattling", "zombie"], "many": 6, "what": "Lay the dead of Saint Orlan's Rest", "at": [-4200, 11200], "crowns": 140, "learn": 130, "potions": 1, "torches": 1,
+  "asks": "The owls won't fly over Saint Orlan's Rest any more. The dead are walking about in it. Six put back to bed would do. And take a hammer if you have one; bones don't mind blades.",
+  "still": "Biscuit went as far as the chapel wall and came home very fast.", "thanks": "Every owl flew straight over this morning. One of them waved. I think it was waving."},
+ {"id": "slimes", "name": "Something Soft in the Barley", "giver": "Tam Barrow", "beat": ["slime"], "many": 8, "what": "Pop the slimes east of the city", "at": [8600, 1800], "crowns": 60, "learn": 55, "potions": 1, "torches": 0,
+  "asks": "There's slimes in the barley out east. Eight or so. I would, but if I hit one I hit the whole field, and then there's no barley.",
+  "still": "Eight. Gently. It's the barley I'm worried about.", "thanks": "And the barley's still there! See, that's skill. I'd have been buying somebody a farm."},
+ {"id": "webwood", "lair": "the Webwood", "name": "Eight Legs a Set", "giver": "Ged of the Three Posts", "beat": ["spider", "spinner", "weaver"], "many": 6, "what": "Thin out the spiders of the Webwood", "at": [12600, -3600], "crowns": 110, "learn": 105, "potions": 2, "torches": 0,
+  "asks": "You want training? The Webwood, past Sheepcote Mill. Six spiders. That's forty-eight legs. Dodge every one of them and come back and tell me you're not faster.",
+  "still": "That's not forty-eight legs yet. I can count when I'm interrupted, you know.", "thanks": "Look at your feet! Already set for the next step. Now take the weights off and do it again. Joking. Mostly."},
+ {"id": "gorram", "lair": "the Tusk of Gorram", "name": "Next Time: The Captain", "giver": "Pell Loudly", "beat": ["orc captain"], "many": 1, "what": "Beat the captain at the Tusk of Gorram", "at": [10400, 6800], "crowns": 260, "learn": 240, "potions": 3, "torches": 0,
+  "asks": "Next time! A lone hero climbs to the Tusk of Gorram and faces the orc captain! I've already told everybody. So, if you could.",
+  "still": "They're asking me how it ends. I've been doing a lot of flashbacks.", "thanks": "She won! Everybody, she won! Now I need a whole new story by supper. You wouldn't happen to be free tomorrow?"}
+]}

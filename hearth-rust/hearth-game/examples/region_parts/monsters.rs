@@ -428,6 +428,8 @@ pub struct Struck {
     /// What stage of its kind it was, and whether it was struck with what it takes worst.
     pub stage: u32,
     pub worst: bool,
+    /// What it's called.
+    pub name: String,
 }
 
 /// How long its blow takes to come (its warning), when it lands, and when it's over (seconds).
@@ -1195,7 +1197,7 @@ impl Horde {
                 b.fallen = Some(0.0);
                 b.push *= 1.6;
             }
-            out.push(Struck { at: b.at + Vec3::Z * kind.tall * b.size * 0.6, harm, fell, stage: kind.stage, worst });
+            out.push(Struck { at: b.at + Vec3::Z * kind.tall * b.size * 0.6, harm, fell, stage: kind.stage, worst, name: kind.name.clone() });
         }
         out
     }
