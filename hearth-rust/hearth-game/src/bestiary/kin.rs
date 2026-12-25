@@ -263,6 +263,9 @@ pub fn half(f: &Form, which: usize) -> Option<Half> {
         } else if f.stage > 7 {
             wears.push(format!("crowns{}", n(d, 12.0)));
         }
+    } else if f.body == "half-lion" {
+        // (plain linen: the numbered ones are too modern on a sphinx)
+        wears.extend(["squareblouse".into(), "belts4".into()]);
     } else {
         wears.push(format!("{}{}t", if man { "tunics" } else { ["blouses", "wraps", "tunics"][(d.unit() * 3.0) as usize % 3] }, n(d, 40.0)));
         wears.push(format!("vests{}", n(d, 20.0)));
@@ -362,7 +365,7 @@ mod tests {
                     for w in &h.gear.wears {
                         assert!(hearth_charmaker::garments::item(w).is_some(), "{name}: no {w}");
                     }
-                    assert!(h.gear.wears.iter().any(|w| ["tunics", "blouses", "wraps", "mail"].iter().any(|t| w.starts_with(t))), "{name} isn't dressed: {:?}", h.gear.wears);
+                    assert!(h.gear.wears.iter().any(|w| ["tunics", "blouses", "wraps", "mail", "squareblouse"].iter().any(|t| w.starts_with(t))), "{name} isn't dressed: {:?}", h.gear.wears);
                 }
             }
         }

@@ -159,7 +159,24 @@ struct MadeFolk {
     shoots: Option<Shoots>,
 }
 
+/// Whether it goes about as an ordinary person until it fights: werewolves and the other skin-changers.
+fn changes_skin(f: &Form) -> bool {
+    f.track == "Fang" && f.stage > 2 || f.track == "Pelt" && f.stage > 1 && f.stage < 12
+}
+
 impl Maker {
+    /// Who a skin-changer is by day: the same clothes and hair, nothing of the beast.
+    fn by_day(&self, f: &Form, which: usize) -> Result<MadeFolk, String> {
+        let mut s = self.shaped.get(&f.id).ok_or("it has no person's shape")?.clone();
+        let l = |c: &[&str]| c.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+        s.parts = String::new();
+        (s.man, s.woman) = ("height=1.02,shoulders=1.10,waist=0.96,bust=0.6".into(), "height=1.00,head=0.94".into());
+        (s.skin, s.hair, s.eyes) = (l(&["#f0cfae", "#d8a47c", "#a8744c", "#e8c4a0"]), l(&["#2a1c14", "#6a4426", "#c89a58", "#1a1a1e", "#8a3a20"]), l(&["#c89030", "#8a6a2a"]));
+        s.weapons = Vec::new();
+        let near = Maker { shaped: HashMap::from([(f.id.clone(), s)]), parts: self.parts.clone(), motion: self.motion.clone(), wardrobe: self.wardrobe.clone() };
+        near.make(f, which)
+    }
+
     fn make(&self, f: &Form, which: usize) -> Result<MadeFolk, String> {
         if let Some(h) = kin::half(f, which) {
             let bodies: Bodies = serde_json::from_str(&std::fs::read_to_string(&self.wardrobe).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -361,6 +378,8 @@ struct Beast {
     mate: Option<(usize, usize)>,
     shoots: Option<Shoots>,
     aims: f32,
+    /// A skin-changer's: the person they are by day and the beast they fight as (kinds).
+    skins: Option<(usize, usize)>,
 }
 
 /// Blending from one move to the next takes this long (seconds).
@@ -420,6 +439,8 @@ pub struct Horde {
     pub fights: bool,
     pub bites: Vec<Bite>,
     shots: Vec<Shot>,
+    /// The dark whirl round somebody changing their skin: where, how tall, and since when.
+    whirls: Vec<(Vec3, f32, f32)>,
     /// An arrow's shaft, head and feathers.
     arrow: Option<[hearth_render::MeshId; 2]>,
 }
@@ -556,12 +577,16 @@ impl Horde {
         // the monster people: a few looks of each, dressed and armed
         let mut h = Horde::default();
         let mut people: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut days: HashMap<String, Vec<usize>> = HashMap::new();
         if let Some(maker) = maker {
-            let mut jobs: Vec<(&str, usize)> = Vec::new();
+            let mut jobs: Vec<(&str, usize, bool)> = Vec::new();
             let halved = |n: &(String, Option<u32>)| n.1.is_none() && kin::half(by[n.0.as_str()], 0).is_some() && art.is_some_and(|d| d.join(format!("{}-half.glb", by[n.0.as_str()].id)).exists());
             for n in names.iter().filter(|n| halved(n) || n.1.is_none() && maker.shaped.contains_key(&by[n.0.as_str()].id) || n.1.is_none() && kin::kin(by[n.0.as_str()]).is_some_and(|k| maker.parts.join(format!("{}.glb", k.parts)).exists())) {
                 let many = want.iter().filter(|p| p.form == n.0).count();
-                jobs.extend((0..many.min(LOOKS)).map(|i| (n.0.as_str(), i)));
+                jobs.extend((0..many.min(LOOKS)).map(|i| (n.0.as_str(), i, false)));
+                if changes_skin(by[n.0.as_str()]) {
+                    jobs.extend((0..many.min(LOOKS)).map(|i| (n.0.as_str(), i, true)));
+                }
             }
             let next = std::sync::atomic::AtomicUsize::new(0);
             let made: Vec<std::sync::Mutex<Option<Result<MadeFolk, String>>>> = jobs.iter().map(|_| Default::default()).collect();
@@ -570,16 +595,20 @@ impl Horde {
                     s.spawn(|| {
                         loop {
                             let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let Some((n, k)) = jobs.get(i) else { break };
-                            *made[i].lock().unwrap() = Some(maker.make(by[n], *k));
+                            let Some((n, k, day)) = jobs.get(i) else { break };
+                            *made[i].lock().unwrap() = Some(if *day { maker.by_day(by[n], *k) } else { maker.make(by[n], *k) });
                         }
                     });
                 }
             });
             let mut shared = Default::default();
-            for ((n, _), m) in jobs.iter().zip(made) {
+            for ((n, _, day), m) in jobs.iter().zip(made) {
                 // (one that can't be made is made the old way instead)
-                match m.into_inner().unwrap().unwrap_or_else(|| Err("it wasn't made".into())).and_then(|m| h.dressed(r, by[n], m, &maker.motion, &mut shared)) {
+                match m.into_inner().unwrap().unwrap_or_else(|| Err("it wasn't made".into())).and_then(|m| {
+                    let f = if *day { Form { name: "Stranger".into(), size_ft: 5.7, ..by[n].clone() } } else { by[n].clone() };
+                    h.dressed(r, &f, m, &maker.motion, &mut shared)
+                }) {
+                    Ok(k) if *day => days.entry(n.to_string()).or_default().push(k),
                     Ok(k) => people.entry(n.to_string()).or_default().push(k),
                     Err(e) => eprintln!("{n}: {e}"),
                 }
@@ -630,7 +659,7 @@ impl Horde {
         for (k, p) in want.into_iter().enumerate() {
             let looks = people.get(&p.form).filter(|_| p.wings.is_none() && kin::half(by[p.form.as_str()], 0).is_none());
             let Some(kind) = looks.map(|l| l[k % l.len()]).or_else(|| names.iter().position(|n| *n == p.key()).map(|i| before + i)) else { continue };
-            h.all.push(Beast { kind, twin: None, look: k, mate: None, shoots: None, aims: 0.0, home: p.at.truncate(), range: p.range, at: p.at, yaw: p.yaw, to: None, wait: rnd(k, 41) * 9.0, speed: 0.0, step: rnd(k, 42), breath: rnd(k, 43), // (the smallest a little bigger than life: a spider you'd run from)
+            h.all.push(Beast { kind, twin: None, look: k, mate: None, shoots: None, aims: 0.0, skins: days.get(&p.form).filter(|l| looks.is_some() && !l.is_empty()).map(|l| (l[k % l.len()], kind)), home: p.at.truncate(), range: p.range, at: p.at, yaw: p.yaw, to: None, wait: rnd(k, 41) * 9.0, speed: 0.0, step: rnd(k, 42), breath: rnd(k, 43), // (the smallest a little bigger than life: a spider you'd run from)
                 size: p.grown.unwrap_or_else(|| (0.88 + 0.26 * rnd(k, 44)) * (0.80 / h.kinds[kind].tall.max(h.kinds[kind].round * 1.3)).clamp(1.0, 2.3)), floor: p.floor, turns: 0, health: 1.0, whole: 1.0, angry: false, blow: 0.0, hurt: 9.0, push: Vec2::ZERO, fallen: None, clip: 0, into: 0.0, from: Vec::new(), since: 9.0, flinched: 9.0 });
         }
         h.arrow = Some([r.add_mesh(&hearth_render::shapes::cube())?, r.add_mesh(&hearth_render::shapes::cone(6))?]);
@@ -643,6 +672,9 @@ impl Horde {
             };
             b.whole = (16.0 + k.stage as f32 * 13.0 + k.size_ft * 2.0) * b.size.max(0.8);
             b.health = b.whole;
+            if let Some((day, _)) = b.skins {
+                b.kind = day;
+            }
         }
         Ok(h)
     }
@@ -808,6 +840,20 @@ impl Horde {
 
     /// Everyone moves on by `dt`: those who wander pick a spot, walk to it, and stand a while.
     pub fn step(&mut self, dt: f32, player: Option<Vec3>, eye: Vec3, ground: &dyn Fn(Vec3) -> f32) {
+        self.whirls.retain_mut(|w| { w.2 += dt; w.2 < 0.9 });
+        for k in 0..self.all.len() {
+            let b = &mut self.all[k];
+            let Some((day, beast)) = b.skins.filter(|_| b.fallen.is_none()) else { continue };
+            let to = if b.angry { beast } else { day };
+            if b.kind != to {
+                if let (Some(t), Some(f)) = (b.twin.take(), self.kinds[b.kind].folk.as_mut()) {
+                    f.twins[t].0 = None;
+                }
+                b.kind = to;
+                b.blow = b.blow.min(-0.9);
+                self.whirls.push((b.at, self.kinds[beast].tall * b.size, 0.0));
+            }
+        }
         let mut roused: Vec<Vec3> = Vec::new();
         let was: Vec<(f32, bool)> = self.all.iter().map(|b| (b.blow, b.fallen.is_none_or(|t| t <= 0.0))).collect();
         let crowding: Vec<(Vec2, f32)> = if self.fights { self.all.iter().map(|b| if b.angry && b.fallen.is_none() { (b.at.truncate(), self.kinds[b.kind].round * b.size) } else { (Vec2::splat(1e9), 0.0) }).collect() } else { Vec::new() };
@@ -842,7 +888,7 @@ impl Horde {
                 // (the small and young leave people alone until they're hit)
                 // (monster people guard their own from the first; those high on a watchtower stay at their post)
                 let post = b.floor && b.at.z - ground(b.at) > 1.6;
-                if !b.angry && !post && (kind.stage > 2 || kind.folk.is_some()) && d < if b.shoots.is_some() && ahead { 17.0 } else if ahead { 13.0 } else { 6.0 } + kind.round && (p.z - b.at.z).abs() < 6.0 {
+                if !b.angry && !post && (kind.stage > 2 || kind.folk.is_some()) && d < if b.skins.is_some_and(|s| s.0 == b.kind) { 5.0 } else if b.shoots.is_some() && ahead { 17.0 } else if ahead { 13.0 } else { 6.0 } + kind.round && (p.z - b.at.z).abs() < 6.0 {
                     b.angry = true;
                     b.blow = -0.6 - rnd(k, 47);
                     roused.push(b.at);
@@ -1069,6 +1115,15 @@ impl Horde {
 
     /// The arrows to draw, and the bolts' light.
     pub fn shots(&self, still: &mut Vec<Object>, light: &mut Vec<hearth_render::Particle>) {
+        for (at, tall, t) in &self.whirls {
+            let k = t / 0.9;
+            for i in 0..46 {
+                let (a, u) = (i as f32 * 2.4 + t * 9.0, (i as f32 * 0.618).fract());
+                let out = tall * (0.16 + 0.22 * (i as f32 * 0.37).fract()) * (1.0 + 0.8 * k);
+                let p = *at + Vec3::new(a.cos() * out, a.sin() * out, tall * (u * 0.95 + 0.25 * k));
+                light.push(hearth_render::Particle { position: p, size: tall * 0.17 * (1.0 + k), color: [0.07, 0.05, 0.10, 0.85 * (1.0 - k).powf(0.7)], rotation: a });
+            }
+        }
         let Some([cube, cone]) = self.arrow else { return };
         let mat = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], kind: MaterialKind::Toon, roughness: 0.9, shade: Some([0.62, 0.58, 0.74]), ..Default::default() };
         for s in &self.shots {
