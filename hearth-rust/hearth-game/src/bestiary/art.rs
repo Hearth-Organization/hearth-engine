@@ -64,6 +64,32 @@ fn halved(rgba: &[u8], side: u32) -> Vec<u8> {
     }))).collect()
 }
 
+/// Where a person sits on the animal half of one of the half-people: the bone that carries them, where their hips' middle goes
+/// (once the model stands to its size), how far they lean forward (radians), and how big they are against a person of 1.67 m.
+#[derive(Clone, Copy, Debug)]
+pub struct Seat {
+    pub bone: usize,
+    pub at: Vec3,
+    pub lean: f32,
+    pub person: f32,
+}
+
+/// The seat marked in a half's file (`extras`: `seat`, `lean`, `person`; the bone called "seat").
+pub fn seat(near: &Path, size_ft: f32) -> Option<Seat> {
+    let at = mark(near, size_ft, "seat")?;
+    let bytes = std::fs::read(near).ok()?;
+    let long = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?) as usize;
+    let js: serde_json::Value = serde_json::from_slice(bytes.get(20..20 + long)?).ok()?;
+    let number = |k: &str| [&js, &js["asset"], &js["scenes"][0]].into_iter().find_map(|v| v["extras"][k].as_f64()).map(|v| v as f32);
+    let file = hearth_assets::from_bytes(&bytes).ok()?;
+    let a = read(&file).ok()?;
+    let bone = file.skins.get(a.bones?)?.joints.iter().position(|j| file.nodes[*j].name.eq_ignore_ascii_case("seat"))?;
+    let up = Mat4::from_rotation_x(FRAC_PI_2) * a.place;
+    let (lo, hi) = a.mesh.vertices.iter().map(|v| up.transform_point3(v.pos.into())).fold((Vec3::MAX, Vec3::MIN), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    let scale = size_ft.max(0.5) * 0.3048 / (hi - lo).max_element().max(1e-4);
+    Some(Seat { bone, at, lean: number("lean").unwrap_or(0.0).to_radians(), person: number("person").unwrap_or(1.0) * scale })
+}
+
 /// A place marked in a model's file (`extras`: `{"gate": [x, y, z]}`, in its own units), where it is once the model stands to
 /// its size as `load` stands it.
 pub fn mark(near: &Path, size_ft: f32, name: &str) -> Option<Vec3> {

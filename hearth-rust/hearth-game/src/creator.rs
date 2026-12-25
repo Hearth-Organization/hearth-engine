@@ -1515,6 +1515,13 @@ impl Hero {
         self.built.upright
     }
 
+    /// Where her hips' middle is just now, standing as `upright` stands her (metres).
+    pub fn hips(&self) -> Vec3 {
+        let Some(live) = self.built.live.as_ref() else { return Vec3::Z };
+        let Some((_, n)) = live.file.humanoid.iter().find(|(b, _)| b == "hips") else { return Vec3::Z };
+        self.built.upright.transform_point3(crate::vrm::world_matrices_moved(&live.file, &live.pose, live.moved)[*n].w_axis.truncate())
+    }
+
     /// How tall a finished character stands (metres), to the top of its head bone and a head over it.
     pub fn stands(file: &ModelFile) -> f32 {
         let world = hearth_charmaker::hair_parts::rest_world(file);

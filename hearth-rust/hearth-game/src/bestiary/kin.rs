@@ -121,6 +121,60 @@ pub fn gear(f: &Form, k: &Kin, which: usize) -> Gear {
     Gear { wears, weapon: arms[which % arms.len()], colors: vec![(slot::SKIN, k.skin), (slot::HAIR, 0x1c1814), (slot::EYES, 0xa03028), (slot::CLOTH, c[0]), (slot::SECOND, c[1]), (slot::BOTTOM, c[2]), (slot::SHOES, c[3])] }
 }
 
+/// The person of one of the half-people (lamias, mermaids, arachnes, scorpion lords), from the hips up: our own people's body,
+/// in clothes and armour like anyone's. The rest of them is an animal's (`<id>-half.glb`).
+#[derive(Clone, Debug)]
+pub struct Half {
+    pub man: bool,
+    pub build: &'static str,
+    /// Which of the wardrobe's heads of hair (any number).
+    pub hair: usize,
+    pub gear: Gear,
+}
+
+/// The `which`th one of a form's people, if it's one of the half-people.
+pub fn half(f: &Form, which: usize) -> Option<Half> {
+    let mut seed = 0xcbf2_9ce4_8422_2325u64;
+    f.id.bytes().for_each(|b| seed = (seed ^ b as u64).wrapping_mul(0x100_0000_01b3));
+    let d = &mut Dice::new(seed ^ (which as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+    let name = f.name.to_ascii_lowercase();
+    let has = |l: &[&str]| l.iter().any(|w| name.contains(w));
+    let of = |d: &mut Dice, l: &[u32]| l[(d.unit() * l.len() as f32) as usize % l.len()];
+    // (skins, hairs, eyes, cloths, their second colours)
+    let (skins, hairs, eyes, cloths, seconds): (&[u32], &[u32], u32, &[u32], &[u32]) = match f.body.as_str() {
+        "half-serpent" => (&[0xf0d8b8, 0xd8c49a, 0xc8d0a8, 0xe8c8a0], &[0x1c2a20, 0x2a5a48, 0x6a2a3a, 0xd8c070, 0x141418, 0x4a7a5a], 0xe0b020, &[0x6a2434, 0x1f5a4a, 0x7a5a1c, 0x3a2a5a], &[0xd8b050, 0xe8dcc0, 0x20302a]),
+        "half-fish" => (&[0xf8e4d8, 0xe8dcd8, 0xd8e4e8, 0xe8c4a8], &[0x3a8aa8, 0xf0a0b8, 0x58b8a0, 0xf4e4b0, 0x7a68c0, 0xd05a4a], 0x2a90c0, &[0x2a6a9a, 0xe8d8e8, 0x3a9a8a, 0xc85a78], &[0xf4ecd8, 0xe0b860, 0x7ac8d8]),
+        "half-spider" => (&[0xf0e4ea, 0xd8c8d8, 0xe8d8d0], &[0x141218, 0xe8e4f0, 0x4a2a5a, 0x7a1c2c], 0xc02848, &[0x241a2c, 0x5a1a2a, 0x3a3048], &[0xb83048, 0xd8d0e0, 0x8a6ab0]),
+        "half-scorpion" => (&[0xc08a5a, 0xa87048, 0xd8a878], &[0x181210, 0x5a2a18, 0xe0c890], 0xe09020, &[0x7a3a1c, 0x2a2430, 0x8a6a2a], &[0xd8a840, 0xc8b898, 0x5a1c18]),
+        _ => return None,
+    };
+    let man = f.body == "half-scorpion" && which % 3 != 1 || f.body == "half-fish" && f.stage < 6 && which % 4 == 2;
+    let mage = has(&["sorceress", "priest", "witch", "sage", "spinner", "singer", "singer", "song", "spirit", "siren", "goddess", "matriarch", "mother", "voice"]);
+    let soldier = !mage && has(&["warrior", "warlord", "general", "sovereign", "emperor", "queen", "empress", "coil of"]);
+    let n = |d: &mut Dice, most: f32| 1 + (d.unit() * most) as u32;
+    let mut wears = Vec::new();
+    if soldier {
+        let s = of(d, if f.stage > 9 { &RICH } else { &ROUGH });
+        wears.extend(["mail", "cuirass", "vambraces", "pauldrons", "belts"].iter().map(|p| format!("{p}{s}")));
+        if man && d.unit() < 0.6 {
+            wears.push(format!("helms{s}"));
+        } else if f.stage > 7 {
+            wears.push(format!("crowns{}", n(d, 12.0)));
+        }
+    } else {
+        wears.push(format!("{}{}t", if man { "tunics" } else { ["blouses", "wraps", "tunics"][(d.unit() * 3.0) as usize % 3] }, n(d, 40.0)));
+        wears.push(format!("vests{}", n(d, 20.0)));
+        wears.push("belts4".into());
+        if !man {
+            wears.push(format!("{}{}", ["braids", "tails", "twintails", "sidelocks", "buns"][(d.unit() * 5.0) as usize % 5], n(d, 20.0)));
+        }
+    }
+    let weapon = if mage { "staff" } else if soldier || f.body == "half-scorpion" { "spear" } else { ["dagger", "spear", "staff"][which % 3] };
+    let colors = vec![(slot::SKIN, of(d, skins)), (slot::HAIR, of(d, hairs)), (slot::EYES, eyes), (slot::CLOTH, of(d, cloths)), (slot::SECOND, of(d, seconds)), (slot::BOTTOM, 0x2a2628), (slot::SHOES, 0x2a2420)];
+    let build = if man { "height=1.03,shoulders=1.16,chest=1.10,waist=0.98,bust=0.6,muscle=1.20,arm_thickness=1.10" } else { "height=1.04,head=0.90,neck=1.05,waist=0.92,bust=0.95" };
+    Some(Half { man, build, hair: seed as usize / 7 + which * 5, gear: Gear { wears, weapon, colors } })
+}
+
 /// A race a player can start as in the character creator: its parts' file, its name, a man's and a woman's build, its skin.
 pub struct Race {
     pub parts: &'static str,
@@ -171,6 +225,22 @@ mod tests {
                 assert_eq!(b.to_spec().split(',').filter(|s| !s.is_empty()).count(), spec.split(',').filter(|s| !s.ends_with("=1.00")).count(), "{}: {spec} became {}", r.name, b.to_spec());
             }
             assert_eq!(race(std::path::Path::new(&format!("mods/a/creator/folk/{}.glb", r.parts))).unwrap().name, r.name);
+        }
+    }
+
+    #[test]
+    fn half_people_wear_real_clothes() {
+        for (name, body) in [("Lamia", "half-serpent"), ("Naga Warrior", "half-serpent"), ("Mermaid", "half-fish"), ("Arachne", "half-spider"), ("Sand Warlord", "half-scorpion"), ("Silk Empress", "half-spider")] {
+            for stage in [4, 12] {
+                let f = Form { id: name.to_lowercase().replace(' ', "-"), name: name.into(), family: String::new(), track: String::new(), stage, body: body.into(), size_ft: 9.0 };
+                for i in 0..6 {
+                    let h = half(&f, i).unwrap();
+                    for w in &h.gear.wears {
+                        assert!(hearth_charmaker::garments::item(w).is_some(), "{name}: no {w}");
+                    }
+                    assert!(h.gear.wears.iter().any(|w| ["tunics", "blouses", "wraps", "mail"].iter().any(|t| w.starts_with(t))), "{name} isn't dressed: {:?}", h.gear.wears);
+                }
+            }
         }
     }
 

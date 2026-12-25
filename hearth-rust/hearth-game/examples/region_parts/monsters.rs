@@ -65,6 +65,8 @@ struct Folk {
     colors: [[f32; 3]; hearth_render::crowd::COLORS],
     /// Its size against how it was made.
     scale: f32,
+    /// How tall it stood when it was made (metres).
+    stands: f32,
     /// Those near enough to be whole: whose they are.
     twins: Vec<(Option<usize>, Hero)>,
 }
@@ -92,6 +94,44 @@ struct Body {
     man: bool,
     base: String,
     skins: Vec<String>,
+    #[serde(default)]
+    fronts: Vec<String>,
+}
+
+/// The person on one of the half-people's animal half: which kinds they are (looks of the monster people), where each has its
+/// hips when it stands, and where on the animal they sit.
+struct Rider {
+    looks: Vec<(usize, Vec3)>,
+    seat: bestiary::art::Seat,
+}
+
+impl Rider {
+    /// Where a person stands to have their hips (`hips`, as they stand by themselves) on the seat, the animal's bones as `bone`.
+    fn place(&self, animal: Mat4, bone: Mat4, scale: f32, hips: Vec3) -> Mat4 {
+        animal * bone * Mat4::from_translation(self.seat.at) * Mat4::from_rotation_x(self.seat.lean) * Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_translation(-hips)
+    }
+}
+
+/// Leaves out what's below the hips: whatever goes mostly with the legs.
+fn from_the_hips_up(file: &mut hearth_assets::ModelFile) {
+    let mut legs = vec![false; file.nodes.len()];
+    let mut todo: Vec<usize> = file.humanoid.iter().filter(|(b, _)| b == "leftUpperLeg" || b == "rightUpperLeg").map(|b| b.1).collect();
+    while let Some(n) = todo.pop() {
+        if !std::mem::replace(&mut legs[n], true) {
+            todo.extend(file.nodes[n].children.iter().copied());
+        }
+    }
+    let worn: Vec<(usize, usize)> = file.nodes.iter().filter_map(|n| Some((n.mesh?, n.skin?))).collect();
+    for (m, s) in worn {
+        let leg: Vec<bool> = file.skins[s].joints.iter().map(|j| legs[*j]).collect();
+        for (part, _) in &mut file.meshes[m].parts {
+            if part.joints.len() != part.vertices.len() {
+                continue;
+            }
+            let on: Vec<f32> = part.joints.iter().zip(&part.weights).map(|(j, w)| (0..4).filter(|k| leg.get(j[*k] as usize).copied().unwrap_or(false)).map(|k| w[k]).sum()).collect();
+            part.indices = part.indices.chunks_exact(3).filter(|t| t.iter().map(|i| on[*i as usize]).sum::<f32>() < 1.35).flatten().copied().collect();
+        }
+    }
 }
 
 /// One of them made, before it goes on the graphics card.
@@ -104,6 +144,16 @@ struct MadeFolk {
 
 impl Maker {
     fn make(&self, f: &Form, which: usize) -> Result<MadeFolk, String> {
+        if let Some(h) = kin::half(f, which) {
+            let bodies: Bodies = serde_json::from_str(&std::fs::read_to_string(&self.wardrobe).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            let b = bodies.kinds.iter().find(|b| b.man == h.man).ok_or("no body for it in the wardrobe")?;
+            let hair = if b.fronts.is_empty() { String::new() } else { format!("file:{}", b.fronts[h.hair % b.fronts.len()]) };
+            let c = Character { base: b.base.clone(), body: h.build.into(), hair, outfit: format!("skin:{}", b.skins.join("|")), ..Default::default() };
+            let names: Vec<&str> = h.gear.wears.iter().map(String::as_str).collect();
+            let mut file = Hero::with_wardrobe(&c, h.man, &names)?;
+            from_the_hips_up(&mut file);
+            return self.finish(file, &names, &h.gear);
+        }
         let k = kin::kin(f).ok_or("not one of the monster people")?;
         let g = kin::gear(f, &k, which);
         let bodies: Bodies = serde_json::from_str(&std::fs::read_to_string(&self.wardrobe).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
@@ -111,7 +161,12 @@ impl Maker {
         let b = bodies.kinds.iter().find(|b| b.man == man).ok_or("no body for it in the wardrobe")?;
         let c = Character { base: b.base.clone(), body: if man { k.man } else { k.woman }.into(), beast: self.parts.join(format!("{}.glb", k.parts)).display().to_string(), outfit: format!("skin:{}", b.skins.join("|")), ..Default::default() };
         let names: Vec<&str> = g.wears.iter().map(String::as_str).collect();
-        let mut file = Hero::with_wardrobe(&c, man, &names)?;
+        let file = Hero::with_wardrobe(&c, man, &names)?;
+        self.finish(file, &names, &g)
+    }
+
+    /// The covered skin left out, the weapon in hand, the colours, and the one for far off.
+    fn finish(&self, mut file: hearth_assets::ModelFile, names: &[&str], g: &kin::Gear) -> Result<MadeFolk, String> {
         // (what the clothes cover isn't there: a skeleton's or an orc's skin never shows through)
         let covers: Vec<&str> = names.iter().filter_map(|n| hearth_charmaker::garments::item(n)).flat_map(|i| i.covers).collect();
         let hidden: Vec<bool> = file.materials.iter().map(|m| m.name.to_ascii_lowercase().split_once("_zone_").is_some_and(|(_, z)| covers.contains(&z))).collect();
@@ -218,6 +273,7 @@ struct Kind {
     /// Near and far, a draw for each part.
     draws: [Vec<CrowdOf>; 2],
     folk: Option<Folk>,
+    rider: Option<Rider>,
     clips: [BakedClip; 2],
     stride: f32,
     pace: f32,
@@ -267,6 +323,9 @@ struct Beast {
     flinched: f32,
     /// Which of its kind's whole ones it has (monster people, near).
     twin: Option<usize>,
+    /// The half-people: which look its person has, and (near) the kind and number of the whole one it's drawn with.
+    look: usize,
+    mate: Option<(usize, usize)>,
 }
 
 /// Blending from one move to the next takes this long (seconds).
@@ -388,6 +447,22 @@ impl Horde {
                 out.extend(h.parts_worn(b.at - Vec3::Z * sink, b.yaw, off, [size, size], &f.colors, &|k, _| own.get(k).copied()));
                 continue;
             }
+            // the person on it
+            if let (Some(r), Some((l, t))) = (&kind.rider, b.mate) {
+                if off < 8.0 || d.dot(ahead) > off * 0.35 {
+                    let f = self.kinds[l].folk.as_ref().unwrap();
+                    let h = &f.twins[t].1;
+                    let sink = b.fallen.map_or(0.0, |t| (t - LIES).max(0.0) * kind.tall * b.size * 0.35);
+                    let animal = Mat4::from_translation(b.at - Vec3::Z * sink) * Mat4::from_rotation_z(b.yaw + FRAC_PI_2) * Mat4::from_scale(Vec3::splat(b.size));
+                    let bone = b.pose(kind).get(r.seat.bone).copied().unwrap_or(Mat4::IDENTITY);
+                    let place = r.place(animal, bone, r.seat.person * 1.67 / f.stands, h.hips());
+                    let own: Vec<_> = h.part_names().map(|(m, _)| m).collect();
+                    out.extend(h.parts_worn(Vec3::ZERO, -FRAC_PI_2, off, [1.0, 1.0], &f.colors, &|k, _| own.get(k).copied()).into_iter().map(|mut o| {
+                        o.object.transform = place * o.object.transform;
+                        o
+                    }));
+                }
+            }
             // (never seen from inside)
             if off < kind.round * b.size * 0.62 && eye.z < b.at.z + kind.tall * b.size {
                 continue;
@@ -420,7 +495,8 @@ impl Horde {
         let mut people: HashMap<String, Vec<usize>> = HashMap::new();
         if let Some(maker) = maker {
             let mut jobs: Vec<(&str, usize)> = Vec::new();
-            for n in names.iter().filter(|n| n.1.is_none() && kin::kin(by[n.0.as_str()]).is_some_and(|k| maker.parts.join(format!("{}.glb", k.parts)).exists())) {
+            let halved = |n: &(String, Option<u32>)| n.1.is_none() && kin::half(by[n.0.as_str()], 0).is_some() && art.is_some_and(|d| d.join(format!("{}-half.glb", by[n.0.as_str()].id)).exists());
+            for n in names.iter().filter(|n| halved(n) || n.1.is_none() && kin::kin(by[n.0.as_str()]).is_some_and(|k| maker.parts.join(format!("{}.glb", k.parts)).exists())) {
                 let many = want.iter().filter(|p| p.form == n.0).count();
                 jobs.extend((0..many.min(LOOKS)).map(|i| (n.0.as_str(), i)));
             }
@@ -445,7 +521,8 @@ impl Horde {
                     Err(e) => eprintln!("{n}: {e}"),
                 }
             }
-            names.retain(|n| n.1.is_some() || !people.contains_key(&n.0));
+            // (the half-people's own animal halves are still to come)
+            names.retain(|n| n.1.is_some() || !people.contains_key(&n.0) || halved(n));
         }
         let before = h.kinds.len();
         // each form made twice, near and far, as many at once as there are threads
@@ -458,7 +535,8 @@ impl Horde {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(n) = names.get(i) else { break };
                         let f = by[n.0.as_str()];
-                        let drawn = art.filter(|d| n.1.is_none() && d.join(format!("{}.glb", f.id)).exists()).and_then(|d| bestiary::art::load(&d.join(format!("{}.glb", f.id)), &d.join(format!("{}-far.glb", f.id)), f.size_ft).map_err(|e| eprintln!("{}: {e}", f.name)).ok());
+                        let half = if people.contains_key(&n.0) && kin::half(f, 0).is_some() { "-half" } else { "" };
+                        let drawn = art.filter(|d| n.1.is_none() && d.join(format!("{}{half}.glb", f.id)).exists()).and_then(|d| bestiary::art::load(&d.join(format!("{}{half}.glb", f.id)), &d.join(format!("{}{half}-far.glb", f.id)), f.size_ft).map_err(|e| eprintln!("{}: {e}", f.name)).ok());
                         *made[i].lock().unwrap() = Some(match n.1 {
                             _ if drawn.is_some() => drawn.unwrap(),
                             Some(w) => (bestiary::wings(by[n.0.as_str()], w, 60), bestiary::wings(by[n.0.as_str()], w, 24)),
@@ -478,13 +556,18 @@ impl Horde {
                 Ok(CrowdOf { mesh: r.add_mesh(&m.mesh)?, material, first: 0, count: 0, moves, far })
             };
             let draws = [vec![draw(&near, false)?], vec![draw(&far, true)?]];
-            h.kinds.push(Kind { folk: None, draws, clips: [near.moves.clips[0].clone(), near.moves.clips[1].clone()], stride: near.stride, pace: near.pace.clamp(0.25, 4.5), tall: near.tall, round: near.round, name: n.0.clone(), stage: by[n.0.as_str()].stage, size_ft: by[n.0.as_str()].size_ft, frames: near.moves.clone(), gallop: near.act("gallop"), prowl: near.act("prowl").map(|a| a.0), blows: ["bite", "claw"].iter().filter_map(|n| near.act(n)).map(|a| a.0).collect(), flinch: near.act("flinch").map(|a| a.0), fall: near.act("fall").map(|a| a.0) });
+            let f = by[n.0.as_str()];
+            let rider = people.get(&n.0).filter(|_| n.1.is_none() && kin::half(f, 0).is_some()).and_then(|l| {
+                let seat = bestiary::art::seat(&art?.join(format!("{}-half.glb", f.id)), f.size_ft)?;
+                Some(Rider { looks: l.iter().filter_map(|k| Some((*k, h.kinds[*k].folk.as_ref()?.hero.hips()))).collect(), seat })
+            });
+            h.kinds.push(Kind { folk: None, rider, draws, clips: [near.moves.clips[0].clone(), near.moves.clips[1].clone()], stride: near.stride, pace: near.pace.clamp(0.25, 4.5), tall: near.tall, round: near.round, name: n.0.clone(), stage: by[n.0.as_str()].stage, size_ft: by[n.0.as_str()].size_ft, frames: near.moves.clone(), gallop: near.act("gallop"), prowl: near.act("prowl").map(|a| a.0), blows: ["bite", "claw"].iter().filter_map(|n| near.act(n)).map(|a| a.0).collect(), flinch: near.act("flinch").map(|a| a.0), fall: near.act("fall").map(|a| a.0) });
             h.places.push(Default::default());
         }
         for (k, p) in want.into_iter().enumerate() {
-            let looks = people.get(&p.form).filter(|_| p.wings.is_none());
+            let looks = people.get(&p.form).filter(|_| p.wings.is_none() && kin::half(by[p.form.as_str()], 0).is_none());
             let Some(kind) = looks.map(|l| l[k % l.len()]).or_else(|| names.iter().position(|n| *n == p.key()).map(|i| before + i)) else { continue };
-            h.all.push(Beast { kind, twin: None, home: p.at.truncate(), range: p.range, at: p.at, yaw: p.yaw, to: None, wait: rnd(k, 41) * 9.0, speed: 0.0, step: rnd(k, 42), breath: rnd(k, 43), // (the smallest a little bigger than life: a spider you'd run from)
+            h.all.push(Beast { kind, twin: None, look: k, mate: None, home: p.at.truncate(), range: p.range, at: p.at, yaw: p.yaw, to: None, wait: rnd(k, 41) * 9.0, speed: 0.0, step: rnd(k, 42), breath: rnd(k, 43), // (the smallest a little bigger than life: a spider you'd run from)
                 size: p.grown.unwrap_or_else(|| (0.88 + 0.26 * rnd(k, 44)) * (0.80 / h.kinds[kind].tall.max(h.kinds[kind].round * 1.3)).clamp(1.0, 2.3)), floor: p.floor, turns: 0, health: 1.0, whole: 1.0, angry: false, blow: 0.0, hurt: 9.0, push: Vec2::ZERO, fallen: None, clip: 0, into: 0.0, from: Vec::new(), since: 9.0, flinched: 9.0 });
         }
         for b in &mut h.all {
@@ -517,13 +600,57 @@ impl Horde {
         let tall = f.size_ft * 0.3048;
         let scale = tall / m.stands.max(0.3);
         let twins = (0..EACH).map(|_| hero.twin(0.0).map(|h| (None, h))).collect::<Result<_, _>>()?;
-        self.kinds.push(Kind { draws: [near, far], folk: Some(Folk { hero, colors: m.colors, scale, twins }), clips: [look.moves[0].clips[0].clone(), look.moves[0].clips[1].clone()], stride: look.length * scale, pace: look.walk * scale, tall, round: 0.26 * tall, name: f.name.clone(), stage: f.stage, size_ft: f.size_ft, frames: BakedFrames::new(0), gallop: None, prowl: None, blows: Vec::new(), flinch: None, fall: None });
+        self.kinds.push(Kind { draws: [near, far], folk: Some(Folk { hero, colors: m.colors, scale, stands: m.stands.max(0.3), twins }), rider: None, clips: [look.moves[0].clips[0].clone(), look.moves[0].clips[1].clone()], stride: look.length * scale, pace: look.walk * scale, tall, round: 0.26 * tall, name: f.name.clone(), stage: f.stage, size_ft: f.size_ft, frames: BakedFrames::new(0), gallop: None, prowl: None, blows: Vec::new(), flinch: None, fall: None });
         self.places.push(Default::default());
         Ok(self.kinds.len() - 1)
     }
 
+    /// The half-people's persons near the eye are whole: each given one of its look's, told what it's doing.
+    fn mates(&mut self, dt: f32, eye: Vec3, was: &[(f32, bool)]) {
+        for k in 0..self.all.len() {
+            let b = &self.all[k];
+            let Some(rider) = &self.kinds[b.kind].rider else { continue };
+            if rider.looks.is_empty() {
+                continue;
+            }
+            let look = rider.looks[b.look % rider.looks.len()].0;
+            let off = b.at.distance(eye);
+            if off > WHOLE * 1.6 || b.fallen.is_some_and(|t| t > LIES + 3.0) {
+                if let Some((l, t)) = self.all[k].mate.take() {
+                    self.kinds[l].folk.as_mut().unwrap().twins[t].0 = None;
+                }
+                continue;
+            }
+            let b = &mut self.all[k];
+            let f = self.kinds[look].folk.as_mut().unwrap();
+            if b.mate.is_none() && off < WHOLE * 1.6 - 3.0 && b.fallen.is_none() {
+                if let Some(i) = f.twins.iter().position(|t| t.0.is_none()) {
+                    if let Ok(mut h) = f.hero.twin(b.step) {
+                        h.take_over(b.step, false);
+                        f.twins[i] = (Some(k), h);
+                        b.mate = Some((look, i));
+                    }
+                }
+            }
+            let Some(act) = b.mate.and_then(|m| f.twins[m.1].1.acting.as_mut()) else { continue };
+            let (blow, up) = was[k];
+            act.ready = b.angry;
+            let begin = (LAND - act.lands()).max(0.01);
+            if b.fallen.is_some() {
+                if up {
+                    act.fall();
+                }
+            } else if b.flinched <= dt * 1.5 {
+                act.hit(false);
+            } else if blow < begin && b.blow >= begin {
+                act.strike();
+            }
+        }
+    }
+
     /// The monster people near the eye are whole: each given a body of their kind's, told what they're doing, and moved.
     fn whole(&mut self, dt: f32, eye: Vec3, was: &[(f32, bool)]) {
+        self.mates(dt, eye, was);
         let mut near: Vec<(f32, usize)> = self.all.iter().enumerate().filter(|(_, b)| self.kinds[b.kind].folk.is_some()).map(|(k, b)| (b.at.distance(eye) - if b.twin.is_some() { 3.0 } else { 0.0 }, k)).collect();
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         let mut taken = vec![0usize; self.kinds.len()];
@@ -579,7 +706,7 @@ impl Horde {
             }
         }
         // (dead ones that rise again elsewhere give theirs up above; the rest move, a few to a thread)
-        let speeds: Vec<(f32, f32)> = self.all.iter().map(|b| (if b.fallen.is_some() { 0.0 } else { b.speed }, b.size)).collect();
+        let speeds: Vec<(f32, f32)> = self.all.iter().map(|b| (if b.fallen.is_some() || b.mate.is_some() { 0.0 } else { b.speed }, b.size)).collect();
         let mut moving: Vec<(&mut Hero, f32)> = Vec::new();
         for f in self.kinds.iter_mut().filter_map(|k| k.folk.as_mut()) {
             let scale = f.scale;
@@ -926,6 +1053,17 @@ impl Horde {
                 place = Mat4::from_translation(Vec3::Z * (kind.tall * b.size * 0.16 * over.sin() - (t - LIES).max(0.0) * kind.tall * b.size * 0.6)) * place * Mat4::from_rotation_y(over);
             }
             let mut place = place * Mat4::from_scale(Vec3::splat(b.size));
+            // (the person on it, from farther off)
+            if let Some(((l, hips), r)) = kind.rider.as_ref().filter(|r| !r.looks.is_empty() && b.mate.is_none()).map(|r| (r.looks[b.look % r.looks.len()], r)) {
+                let c = usize::from(b.speed > 0.12);
+                let own = &kind.frames.clips[c];
+                let row = own.first as usize + (through * own.frames as f32) as usize % own.frames.max(1) as usize;
+                let bone = kind.frames.matrices.get(row * kind.frames.bones + r.seat.bone).copied().unwrap_or(Mat4::IDENTITY);
+                let k = &self.kinds[l];
+                let f = k.folk.as_ref().unwrap();
+                let at = r.place(place, bone, r.seat.person * 1.67 / f.stands, hips) * f.hero.upright();
+                self.places[l][usize::from(off > FINE * big)].push(hearth_render::crowd::of_person(crowd_place(at, &k.clips[0], 0.0, b.breath * k.clips[0].frames as f32 / hearth_render::crowd::BAKE_FPS), 0));
+            }
             if let Some(f) = &kind.folk {
                 place = place * Mat4::from_scale(Vec3::splat(f.scale)) * f.hero.upright();
             }

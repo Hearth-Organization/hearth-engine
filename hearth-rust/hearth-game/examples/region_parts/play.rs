@@ -1637,7 +1637,8 @@ pub fn test(dir: &std::path::Path) {
             if k % 180 == 0 && i < spots.len() {
                 let (x, y, _, z) = spots[i];
                 let p = g.world.resource_mut::<Play>().unwrap();
-                let q = Vec3::new(x as f32, y as f32, z.unwrap_or(p.at.z));
+                // (from high up over open country: from where she stood, a hilltop's ground is so far over her that she'd pass for indoors)
+                let q = Vec3::new(x as f32, y as f32, z.unwrap_or(if p.place.country().is_some() { 9000.0 } else { p.at.z }));
                 let z = p.place.stand(q).max(p.place.water(q).filter(|_| std::env::var("GO").is_ok()).map_or(f32::MIN, |l| l + 1.0)) + 0.1;
                 p.at = Vec3::new(x as f32, y as f32, z);
                 p.picked = None;
