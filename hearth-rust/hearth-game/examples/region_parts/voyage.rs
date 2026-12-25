@@ -338,6 +338,38 @@ fn dressing() -> (MeshData, MeshData) {
     (trees, roofs)
 }
 
+/// A heaped cloud, flat beneath: round heads run together (about 300 metres across).
+fn cloud(k: usize) -> MeshData {
+    let mut m = MeshData::default();
+    let (n, rows) = (14u32, 8u32);
+    for b in 0..15usize {
+        let q = |i: i64| dice(k * 31 + b, 80 + i);
+        let (a, d) = (b as f32 * 2.399, (b as f32 / 15.0).sqrt());
+        let r = 62.0 * (1.15 - 0.62 * d) * (0.8 + 0.4 * q(1));
+        let c = Vec3::new(a.cos() * d * 135.0, a.sin() * d * 80.0, r * 0.35 + 34.0 * (1.0 - d) * q(2));
+        let first = m.vertices.len() as u32;
+        for j in 0..=rows {
+            for i in 0..=n {
+                let (u, v) = (i as f32 / n as f32 * TAU, j as f32 / rows as f32 * std::f32::consts::PI);
+                let way = Vec3::new(v.sin() * u.cos(), v.sin() * u.sin(), v.cos());
+                let mut p = c + way * r;
+                // (flat beneath, a little rounded)
+                if p.z < 0.0 {
+                    p.z *= 0.16;
+                }
+                m.vertices.push(Vertex { pos: p.into(), normal: way.into(), uv: [0.5, 0.5] });
+            }
+        }
+        for j in 0..rows {
+            for i in 0..n {
+                let q = first + j * (n + 1) + i;
+                m.indices.extend([q, q + n + 1, q + 1, q + 1, q + n + 1, q + n + 2]);
+            }
+        }
+    }
+    m
+}
+
 /// The craft's surroundings, drawn while she's aboard.
 pub struct Outside {
     craft: Craft,
@@ -349,6 +381,7 @@ pub struct Outside {
     under: std::collections::VecDeque<Option<usize>>,
     first: i64,
     water: Water,
+    clouds: Vec<MeshId>,
 }
 
 impl Outside {
@@ -408,7 +441,8 @@ impl Outside {
                 }
             }
         }
-        Outside { craft, gone: 0.0, clock: 0.0, tiles, under: Default::default(), first: 0, water }
+        let clouds = if craft == Craft::Airship { (0..4).filter_map(|k| r.add_mesh(&cloud(k)).ok()).collect() } else { Vec::new() };
+        Outside { clouds, craft, gone: 0.0, clock: 0.0, tiles, under: Default::default(), first: 0, water }
     }
 
     pub fn draw(&mut self, dt: f32, place: Mat4, passage: &Passage, scene: &mut Scene, still: &mut Vec<Object>, motes: &mut Vec<Particle>) {
@@ -474,23 +508,25 @@ impl Outside {
             scene.water.push(self.water);
         }
         // clouds, below and beside and now and then right over the deck
-        for k in 0..70usize {
+        for k in 0..64usize {
             let q = |n: i64| dice(k, 40 + n);
-            let long = 3600.0;
-            let y = (q(1) as f64 * long - self.gone * 1.0).rem_euclid(long) as f32 - 1300.0;
-            let x = (q(2) - 0.5) * 2600.0;
-            let z = if k % 6 == 0 { 40.0 + 160.0 * q(3) } else { -60.0 - 380.0 * q(3) };
-            if x.abs() < 90.0 && z > -90.0 {
+            let long = 9000.0f64;
+            let y = (q(1) as f64 * long - self.gone * (0.9 + 0.2 * q(6) as f64)).rem_euclid(long) as f32 - 3000.0;
+            let x = (q(2) - 0.5) * 7000.0;
+            let z = if k % 7 == 0 { 120.0 + 260.0 * q(3) } else { -130.0 - 300.0 * q(3) };
+            // (never through the deck itself)
+            if x.abs() < 260.0 && z > -200.0 {
                 continue;
             }
-            for i in 0..9usize {
-                let w = |n: i64| dice(k * 16 + i, 60 + n);
-                let size = 34.0 + 52.0 * w(1);
-                let p = at + Vec3::new(x + (w(2) - 0.5) * 230.0, y + (w(3) - 0.5) * 170.0, z + (w(4) - 0.2) * 44.0);
-                let ends = ((y + 1300.0) / 400.0).min((long as f32 - 1300.0 - y) / 500.0).clamp(0.0, 1.0);
-                motes.push(Particle { position: p, size, color: [0.98, 0.98, 1.0, 0.42 * ends], rotation: w(5) * TAU });
+            // (they swell up out of the haze and sink back into it)
+            let ends = ((y + 3000.0) / 900.0).min((6000.0 - y) / 1200.0).clamp(0.0, 1.0);
+            if let Some(m) = self.clouds.get(k % 4) {
+                let size = (0.7 + 1.1 * q(4)) * ends * (2.0 - ends);
+                if size > 0.02 {
+                    still.push(Object { mesh: *m, transform: Mat4::from_translation(at + Vec3::new(x, y, z)) * Mat4::from_rotation_z(q(5) * TAU) * Mat4::from_scale(Vec3::splat(size)), material: Material { color: [0.96, 0.97, 1.0, 1.0], emissive: [0.10, 0.11, 0.14], kind: MaterialKind::Toon, roughness: 1.0, no_shadow: true, ..Default::default() } });
+                }
             }
         }
-        scene.fog = Some(Fog { color: scene.sky.as_ref().map_or([0.7, 0.8, 0.9], |s| s.horizon), density: 0.000085, height_falloff: 0.0, base_height: 0.0, max: 1.0, sun_glow: 0.15 });
+        scene.fog = Some(Fog { color: scene.sky.as_ref().map_or([0.7, 0.8, 0.9], |s| s.horizon), density: 0.000045, height_falloff: 0.0, base_height: 0.0, max: 1.0, sun_glow: 0.15 });
     }
 }
