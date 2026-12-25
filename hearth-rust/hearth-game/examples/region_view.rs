@@ -6095,6 +6095,8 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             let dir = out.join(&v.name);
             std::fs::create_dir_all(&dir).expect("the clip's folder");
             let mut scene = scene;
+            // (LENS=degrees: up and down, for an upright film)
+            if let Some(f) = std::env::var("LENS").ok().and_then(|f| f.parse().ok()) { scene.camera.fov = f }
             let mut gone = 0.0f64;
             let start = t0.elapsed().as_secs_f32();
             for k in 0..frames {
