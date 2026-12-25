@@ -308,6 +308,46 @@ impl Creature {
     }
 }
 
+/// Sits a person on a bench: knees bent, feet flat before it, the left hand out to a tiller, the right at rest on the knee.
+/// `lean`: tipped forward so far (radians).
+pub fn sit(file: &ModelFile, rest: &[Quat], l: &mut [Quat], lean: f32) {
+    let still = crate::vrm::world_matrices(file, rest);
+    let bone = |n: &str| file.humanoid.iter().find(|(b, _)| b == n).map(|(_, i)| *i);
+    let Some(hips) = bone("hips") else { return };
+    let turn = |m: &Mat4| m.to_scale_rotation_translation().1;
+    let face = bone("leftHand").map_or(1.0, |h| if still[h].w_axis.x < 0.0 { -1.0 } else { 1.0 });
+    let parent = crate::vrm::parents(file);
+    let set = |l: &mut [Quat], n: usize, want: Quat| {
+        let now = crate::vrm::world_matrices(file, l);
+        l[n] = (parent[n].map_or(Quat::IDENTITY, |p| turn(&now[p])).inverse() * want).normalize();
+    };
+    let tipped = Quat::from_rotation_x(lean * face);
+    set(l, hips, tipped * turn(&still[hips]));
+    // (sat up straight, looking where she's going, whatever she was doing before)
+    for (b, much) in [("spine", 0.9), ("chest", 0.9), ("upperChest", 0.9), ("neck", 0.85), ("head", 0.8), ("leftShoulder", 0.9), ("rightShoulder", 0.9)] {
+        if let Some(n) = bone(b) {
+            l[n] = l[n].slerp(rest[n], much);
+        }
+    }
+    for (side, s) in [("left", 1.0f32), ("right", -1.0)] {
+        let d = |x: f32, y: f32, z: f32| Vec3::new(x * s * face, y, z * face).normalize();
+        for (part, way) in [("UpperLeg", d(0.13, -0.20, 0.97)), ("LowerLeg", d(0.02, -1.0, if s > 0.0 { 0.10 } else { -0.12 }))] {
+            if let Some(n) = bone(&format!("{side}{part}")) {
+                set(l, n, Quat::from_rotation_arc(Vec3::NEG_Y, way) * turn(&still[n]));
+            }
+        }
+        if let Some(n) = bone(&format!("{side}Foot")) {
+            set(l, n, Quat::from_rotation_y(0.16 * s) * turn(&still[n]));
+        }
+        let arm = if s > 0.0 { [d(0.52, -0.80, 0.30), d(0.10, -0.22, 0.97), d(0.0, -0.12, 0.99)] } else { [d(0.22, -0.94, 0.20), d(-0.10, -0.42, 0.90), d(-0.06, -0.30, 0.95)] };
+        for (part, way) in ["UpperArm", "LowerArm", "Hand"].into_iter().zip(arm) {
+            if let Some(n) = bone(&format!("{side}{part}")) {
+                set(l, n, tipped * Quat::from_rotation_arc(d(1.0, 0.0, 0.0), way) * turn(&still[n]));
+            }
+        }
+    }
+}
+
 /// Sits a person astride: hips level with the back (`lean`: tipped forward so far, radians), legs down either side with a
 /// bend at the knee, and (`reins`, 0 to 1) both hands forward on the reins. `l` is every bone against its parent.
 pub fn seat(file: &ModelFile, rest: &[Quat], l: &mut [Quat], lean: f32, reins: f32) {

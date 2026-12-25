@@ -30,6 +30,8 @@ mod colossus;
 mod sea;
 #[path = "region_parts/voyage.rs"]
 mod voyage;
+#[path = "region_parts/skiff.rs"]
+mod skiff;
 #[path = "region_parts/home.rs"]
 mod home;
 #[path = "region_parts/stock.rs"]
@@ -3398,6 +3400,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     let great = stock.join(palace_stock, palaces);
     built.stood.extend(great);
     let propeller = vessels.made.iter().position(|m| m.kind == "propeller").map(|k| stock::Made { name: "propeller".into(), levels: vessels.made[k].levels.iter().take(1).map(|b| Building { parts: b.parts.iter().map(|(s, m)| (*s, m.clone())).collect() }).collect(), ..Default::default() });
+    let hers: Vec<stock::Made> = vessels.made.iter().filter(|m| m.kind.starts_with("boat")).map(|m| stock::Made { kind: m.kind.clone(), levels: m.levels.iter().take(1).map(|b| Building { parts: b.parts.iter().map(|(s, m)| (*s, m.clone())).collect() }).collect(), ..Default::default() }).collect();
     let moored = stock.join(vessels, moored);
     built.stood.extend(moored);
     rooms.extend(vessel_rooms);
@@ -6033,6 +6036,8 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             std::env::remove_var("DOCK");
             let (at, yaw) = came.map_or((at, yaw), |d| (d.at, d.yaw + std::f32::consts::PI));
             trip.docks = docks;
+            let here = trip.square.as_ref().map_or(path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), |(s, _)| format!("{},{}", s.row, s.col));
+            trip.boat = skiff::Skiff::gather(&mut r, &hers, &mats, here);
             trip.colossus = colossus::Colossus::gather(&mut r, &path, || {
                 let t = land.towns.iter().max_by(|a, b| a.radius.total_cmp(&b.radius))?;
                 let (c, rad) = ([t.at[0] * FT, t.at[1] * FT], t.radius * FT);

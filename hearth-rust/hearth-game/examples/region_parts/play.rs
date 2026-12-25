@@ -563,8 +563,14 @@ impl Fight {
 
 #[allow(clippy::too_many_arguments)]
 pub fn start(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32, scene: Scene, (solids, trunks): (Solids, Trunks), grower: Grower, near_trees: NearTrees, city: Vec<Block>, mats: Vec<Material>, trip: crate::journey::Journey, doors: Vec<Door>) {
-    let mut herd = herd;
-    if let Some(coat) = trip.from.as_ref().and_then(|f| f.rides) {
+    let (mut herd, mut trip) = (herd, trip);
+    if trip.from.as_ref().and_then(|f| f.rides) == Some(crate::skiff::MARK) {
+        if let Some(b) = &mut trip.boat {
+            b.lay(at.with_z(0.0), yaw);
+            b.board(at, yaw);
+            b.on = 1.0;
+        }
+    } else if let Some(coat) = trip.from.as_ref().and_then(|f| f.rides) {
         herd.her_own(at, yaw, coat);
     } else if trip.from.is_none() {
         herd.saddled(at, yaw, &grower);
@@ -611,7 +617,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
     // (a region is small enough to stay where it is; moved, its ground and people would be left behind)
     g.world.insert_resource(hearth_game::FloatingOrigin { on: false, ..Default::default() });
     let w = &mut g.world;
-    let on_horse = trip.from.as_ref().and_then(|f| f.rides);
+    let on_horse = trip.from.as_ref().and_then(|f| f.rides).filter(|k| *k < crate::skiff::MARK);
     let health = trip.from.as_ref().map_or(WHOLE, |f| f.health.clamp(1.0, WHOLE));
     if let Some(i) = w.resource_mut::<Input>() {
         use hearth_game::input::{Control, PadButton};
@@ -688,7 +694,11 @@ fn grow(g: &Grower, tuft: &MeshData, (px, py, coarse): Plot) -> Vec<(usize, Mesh
 fn system(w: &mut World) {
     let Some(mut p) = w.remove_resource::<Play>() else { return };
     let dt = w.resource::<Time>().map(|t| t.delta).unwrap_or(0.0).max(1e-4);
+    // (her boat's out of the way of the rest while it's moved, back at the end)
+    let mut boat = p.trip.boat.take();
+    let mut boats = boat.as_ref().is_some_and(|b| b.aboard);
     let (mut mx, mut my, sprint, slow, jump, menu) = w.resource::<Input>().map(|i| (i.axis("move_x"), i.axis("move_y"), i.held("sprint"), i.held("crouch"), i.pressed("jump"), i.pressed("menu"))).unwrap_or_default();
+    let jump = jump && !boats;
     if menu {
         p.menu = !p.menu;
         if let Some(c) = w.resource_mut::<hearth_game::ui::Pointer>() {
@@ -712,6 +722,7 @@ fn system(w: &mut World) {
         });
     }
     let (hit, dodge) = w.resource::<Input>().map(|i| (i.pressed("fire"), i.pressed("aim"))).unwrap_or_default();
+    let (hit, dodge) = (hit && !boats, dodge && !boats);
     p.found.1 += dt;
     if let Some(t) = &mut p.fight.down {
         *t += dt;
@@ -737,6 +748,20 @@ fn system(w: &mut World) {
         p.herd.leave();
         p.hero.riding = None;
         p.ride = Ride::default();
+    } else if let Some(b) = boat.as_mut().filter(|b| b.aboard) {
+        if p.fight.down.is_some() {
+            (b.aboard, b.on, b.speed) = (false, 0.0, 0.0);
+            p.hero.riding = None;
+        } else if use_it && !p.menu && b.on >= 1.0 && !b.leaving && b.speed.abs() < 2.0 {
+            // out onto the quay or the shore, or over the side
+            let (water, solid) = round(&p, w);
+            let to = b.ashore(&crate::skiff::Round { water: &water, solid: &solid });
+            (b.from, b.leaving) = ((to, p.yaw), true);
+        }
+    } else if let Some(b) = boat.as_mut().filter(|b| use_it && !p.menu && p.inside.is_none() && p.booking.is_none() && p.herd.ridden.is_none() && b.near(p.at) && p.hero.acting.as_ref().unwrap().free()) {
+        b.board(p.at, p.yaw);
+        (p.speed, p.swim.on) = (0.0, false);
+        boats = true;
     } else if let Some(k) = p.chest().filter(|_| use_it && !p.menu) {
         if let Place::Under(b) = &mut p.place {
             let gold = b.unlock(k);
@@ -780,7 +805,64 @@ fn system(w: &mut World) {
             p.ride.off = true;
         }
     }
-    if whistle && !p.menu {
+    // her boat: bought or fetched to the quay; and under way
+    let (ask_ahead, ask_left) = (my, -mx);
+    let mut paid = 0;
+    if let Some(b) = boat.as_mut().filter(|_| p.place.country().is_some() && p.inside.is_none()) {
+        let (water, solid) = round(&p, w);
+        let round = crate::skiff::Round { water: &water, solid: &solid };
+        if std::mem::take(&mut b.wanted) {
+            if let Some((at, yaw)) = p.dock().map(|d| (d.at, d.yaw + std::f32::consts::FRAC_PI_2)).and_then(|(at, yaw)| crate::skiff::Skiff::berth(at, yaw, &round)) {
+                if !b.hers() { paid = crate::skiff::PRICE }
+                b.lay(at, yaw);
+            } else {
+                eprintln!("no room for a boat at the quay");
+            }
+        }
+        if b.at.is_some_and(|q| q.truncate().distance(p.at.truncate()) < 700.0) {
+            b.step(dt, crate::skiff::Helm { ahead: ask_ahead, left: ask_left, fast: sprint }, p.sea.ocean.wind, &round);
+        }
+    }
+    p.purse = p.purse.saturating_sub(paid);
+    if let Some(b) = boat.as_mut().filter(|b| b.aboard) {
+        (mx, my) = (0.0, 0.0);
+        // over the world's edge that way there's another square, or nothing but ocean
+        let half = p.place.country().map_or(crate::planet::HALF, |g| g.land.f.half) - 70.0;
+        if let Some(at) = b.at.as_mut() {
+            let (x, y) = (at.x as f64 / crate::FT, at.y as f64 / crate::FT);
+            let on = std::env::var("PLAY").is_ok() && p.trip.goes_on(x + x.signum() * 30.0, y + y.signum() * 30.0);
+            if x.abs().max(y.abs()) > half && !on {
+                (at.x, at.y) = ((x.clamp(-half, half) * crate::FT) as f32, (y.clamp(-half, half) * crate::FT) as f32);
+                b.speed = b.speed.min(0.4);
+                b.edge = 0.0;
+            }
+        }
+        b.on = (b.on + dt / crate::skiff::LEAP * if b.leaving { -1.0 } else { 1.0 }).min(1.0);
+        if b.leaving && b.on <= 0.0 {
+            (b.aboard, b.leaving, b.on) = (false, false, 0.0);
+            b.keep();
+            (p.at, p.yaw, p.speed) = (b.from.0, b.from.1, 0.0);
+            put = Some(p.at);
+            p.hero.riding = None;
+            boats = false;
+        }
+        // the waves its bow throws, and spray at a good speed
+        if let Some(at) = b.at {
+            let way = Vec3::new(b.yaw.cos(), b.yaw.sin(), 0.0);
+            let left = Vec3::new(-way.y, way.x, 0.0);
+            p.swim.wake.follow(at.truncate());
+            for (along, r) in [(2.3, 0.45), (0.8, 0.85), (-1.2, 0.85), (-2.8, 0.55)] {
+                p.swim.wake.push((at + way * along).truncate(), r, (way * b.speed).truncate() * 0.8, dt);
+            }
+            p.swim.stroke = (p.swim.stroke + b.speed.abs() * dt / 1.6).fract();
+            if b.speed > 2.0 && p.swim.stroke < b.speed * dt / 1.6 {
+                for s in [-1.0, 1.0] {
+                    p.swim.splash(at + way * 2.7 + left * s * 0.35 + Vec3::Z * 0.10, (b.speed * 3.0) as usize, 0.5 + b.speed * 0.28, 0.5, left * s * 0.9 + way * b.speed * 0.5);
+                }
+            }
+        }
+    }
+    if whistle && !p.menu && !boats {
         let back = w.query::<Orbit>().next().map(|(_, o)| o.yaw.to_radians()).map_or(Vec3::X, |a| Vec3::new(a.sin(), -a.cos(), 0.0));
         if let Some(g) = p.place.country() {
             p.herd.whistle(p.at, back, g);
@@ -803,6 +885,36 @@ fn system(w: &mut World) {
         }
     }
     let rides = p.herd.ridden.is_some();
+    if let Some(b) = boat.as_mut() {
+        let cams: Vec<Entity> = w.query::<Orbit>().map(|(e, _)| e).collect();
+        for c in cams {
+            if let Some(o) = w.get_mut::<Orbit>(c) {
+                if boats && b.was_far == 0.0 {
+                    b.was_far = o.distance;
+                    (o.distance, o.max_distance) = (8.6, 16.0);
+                } else if !boats && b.was_far > 0.0 {
+                    (o.distance, o.max_distance) = (b.was_far.min(5.0), 9.0);
+                    b.was_far = 0.0;
+                }
+                // (it comes round with the boat)
+                if boats && !p.menu { o.yaw += (b.turning * dt).to_degrees() }
+            }
+        }
+    }
+    // where she sits in it, or partway there
+    let sat = boat.as_ref().filter(|b| b.aboard).map(|b| {
+        let k = b.on * b.on * (3.0 - 2.0 * b.on);
+        let sits = b.bench() - Vec3::Z * (p.hero.hips_high() - 0.08);
+        let round = (b.yaw - b.from.1 + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        (b.from.0.lerp(sits, k) + Vec3::Z * (k * std::f32::consts::PI).sin() * 0.55, b.from.1 + round * k, k)
+    });
+    if let Some((at, yaw, k)) = sat {
+        (p.at, p.yaw, p.speed) = (at, yaw, 0.0);
+        p.hero.riding = Some(hearth_game::creator::Astride { on: k, lean: 0.06, reins: 0.0, bench: true });
+        if let Some(t) = w.get_mut::<Transform>(p.walker) {
+            t.translation = at + Vec3::Z * TALL;
+        }
+    }
     // (from the saddle everything's farther off)
     let cams: Vec<Entity> = w.query::<Orbit>().map(|(e, _)| e).collect();
     for c in cams {
@@ -881,7 +993,7 @@ fn system(w: &mut World) {
     let hot = p.place.molten(next) && p.place.water(next).is_none_or(|l| l > p.place.stand(next) - 0.3);
     let feet_now = w.get::<Transform>(p.walker).map(|t| t.translation).unwrap_or(p.at) - Vec3::Z * TALL;
     let clock = w.resource::<Time>().map_or(0.0, |t| t.elapsed as f32);
-    let top = if p.place.molten(feet_now) { None } else { p.place.water(feet_now) };
+    let top = if boats || p.place.molten(feet_now) { None } else { p.place.water(feet_now) };
     // (the sea lifts and lowers her)
     let top = top.map(|t| if p.place.at_sea(feet_now) { t + p.sea.rise(feet_now.x, feet_now.y, clock) } else { t });
     let under = top.map_or(-9.0, |t| t - feet_now.z);
@@ -891,10 +1003,10 @@ fn system(w: &mut World) {
     let fell = w.get::<Walker>(p.walker).map_or(0.0, |k| k.fall);
     let was_under = p.swim.under;
     let sw = &mut p.swim;
-    sw.top = top.filter(|_| under > -3.0);
+    sw.top = if boats { boat.as_ref().and_then(|b| b.at).map(|q| q.z) } else { top.filter(|_| under > -3.0) };
     sw.on = sw.leap <= 0.0 && under > if sw.on { SHALLOW } else { DEEP } + if rides { 0.05 } else { 0.0 };
     let on = sw.on;
-    if let Some(t) = sw.top {
+    if let Some(t) = sw.top.filter(|_| !boats) {
         let here = p.at.truncate();
         sw.wake.follow(here);
         // in with a splash, the harder she falls
@@ -942,8 +1054,10 @@ fn system(w: &mut World) {
     p.hero.acting.as_mut().unwrap().swims = on && !rides;
     let bob = (w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0) * 1.7).sin() * 0.035;
     if let Some(k) = w.get_mut::<Walker>(p.walker) {
-        k.wish = if hot { Vec3::ZERO } else { going };
-        if on {
+        k.wish = if hot || boats { Vec3::ZERO } else { going };
+        if boats {
+            (k.fall, k.gravity) = (0.0, 0.0);
+        } else if on {
             // held up by the water: down in and up again as she falls into it, then floating
             let want = (top.unwrap_or(0.0) - if rides { HORSE_FLOATS } else { FLOATS } + bob - feet_now.z) * 5.0;
             k.gravity = 0.0;
@@ -984,7 +1098,7 @@ fn system(w: &mut World) {
     if fx.abs().max(fy.abs()) > crate::planet::HALF - 55.0 && p.trip.goes_on(fx, fy) && std::env::var("PLAY").is_ok() {
         // (well over, so it's the square beside she comes out in)
         let over = |v: f64| if v.abs() > crate::planet::HALF - 60.0 { v.signum() * (crate::planet::HALF + 95.0) } else { v };
-        p.trip.go(over(fx), over(fy), p.yaw, p.herd.mark(), p.fight.health, p.purse);
+        p.trip.go(over(fx), over(fy), p.yaw, if boats { Some(crate::skiff::MARK) } else { p.herd.mark() }, p.fight.health, p.purse);
     }
     let was = p.at;
     let ease = 1.0 - (-dt * 22.0).exp();
@@ -992,6 +1106,7 @@ fn system(w: &mut World) {
     p.at.y += (feet.y - p.at.y) * ease;
     p.at.z += (feet.z - p.at.z) * (1.0 - (-dt * if grounded { 16.0 } else { 40.0 }).exp());
     let moved = ((p.at - was).truncate().length() / dt).min(12.0);
+    if let Some(s) = sat.filter(|_| boats) { p.at = s.0 }
     let on_foot = p.at;
     p.fight.step(dt);
     p.fight.hold -= dt;
@@ -1012,7 +1127,7 @@ fn system(w: &mut World) {
             let lean = lean * 0.45 + (p.speed / 10.5).min(1.0) * 0.16;
             let hands = if striking { 0.0 } else { 1.0 };
             let was = p.hero.riding.map_or(1.0, |r| r.reins);
-            p.hero.riding = Some(hearth_game::creator::Astride { on: k, lean, reins: was + (hands - was) * (1.0 - (-dt * 12.0).exp()) });
+            p.hero.riding = Some(hearth_game::creator::Astride { on: k, lean, reins: was + (hands - was) * (1.0 - (-dt * 12.0).exp()), bench: false });
         }
     }
     p.hero.step(dt * slow, if grounded || p.swim.on { moved } else { moved * 0.35 }, turn.clamp(-6.0, 6.0));
@@ -1070,6 +1185,15 @@ fn system(w: &mut World) {
         }
     }
     let (mut skinned, mut still) = p.hero.parts(hero_at, hero_yaw);
+    // (her blade's put by while she sails)
+    if boats {
+        still.clear();
+        let mut held = p.hero.part_names().map(|(_, n)| n.starts_with("held_"));
+        skinned.retain(|_| !held.next().unwrap_or(false));
+    }
+    if let Some(b) = boat.as_ref().filter(|_| p.inside.is_none()) {
+        b.draw(w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0), &mut still);
+    }
     let eye = hearth_game::cameras::final_camera(w).map(|c| (c.eye, c.target)).unwrap_or((p.at, p.at + right));
     {
         let place = &p.place;
@@ -1323,7 +1447,23 @@ fn system(w: &mut World) {
             }
         }));
     }
+    p.trip.boat = boat;
     w.insert_resource(p);
+}
+
+/// The water round about (its top with the waves on it, and the ground beneath), and what's solid, for a boat.
+#[allow(clippy::type_complexity)]
+fn round<'a>(p: &'a Play, w: &'a World) -> (impl Fn(f32, f32) -> Option<(f32, f32)> + 'a, impl Fn(Vec3, Vec3, f32) -> Option<f32> + 'a) {
+    let clock = w.resource::<Time>().map_or(0.0, |t| t.elapsed as f32);
+    let walker = p.walker;
+    let water = move |x: f32, y: f32| {
+        let g = p.place.country()?.stand(x as f64, y as f64);
+        let q = Vec3::new(x, y, g);
+        let top = p.place.water(q)?;
+        Some((if p.place.at_sea(q) { top + p.sea.rise(x, y, clock) } else { top }, g))
+    };
+    let solid = move |from: Vec3, way: Vec3, far: f32| w.resource::<hearth_physics::Physics>()?.ray(from, way, far, Some(walker)).map(|h| h.1);
+    (water, solid)
 }
 
 /// The mouse let go for choosing something, the camera held still meanwhile (or both back as they were).
@@ -1355,7 +1495,7 @@ fn passages_shown(ctx: &egui::Context, w: &mut World) {
     let Some(craft) = p.booking else { return };
     let here = p.trip.file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     let calls = voyage::calls(craft, &here, p.trip.place);
-    let (mut chosen, mut shut) = (None, false);
+    let (mut chosen, mut shut, mut boat) = (None, false, false);
     egui::Area::new(egui::Id::new("booking")).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).inner_margin(26.0).show(ui, |ui| {
             ui.vertical_centered(|ui| {
@@ -1366,6 +1506,15 @@ fn passages_shown(ctx: &egui::Context, w: &mut World) {
                     ui.label("Nothing sails from here just now.");
                 }
             });
+            // a boat of her own, or hers fetched here
+            if let Some(b) = p.trip.boat.as_ref().filter(|_| craft == Craft::Ship) {
+                let near = p.dock().is_some_and(|d| b.at.is_some_and(|q| q.truncate().distance(d.at.truncate()) < 90.0));
+                ui.vertical_centered(|ui| {
+                    let (says, can) = if !b.hers() { (if p.purse < crate::skiff::PRICE { format!("A boat of your own: {} crowns (you have {})", crate::skiff::PRICE, p.purse) } else { format!("Buy a boat of your own: {} crowns", crate::skiff::PRICE) }, p.purse >= crate::skiff::PRICE) } else if near { ("Your boat lies here".to_string(), false) } else { ("Have your boat brought here".to_string(), true) };
+                    boat = ui.add_enabled_ui(can, |ui| ui.add_sized([430.0, 34.0], egui::Button::new(says))).inner.clicked();
+                });
+                ui.add_space(10.0);
+            }
             egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
                 egui::Grid::new("passages").num_columns(4).spacing([26.0, 7.0]).show(ui, |ui| {
                     for c in &calls {
@@ -1385,12 +1534,15 @@ fn passages_shown(ctx: &egui::Context, w: &mut World) {
             });
         });
     });
-    if chosen.is_none() && !shut {
+    if chosen.is_none() && !shut && !boat {
         return;
     }
     let passage = chosen.map(|c| Passage::book(craft, &here, c));
     if let Some(p) = w.resource_mut::<Play>() {
         p.booking = None;
+        if let Some(b) = p.trip.boat.as_mut().filter(|_| boat) {
+            b.wanted = true;
+        }
         if passage.is_some() {
             p.trip.passage = passage;
             p.knock = Some(craft.door());
@@ -1502,8 +1654,12 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
             });
         }
     }
-    // a door to go through, a horse to get on
-    if let Some(says) = w.resource::<Play>().and_then(|p| if p.fight.down.is_some() || p.herd.ridden.is_some() { None } else { p.chest().map(|_| "E: open the chest".to_string()).or(p.at_helm().then(|| if p.helm { "E: leave the helm".to_string() } else { "E: take the helm".to_string() })).or(match &p.place { Place::Under(b) => b.says(p.at), _ => p.front_door().map(|d| d.1).or(p.way().map(|w| w.1)) }).or(p.herd.mountable(p.at).map(|_| "E: ride".into())) }) {
+    // a door to go through, a horse to get on, her boat
+    let sails = w.resource::<Play>().and_then(|p| p.trip.boat.as_ref().filter(|b| b.aboard)).map(|b| if b.edge < 4.0 { "Nothing but open ocean that way: too far for a small boat" } else if b.bumped < 2.0 { "Too shallow, or something's in the way" } else if b.speed.abs() < 0.8 { "W: sail    Shift: all sail    A and D: steer    S: slow down, row back    E: get out" } else { "" }.to_string());
+    if let Some(says) = w.resource::<Play>().and_then(|p| if p.fight.down.is_some() || p.herd.ridden.is_some() { None } else { sails.clone().or(p.trip.boat.as_ref().filter(|b| p.inside.is_none() && b.near(p.at)).map(|_| "E: sail your boat".to_string())).or(p.chest().map(|_| "E: open the chest".to_string()).or(p.at_helm().then(|| if p.helm { "E: leave the helm".to_string() } else { "E: take the helm".to_string() })).or(match &p.place { Place::Under(b) => b.says(p.at), _ => p.front_door().map(|d| d.1).or(p.way().map(|w| w.1)) }).or(p.herd.mountable(p.at).map(|_| "E: ride".into()))) }) {
+        if says.is_empty() {
+            return;
+        }
         egui::Area::new(egui::Id::new("ride")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
             egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
                 ui.add(egui::Label::new(egui::RichText::new(says).size(26.0).color(egui::Color32::from_rgb(255, 240, 210))).extend());
@@ -1720,6 +1876,54 @@ pub fn test(dir: &std::path::Path) {
             i.set(Control::Key(K::ShiftLeft), t > 7.0);
             i.set(Control::Key(K::Space), (10.0..10.1).contains(&t));
             i.set(Control::Mouse(winit::event::MouseButton::Left), (12.0..12.1).contains(&t) || (12.6..12.7).contains(&t));
+        } else if std::env::var("BOAT").is_ok() {
+            // BOAT=1 (2: run up on the shore, and out there; NEAR=metres to the camera): a boat brought to the quay, she gets in, sails, turns both ways, all sail, and gets out. SIDE=degrees: the camera
+            let end = whole as f32 * dt;
+            let p = g.world.resource_mut::<Play>().unwrap();
+            let mut to = None;
+            if k == 5 { to = p.trip.docks.iter().find(|d| d.craft == crate::voyage::Craft::Ship).map(|d| d.at) }
+            if let Some(b) = p.trip.boat.as_mut() {
+                b.wanted |= k == 50;
+                if k == 60 || k % 120 == 0 { println!("{t:.1} s: boat at {:?}, {:.1} mph, she's in it: {}", b.at.map(|q| q / crate::FT as f32), b.speed * 2.237, b.aboard) }
+            }
+            if let Some(q) = to {
+                p.at = q;
+                let e = p.walker;
+                g.world.get_mut::<Transform>(e).unwrap().translation = q + Vec3::Z * (TALL + 0.05);
+            }
+            if k == 65 {
+                let p = g.world.resource::<Play>().unwrap();
+                let q = p.trip.boat.as_ref().filter(|b| b.at.is_some()).map(|b| { let (water, solid) = round(p, &g.world); b.ashore(&crate::skiff::Round { water: &water, solid: &solid }) });
+                if let Some(q) = q {
+                    let p = g.world.resource_mut::<Play>().unwrap();
+                    p.at = q;
+                    let e = p.walker;
+                    g.world.get_mut::<Transform>(e).unwrap().translation = q + Vec3::Z * (TALL + 0.05);
+                }
+            }
+            if k == 70 {
+                let yaw = g.world.resource::<Play>().unwrap().trip.boat.as_ref().map_or(0.0, |b| b.yaw.to_degrees());
+                let side = std::env::var("SIDE").ok().and_then(|s| s.parse::<f32>().ok()).unwrap_or(35.0);
+                let cams: Vec<Entity> = g.world.query::<Orbit>().map(|(e, _)| e).collect();
+                for c in cams {
+                    let o = g.world.get_mut::<Orbit>(c).unwrap();
+                    (o.yaw, o.pitch) = (yaw - 90.0 + side, 13.0);
+                }
+            }
+            if let Some(near) = std::env::var("NEAR").ok().and_then(|s| s.parse::<f32>().ok()).filter(|_| k == 200) {
+                let cams: Vec<Entity> = g.world.query::<Orbit>().map(|(e, _)| e).collect();
+                for c in cams {
+                    g.world.get_mut::<Orbit>(c).unwrap().distance = near;
+                }
+            }
+            let i = g.world.resource_mut::<Input>().unwrap();
+            i.set(Control::Key(K::KeyE), (2.5..2.6).contains(&t) || (end - 2.2..end - 2.1).contains(&t));
+            i.set(Control::Key(K::KeyW), t > 4.5 && t < end - 6.0);
+            i.set(Control::Key(K::KeyS), t > end - 6.0 && t < end - 3.4);
+            i.set(Control::Key(K::ShiftLeft), t > 9.0);
+            let beach = std::env::var("BOAT").as_deref() == Ok("2");
+            i.set(Control::Key(K::KeyA), (7.0..if beach { 10.6 } else { 9.5 }).contains(&t));
+            i.set(Control::Key(K::KeyD), !beach && (13.0..17.0).contains(&t));
         } else if let Ok(spots) = std::env::var("INDOORS") {
             // INDOORS=x,y,z,yaw;...: stood at each of these places of the rooms she's in (their own metres; yaw 0 looks further in) for
             // three seconds. TO=city: the Colossus on its way there, AWAY=miles already.

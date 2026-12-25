@@ -17,6 +17,9 @@ pub struct Arrives {
     pub health: f32,
 }
 
+/// What she sets out with (crowns).
+const FIRST: f64 = 50.0;
+
 pub struct Journey {
     pub file: PathBuf,
     pub from: Option<Arrives>,
@@ -34,6 +37,8 @@ pub struct Journey {
     pub place: Option<(f64, f64)>,
     pub docks: Vec<crate::voyage::Dock>,
     pub passage: Option<crate::voyage::Passage>,
+    /// Her own boat, wherever it lies.
+    pub boat: Option<crate::skiff::Skiff>,
 }
 
 impl Journey {
@@ -84,7 +89,7 @@ impl Journey {
         let came = std::env::var("CAME").ok().filter(|c| !c.is_empty());
         // (through a door she keeps how she was, wherever that door is)
         let from = from.or_else(|| (came.is_some() && !how.is_empty()).then(|| Arrives { at: [f64::NAN; 2], yaw: 0.0, rides: None, health: how.get(2).copied().unwrap_or(100.0) as f32 }));
-        Journey { colossus: None, place, docks: Vec::new(), passage: crate::voyage::Passage::kept(), file, from, square, came, purse: how.get(3).copied().unwrap_or(0.0).max(0.0) as u32 }
+        Journey { boat: None, colossus: None, place, docks: Vec::new(), passage: crate::voyage::Passage::kept(), file, from, square, came, purse: how.get(3).copied().unwrap_or(FIRST).max(0.0) as u32 }
     }
 
     /// Whether there's land over the edge she's at (feet).

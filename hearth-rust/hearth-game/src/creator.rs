@@ -1415,6 +1415,8 @@ pub struct Astride {
     pub on: f32,
     pub lean: f32,
     pub reins: f32,
+    /// Sat on a bench instead, one hand on a tiller to her left.
+    pub bench: bool,
 }
 
 pub struct Hero {
@@ -1867,7 +1869,7 @@ impl Hero {
         }
         if let Some(a) = self.riding {
             let mut up = l.clone();
-            crate::steed::seat(&live.file, &live.rest, &mut up, a.lean, a.reins);
+            if a.bench { crate::steed::sit(&live.file, &live.rest, &mut up, a.lean) } else { crate::steed::seat(&live.file, &live.rest, &mut up, a.lean, a.reins) }
             l.iter_mut().zip(&up).for_each(|(x, y)| *x = x.slerp(*y, a.on));
             if let (Some(h), Some((_, at))) = (live.hips, &mut moved) {
                 *at = at.lerp(crate::vrm::world_matrices(&live.file, &live.rest)[h].w_axis.truncate(), a.on);
