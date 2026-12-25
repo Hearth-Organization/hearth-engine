@@ -121,7 +121,9 @@ fn bends_with(p: Vec3) -> Vec<(String, f32)> {
     }
     let best = all.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().clone();
     // (the thicker it is there, the wider it bends)
-    let soft = 0.045 + best.1 * 0.35;
+    // (and a shoulder widest of all: an arm goes right up over the head, and the skin of the back with it, bit by bit)
+    let shoulder = best.0 == "upperChest" && p.x.abs() > 0.06 || best.0.ends_with("UpperArm") && p.x.abs() < 0.30;
+    let soft = (0.045 + best.1 * 0.35) * if shoulder { 1.8 } else { 1.0 };
     let mut out: Vec<(String, f32)> = all.iter().filter(|b| b.0 == best.0 || best.2.contains(&b.0)).map(|b| (b.0.clone(), (-((b.1 - best.1) / soft).powi(2)).exp())).collect();
     out.sort_by(|a, b| b.1.total_cmp(&a.1));
     out.truncate(4);

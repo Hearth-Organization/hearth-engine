@@ -157,6 +157,8 @@ struct MadeFolk {
     colors: [[f32; 3]; hearth_render::crowd::COLORS],
     stands: f32,
     shoots: Option<Shoots>,
+    /// A whole body of its own, thick at the shoulder.
+    bulky: bool,
 }
 
 /// Whether it goes about as an ordinary person until it fights: werewolves and the other skin-changers.
@@ -199,7 +201,7 @@ impl Maker {
             let c = Character { base: b.base.clone(), body: if one.man { s.man.clone() } else { s.woman.clone() }, beast, hair, outfit: format!("skin:{}", b.skins.join("|")), ..Default::default() };
             let names: Vec<&str> = one.wears.iter().map(String::as_str).collect();
             let file = Hero::with_wardrobe(&c, one.man, &names)?;
-            return self.finish(file, &names, &one.weapon, &one.colors);
+            return self.finish(file, &names, &one.weapon, &one.colors).map(|m| MadeFolk { bulky: s.whole, ..m });
         }
         let k = kin::kin(f).ok_or("not one of the monster people")?;
         let g = kin::gear(f, &k, which);
@@ -237,7 +239,7 @@ impl Maker {
         let far = hearth_game::figure::figure(&file, 0.034, &|_| false).ok_or("nothing of it can be seen")?;
         let stands = Hero::stands(&file);
         let shoots = match weapon { "bow" => Some(Shoots::Bow), "staff" => Some(Shoots::Staff), _ => None };
-        Ok(MadeFolk { file, far, colors, stands, shoots })
+        Ok(MadeFolk { file, far, colors, stands, shoots, bulky: false })
     }
 }
 
@@ -685,6 +687,7 @@ impl Horde {
         // (the dead and the mummies shamble)
         hero.shambles = match f.track.as_str() { "Rot" => 1.0, "Wrap" => 0.75, "Hunger" if f.stage < 6 => 0.6, _ => 0.0 };
         hero.shoots = m.shoots;
+        hero.bulky = m.bulky;
         let look = hero.for_crowds()?;
         hero.learn(&[motion.join("ual1.glb"), motion.join("ual2.glb")])?;
         let colors = vec![m.colors];

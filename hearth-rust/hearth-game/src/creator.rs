@@ -1444,6 +1444,8 @@ pub struct Hero {
     pub shoots: Option<Shoots>,
     pub aims: f32,
     pub drawn: f32,
+    /// Too thick at the shoulder to fold an arm behind the head: its blows come from the side.
+    pub bulky: bool,
 }
 
 /// Fighting from far off: a bow held in the right hand and drawn with the left, or a staff raised to cast.
@@ -1464,6 +1466,38 @@ fn point(file: &ModelFile, l: &mut [Quat], n: usize, child: usize, to: Vec3, k: 
     // (world = parent * local: the parent's own turning, out of the bone's)
     let parent = rot * l[n].inverse();
     l[n] = (parent.inverse() * turn * rot).normalize();
+}
+
+/// Keeps thick arms out from the head: no higher than two thirds of the way up, and never across the body behind it.
+fn keep_arms_out(file: &ModelFile, rest: &[Quat], l: &mut [Quat]) {
+    let bone = |n: &str| file.humanoid.iter().find(|(b, _)| b == n).map(|(_, i)| *i);
+    let r = crate::vrm::world_matrices(file, rest);
+    let Some(ahead) = bone("leftHand").map(|i| if r[i].w_axis.x < 0.0 { -1.0 } else { 1.0 }) else { return };
+    for side in ["left", "right"] {
+        let (Some(a), Some(f)) = (bone(&format!("{side}UpperArm")), bone(&format!("{side}LowerArm"))) else { continue };
+        let w = crate::vrm::world_matrices(file, l);
+        let d = (w[f].w_axis - w[a].w_axis).truncate().normalize_or_zero();
+        let out = (r[f].w_axis.x - r[a].w_axis.x).signum();
+        // (up, out from the body, and ahead of it)
+        let (up, aside, on) = (d.y, d.x * out, d.z * ahead);
+        let raised = ((up + 0.1) / 0.5).clamp(0.0, 1.0);
+        let to = Vec3::new(aside.max(-0.15 + 0.55 * raised), up.min(0.55), on.max(-0.45));
+        let to = Vec3::new(to.x * out, to.y, to.z * ahead).normalize_or(d);
+        if to.dot(d) < 0.9999 {
+            point(file, l, a, f, to, 1.0);
+        }
+        // (an arm turned round its own length wrings the shoulder like a towel: most of that turn is left to the elbow)
+        let w = crate::vrm::world_matrices(file, l);
+        let turn = |m: &Mat4| m.to_scale_rotation_translation().1;
+        let (now, fore) = (turn(&w[a]), turn(&w[f]));
+        let parent = now * l[a].inverse();
+        let body = parent * (turn(&r[a]) * rest[a].inverse()).inverse();
+        let (was, is) = ((r[f].w_axis - r[a].w_axis).truncate().normalize_or_zero(), (w[f].w_axis - w[a].w_axis).truncate().normalize_or_zero());
+        let plain = Quat::from_rotation_arc(body * was, is) * body * turn(&r[a]);
+        let new = plain.slerp(now, 0.3);
+        l[a] = (parent.inverse() * new).normalize();
+        l[f] = (new.inverse() * fore).normalize();
+    }
 }
 
 /// The pose of somebody aiming, laid over what they're doing otherwise.
@@ -1666,7 +1700,7 @@ impl Hero {
         let strides = crate::stride::Strides::new(&live.file, &live.rest)?;
         let world = crate::vrm::world_matrices(&live.file, &live.rest);
         let hand = live.file.humanoid.iter().find(|(b, _)| b == "rightHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
-        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, sits_up: false, shambles: 0.0, shoots: None, aims: 0.0, drawn: 0.0 })
+        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, sits_up: false, shambles: 0.0, shoots: None, aims: 0.0, drawn: 0.0, bulky: false })
     }
 
     /// Someone else who looks the same, moving on their own (one more person in a crowd: nothing new on the
@@ -1681,6 +1715,7 @@ impl Hero {
         h.blade = self.blade;
         h.shambles = self.shambles;
         h.shoots = self.shoots;
+        h.bulky = self.bulky;
         Ok(h)
     }
 
@@ -1854,6 +1889,9 @@ impl Hero {
                     l[i] = Quat::from_rotation_x(-up * k * ahead) * l[i];
                 }
             }
+        }
+        if self.bulky {
+            keep_arms_out(&live.file, &live.rest, &mut l);
         }
         if let Some(how) = self.shoots.filter(|_| self.aims > 0.01) {
             aim(&live.file, &live.rest, &mut l, how, self.aims, self.drawn);
