@@ -1438,6 +1438,8 @@ pub struct Hero {
     chest_at: Option<Vec3>,
     /// She has an animal's body from the hips down: she fights sitting up, not crouched over legs she hasn't got.
     pub sits_up: bool,
+    /// How much they shamble (0 to 1): bent over, head to one side, arms reaching, as the dead walk.
+    pub shambles: f32,
 }
 
 impl Hero {
@@ -1595,7 +1597,7 @@ impl Hero {
         let strides = crate::stride::Strides::new(&live.file, &live.rest)?;
         let world = crate::vrm::world_matrices(&live.file, &live.rest);
         let hand = live.file.humanoid.iter().find(|(b, _)| b == "rightHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
-        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, sits_up: false })
+        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, sits_up: false, shambles: 0.0 })
     }
 
     /// Someone else who looks the same, moving on their own (one more person in a crowd: nothing new on the
@@ -1608,6 +1610,7 @@ impl Hero {
         h.phase = begin;
         h.acting = self.acting.as_ref().map(|a| crate::moves::Acting::sharing(a.moves()));
         h.blade = self.blade;
+        h.shambles = self.shambles;
         Ok(h)
     }
 
@@ -1763,6 +1766,23 @@ impl Hero {
             l.iter_mut().zip(&up).for_each(|(x, y)| *x = x.slerp(*y, a.on));
             if let (Some(h), Some((_, at))) = (live.hips, &mut moved) {
                 *at = at.lerp(crate::vrm::world_matrices(&live.file, &live.rest)[h].w_axis.truncate(), a.on);
+            }
+        }
+        if self.shambles > 0.0 {
+            let k = self.shambles;
+            let bone = |n: &str| live.file.humanoid.iter().find(|(b, _)| b == n).map(|(_, i)| *i);
+            // (which way it faces: its left arm is on +x when that's +z)
+            let ahead = bone("leftHand").map_or(1.0, |i| if crate::vrm::world_matrices(&live.file, &live.rest)[i].w_axis.x < 0.0 { -1.0 } else { 1.0 });
+            let (slow, sway) = ((t * 1.1).sin(), (t * 0.63 + 1.7).sin());
+            for (n, over, side) in [("spine", 0.24, 0.05 * sway), ("chest", 0.16, 0.04 * sway), ("neck", -0.06, 0.12), ("head", 0.04, 0.26 + 0.08 * slow)] {
+                if let Some(i) = bone(n) {
+                    l[i] = Quat::from_rotation_x(over * k * ahead) * Quat::from_rotation_z(side * k) * l[i];
+                }
+            }
+            for (n, up) in [("leftUpperArm", 0.95 + 0.10 * slow), ("rightUpperArm", 0.42 + 0.08 * sway)] {
+                if let Some(i) = bone(n) {
+                    l[i] = Quat::from_rotation_x(-up * k * ahead) * l[i];
+                }
             }
         }
         live.stir(&mut l, speed, turn);

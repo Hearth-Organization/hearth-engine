@@ -614,6 +614,8 @@ impl Horde {
     /// Puts one of the monster people on the graphics card: a new kind, all its own.
     fn dressed(&mut self, r: &mut Renderer, f: &Form, m: MadeFolk, motion: &std::path::Path, shared: &mut hearth_game::models::KeptPictures) -> Result<usize, String> {
         let mut hero = Hero::for_wardrobe(r, m.file, shared)?;
+        // (the dead and the mummies shamble)
+        hero.shambles = match f.track.as_str() { "Rot" => 1.0, "Wrap" => 0.75, "Hunger" if f.stage < 6 => 0.6, _ => 0.0 };
         let look = hero.for_crowds()?;
         hero.learn(&[motion.join("ual1.glb"), motion.join("ual2.glb")])?;
         let colors = vec![m.colors];
@@ -630,10 +632,11 @@ impl Horde {
         let dye = Some(hearth_render::Dye { how: hearth_render::DyeHow::Figure, from: [1.0; 3], to: hearth_render::DyeTo::Person(0) });
         let material = Material { color: [1.0; 4], texture: Some(r.add_texture(&p.rgba, p.width, p.height)?), kind: MaterialKind::Toon, roughness: 0.9, double_sided: true, shade: Some([0.72, 0.66, 0.76]), dye, ..Material::default() };
         let far = vec![CrowdOf { mesh: r.add_mesh(&m.far.mesh)?, material, first: 0, count: 0, moves: CrowdDraw::Baked(bend), far: true }];
+        let hero_shambles = hero.shambles;
         let tall = f.size_ft * 0.3048;
         let scale = tall / m.stands.max(0.3);
         let twins = (0..EACH).map(|_| hero.twin(0.0).map(|h| (None, h))).collect::<Result<_, _>>()?;
-        self.kinds.push(Kind { draws: [near, far], folk: Some(Folk { hero, colors: m.colors, scale, stands: m.stands.max(0.3), twins }), rider: None, clips: [look.moves[0].clips[0].clone(), look.moves[0].clips[1].clone()], stride: look.length * scale, pace: look.walk * scale, tall, round: 0.26 * tall, name: f.name.clone(), stage: f.stage, size_ft: f.size_ft, frames: BakedFrames::new(0), gallop: None, prowl: None, blows: Vec::new(), flinch: None, fall: None });
+        self.kinds.push(Kind { draws: [near, far], folk: Some(Folk { hero, colors: m.colors, scale, stands: m.stands.max(0.3), twins }), rider: None, clips: [look.moves[0].clips[0].clone(), look.moves[0].clips[1].clone()], stride: look.length * scale, pace: look.walk * scale * (1.0 - 0.38 * hero_shambles), tall, round: 0.26 * tall, name: f.name.clone(), stage: f.stage, size_ft: f.size_ft, frames: BakedFrames::new(0), gallop: None, prowl: None, blows: Vec::new(), flinch: None, fall: None });
         self.places.push(Default::default());
         Ok(self.kinds.len() - 1)
     }
