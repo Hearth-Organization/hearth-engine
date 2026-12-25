@@ -271,6 +271,13 @@ impl Place {
         }
     }
 
+    /// Whether the water there is the sea's.
+    fn at_sea(&self, q: Vec3) -> bool {
+        let Place::Country(g) = self else { return false };
+        let (x, y) = (q.x as f64, q.y as f64);
+        g.land.sea(x, y).is_some_and(|(sd, c)| sd < 40.0 && g.land.water_level_near(x, y).is_some_and(|l| (l - c.level * FT).abs() < 0.05))
+    }
+
     fn molten(&self, q: Vec3) -> bool {
         match self {
             Place::Country(g) => !crate::home::indoors(q.z, g.stand(q.x as f64, q.y as f64)) && g.land.molten(q.x as f64, q.y as f64),
@@ -331,6 +338,7 @@ struct Play {
     copied: usize,
     /// The weather, out of doors.
     air: Option<crate::weather::Air>,
+    sea: crate::sea::Sea,
     /// Indoors, the rooms she's in; and a door just opened (in or out).
     inside: Option<crate::home::Inside>,
     knock: Option<usize>,
@@ -652,7 +660,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
         let land = std::fs::read_to_string(&trip.file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["continent"].as_str().map(str::to_string)).unwrap_or_default();
         crate::talk::Talk::read(&regions.join("voices/lines.json"), &land, &stem)
     };
-    w.insert_resource(Play { booking: None, outside: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, inside: None, knock, helm: false });
+    w.insert_resource(Play { booking: None, outside: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, sea: crate::sea::Sea::new(), inside: None, knock, helm: false });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -872,8 +880,14 @@ fn system(w: &mut World) {
     let next = p.at + going * 0.25;
     let hot = p.place.molten(next) && p.place.water(next).is_none_or(|l| l > p.place.stand(next) - 0.3);
     let feet_now = w.get::<Transform>(p.walker).map(|t| t.translation).unwrap_or(p.at) - Vec3::Z * TALL;
+    let clock = w.resource::<Time>().map_or(0.0, |t| t.elapsed as f32);
     let top = if p.place.molten(feet_now) { None } else { p.place.water(feet_now) };
+    // (the sea lifts and lowers her)
+    let top = top.map(|t| if p.place.at_sea(feet_now) { t + p.sea.rise(feet_now.x, feet_now.y, clock) } else { t });
     let under = top.map_or(-9.0, |t| t - feet_now.z);
+    if std::env::var_os("SEA_SAYS").is_some() && p.frames % 60 == 0 {
+        eprintln!("{:.0} {:.0}: feet {:.2}, ground {:.2}, water {:?}, sea {}, rise {:.2}, height {:.2}, open {:.2}", feet_now.x / FT as f32, feet_now.y / FT as f32, feet_now.z, p.place.stand(feet_now), p.place.water(feet_now), p.place.at_sea(feet_now), p.sea.rise(feet_now.x, feet_now.y, clock), p.sea.ocean.height, p.sea.ocean.open);
+    }
     let fell = w.get::<Walker>(p.walker).map_or(0.0, |k| k.fall);
     let was_under = p.swim.under;
     let sw = &mut p.swim;
@@ -1142,17 +1156,26 @@ fn system(w: &mut World) {
             }
         }
     }
+    let burning = w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     if let (Some(air), Place::Country(_)) = (&mut p.air, &p.place) {
         if let Some(s) = w.resource_mut::<WholeScene>() {
             let place = &p.place;
             air.step(dt, eye.0, &mut s.0, &|q| place.stand(q), &|q| place.water(q));
+            p.sea.step(dt, air.wind.length(), eye.0, place.country().filter(|_| p.inside.is_none()).map(|g| &*g.land));
+            // (no rain under the water)
+            if p.inside.is_none() && place.water(eye.0).is_some_and(|t| eye.0.z < t) {
+                s.0.lines.clear();
+            }
+            for q in s.0.water.iter_mut().filter(|q| q.ocean.is_some()) {
+                q.ocean = Some(p.sea.ocean);
+            }
             if let (Some(i), Some(o), Some(q)) = (p.inside.as_ref().filter(|i| i.craft.is_some()), &mut p.outside, &p.trip.passage) {
                 s.0.objects.clear();
                 s.0.instanced.clear();
                 if p.at.z < i.place.w_axis.z - 0.4 {
                     air.dry(&mut s.0);
                 }
-                o.draw(dt, i.place, q, &mut s.0, &mut still, &mut motes);
+                o.draw(dt, burning, i.place, q, &p.sea.ocean, &mut s.0, &mut still, &mut motes);
             } else if p.inside.is_some() {
                 air.shut_out(&mut s.0, p.inside.as_ref().is_some_and(|i| i.great), p.inside.as_ref().is_some_and(|i| i.town));
                 if let (Some(c), true) = (&p.trip.colossus, p.inside.as_ref().is_some_and(|i| i.town)) {
@@ -1161,7 +1184,6 @@ fn system(w: &mut World) {
             }
         }
     }
-    let burning = w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     if let Some(b) = w.resource_mut::<WholeScene>().and_then(|s| s.0.particles.get_mut(p.fight.batch)) {
         b.particles.clear();
         if let Place::Country(g) = &p.place {
@@ -1249,6 +1271,9 @@ fn system(w: &mut World) {
                 s.0.crowds = crowd;
             }
             let Some(p) = w.resource_mut::<Play>() else { return };
+            p.sea.upload(r);
+            // (the ship's own water keeps its own map)
+            let aboard = p.outside.is_some();
             // the waves she makes, on whatever water she's in
             let sw = &mut p.swim;
             let stirred = !sw.wake.still();
@@ -1264,7 +1289,7 @@ fn system(w: &mut World) {
                 }
             }
             let (maps, middle, wide) = (sw.maps.filter(|_| stirred), sw.wake.center(), sw.wake.size());
-            if let Some(s) = w.resource_mut::<WholeScene>() {
+            if let Some(s) = w.resource_mut::<WholeScene>().filter(|_| !aboard) {
                 for q in &mut s.0.water {
                     let near = (q.center.x - middle.x).abs() < (q.size[0] + wide) / 2.0 && (q.center.y - middle.y).abs() < (q.size[1] + wide) / 2.0;
                     let on = maps.filter(|_| near);

@@ -41,7 +41,7 @@ pub use accum::MovieLens;
 pub use fog::{FogQuality, FogVolume, VolumetricFog};
 pub use clipmap::SunClipmap;
 pub use post::{halton_jitter, halton_jitter_n, Post, Upscale};
-pub use water::Water;
+pub use water::{Ocean, Water};
 
 use std::collections::HashMap;
 
@@ -1122,7 +1122,7 @@ pub fn mirror_height(scene: &Scene) -> Option<f32> {
     // picture taken as wide as the widest screens; its waves are allowed for.)
     let planes = instancing::frustum_planes(scene.camera.view_proj(2.4));
     let in_sight = |w: &Water| {
-        let half = Vec3::new(w.size[0] * 0.5, w.size[1] * 0.5, w.waves + 0.5);
+        let half = Vec3::new(w.size[0] * 0.5, w.size[1] * 0.5, w.ocean.map_or(w.waves, |o| o.height * 1.5) + 0.5);
         let seen = planes.iter().all(|p| p.truncate().dot(w.center) + p.truncate().abs().dot(half) + p.w >= 0.0);
         seen && (away(w) < 450.0 || away(w) < (w.size[0] * w.size[1]).sqrt() * 3.0)
     };

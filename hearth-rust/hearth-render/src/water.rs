@@ -49,6 +49,96 @@ pub struct Water {
     pub foam_map: Option<crate::TextureId>,
     pub map_center: [f32; 2],
     pub map_size: [f32; 2],
+    /// The open sea: real swell and chop out to the horizon, breaking on its shores (`waves` and `wave_length` don't count).
+    pub ocean: Option<Ocean>,
+}
+
+/// The state of the sea.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ocean {
+    /// How high its waves stand, trough to crest, as a sailor would say it (metres): 0.3 a calm day, 1.5 a fresh breeze, 4 a storm.
+    pub height: f32,
+    /// Which way the wind drives them (radians from +x).
+    pub wind: f32,
+    /// The planet's radius, the sea bending away with it from the middle of the map (metres; 0: flat).
+    pub round: f32,
+    /// How open the water is where the camera is (0 on the beach, 1 out at sea).
+    pub open: f32,
+    /// How deep it is and how far off the shore, over `shore_center`/`shore_size`: red the depth (0 to 25.5 m), green the
+    /// metres to the shoreline (0 to 255).
+    pub shore: Option<crate::TextureId>,
+    pub shore_center: [f32; 2],
+    pub shore_size: [f32; 2],
+}
+
+impl Default for Ocean {
+    fn default() -> Ocean {
+        Ocean { height: 1.0, wind: 0.6, round: 0.0, open: 1.0, shore: None, shore_center: [0.0; 2], shore_size: [1.0; 2] }
+    }
+}
+
+/// How many trains of waves make a sea.
+pub const TRAINS: usize = 20;
+
+impl Ocean {
+    /// Its trains of waves, longest first: the way each runs times its wavenumber (x, y), how fast its phase runs (radians a
+    /// second), how high it is (metres); the last number of the pair is how sharp the crests can be drawn. The lengths never
+    /// change, only how much of each there is, so a rising sea grows and doesn't jump.
+    pub fn trains(&self) -> ([[f32; 4]; TRAINS], f32) {
+        // (which way each strays from the wind's, and where it starts: uneven, so no two ever keep step)
+        const STRAY: [f32; TRAINS] = [0.10, -0.42, 0.55, -0.16, 0.34, -0.71, 0.05, 0.82, -0.36, 0.61, -0.92, 0.22, -0.58, 0.97, -0.08, 0.46, -0.79, 0.70, -0.27, 0.88];
+        let height = self.height.max(0.02);
+        // a wind that raises them so high makes the most of waves about this long
+        let peak = (26.0 * height).clamp(6.0, 130.0);
+        let mut out = [[0.0f32; 4]; TRAINS];
+        let mut sum = 0.0;
+        for (k, w) in out.iter_mut().enumerate() {
+            let long = 170.0 * 0.785f32.powi(k as i32);
+            let kk = std::f32::consts::TAU / long;
+            let a = self.wind + STRAY[k] * (0.42 + 0.045 * k as f32);
+            let much = long / peak * (-0.625 * (long / peak).powi(2)).exp();
+            sum += much * much * 0.5;
+            *w = [a.cos() * kk, a.sin() * kk, (9.81 * kk).sqrt(), much];
+        }
+        let scale = height / 4.0 / sum.sqrt().max(1e-6);
+        let mut steep = 0.0;
+        for w in &mut out {
+            w[3] *= scale;
+            steep += w[3] * (w[0] * w[0] + w[1] * w[1]).sqrt();
+        }
+        (out, (0.92 / steep.max(0.01)).min(1.15))
+    }
+
+    /// The sea's top over a spot (metres above its level) and how it slopes there, where the water's `open` so much (0 to 1).
+    pub fn at(&self, x: f32, y: f32, t: f32, open: f32) -> (f32, [f32; 2]) {
+        let (trains, sharp) = self.trains();
+        // (the water that's here came from a little way off: found by going back a few times)
+        let (mut px, mut py) = (x, y);
+        for _ in 0..3 {
+            let (mut dx, mut dy) = (0.0, 0.0);
+            for (k, w) in trains.iter().enumerate() {
+                let n = (w[0] * w[0] + w[1] * w[1]).sqrt();
+                let s = (w[0] * px + w[1] * py - w[2] * t + k as f32 * 2.399).sin() * w[3] * sharp * open;
+                dx -= w[0] / n * s;
+                dy -= w[1] / n * s;
+            }
+            (px, py) = (x - dx, y - dy);
+        }
+        let (mut z, mut slope) = (0.0, [0.0, 0.0]);
+        for (k, w) in trains.iter().enumerate() {
+            let (s, c) = (w[0] * px + w[1] * py - w[2] * t + k as f32 * 2.399).sin_cos();
+            z += w[3] * c * open;
+            slope[0] -= w[3] * w[0] * s * open;
+            slope[1] -= w[3] * w[1] * s * open;
+        }
+        (z, slope)
+    }
+
+    /// How open the sea is over water so deep, so far off the shore (water.wgsl's `open_at`).
+    pub fn open_over(&self, depth: f32, off: f32) -> f32 {
+        let ease = |t: f32| { let t = t.clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
+        ease(depth / (2.4 * self.height + 0.9)) * (0.35 + 0.65 * ease(off / 220.0))
+    }
 }
 
 impl Default for Water {
@@ -74,6 +164,7 @@ impl Default for Water {
             tilt: [0.0, 0.0],
             map_center: [0.0, 0.0],
             map_size: [50.0, 50.0],
+            ocean: None,
         }
     }
 }
@@ -111,7 +202,19 @@ struct Uniform {
     mirror: [f32; 4],
     /// big waves: height, longest length, grid cells across
     waves: [f32; 4],
+    /// the open sea: its trains; how sharp, how high, the height of its top at the camera, whether there's a shore map; the
+    /// shore map's middle and size; which way the camera looks, how far to each side to draw, the finest step, the farthest
+    trains: [[f32; 4]; TRAINS],
+    sea: [f32; 4],
+    shore: [f32; 4],
+    fan: [f32; 4],
+    /// one over twice the planet's radius
+    bend: [f32; 4],
 }
+
+/// Rings and spokes of the open sea's surface (finest by the camera).
+const RINGS: u32 = 400;
+const SPOKES: u32 = 300;
 
 /// Cells across a wavy surface's grid (its corners move with the waves).
 pub const WAVE_GRID: u32 = 96;
@@ -172,8 +275,9 @@ impl WaterPass {
                 e(2, f, wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Depth, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }),
                 e(3, f, tex),
                 e(4, f, tex),
-                e(5, f, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
+                e(5, vf, wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering)),
                 e(6, f, tex),
+                e(7, vf, tex),
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("hearth water"), source: wgpu::ShaderSource::Wgsl(include_str!("water.wgsl").into()) });
@@ -231,6 +335,23 @@ impl WaterPass {
         for wa in waters {
             let nm = wa.normal_map.and_then(|t| textures(Some(t)));
             let fm = wa.foam_map.and_then(|t| textures(Some(t)));
+            let sm = wa.ocean.and_then(|o| o.shore).and_then(|t| textures(Some(t)));
+            let Some(smv) = sm.clone().or_else(|| white.clone()) else { continue };
+            let ahead = { let p = |z: f32| { let q = inv * glam::Vec4::new(0.0, 0.0, z, 1.0); q.truncate() / q.w }; (p(0.5) - p(0.0)).normalize_or(Vec3::Y) };
+            let bend = wa.ocean.filter(|o| o.round > 0.0).map_or(0.0, |o| 0.5 / o.round);
+            let (trains, sea, shore, fan, top) = match &wa.ocean {
+                Some(o) => {
+                    let (trains, sharp) = o.trains();
+                    let q = [a.eye.x - wa.flow[0] * a.time, a.eye.y - wa.flow[1] * a.time];
+                    let top = o.at(q[0], q[1], a.time, o.open).0 + (a.eye.x - wa.center.x) * wa.tilt[0] + (a.eye.y - wa.center.y) * wa.tilt[1] - (a.eye.x * a.eye.x + a.eye.y * a.eye.y) * bend;
+                    // (looking well down, it's all round her feet)
+                    let steep = ((ahead.z.abs() - 0.25) / 0.35).clamp(0.0, 1.0);
+                    let wide = 1.35 + (std::f32::consts::PI - 1.35) * steep;
+                    let fine = 0.7 + (a.eye.z - wa.center.z).abs() * 0.10;
+                    (trains, [sharp, o.height, top, if sm.is_some() { 1.0 } else { 0.0 }], [o.shore_center[0], o.shore_center[1], o.shore_size[0].max(0.01), o.shore_size[1].max(0.01)], [ahead.y.atan2(ahead.x), wide, fine, (wa.size[0].min(wa.size[1]) * 0.5).min(60_000.0)], top)
+                }
+                None => ([[0.0; 4]; TRAINS], [0.0; 4], [0.0, 0.0, 1.0, 1.0], [0.0; 4], 0.0),
+            };
             let (Some(nmv), Some(fmv)) = (nm.clone().or_else(|| white.clone()), fm.clone().or_else(|| white.clone())) else { continue };
             let u = Uniform {
                 view_proj: a.view_proj.to_cols_array_2d(),
@@ -248,15 +369,20 @@ impl WaterPass {
                 horizon: a.horizon.extend(if fm.is_some() { 1.0 } else { 0.0 }).to_array(),
                 map: [wa.map_center[0], wa.map_center[1], wa.map_size[0].max(0.01), wa.map_size[1].max(0.01)],
                 mirror_view_proj: a.mirror.as_ref().map(|m| m.1).unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
-                waves: [wa.waves.max(0.0), wa.wave_length.max(0.5), WAVE_GRID as f32, 0.0],
+                waves: [wa.waves.max(0.0), wa.wave_length.max(0.5), WAVE_GRID as f32, if wa.ocean.is_some() { 1.0 } else { 0.0 }],
+                trains,
+                sea,
+                shore,
+                fan,
+                bend: [bend, 0.0, 0.0, 0.0],
                 mirror: match &a.mirror {
                     Some(m) if wa.planar && (m.2 - wa.center.z).abs() < 0.5 => [1.0, m.2, wa.tilt[0], wa.tilt[1]],
                     _ => [0.0, 0.0, wa.tilt[0], wa.tilt[1]],
                 },
             };
             let buffer = wgpu::util::DeviceExt::create_buffer_init(device, &wgpu::util::BufferInitDescriptor { label: Some("water"), contents: bytemuck::bytes_of(&u), usage: wgpu::BufferUsages::UNIFORM });
-            let inside = a.eye.z < wa.center.z && (a.eye.x - wa.center.x).abs() <= wa.size[0] * 0.5 && (a.eye.y - wa.center.y).abs() <= wa.size[1] * 0.5;
-            let verts = if wa.waves > 0.0 { 6 * WAVE_GRID * WAVE_GRID } else { 6 };
+            let inside = a.eye.z < wa.center.z + top && (a.eye.x - wa.center.x).abs() <= wa.size[0] * 0.5 && (a.eye.y - wa.center.y).abs() <= wa.size[1] * 0.5;
+            let verts = if wa.ocean.is_some() { 6 * RINGS * SPOKES } else if wa.waves > 0.0 { 6 * WAVE_GRID * WAVE_GRID } else { 6 };
             groups.push((inside, verts, device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("water"),
                 layout: &self.layout,
@@ -268,6 +394,7 @@ impl WaterPass {
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&fmv) },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(sampler) },
                     wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(a.mirror.as_ref().map(|m| &m.0).unwrap_or(&cview)) },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&smv) },
                 ],
             })));
         }
@@ -291,6 +418,39 @@ impl WaterPass {
         for (_, verts, g) in &groups {
             pass.set_bind_group(0, g, &[]);
             pass.draw(0..*verts, 0..1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_water_shader_is_valid_wgsl() {
+        let src = include_str!("water.wgsl");
+        let m = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&m).unwrap_or_else(|e| panic!("{e:?}"));
+    }
+
+    /// A sea said to stand so high does: its waves, trough to crest, are four times how much its top strays (the sailor's
+    /// measure), it never folds over everywhere, and it's still on the beach.
+    #[test]
+    fn a_sea_stands_as_high_as_it_says() {
+        for height in [0.3f32, 1.0, 2.5, 4.5] {
+            let o = Ocean { height, ..Ocean::default() };
+            let (mut sum, mut n) = (0.0f64, 0);
+            for i in 0..120 {
+                for j in 0..60 {
+                    let z = o.at(i as f32 * 13.7, j as f32 * 17.3, 40.0, 1.0).0 as f64;
+                    sum += z * z;
+                    n += 1;
+                }
+            }
+            let stands = 4.0 * (sum / n as f64).sqrt() as f32;
+            assert!((stands / height - 1.0).abs() < 0.25, "said {height}, stands {stands}");
+            assert_eq!(o.at(10.0, 20.0, 5.0, 0.0).0, 0.0);
+            assert!(o.open_over(0.0, 0.0) == 0.0 && o.open_over(40.0, 300.0) == 1.0);
         }
     }
 }

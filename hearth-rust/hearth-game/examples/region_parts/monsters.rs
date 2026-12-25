@@ -83,6 +83,16 @@ pub struct Maker {
     pub wardrobe: std::path::PathBuf,
     pub parts: std::path::PathBuf,
     pub motion: std::path::PathBuf,
+    /// Everyone else with a person's shape, by form (`folk.json`, by the parts).
+    pub shaped: HashMap<String, kin::Shaped>,
+}
+
+/// Who's in `folk.json` in the parts' folder.
+pub fn shaped(parts: &std::path::Path) -> HashMap<String, kin::Shaped> {
+    kin::shaped(&parts.join("folk.json")).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        HashMap::new()
+    })
 }
 
 #[derive(serde::Deserialize)]
@@ -152,7 +162,18 @@ impl Maker {
             let names: Vec<&str> = h.gear.wears.iter().map(String::as_str).collect();
             let mut file = Hero::with_wardrobe(&c, h.man, &names)?;
             from_the_hips_up(&mut file);
-            return self.finish(file, &names, &h.gear);
+            return self.finish(file, &names, h.gear.weapon, &h.gear.colors);
+        }
+        if let Some(s) = self.shaped.get(&f.id) {
+            let one = s.one(&f.id, which);
+            let bodies: Bodies = serde_json::from_str(&std::fs::read_to_string(&self.wardrobe).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            let b = bodies.kinds.iter().find(|b| b.man == one.man).ok_or("no body for it in the wardrobe")?;
+            let hair = if b.fronts.is_empty() { String::new() } else { format!("file:{}", b.fronts[one.hair % b.fronts.len()]) };
+            let beast = if s.parts.is_empty() { String::new() } else { self.parts.join(format!("{}.glb", s.parts)).display().to_string() };
+            let c = Character { base: b.base.clone(), body: if one.man { s.man.clone() } else { s.woman.clone() }, beast, hair, outfit: format!("skin:{}", b.skins.join("|")), ..Default::default() };
+            let names: Vec<&str> = one.wears.iter().map(String::as_str).collect();
+            let file = Hero::with_wardrobe(&c, one.man, &names)?;
+            return self.finish(file, &names, &one.weapon, &one.colors);
         }
         let k = kin::kin(f).ok_or("not one of the monster people")?;
         let g = kin::gear(f, &k, which);
@@ -162,11 +183,11 @@ impl Maker {
         let c = Character { base: b.base.clone(), body: if man { k.man } else { k.woman }.into(), beast: self.parts.join(format!("{}.glb", k.parts)).display().to_string(), outfit: format!("skin:{}", b.skins.join("|")), ..Default::default() };
         let names: Vec<&str> = g.wears.iter().map(String::as_str).collect();
         let file = Hero::with_wardrobe(&c, man, &names)?;
-        self.finish(file, &names, &g)
+        self.finish(file, &names, g.weapon, &g.colors)
     }
 
     /// The covered skin left out, the weapon in hand, the colours, and the one for far off.
-    fn finish(&self, mut file: hearth_assets::ModelFile, names: &[&str], g: &kin::Gear) -> Result<MadeFolk, String> {
+    fn finish(&self, mut file: hearth_assets::ModelFile, names: &[&str], weapon: &str, dyes: &[(u8, u32)]) -> Result<MadeFolk, String> {
         // (what the clothes cover isn't there: a skeleton's or an orc's skin never shows through)
         let covers: Vec<&str> = names.iter().filter_map(|n| hearth_charmaker::garments::item(n)).flat_map(|i| i.covers).collect();
         let hidden: Vec<bool> = file.materials.iter().map(|m| m.name.to_ascii_lowercase().split_once("_zone_").is_some_and(|(_, z)| covers.contains(&z))).collect();
@@ -179,10 +200,12 @@ impl Maker {
             let mut k = keep.iter();
             m.parts.retain(|_| *k.next().unwrap());
         }
-        let arm = self.parts.join("weapons").join(format!("{}.glb", g.weapon));
-        hearth_charmaker::held::hold(&mut file, &hearth_assets::load(&arm).map_err(|e| format!("{}: {e}", arm.display()))?, Vec3::ZERO);
+        if !weapon.is_empty() {
+            let arm = self.parts.join("weapons").join(format!("{weapon}.glb"));
+            hearth_charmaker::held::hold(&mut file, &hearth_assets::load(&arm).map_err(|e| format!("{}: {e}", arm.display()))?, Vec3::ZERO);
+        }
         let mut colors = [[0.4; 3]; hearth_render::crowd::COLORS];
-        for (s, hex) in &g.colors {
+        for (s, hex) in dyes {
             colors[*s as usize] = [16, 8, 0].map(|v| (((hex >> v) & 255) as f32 / 255.0).powf(2.2));
         }
         let far = hearth_game::figure::figure(&file, 0.034, &|_| false).ok_or("nothing of it can be seen")?;
@@ -498,7 +521,7 @@ impl Horde {
         if let Some(maker) = maker {
             let mut jobs: Vec<(&str, usize)> = Vec::new();
             let halved = |n: &(String, Option<u32>)| n.1.is_none() && kin::half(by[n.0.as_str()], 0).is_some() && art.is_some_and(|d| d.join(format!("{}-half.glb", by[n.0.as_str()].id)).exists());
-            for n in names.iter().filter(|n| halved(n) || n.1.is_none() && kin::kin(by[n.0.as_str()]).is_some_and(|k| maker.parts.join(format!("{}.glb", k.parts)).exists())) {
+            for n in names.iter().filter(|n| halved(n) || n.1.is_none() && maker.shaped.contains_key(&by[n.0.as_str()].id) || n.1.is_none() && kin::kin(by[n.0.as_str()]).is_some_and(|k| maker.parts.join(format!("{}.glb", k.parts)).exists())) {
                 let many = want.iter().filter(|p| p.form == n.0).count();
                 jobs.extend((0..many.min(LOOKS)).map(|i| (n.0.as_str(), i)));
             }

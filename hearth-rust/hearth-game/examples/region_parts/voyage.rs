@@ -381,13 +381,15 @@ pub struct Outside {
     under: std::collections::VecDeque<Option<usize>>,
     first: i64,
     water: Water,
+    /// How the swell has her: rolled, pitched (slopes) and lifted (metres).
+    rides: Vec3,
     clouds: Vec<MeshId>,
 }
 
 impl Outside {
     /// `hull`: the ship's outline at the water (its own metres), where no water is.
     pub fn new(r: &mut Renderer, craft: Craft, place: Mat4, hull: &[Vec3]) -> Outside {
-        let sea = Water { center: place.w_axis.truncate(), size: [400_000.0, 400_000.0], color: [0.01, 0.07, 0.14], absorb: [0.45, 0.08, 0.05], reflections: 0.9, waves: 0.7, wave_length: 34.0, foam: 0.9, flow: [0.0, -SHIP_PACE], planar: false, ..Water::default() };
+        let sea = Water { center: place.w_axis.truncate(), size: [400_000.0, 400_000.0], color: [0.01, 0.07, 0.14], absorb: [0.45, 0.08, 0.05], reflections: 0.9, ocean: Some(Default::default()), foam: 0.9, flow: [0.0, -SHIP_PACE], planar: false, ..Water::default() };
         let mut tiles = None;
         let mut water = sea;
         match craft {
@@ -428,7 +430,7 @@ impl Outside {
             Craft::Airship => {
                 water.center.z -= HIGH + 6.0;
                 water.flow = [0.0, -OVER];
-                (water.waves, water.wave_length) = (0.0, 40.0);
+                water.ocean = None;
                 (water.ripples, water.ripple_size) = (1.2, 26.0);
                 let (trees, roofs) = dressing();
                 let made = (|| Some((r.add_mesh(&country(false)).ok()?, r.add_mesh(&country(true)).ok()?, r.add_mesh(&trees).ok()?, r.add_mesh(&roofs).ok()?)))();
@@ -442,15 +444,27 @@ impl Outside {
             }
         }
         let clouds = if craft == Craft::Airship { (0..4).filter_map(|k| r.add_mesh(&cloud(k)).ok()).collect() } else { Vec::new() };
-        Outside { clouds, craft, gone: 0.0, clock: 0.0, tiles, under: Default::default(), first: 0, water }
+        Outside { clouds, craft, gone: 0.0, clock: 0.0, tiles, under: Default::default(), first: 0, water, rides: Vec3::ZERO }
     }
 
-    pub fn draw(&mut self, dt: f32, place: Mat4, passage: &Passage, scene: &mut Scene, still: &mut Vec<Object>, motes: &mut Vec<Particle>) {
+    pub fn draw(&mut self, dt: f32, clock: f32, place: Mat4, passage: &Passage, ocean: &hearth_render::Ocean, scene: &mut Scene, still: &mut Vec<Object>, motes: &mut Vec<Particle>) {
         self.clock += dt;
         scene.water.clear();
         let at = place.w_axis.truncate();
         if let Craft::Ship = self.craft {
-            scene.water.push(self.water);
+            // She rides the swell: the sea under her length and beam lifts her, tips her bow and rolls her. (She's kept level, and
+            // it's the sea and its horizon that move the other way.)
+            let mid = glam::Vec2::from(self.water.map_center) - glam::Vec2::from(self.water.flow) * clock;
+            let sea = hearth_render::Ocean { shore: None, open: 1.0, round: 0.0, ..*ocean };
+            let top = |x: f32, y: f32| sea.at(mid.x + x, mid.y + y, clock, 1.0).0;
+            let (bow, stern, port, right, here) = (top(0.0, 17.0), top(0.0, -17.0), top(-5.0, 0.0), top(5.0, 0.0), top(0.0, 0.0));
+            let want = Vec3::new(((right - port) / 10.0 * 0.45).clamp(-0.11, 0.11), ((bow - stern) / 34.0 * 0.6).clamp(-0.09, 0.09), (bow + stern + port + right + here) / 5.0 * 0.75);
+            self.rides += (want - self.rides) * (1.0 - (-dt * 1.6).exp());
+            let mut water = self.water;
+            water.ocean = Some(sea);
+            water.center = Vec3::new(self.water.map_center[0], self.water.map_center[1], self.water.center.z - self.rides.z);
+            water.tilt = [-self.rides.x, -self.rides.y];
+            scene.water.push(water);
             // the bow throws up spray
             for k in 0..90usize {
                 let q = |n: i64| dice(k, 20 + n);
@@ -461,7 +475,9 @@ impl Outside {
                 let p = map + Vec3::new(side * (0.6 + (28.0 - bow) * 0.32 + out), bow, 0.3 + (life * (1.0 - life)) * 7.0 * q(5));
                 motes.push(Particle { position: p, size: 0.10 + 0.22 * q(6), color: [0.95, 0.98, 1.0, 0.65 * (1.0 - life)], rotation: 0.0 });
             }
-            scene.fog = Some(Fog { color: scene.sky.as_ref().map_or([0.7, 0.8, 0.9], |s| s.horizon), density: 0.00016, height_falloff: 0.0, base_height: 0.0, max: 0.9, sun_glow: 0.2 });
+            // (the weather's own haze, over all the sea)
+            let haze = scene.fog.unwrap_or(Fog { color: scene.sky.as_ref().map_or([0.7, 0.8, 0.9], |s| s.horizon), density: 0.0, height_falloff: 0.0, base_height: 0.0, max: 0.9, sun_glow: 0.2 });
+            scene.fog = Some(Fog { density: haze.density.max(0.00016), height_falloff: 0.0, base_height: 0.0, ..haze });
             return;
         }
         self.gone += (OVER * dt) as f64;

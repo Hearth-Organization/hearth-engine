@@ -26,6 +26,8 @@ mod talk;
 mod deep;
 #[path = "region_parts/colossus.rs"]
 mod colossus;
+#[path = "region_parts/sea.rs"]
+mod sea;
 #[path = "region_parts/voyage.rs"]
 mod voyage;
 #[path = "region_parts/home.rs"]
@@ -1199,6 +1201,12 @@ impl Land {
         None
     }
 
+    /// How deep the sea is at a spot, and how far off its shore that is (metres; nothing of either on land), if it's near one.
+    pub fn sea_there(&self, x: f64, y: f64) -> Option<(f32, f32)> {
+        let (sd, c) = self.sea(x, y)?;
+        Some((((c.level * FT - self.height(x, y)) as f32).max(0.0), (-sd as f32).max(0.0)))
+    }
+
     /// The nearest shore's signed distance (metres, + on land) and its coast, over the coast and the islands.
     fn sea(&self, x: f64, y: f64) -> Option<(f64, &Coast)> {
         let mut best: Option<(f64, &Coast)> = None;
@@ -2213,6 +2221,13 @@ impl Ground {
                 w[PEBBLES] = 1.0 - coral;
                 return w;
             }
+            // the beach: sand up from the waterline, now wider, now narrower
+            let wide = 12.0 + 20.0 * fbm(x / 90.0, y / 90.0, 433, 3) as f64 + (fbm(x / 4.0, y / 4.0, 439, 2) as f64 - 0.5) * 5.0;
+            if sd < wide && l.height(x, y) < c.level * FT + 2.6 {
+                let mut w = [0f32; KINDS];
+                w[PEBBLES] = 1.0;
+                return w;
+            }
         }
         let e = l.height(x, y) + l.f.base * FT;
         let ew = e + (fbm(x / 700.0, y / 700.0, 61, 4) as f64 - 0.5) * 600.0;
@@ -2553,7 +2568,8 @@ impl Grower {
         let (land, ground, lk) = (&*self.land, &*self.ground, &*self.lk);
         let cov = land.cover.as_ref()?;
         // (how far over the water beside it, if there's any)
-        let over = land.water_level_near(x, y).map(|l| land.height(x, y) - l);
+        // (by the ground as it's drawn: its squares can cut a steep shore lower than it is)
+        let over = land.water_level_near(x, y).map(|l| land.height(x, y).min(self.stand(x, y) as f64 + Land::drop(x, y)) - l);
         if self.occupied.contains(&(((x / 2.0).floor()) as i64, ((y / 2.0).floor()) as i64)) || over.is_some_and(|o| o < 0.16) || land.lava_heat(x, y) > 0.12 {
             // (a bare strip of bank: no blades standing up through the water or its foam)
             return None;
@@ -2826,7 +2842,7 @@ fn under(r: &mut Renderer, g: &mut hearth_game::Game, floor: labyrinth::Floor, t
     if let Some(f) = &forms {
         let maker = wardrobe.and_then(|w| {
             let parts = [regions.join("folk"), regions.join("../folk"), std::path::PathBuf::from("folk")].into_iter().find(|p| p.join("weapons").is_dir())?;
-            Some(monsters::Maker { wardrobe: w.into(), parts, motion: std::env::var("MOTION").unwrap_or("../motion".into()).into() })
+            Some(monsters::Maker { wardrobe: w.into(), shaped: monsters::shaped(&parts), parts, motion: std::env::var("MOTION").unwrap_or("../motion".into()).into() })
         });
         match monsters::Horde::gather(r, f, [regions.join("monsters")].iter().find(|p| p.is_dir()).map(|p| p.as_path()), maker.as_ref(), std::mem::take(&mut wants)) {
             Ok(h) => folk.horde = h,
@@ -4858,10 +4874,15 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     }
     if let Some(c) = land.coast.as_ref().map(|c| &c.1).or(land.islands.first().map(|c| &c.1)) {
         let (color, absorb) = if lk.tropical { (lk.water, lk.absorb) } else { ([0.01, 0.07, 0.14], [0.45, 0.08, 0.05]) };
-        waters.push(Water { center: Vec3::new(0.0, 0.0, (c.level * FT) as f32), size: [400_000.0, 400_000.0], color, absorb, reflections: 0.9, waves: 0.5, wave_length: 30.0, foam: 0.9, planar: true, ..Water::default() });
+        waters.push(Water { center: Vec3::new(0.0, 0.0, (c.level * FT) as f32), size: [400_000.0, 400_000.0], color, absorb, reflections: 0.9, foam: 0.9, ocean: Some(hearth_render::Ocean { height: 0.6, round: R_M as f32, ..Default::default() }), ..Water::default() });
     } else if land.f.lift_far.iter().flatten().any(|h| *h < -land.f.base - 30.0) {
         // a sea seen from the hills, off past the square
-        waters.push(Water { center: Vec3::new(0.0, 0.0, (-land.f.base * FT) as f32), size: [600_000.0, 600_000.0], color: [0.01, 0.07, 0.14], absorb: [0.45, 0.08, 0.05], reflections: 0.9, foam: 0.0, ..Water::default() });
+        waters.push(Water { center: Vec3::new(0.0, 0.0, (-land.f.base * FT) as f32), size: [600_000.0, 600_000.0], color: [0.01, 0.07, 0.14], absorb: [0.45, 0.08, 0.05], reflections: 0.9, foam: 0.0, ocean: Some(hearth_render::Ocean { height: 0.6, round: R_M as f32, ..Default::default() }), ..Water::default() });
+    }
+
+    // (a wide sheet lies along the planet's curve, as the land under it does)
+    for w in waters.iter_mut().filter(|w| w.ocean.is_none()) {
+        w.tilt = [w.tilt[0] - (w.center.x as f64 / R_M) as f32, w.tilt[1] - (w.center.y as f64 / R_M) as f32];
     }
 
     // lava: molten rock over the channels and lakes (the shared lava look: drifting crust plates, bright cracks), and
@@ -5718,7 +5739,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         let near = path.parent().unwrap_or(std::path::Path::new("."));
         let maker = std::env::var("PEOPLE").ok().and_then(|w| {
             let parts = [near.join("folk"), near.join("../folk"), std::path::PathBuf::from("folk")].into_iter().find(|p| p.join("weapons").is_dir())?;
-            Some(monsters::Maker { wardrobe: w.into(), parts, motion: std::env::var("MOTION").unwrap_or("../motion".into()).into() })
+            Some(monsters::Maker { wardrobe: w.into(), shaped: monsters::shaped(&parts), parts, motion: std::env::var("MOTION").unwrap_or("../motion".into()).into() })
         });
         match forms.clone().and_then(|f| monsters::Horde::gather(&mut r, &f, [path.parent().unwrap_or(std::path::Path::new(".")).join("monsters"), std::path::PathBuf::from(std::env::var("MONSTER_ART").unwrap_or_default())].iter().find(|p| p.is_dir()).map(|p| p.as_path()), maker.as_ref(), std::mem::take(&mut monsters))) {
             Ok(mut h) => {

@@ -20,7 +20,12 @@ struct W {
     map: vec4<f32>,          // the maps' centre x, y and size x, y (m)
     mirror_view_proj: mat4x4<f32>, // planar reflections: the mirror camera
     mirror: vec4<f32>,       // on, the height it's for, how it falls away along x and y
-    waves: vec4<f32>,        // big waves: height, longest length, grid cells across
+    waves: vec4<f32>,        // big waves: height, longest length, grid cells across; the open sea (1)
+    trains: array<vec4<f32>, 20>, // the open sea's trains of waves (water.rs `Ocean::trains`): way times wavenumber, phase speed, height
+    sea: vec4<f32>,          // how sharp its crests, how high it stands, its top at the camera, has a shore map
+    shore: vec4<f32>,        // the shore map's middle and size
+    fan: vec4<f32>,          // which way the camera looks, how far to each side, the finest step, the farthest
+    bend: vec4<f32>,         // one over twice the planet's radius
 };
 
 @group(0) @binding(0) var<uniform> w: W;
@@ -31,7 +36,87 @@ struct W {
 @group(0) @binding(5) var samp: sampler;
 @group(0) @binding(6) var mirror_tex: texture_2d<f32>;
 
-struct Out { @builtin(position) clip: vec4<f32>, @location(0) world: vec3<f32>, @location(1) wave_slope: vec2<f32> };
+@group(0) @binding(7) var shore_map: texture_2d<f32>;
+
+struct Out { @builtin(position) clip: vec4<f32>, @location(0) world: vec3<f32>, @location(1) wave_slope: vec2<f32>, @location(2) rest: vec2<f32> };
+
+const RINGS: u32 = 400u;
+const SPOKES: u32 = 300u;
+
+// How deep it is and how far off the shore is (metres), by the game's map; far out, both are great.
+fn shore_at(p: vec2<f32>) -> vec2<f32> {
+    if (w.sea.w < 0.5) { return vec2<f32>(100.0, 1000.0); }
+    let uv = (p - w.shore.xy) / w.shore.zw + 0.5;
+    if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { return vec2<f32>(100.0, 1000.0); }
+    let m = textureSampleLevel(shore_map, samp, uv, 0.0).rg;
+    return vec2<f32>(m.x * 25.5, m.y * 255.0);
+}
+
+// Swell dies away as the bottom comes up under it (`Ocean::open_over`).
+fn open_at(at: vec2<f32>) -> f32 {
+    return smoothstep(0.0, 1.0, at.x / (2.4 * w.sea.y + 0.9)) * (0.35 + 0.65 * smoothstep(0.0, 220.0, at.y));
+}
+
+struct Sea { off: vec3<f32>, slope: vec2<f32>, fold: f32 };
+
+// The open sea at the water that lies at `p` when it's calm: where it's carried to, how it slopes there, and how far it's
+// folded together (over 0: a crest so sharp it breaks). `fine`: the shortest wave worth drawing here (metres).
+fn sea_at(p: vec2<f32>, t: f32, open: f32, fine: f32, count: i32) -> Sea {
+    var o: Sea;
+    var a = vec3<f32>(0.0);
+    var g = vec2<f32>(0.0);
+    for (var k = 0; k < count; k++) {
+        let q = w.trains[k];
+        let n = length(q.xy);
+        let long = 6.2831853 / n;
+        let keep = smoothstep(fine, fine * 2.6, long);
+        if (keep <= 0.0) { break; }
+        let ph = dot(q.xy, p) - q.z * t + f32(k) * 2.399;
+        let s = sin(ph);
+        let c = cos(ph);
+        let high = q.w * open * keep;
+        let d = q.xy / n;
+        o.off += vec3<f32>(-d * s * high * w.sea.x, c * high);
+        g -= q.xy * s * high;
+        a += vec3<f32>(d.x * d.x, d.x * d.y, d.y * d.y) * (n * c * high * w.sea.x);
+    }
+    // (the slope as it lies in the world, the water having been drawn together under the crests)
+    let m00 = 1.0 - a.x;
+    let m11 = 1.0 - a.z;
+    let j = m00 * m11 - a.y * a.y;
+    let safe = max(j, 0.18);
+    o.slope = vec2<f32>(g.x * m11 + g.y * a.y, g.x * a.y + g.y * m00) / safe;
+    o.fold = 1.0 - j;
+    return o;
+}
+
+// Breakers: walls of water rolling in on a shore, steep before and long behind, higher where it shoals and gone at the
+// beach. Gives the height, how much of it is white, and how steep it is toward the shore.
+fn breaker(p: vec2<f32>, at: vec2<f32>, t: f32, step: f32) -> vec3<f32> {
+    let off = at.y;
+    if (off > 120.0 || off <= 0.0) { return vec3<f32>(0.0); }
+    let long = 15.0 + 5.0 * min(w.sea.y, 3.0);
+    let every = 6.0 + 1.2 * min(w.sea.y, 3.0);
+    let ph = off / long + t / every + (noise(p * 0.011) - 0.5) * 2.2;
+    let f = fract(ph);
+    // each wall is higher in some places than others, and they come in sets
+    let own = floor(ph);
+    let part = smoothstep(0.25, 0.62, noise(p * 0.028 + vec2<f32>(own * 7.31, own * 3.7)));
+    let sets = 0.55 + 0.45 * sin(own * 0.9);
+    let tall = min(0.16 + w.sea.y * 0.42, at.x * 0.62 + 0.05) * smoothstep(120.0, 45.0, off) * (0.35 + 0.65 * part) * sets;
+    let back = exp(-f * 4.2);
+    // (never steeper than the surface has corners for)
+    let sharp = min(17.0, long / max(step, 0.05) * 0.7);
+    let front = exp(-(1.0 - f) * sharp);
+    let h = tall * max(back, front);
+    let breaking = smoothstep(2.6 + w.sea.y, 0.9, at.x);
+    let lace = noise(p * 1.7) * 0.6 + noise(p * 4.9 + vec2<f32>(t * 0.2, 0.0)) * 0.4;
+    var white = max(smoothstep(0.42, 0.95, front), smoothstep(0.16, 0.02, f)) * part;
+    // the torn sheet it leaves behind it
+    white = max(white, smoothstep(0.62, 0.05, f) * smoothstep(0.40 + f * 0.5, 0.62 + f * 0.5, lace) * 0.9);
+    let steep = tall * select(-4.2 * back, sharp * front, front > back) / long;
+    return vec3<f32>(h, white * breaking, steep);
+}
 
 // The big waves (water.rs `wave_at`, the same sums): height and slope.
 fn gerstner(p: vec2<f32>, t: f32) -> vec4<f32> {
@@ -60,6 +145,35 @@ fn vs_water(@builtin(vertex_index) vi: u32) -> Out {
     var corners = array<vec2<f32>, 6>(vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, -1.0), vec2<f32>(1.0, 1.0), vec2<f32>(-1.0, 1.0));
     var o: Out;
     o.wave_slope = vec2<f32>(0.0);
+    o.rest = vec2<f32>(0.0);
+    if (w.waves.w > 0.5) {
+        // the open sea: rings and spokes round the camera, each ring a little farther than the last
+        let cell = vi / 6u;
+        let c = (corners[vi % 6u] + 1.0) * 0.5;
+        let j = f32(cell / SPOKES) + c.x;
+        let i = f32(cell % SPOKES) + c.y;
+        let grow = log(w.fan.w / w.fan.z + 1.0) / f32(RINGS);
+        let far = w.fan.z * (exp(j * grow) - 1.0);
+        let a = w.fan.x + (i / f32(SPOKES) * 2.0 - 1.0) * w.fan.y;
+        // (from a little behind her, when she only looks ahead)
+        let back = select(vec2<f32>(0.0), vec2<f32>(cos(w.fan.x), sin(w.fan.x)) * -(2.0 + w.fan.z * 4.0), w.fan.y < 3.0);
+        let p = w.eye_time.xy + back + vec2<f32>(cos(a), sin(a)) * far;
+        let step = max((far + w.fan.z) * grow, far * w.fan.y * 2.0 / f32(SPOKES));
+        let q = p - w.size_flow.zw * w.eye_time.w;
+        let at = shore_at(p);
+        let s = sea_at(q, w.eye_time.w, open_at(at), step * 1.6, 20);
+        var up = s.off;
+        if (step < 6.0 && w.sea.w > 0.5) {
+            up.z += breaker(p, at, w.eye_time.w, step).x * smoothstep(4.5, 1.8, step);
+            // the wash: it runs up the sand and draws back
+            up.z += sin(w.eye_time.w * 0.85 + noise(p * 0.02) * 7.0) * (0.10 + 0.05 * min(w.sea.y, 3.0)) * exp(-at.y / 16.0) * smoothstep(6.0, 2.0, step);
+        }
+        let v = vec3<f32>(p + up.xy, w.center.z + up.z + dot(p - w.center.xy, w.mirror.zw) - dot(p, p) * w.bend.x);
+        o.clip = w.view_proj * vec4<f32>(v, 1.0);
+        o.world = v;
+        o.rest = p;
+        return o;
+    }
     if (w.waves.x <= 0.0) {
         let c = corners[vi];
         let off = c * w.size_flow.xy * 0.5;
@@ -186,6 +300,12 @@ fn vs_full(@builtin(vertex_index) vi: u32) -> Full {
 fn fs_under(f: Full) -> @location(0) vec4<f32> {
     let eye = w.eye_time.xyz;
     let uv = f.clip.xy / w.screen.xy;
+    // (inside a ship's hull it's dry, however deep she sits)
+    let muv = (eye.xy - w.map.xy) / max(w.map.zw, vec2<f32>(0.001)) + 0.5;
+    if (w.horizon.w > 0.5 && all(muv >= vec2<f32>(0.0)) && all(muv <= vec2<f32>(1.0))) {
+        if (textureSampleLevel(foam_map, samp, muv, 0.0).a < 0.5) { discard; }
+    }
+    let top = w.center.z + w.sea.z;
     let col = textureSampleLevel(scene_color, samp, uv, 0.0).rgb;
     var far = 400.0;
     if (depth_at(uv) < 1.0) {
@@ -194,8 +314,8 @@ fn fs_under(f: Full) -> @location(0) vec4<f32> {
     let p = select(eye + normalize(world_at(uv) - eye) * far, world_at(uv), depth_at(uv) < 1.0);
     // Only the part of the way that's under the surface.
     var len = far;
-    if (p.z > w.center.z) {
-        len = far * clamp((w.center.z - eye.z) / max(p.z - eye.z, 1e-4), 0.0, 1.0);
+    if (p.z > top) {
+        len = far * clamp((top - eye.z) / max(p.z - eye.z, 1e-4), 0.0, 1.0);
     }
     let lit = w.ambient.rgb + w.sun_color.rgb * (0.25 + 0.5 * max(w.sun_dir.z, 0.0));
     let fade = exp(-w.absorb.rgb * len);
@@ -211,6 +331,43 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     // how many metres a pixel covers here (the surface seen at a glance covers more)
     let fw = max(length(fwidth(i.world.xy)), 0.001);
     var slope = ripples(i.world.xy, t, fw) * w.scatter.w + i.wave_slope;
+    let ocean = w.waves.w > 0.5;
+    var caps = 0.0;
+    var surf = 0.0;
+    var crest = 0.0;
+    if (ocean) {
+        let q = i.rest - w.size_flow.zw * t;
+        let at = shore_at(i.rest);
+        let open = open_at(at);
+        let s = sea_at(q, t, open, fw * 2.2, 20);
+        slope = slope * (0.55 + 0.45 * open) + s.slope;
+        crest = s.off.z / max(w.sea.y, 0.2);
+        let off = distance(w.eye_time.xyz, i.world);
+        // Whitecaps: where a crest folds over it breaks, and the white stays on the water a while after, tearing into lace
+        // as it sinks (looked back for: how folded the same water was a moment ago).
+        let breaks = mix(0.72, 0.30, smoothstep(0.4, 3.0, w.sea.y));
+        var fresh = smoothstep(breaks, breaks + 0.16, s.fold);
+        if (off < 700.0) {
+            for (var b = 1; b < 4; b++) {
+                let was = sea_at(q, t - f32(b) * 0.75, open, max(fw * 2.2, 3.0), 13);
+                fresh = max(fresh, smoothstep(breaks - 0.05, breaks + 0.15, was.fold) * (0.86 - 0.20 * f32(b)));
+            }
+        }
+        let lace = noise(q * 0.9) * 0.45 + noise(q * 2.7 + vec2<f32>(t * 0.10, 0.0)) * 0.35 + noise(q * 7.1 - vec2<f32>(0.0, t * 0.16)) * 0.20;
+        caps = fresh * smoothstep(0.78 - fresh * 0.75, 0.90 - fresh * 0.55, lace + 0.12);
+        // long streaks of old foam drawn out down the wind, when it blows
+        let along = normalize(w.trains[0].xy);
+        let sq = vec2<f32>(dot(q, along) * 0.045, dot(q, vec2<f32>(-along.y, along.x)) * 0.42);
+        caps = max(caps, smoothstep(0.66, 0.84, noise(sq) * 0.65 + lace * 0.42) * 0.55 * smoothstep(1.0, 3.2, w.sea.y) * open);
+        if (w.sea.w > 0.5) {
+            let b = breaker(i.rest, at, t, fw);
+            surf = b.y;
+            let e = 9.0;
+            let toward = vec2<f32>(shore_at(i.rest + vec2<f32>(e, 0.0)).y - shore_at(i.rest - vec2<f32>(e, 0.0)).y, shore_at(i.rest + vec2<f32>(0.0, e)).y - shore_at(i.rest - vec2<f32>(0.0, e)).y);
+            slope += normalize(toward + vec2<f32>(1e-5, 0.0)) * clamp(b.z, -1.6, 1.6) * step(0.001, dot(toward, toward));
+            crest = max(crest, b.x / max(w.sea.y, 0.3));
+        }
+    }
     let muv = (i.world.xy - w.map.xy) / max(w.map.zw, vec2<f32>(0.001)) + 0.5;
     let in_map = all(muv >= vec2<f32>(0.0)) && all(muv <= vec2<f32>(1.0));
     // where the game's own water says it's dry (its foam picture see-through there), there's none of this sheet
@@ -228,7 +385,7 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     let surface_dist = distance(eye, i.world);
     // Seen from under the water: the world above through a bright window straight overhead (bent by the waves),
     // the water's own colour mirrored back beyond it, both dimmed by the water between.
-    if (eye.z < w.center.z + dot(eye.xy - w.center.xy, w.mirror.zw)) {
+    if (eye.z < w.center.z + select(dot(eye.xy - w.center.xy, w.mirror.zw), w.sea.z, ocean)) {
         let up_cos = max(dot(-v, vec3<f32>(0.0, 0.0, 1.0)), 0.0);
         let window = smoothstep(0.62, 0.72, up_cos); // past about 48 degrees from straight up, it's a mirror
         let above = textureSampleLevel(scene_color, samp, uv + n.xy * 0.03, 0.0).rgb;
@@ -262,7 +419,17 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     // Through the water: each colour fades with the distance travelled in it; the water's own colour comes in.
     let fade = exp(-w.absorb.rgb * deep);
     let lit = w.ambient.rgb + w.sun_color.rgb * (0.25 + 0.5 * sun_on);
-    let water = under * fade + w.scatter.rgb * lit * (1.0 - fade);
+    var water = under * fade + w.scatter.rgb * lit * (1.0 - fade);
+    if (ocean) {
+        // the sea's own colour runs from deep blue in the troughs to green in the crests, where the light comes through them
+        let tops = smoothstep(-0.10, 0.55, crest);
+        let toward = pow(clamp(dot(-v, normalize(vec3<f32>(w.sun_dir.xy, w.sun_dir.z * 0.4))) * 0.5 + 0.5, 0.0, 1.0), 4.0);
+        let thin = clamp(1.0 - abs(dot(n, v)), 0.0, 1.0);
+        water = mix(water * 0.86, water * 1.12, tops);
+        water += vec3<f32>(0.010, 0.150, 0.145) * lit * tops * (0.22 + 1.15 * toward * (0.35 + thin)) * (1.0 - fade.g);
+        // cat's paws: patches the wind has roughened, far and wide
+        water *= 0.90 + 0.20 * noise(i.world.xy * 0.0042 + vec2<f32>(t * 0.006, 0.0));
+    }
 
     // Reflected: traced across the screen, the sky where that finds nothing.
     let r = reflect(-v, n);
@@ -309,7 +476,7 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
         seen += textureSampleLevel(mirror_tex, samp, clamp(muv - o2, vec2<f32>(0.001), vec2<f32>(0.999)), 0.0).rgb * 0.16;
         reflected = mix(reflected, seen, clamp(w.screen.w, 0.0, 1.0));
     }
-    let rough = clamp(w.absorb.w, 0.02, 1.0);
+    let rough = clamp(w.absorb.w + select(0.0, 0.10 + 0.22 * smoothstep(60.0, 2500.0, surface_dist), ocean), 0.02, 1.0);
     let fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
     var col = mix(water, reflected, fres * (1.0 - rough * 0.5));
     // The sun's glitter on the waves.
@@ -367,8 +534,22 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
         let churned = textureSampleLevel(foam_map, samp, muv, 0.0).r;
         white = smoothstep(0.42, 0.56, churned * 1.15 + (pattern - 0.5) * 0.45) * smoothstep(0.02, 0.12, churned);
     }
+    if (ocean) {
+        // the sea's edge moves up and down a beach all the time, so its foam goes by how thin the water is: solid at the very
+        // lip, torn into lace behind it
+        let lace = noise(i.world.xy * 1.1 + vec2<f32>(t * 0.06, 0.0)) * 0.6 + noise(i.world.xy * 3.7) * 0.4;
+        let lip = 1.0 - smoothstep(0.02, 0.07 + 0.05 * lap, below0);
+        let torn = (1.0 - smoothstep(0.05, 0.34 + 0.12 * lap, below0)) * smoothstep(0.50, 0.60, lace);
+        foam = max(lip * 0.95, torn * 0.8) * far_fade * (1.0 - sheer * smoothstep(0.05, 0.14, below0));
+    }
     // too far to draw a line a few centimetres wide: fade it as it shrinks under a pixel
     let f = max(clamp(foam * w.ambient.w, 0.0, 1.0) * (1.0 - smoothstep(0.15, 0.6, fw)), white * min(w.ambient.w, 1.0) * 0.92);
     col = mix(col, vec3<f32>(0.95, 0.97, 1.0) * (lit * 0.85 + 0.15), f);
+    if (ocean) {
+        let foamy = max(caps * (1.0 - 0.45 * smoothstep(900.0, 5000.0, surface_dist)), surf);
+        // (thick foam is bright and a little blue in its hollows; it takes the light as snow does)
+        let bright = lit * (0.72 + 0.22 * clamp(n.z, 0.0, 1.0)) + 0.10;
+        col = mix(col, vec3<f32>(0.93, 0.97, 1.0) * bright, clamp(foamy, 0.0, 1.0) * 0.94);
+    }
     return vec4<f32>(col, 1.0);
 }

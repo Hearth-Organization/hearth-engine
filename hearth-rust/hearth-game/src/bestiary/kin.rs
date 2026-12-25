@@ -121,6 +121,76 @@ pub fn gear(f: &Form, k: &Kin, which: usize) -> Gear {
     Gear { wears, weapon: arms[which % arms.len()], colors: vec![(slot::SKIN, k.skin), (slot::HAIR, 0x1c1814), (slot::EYES, 0xa03028), (slot::CLOTH, c[0]), (slot::SECOND, c[1]), (slot::BOTTOM, c[2]), (slot::SHOES, c[3])] }
 }
 
+/// How everyone else with a person's shape is made (`folk.json`, by the form's id): our own people's body, what makes them a
+/// monster (`folk/<parts>.glb`), their colours, what they have on. One of each list for each of them.
+#[derive(Clone, Debug, serde::Deserialize)]
+pub struct Shaped {
+    #[serde(default)]
+    pub parts: String,
+    #[serde(default)]
+    pub man: String,
+    #[serde(default)]
+    pub woman: String,
+    /// How many in a hundred are women.
+    #[serde(default)]
+    pub women: u32,
+    pub skin: Vec<String>,
+    #[serde(default)]
+    pub hair: Vec<String>,
+    #[serde(default)]
+    pub eyes: Vec<String>,
+    /// Outfits: pieces with a `+` between (`tunics3+pants2t+boots9`; `tunics?40`: any of the first forty).
+    pub wears: Vec<String>,
+    /// (cloth, second, trousers, shoes)
+    #[serde(default)]
+    pub dyes: Vec<[String; 4]>,
+    /// In hand (`folk/weapons/<name>.glb`); none: empty hands.
+    #[serde(default)]
+    pub weapons: Vec<String>,
+}
+
+/// Reads `folk.json`.
+pub fn shaped(file: &std::path::Path) -> Result<std::collections::HashMap<String, Shaped>, String> {
+    serde_json::from_str(&std::fs::read_to_string(file).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+/// The `which`th one of them: a man or a woman, which head of hair (any number), what they have on, in hand (nothing: an
+/// empty name), their colours.
+pub struct One {
+    pub man: bool,
+    pub hair: usize,
+    pub wears: Vec<String>,
+    pub weapon: String,
+    pub colors: Vec<(u8, u32)>,
+}
+
+impl Shaped {
+    pub fn one(&self, id: &str, which: usize) -> One {
+        let mut seed = 0xcbf2_9ce4_8422_2325u64;
+        id.bytes().for_each(|b| seed = (seed ^ b as u64).wrapping_mul(0x100_0000_01b3));
+        let d = &mut Dice::new(seed ^ (which as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let hex = |s: &str| u32::from_str_radix(s.trim_start_matches('#'), 16).unwrap_or(0x808080);
+        let pick = |d: &mut Dice, l: &[String], or: u32| if l.is_empty() { or } else { hex(&l[(d.unit() * l.len() as f32) as usize % l.len()]) };
+        let man = d.unit() * 100.0 >= self.women as f32;
+        let set = if self.wears.is_empty() { "" } else { &self.wears[(seed as usize / 3 + which) % self.wears.len()] };
+        let mut wears: Vec<String> = Vec::new();
+        for w in set.split('+').filter(|w| !w.is_empty()) {
+            let (kind, tail) = w.split_once('?').unwrap_or((w, ""));
+            let name = if tail.is_empty() { w.to_string() } else {
+                let n: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+                format!("{kind}{}{}", 1 + (d.unit() * n.parse::<f32>().unwrap_or(1.0)) as u32, &tail[n.len()..])
+            };
+            // (a woman's blouse or gown is a man's tunic)
+            let fits = hearth_charmaker::garments::item(&name).is_some_and(|i| i.by.contains(&if man { "m" } else { "w" }));
+            wears.push(if fits { name } else { format!("tunics{}", 1 + (d.unit() * 40.0) as u32) });
+        }
+        let c = if self.dyes.is_empty() { DYES[(d.unit() * DYES.len() as f32) as usize % DYES.len()] } else { let k = &self.dyes[(d.unit() * self.dyes.len() as f32) as usize % self.dyes.len()]; [0, 1, 2, 3].map(|i| hex(&k[i])) };
+        let weapon = if self.weapons.is_empty() { String::new() } else { self.weapons[which % self.weapons.len()].clone() };
+        let colors = vec![(slot::SKIN, pick(d, &self.skin, 0xe8c8b0)), (slot::HAIR, pick(d, &self.hair, 0x2a2018)), (slot::EYES, pick(d, &self.eyes, 0x6a4a30)), (slot::CLOTH, c[0]), (slot::SECOND, c[1]), (slot::BOTTOM, c[2]), (slot::SHOES, c[3])];
+        One { man, hair: seed as usize / 7 + which * 5, wears, weapon, colors }
+    }
+}
+
 /// The person of one of the half-people (lamias, mermaids, arachnes, scorpion lords), from the hips up: our own people's body,
 /// in clothes and armour like anyone's. The rest of them is an animal's (`<id>-half.glb`).
 #[derive(Clone, Debug)]
@@ -226,6 +296,19 @@ mod tests {
             }
             assert_eq!(race(std::path::Path::new(&format!("mods/a/creator/folk/{}.glb", r.parts))).unwrap().name, r.name);
         }
+    }
+
+    #[test]
+    fn the_shaped_are_dressed_by_their_file() {
+        let s: Shaped = serde_json::from_str(r##"{"parts": "angel", "women": 50, "skin": ["#ffeedd"], "wears": ["blouses?40+skirts?20+boots9", "mail4+cuirass4+pants4t+boots4"]}"##).unwrap();
+        for i in 0..12 {
+            let o = s.one("seraph", i);
+            assert!(o.weapon.is_empty() && !o.wears.is_empty());
+            for w in &o.wears {
+                assert!(hearth_charmaker::garments::item(w).is_some_and(|k| k.by.contains(&if o.man { "m" } else { "w" })), "{w}");
+            }
+        }
+        assert!((0..12).any(|i| s.one("seraph", i).man) && (0..12).any(|i| !s.one("seraph", i).man));
     }
 
     #[test]
