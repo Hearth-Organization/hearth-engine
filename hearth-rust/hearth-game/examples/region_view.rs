@@ -234,6 +234,8 @@ struct Castle {
     grand: bool,
     /// Whose palace (`palaces::Order`): each city's own.
     order: String,
+    /// The palace made in Blender (`palace-<city>`), where there's one; the order's own till then.
+    made: String,
     seed: u64,
 }
 
@@ -3094,12 +3096,22 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         true
     };
     // castles first (they claim their ground)
+    let (mut palace_stock, mut palaces) = (stock::Stock::default(), Vec::new());
     for c in &land.castles {
         let (x, y) = (c.at[0] * FT, c.at[1] * FT);
         let k = c.size.max(0.3) as f32;
         let rot = (c.facing as f32).to_radians();
         let z = gz(x, y);
-        let keep = if let Some(o) = hearth_game::grand::palaces::Order::named(&c.order) { hearth_game::grand::palaces::palace(o, c.seed + 1) } else if lk.steppe { hearth_game::landmarks::khan_court(c.seed + 1, k) } else if lk.northern { hearth_game::landmarks::jarls_hall(c.seed + 1, k) } else if lk.elven { hearth_game::landmarks::elf_palace(c.seed + 1, k) } else if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else if lk.tropical { hearth_game::landmarks::island_fort(c.seed + 1, k) } else if lk.demon { hearth_game::landmarks::demon_castle(c.seed + 1, k) } else if c.grand { hearth_game::grand::grand_castle(c.seed + 1) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
+        // (made in Blender: the biggest thing for miles, in the city's own stone)
+        let one = if c.made.is_empty() { None } else { stock::shelf(&path).map(|d| stock::Stock::open(&d, &[&c.made])).filter(|s| !s.made.is_empty()) };
+        let blender = one.is_some();
+        if let Some(one) = one {
+            let at = Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.3)) * Mat4::from_rotation_z(rot) * Mat4::from_scale(Vec3::splat(k));
+            let mut st = stock::Stood::new(0, at, [0.62, 0.20, 0.18], [0.62, 0.20, 0.18]);
+            st.tints.0 = [[1.0; 3], [1.0; 3], [1.0; 3], [1.0; 3], [0.55, 0.16, 0.16], [0.62, 0.18, 0.16], [1.0; 3]];
+            palaces.extend(palace_stock.join(one, vec![st]));
+        }
+        let keep = if blender { Building { parts: Vec::new() } } else if let Some(o) = hearth_game::grand::palaces::Order::named(&c.order) { hearth_game::grand::palaces::palace(o, c.seed + 1) } else if lk.steppe { hearth_game::landmarks::khan_court(c.seed + 1, k) } else if lk.northern { hearth_game::landmarks::jarls_hall(c.seed + 1, k) } else if lk.elven { hearth_game::landmarks::elf_palace(c.seed + 1, k) } else if lk.desert { hearth_game::landmarks::desert_palace(c.seed + 1, k) } else if lk.tropical { hearth_game::landmarks::island_fort(c.seed + 1, k) } else if lk.demon { hearth_game::landmarks::demon_castle(c.seed + 1, k) } else if c.grand { hearth_game::grand::grand_castle(c.seed + 1) } else { hearth_game::landmarks::castle(c.seed + 1, k) };
         built.add_tinted(&keep, Mat4::from_translation(Vec3::new(x as f32, y as f32, z - 0.3)) * Mat4::from_rotation_z(rot) * Mat4::from_scale(Vec3::splat(if c.grand { k } else { 1.0 })), if c.grand { [0.16, 0.36, 0.13] } else { [1.0; 3] }, [0.93, 0.90, 0.82]);
         let half_c = if c.grand { 92.0 } else { 80.0 } * k;
         let mut v = -half_c;
@@ -3251,14 +3263,13 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         specs.iter().map(hearth_game::town::house).collect()
     };
     // the ones made in Blender, for the kinds this land's set has (BUILDINGS=folder; none: every building the engine's own)
-    let shelf = std::env::var("BUILDINGS").map(std::path::PathBuf::from).ok().or_else(|| {
-        let near = path.parent().unwrap_or(std::path::Path::new("."));
-        [near.join("buildings"), near.join("../buildings"), "all/buildings".into()].into_iter().find(|p| p.is_dir())
-    });
+    let shelf = stock::shelf(&path);
     let set = if land.f.houses == "dwarf" { "dwarf" } else if stilts { "stilt" } else if lk.steppe { "steppe" } else if lk.northern { "northern" } else if lk.elven { "elven" } else if lk.desert { "desert" } else if lk.tropical { "tropical" } else if lk.demon { "demon" } else { "homely" };
     let mut stock = shelf.as_ref().map(|d| stock::Stock::open(d, &[set])).unwrap_or_default();
     // (and the rooms behind their doors; the heartland's where a land has none of a kind)
     let mut rooms = stock.take_rooms();
+    let great = stock.join(palace_stock, palaces);
+    built.stood.extend(great);
     if let Some(d) = shelf.as_ref().filter(|_| game.is_some() && set != "homely") {
         rooms.extend(stock::Stock::open(d, &["homely"]).take_rooms());
     }

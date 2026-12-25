@@ -12,6 +12,8 @@ use std::path::Path;
 /// Out to where each level's drawn (metres): near, middle, and the far one from there on.
 const REACH: [f32; 2] = [45.0, 240.0];
 const FAR: f32 = 9000.0;
+/// A palace is seen from much farther.
+const GREAT: [f32; 2] = [190.0, 1100.0];
 
 pub struct Made {
     pub name: String,
@@ -66,6 +68,23 @@ impl Stood {
     }
 }
 
+/// Where the Blender buildings are kept: `buildings` beside the region, or BUILDINGS.
+pub fn shelf(path: &Path) -> Option<std::path::PathBuf> {
+    std::env::var("BUILDINGS").map(std::path::PathBuf::from).ok().or_else(|| {
+        let near = path.parent().unwrap_or(std::path::Path::new("."));
+        [near.join("buildings"), near.join("../buildings"), "all/buildings".into()].into_iter().find(|p| p.is_dir())
+    })
+}
+
+impl Stock {
+    /// Another's buildings after its own, and where each of them stands.
+    pub fn join(&mut self, other: Stock, stood: Vec<Stood>) -> Vec<Stood> {
+        let n = self.made.len();
+        self.made.extend(other.made);
+        stood.into_iter().map(|s| Stood { made: s.made + n, ..s }).collect()
+    }
+}
+
 fn read(path: &Path) -> Result<(serde_json::Value, Building), String> {
     // (the kit lays a beam's length up the picture, the painted grain runs across it: turned here. The rooms' maker turns its own)
     let turned = !path.file_name().is_some_and(|n| n.to_string_lossy().contains("room-"));
@@ -106,7 +125,7 @@ impl Stock {
                 Ok(l) => {
                     let about = l[0].0.clone();
                     let n = |k: &str, or: f32| about[k].as_f64().map(|v| v as f32).filter(|v| *v > 0.5).unwrap_or(or);
-                    let kind = name.split('-').nth(1).unwrap_or_default().to_string();
+                    let kind = if name.starts_with("palace-") { "palace" } else { name.split('-').nth(1).unwrap_or_default() }.to_string();
                     let spots = |k: &str| -> Vec<Vec3> { about[k].as_array().into_iter().flatten().filter_map(|p| { let n = |k: usize| p[k].as_f64().map(|v| v as f32); Some(Vec3::new(n(0)?, n(1)?, n(2)?)) }).collect() };
                     made.push(Made { lamps: spots("lamps"), doors: spots("doors"), smoke: spots("smoke"), helm: spots("helm").first().copied(), folk: about["folk"].as_array().into_iter().flatten().filter_map(|p| { let n = |k: usize| p[k].as_f64().map(|v| v as f32); Some((Vec3::new(n(0)?, n(1)?, n(2)?), n(3).unwrap_or(0.0), p[4].as_str().unwrap_or_default().to_string())) }).collect(), kind, wide: n("width", 8.0), deep: n("depth", 10.0), levels: l.into_iter().map(|q| q.1).collect(), name });
                 }
@@ -186,7 +205,7 @@ impl Stock {
             let mut sets: HashMap<Option<usize>, hearth_render::InstancesId> = HashMap::new();
             let feet: std::sync::Arc<Vec<Vec3>> = std::sync::Arc::new(stood.iter().map(|s| s.at.w_axis.truncate()).collect());
             for (lv, b) in self.made[i].levels.iter().enumerate() {
-                let (from, to) = [(0.0, REACH[0]), (REACH[0], REACH[1]), (REACH[1], FAR)][lv];
+                let (from, to) = { let e = if self.made[i].kind == "palace" { GREAT } else { REACH }; [(0.0, e[0]), (e[0], e[1]), (e[1], FAR)][lv] };
                 for (surf, m) in &b.parts {
                     if m.indices.is_empty() {
                         continue;
