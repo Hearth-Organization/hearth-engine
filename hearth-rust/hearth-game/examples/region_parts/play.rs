@@ -1771,7 +1771,8 @@ fn system(w: &mut World) {
         for (at, hard) in p.herd.splashes.drain(..) {
             p.swim.splash(at, (hard * 12.0) as usize, 1.6 * hard, 0.6, Vec3::ZERO);
         }
-        p.herd.draw(eye.0, eye.1, &mut skinned);
+        // (a film of a fight: no horses walking through it)
+        if std::env::var("CLEAN").is_err() || std::env::var("RIDE").is_ok() { p.herd.draw(eye.0, eye.1, &mut skinned) }
     }
     p.folk.draw(eye.0, eye.1, &mut skinned);
     p.folk.horde.draw(eye.0, eye.1, &mut skinned);
@@ -2286,6 +2287,8 @@ fn does(who: &hearth_game::folk::Someone) -> String {
 
 /// The controls for the first moments, and the menu.
 fn hints(ui: &mut egui::Ui, w: &mut World) {
+    // (CLEAN=1: a film with nothing written on it)
+    if std::env::var("CLEAN").is_ok() { return }
     let t = w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     let menu = w.resource::<Play>().is_some_and(|p| p.menu);
     let ctx = ui.ctx().clone();
@@ -2501,7 +2504,13 @@ pub fn test(dir: &std::path::Path) {
     let mut g = Game::new("Neverdeep");
     crate::region(Some(&mut r), Some(&mut g));
     let mut scene = Scene::default();
-    let dt = 1.0 / 60.0;
+    // SLOW=n: a film that much slower than life
+    let slow = std::env::var("SLOW").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0).max(1.0);
+    let dt = 1.0 / 60.0 / (slow / 2.0).max(1.0);
+    // SHOT=distance,pitch,side,spin,fov[,height]: the camera so far off, looking down so much, so many degrees round from
+    // straight behind her (and going round so many a second), its lens, and how high it looks on her
+    let shot: Option<Vec<f32>> = std::env::var("SHOT").ok().map(|s| s.split(',').filter_map(|n| n.trim().parse().ok()).collect::<Vec<f32>>()).filter(|v| v.len() > 4);
+    let mut gone_round = 0.0f32;
     let mut took = Vec::new();
     let mut spent = [0f32; 4];
     let fight = std::env::var("FIGHT").is_ok();
@@ -2748,6 +2757,8 @@ pub fn test(dir: &std::path::Path) {
             }
             let i = g.world.resource_mut::<Input>().unwrap();
             i.set(Control::Key(K::KeyW), std::env::var("GO").is_ok() && k % 180 > 20);
+            // (TORCH=1: a torch lit)
+            i.set(Control::Key(K::KeyT), std::env::var("TORCH").is_ok() && (30..33).contains(&k));
             // USE=seconds: E, then (a door, a chest)
             let use_at = std::env::var("USE").ok().and_then(|u| u.parse::<f32>().ok()).unwrap_or(-1.0) * 60.0;
             i.set(Control::Key(K::KeyE), k as f32 >= use_at && (k as f32) < use_at + 4.0 && use_at >= 0.0);
@@ -2761,11 +2772,28 @@ pub fn test(dir: &std::path::Path) {
                 i.mouse_motion(-13.0, 0.0);
             }
         }
+        if let Some(v) = &shot {
+            gone_round += v[3] * dt;
+            let p = g.world.resource::<Play>().unwrap();
+            let toward = p.folk.horde.nearest(p.at, p.yaw, 90.0).or_else(|| p.folk.horde.nearest(p.at, p.yaw + 3.1, 90.0)).map(|q| (q - p.at).truncate()).filter(|_| fight).map_or(p.yaw, |d| d.to_angle());
+            // (put down at SPOTS: from the way each one looks)
+            let spot = std::env::var("SPOTS").ok().filter(|_| !fight).and_then(|s| s.split(';').nth(k as usize / 180).or(s.split(';').next_back()).and_then(|s| s.split(',').nth(2)?.trim().parse::<f32>().ok()));
+            let want = spot.unwrap_or(toward.to_degrees() - 90.0) + v[2] + gone_round;
+            let cams: Vec<Entity> = g.world.query::<Orbit>().map(|(e, _)| e).collect();
+            for c in cams {
+                let o = g.world.get_mut::<Orbit>(c).unwrap();
+                let off = (want - o.yaw + 180.0).rem_euclid(360.0) - 180.0;
+                o.yaw += if k < 3 { off } else { off * (dt * 1.6).min(1.0) };
+                (o.distance, o.pitch, o.max_distance, o.turn) = (v[0], v[1], 60.0, 0.0);
+                if let Some(z) = v.get(5) { o.look_at = Vec3::Z * *z }
+                if let Some(s) = g.world.get_mut::<View>(c) { s.fov = v[4] }
+            }
+        }
         let start = std::time::Instant::now();
         g.tick(dt);
         if let Some((shooter, _, into, _)) = &mut film {
             use std::io::Write;
-            if k % 2 == 0 {
+            if slow > 1.0 || k % 2 == 0 {
                 let img = shooter.shoot(&mut g, &mut r, 1).expect("a frame");
                 into.write_all(&img).expect("the film");
             } else {

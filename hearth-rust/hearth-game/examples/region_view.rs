@@ -6087,6 +6087,9 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         // and the camera gliding dx, dy, dz feet over the clip (eye and target together)
         if let Ok(c) = std::env::var("CLIP") {
             let p: Vec<f64> = c.split(',').filter_map(|t| t.parse().ok()).collect();
+            // (and, after those, how much further the target goes: CLIP=...,dx,dy,dz,tx,ty,tz; EVEN=1: at one speed)
+            let turn = Vec3::new(p.get(5).copied().unwrap_or(0.0) as f32, p.get(6).copied().unwrap_or(0.0) as f32, p.get(7).copied().unwrap_or(0.0) as f32) * FT as f32;
+            let even = std::env::var("EVEN").is_ok();
             let (frames, fps) = (p.first().copied().unwrap_or(72.0) as usize, p.get(1).copied().unwrap_or(24.0));
             let glide = Vec3::new(p.get(2).copied().unwrap_or(0.0) as f32, p.get(3).copied().unwrap_or(0.0) as f32, p.get(4).copied().unwrap_or(0.0) as f32) * FT as f32;
             let dir = out.join(&v.name);
@@ -6097,9 +6100,9 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             for k in 0..frames {
                 let f = if frames > 1 { k as f32 / (frames - 1) as f32 } else { 0.0 };
                 // eased in and out
-                let e = f * f * (3.0 - 2.0 * f);
+                let e = if even { f } else { f * f * (3.0 - 2.0 * f) };
                 scene.camera.eye = eye + glide * e;
-                scene.camera.target = target + glide * e;
+                scene.camera.target = target + (glide + turn) * e;
                 let mut hers = Vec::new();
                 if let (Some(h), true) = (hero.as_mut(), v.walk.len() > 1) {
                     // RUN=seconds: she breaks into a run then
