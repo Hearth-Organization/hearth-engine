@@ -3265,7 +3265,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     // the ones made in Blender, for the kinds this land's set has (BUILDINGS=folder; none: every building the engine's own)
     let shelf = stock::shelf(&path);
     let set = if land.f.houses == "dwarf" { "dwarf" } else if stilts { "stilt" } else if lk.steppe { "steppe" } else if lk.northern { "northern" } else if lk.elven { "elven" } else if lk.desert { "desert" } else if lk.tropical { "tropical" } else if lk.demon { "demon" } else { "homely" };
-    let mut stock = shelf.as_ref().map(|d| stock::Stock::open(d, &[set])).unwrap_or_default();
+    let mut stock = shelf.as_ref().map(|d| stock::Stock::open(d, if set == "homely" { &["homely", "great"] } else { std::slice::from_ref(&set) })).unwrap_or_default();
     // (and the rooms behind their doors; the heartland's where a land has none of a kind)
     let mut rooms = stock.take_rooms();
     let great = stock.join(palace_stock, palaces);
@@ -3350,6 +3350,19 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                 // (its long side along the terrace)
                 let rot = rot + std::f32::consts::FRAC_PI_2;
                 let stands = Mat4::from_translation(Vec3::new(x as f32, y as f32, gz(x, y) - 0.8)) * Mat4::from_rotation_z(rot);
+                // (a great city's cathedral, guildhall and library, at nearly their full size)
+                let great = match i { 3 => Some(("great-cathedral", 0.82)), 5 => Some(("great-library", 0.92)), 6 => Some(("great-guildhall", 0.95)), _ => None }.filter(|_| t.kind == "capital" && t.radius > 1300.0);
+                if let Some((made, k)) = great.and_then(|(kind, k)| stock.any(kind, 0).map(|m| (m, k))) {
+                    let (shutter, awning) = homely(t.seed + 40 + i as u64);
+                    let (wide, deep) = (stock.made[made].wide * k, stock.made[made].deep * k);
+                    // (its middle on the spot, along the terrace)
+                    let mut st = stock::Stood::new(made, stands * Mat4::from_translation(Vec3::new(0.0, -deep / 2.0, 0.0)) * Mat4::from_scale(Vec3::splat(k)), shutter, awning);
+                    st.tints.0[0] = [1.0; 3];
+                    let front = st.at.w_axis.truncate();
+                    built.stood.push(st);
+                    claim(&mut occupied, front, rot, wide + 2.0, deep + 2.0, false);
+                    continue;
+                }
                 if let Some(made) = stock.any(if i % 3 == 2 { "hall" } else { "temple" }, i).or_else(|| stock.any("temple", i)) {
                     let (shutter, awning) = homely(t.seed + 40 + i as u64);
                     built.stood.push(stock::Stood::new(made, stands * Mat4::from_scale(Vec3::splat(k * 15.0 / stock.made[made].wide)), shutter, awning));
@@ -3663,6 +3676,11 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                     let ice = Building { parts: vec![(Surface::Plaster, hearth_game::landmarks::iceberg(th.seed, size))] };
                     built.add(&ice, Mat4::from_translation(Vec3::new(x as f32, y as f32, at_sea)) * rot);
                 }
+                "lighthouse" if stock.any("great-lighthouse", 0).is_some() => {
+                    let made = stock.any("great-lighthouse", 0).unwrap_or(0);
+                    built.stood.push(stock::Stood::new(made, Mat4::from_translation(Vec3::new(x as f32, y as f32, mz(x, y) - 0.3)) * rot * Mat4::from_scale(Vec3::splat(1.15)), [0.62, 0.20, 0.18], [0.62, 0.20, 0.18]));
+                    claim(&mut occupied, Vec3::new(x as f32, y as f32 - 30.0, 0.0), 0.0, 60.0, 60.0, false);
+                }
                 _ => {
                     built.add_tinted(&hearth_game::landmarks::lighthouse(th.seed), Mat4::from_translation(Vec3::new(x as f32, y as f32, mz(x, y) - 0.3)) * rot, [1.0, 1.0, 1.0], [0.82, 0.18, 0.16]);
                     claim(&mut occupied, Vec3::new(x as f32, y as f32 - 30.0, 0.0), 0.0, 60.0, 60.0, false);
@@ -3671,7 +3689,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             continue;
         }
         // (one of the Blender ones, where this land has its kind)
-        let kind = match th.kind.as_str() { "inn" => "inn", "watchtower" if !lk.steppe => "tower", "smithy" => "smithy", "shop" => "shop", "toll" => "gate", "temple" => "temple", _ => "" };
+        let kind = match th.kind.as_str() { "inn" => "inn", "watchtower" if !lk.steppe => "tower", "smithy" => "smithy", "shop" => "shop", "toll" => "gate", "temple" => "temple", "windmill" => "great-windmill", _ => "" };
         if let Some(made) = stock.any(kind, th.seed as usize) {
             let (shutter, awning) = homely(th.seed + 7);
             let back = if kind == "tower" { 6.0 - stock.made[made].deep / 2.0 } else if kind == "gate" { -stock.made[made].deep / 2.0 } else { 0.0 };

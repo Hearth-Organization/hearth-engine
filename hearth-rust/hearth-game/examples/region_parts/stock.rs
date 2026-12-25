@@ -125,7 +125,7 @@ impl Stock {
                 Ok(l) => {
                     let about = l[0].0.clone();
                     let n = |k: &str, or: f32| about[k].as_f64().map(|v| v as f32).filter(|v| *v > 0.5).unwrap_or(or);
-                    let kind = if name.starts_with("palace-") { "palace" } else { name.split('-').nth(1).unwrap_or_default() }.to_string();
+                    let kind = if name.starts_with("palace-") { "palace" } else if name.starts_with("great-") { name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-') } else { name.split('-').nth(1).unwrap_or_default() }.to_string();
                     let spots = |k: &str| -> Vec<Vec3> { about[k].as_array().into_iter().flatten().filter_map(|p| { let n = |k: usize| p[k].as_f64().map(|v| v as f32); Some(Vec3::new(n(0)?, n(1)?, n(2)?)) }).collect() };
                     made.push(Made { lamps: spots("lamps"), doors: spots("doors"), smoke: spots("smoke"), helm: spots("helm").first().copied(), folk: about["folk"].as_array().into_iter().flatten().filter_map(|p| { let n = |k: usize| p[k].as_f64().map(|v| v as f32); Some((Vec3::new(n(0)?, n(1)?, n(2)?), n(3).unwrap_or(0.0), p[4].as_str().unwrap_or_default().to_string())) }).collect(), kind, wide: n("width", 8.0), deep: n("depth", 10.0), levels: l.into_iter().map(|q| q.1).collect(), name });
                 }
