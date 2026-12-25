@@ -1440,6 +1440,72 @@ pub struct Hero {
     pub sits_up: bool,
     /// How much they shamble (0 to 1): bent over, head to one side, arms reaching, as the dead walk.
     pub shambles: f32,
+    /// What they fight with from far off, how much they're aiming it (0 to 1), and how far drawn it is (0 to 1).
+    pub shoots: Option<Shoots>,
+    pub aims: f32,
+    pub drawn: f32,
+}
+
+/// Fighting from far off: a bow held in the right hand and drawn with the left, or a staff raised to cast.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shoots {
+    Bow,
+    Staff,
+}
+
+/// Turns the bone `n` of a pose so that `along` (in its own rest, model space) points `to`; how much: `k`.
+fn point(file: &ModelFile, l: &mut [Quat], n: usize, child: usize, to: Vec3, k: f32) {
+    let w = crate::vrm::world_matrices(file, l);
+    let (rot, now) = (w[n].to_scale_rotation_translation().1, (w[child].w_axis - w[n].w_axis).truncate().normalize_or_zero());
+    if now == Vec3::ZERO {
+        return;
+    }
+    let turn = Quat::IDENTITY.slerp(Quat::from_rotation_arc(now, to.normalize()), k);
+    // (world = parent * local: the parent's own turning, out of the bone's)
+    let parent = rot * l[n].inverse();
+    l[n] = (parent.inverse() * turn * rot).normalize();
+}
+
+/// The pose of somebody aiming, laid over what they're doing otherwise.
+fn aim(file: &ModelFile, rest: &[Quat], l: &mut [Quat], how: Shoots, k: f32, drawn: f32) {
+    let bone = |n: &str| file.humanoid.iter().find(|(b, _)| b == n).map(|(_, i)| *i);
+    let (Some(ra), Some(rf), Some(rh), Some(la), Some(lf), Some(lh)) = (bone("rightUpperArm"), bone("rightLowerArm"), bone("rightHand"), bone("leftUpperArm"), bone("leftLowerArm"), bone("leftHand")) else { return };
+    let r = crate::vrm::world_matrices(file, rest);
+    // (which way they face, and which side their left arm is)
+    let left = if r[lh].w_axis.x < 0.0 { -1.0 } else { 1.0 };
+    let ahead = left;
+    let v = |side: f32, up: f32, on: f32| Vec3::new(side * left, up, on * ahead);
+    let turn = |l: &mut [Quat], n: Option<usize>, a: f32| if let Some(n) = n { l[n] = Quat::from_rotation_y(a * k * left * ahead) * l[n] };
+    if how == Shoots::Bow {
+        // side on: the bow arm's shoulder to the front, the head back round to look along the arrow
+        turn(l, bone("chest").or(bone("spine")), 0.75);
+        point(file, l, ra, rf, v(-0.10, 0.02, 1.0), k);
+        point(file, l, rf, rh, v(0.02, 0.03, 1.0), k);
+        point(file, l, la, lf, v(0.35, -0.12, 0.9).lerp(v(0.95, 0.12, -0.35), drawn), k);
+        point(file, l, lf, lh, v(-0.45, 0.15, 0.85).lerp(v(-0.80, 0.05, 0.62), drawn), k);
+    } else {
+        turn(l, bone("chest").or(bone("spine")), 0.30 * drawn);
+        point(file, l, ra, rf, v(-0.45, -0.75, 0.45).lerp(v(-0.12, 0.30, 0.95), drawn), k);
+        point(file, l, rf, rh, v(-0.05, 0.05, 1.0).lerp(v(0.0, 0.40, 0.9), drawn), k);
+        point(file, l, la, lf, v(0.40, -0.85, 0.2).lerp(v(0.55, -0.25, 0.75), drawn), k * drawn);
+        point(file, l, lf, lh, v(0.0, 0.1, 1.0), k * drawn);
+    }
+    // the face to whom they're shooting at
+    if let Some(h) = bone("head") {
+        let w = crate::vrm::world_matrices(file, l);
+        let parent = w[h].to_scale_rotation_translation().1 * l[h].inverse();
+        let want = (parent.inverse() * r[h].to_scale_rotation_translation().1).normalize();
+        l[h] = l[h].slerp(want, 0.85 * k);
+    }
+    // what's held stands upright: its top (ahead of the hand at rest) up, the arm's own way ahead
+    let out = Vec3::new(r[rh].w_axis.x.signum(), 0.0, 0.0);
+    let from = glam::Mat3::from_cols(out, Vec3::Z * ahead, out.cross(Vec3::Z * ahead));
+    let (fore, up) = (v(0.0, 0.0, 1.0), Vec3::Y);
+    let to = glam::Mat3::from_cols(fore, up, fore.cross(up));
+    let want = Quat::from_mat3(&(to * from.transpose())) * r[rh].to_scale_rotation_translation().1;
+    let w = crate::vrm::world_matrices(file, l);
+    let parent = w[rh].to_scale_rotation_translation().1 * l[rh].inverse();
+    l[rh] = l[rh].slerp((parent.inverse() * want).normalize(), k);
 }
 
 impl Hero {
@@ -1597,7 +1663,7 @@ impl Hero {
         let strides = crate::stride::Strides::new(&live.file, &live.rest)?;
         let world = crate::vrm::world_matrices(&live.file, &live.rest);
         let hand = live.file.humanoid.iter().find(|(b, _)| b == "rightHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
-        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, sits_up: false, shambles: 0.0 })
+        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, sits_up: false, shambles: 0.0, shoots: None, aims: 0.0, drawn: 0.0 })
     }
 
     /// Someone else who looks the same, moving on their own (one more person in a crowd: nothing new on the
@@ -1611,6 +1677,7 @@ impl Hero {
         h.acting = self.acting.as_ref().map(|a| crate::moves::Acting::sharing(a.moves()));
         h.blade = self.blade;
         h.shambles = self.shambles;
+        h.shoots = self.shoots;
         Ok(h)
     }
 
@@ -1784,6 +1851,9 @@ impl Hero {
                     l[i] = Quat::from_rotation_x(-up * k * ahead) * l[i];
                 }
             }
+        }
+        if let Some(how) = self.shoots.filter(|_| self.aims > 0.01) {
+            aim(&live.file, &live.rest, &mut l, how, self.aims, self.drawn);
         }
         live.stir(&mut l, speed, turn);
         // leaning into a turn

@@ -1189,6 +1189,7 @@ fn system(w: &mut World) {
         if let Place::Country(g) = &p.place {
             burn(p.inside.as_ref().map_or(&g.fires, |i| &i.fires), eye.0, burning, &mut b.particles);
         }
+        p.folk.horde.shots(&mut still, &mut b.particles);
         b.particles.extend(p.fight.sparks.iter().map(|(at, _, t, size)| {
             let k = 1.0 - t / 0.45;
             Particle { position: *at, size: size * (0.4 + k), color: [7.0 * k, 4.2 * k * k, 1.4 * k * k, k], rotation: 0.0 }

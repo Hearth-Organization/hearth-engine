@@ -5,7 +5,7 @@
 use super::people::{rnd, turn_to};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use hearth_game::bestiary::{self, Form, kin};
-use hearth_game::creator::{Character, Hero};
+use hearth_game::creator::{Character, Hero, Shoots};
 use hearth_render::crowd::{BakedClip, CrowdOf, Crowds, crowd_place};
 use hearth_render::{BakedFrames, CrowdDraw, Material, MaterialKind, Object, Renderer, SkinnedObject};
 use std::collections::HashMap;
@@ -156,6 +156,7 @@ struct MadeFolk {
     far: hearth_game::figure::Figure,
     colors: [[f32; 3]; hearth_render::crowd::COLORS],
     stands: f32,
+    shoots: Option<Shoots>,
 }
 
 impl Maker {
@@ -218,7 +219,8 @@ impl Maker {
         }
         let far = hearth_game::figure::figure(&file, 0.034, &|_| false).ok_or("nothing of it can be seen")?;
         let stands = Hero::stands(&file);
-        Ok(MadeFolk { file, far, colors, stands })
+        let shoots = match weapon { "bow" => Some(Shoots::Bow), "staff" => Some(Shoots::Staff), _ => None };
+        Ok(MadeFolk { file, far, colors, stands, shoots })
     }
 }
 
@@ -357,10 +359,35 @@ struct Beast {
     /// The half-people: which look its person has, and (near) the kind and number of the whole one it's drawn with.
     look: usize,
     mate: Option<(usize, usize)>,
+    shoots: Option<Shoots>,
+    aims: f32,
 }
 
 /// Blending from one move to the next takes this long (seconds).
 const BLEND: f32 = 0.16;
+
+/// An arrow or a mage's bolt on its way; an arrow stays a while where it struck.
+struct Shot {
+    at: Vec3,
+    go: Vec3,
+    harm: f32,
+    bolt: Option<[f32; 3]>,
+    age: f32,
+    stuck: Option<f32>,
+}
+
+/// They shoot from between so near and so far (metres).
+const SHOOTS: (f32, f32) = (3.4, 15.0);
+
+/// What a mage's bolt looks like.
+fn bolt_color(name: &str, k: usize) -> [f32; 3] {
+    let has = |l: &[&str]| l.iter().any(|w| name.contains(w));
+    if has(&["fire", "flame", "ember", "ash", "lava", "magma", "cinder", "furnace"]) { [6.0, 2.2, 0.5] }
+    else if has(&["ice", "frost", "rime", "snow", "yeti", "winter"]) { [1.6, 4.2, 6.0] }
+    else if has(&["lich", "grave", "bone", "ghoul", "plague", "demon", "witch", "dark", "shadow", "vampire", "curse"]) { [3.6, 1.0, 6.0] }
+    else if has(&["tomb", "pharaoh", "scarab", "sphinx", "sun", "angel", "light", "holy", "seraph"]) { [6.0, 4.4, 1.4] }
+    else { [[1.2, 5.6, 2.2], [1.4, 3.0, 6.0], [5.4, 1.6, 4.4]][k % 3] }
+}
 
 /// What a monster's blow does and where it came from.
 pub struct Bite {
@@ -392,6 +419,9 @@ pub struct Horde {
     /// Whether they fight (only when somebody plays), and the blows that reached the player since last asked.
     pub fights: bool,
     pub bites: Vec<Bite>,
+    shots: Vec<Shot>,
+    /// An arrow's shaft, head and feathers.
+    arrow: Option<[hearth_render::MeshId; 2]>,
 }
 
 #[derive(serde::Deserialize)]
@@ -600,11 +630,17 @@ impl Horde {
         for (k, p) in want.into_iter().enumerate() {
             let looks = people.get(&p.form).filter(|_| p.wings.is_none() && kin::half(by[p.form.as_str()], 0).is_none());
             let Some(kind) = looks.map(|l| l[k % l.len()]).or_else(|| names.iter().position(|n| *n == p.key()).map(|i| before + i)) else { continue };
-            h.all.push(Beast { kind, twin: None, look: k, mate: None, home: p.at.truncate(), range: p.range, at: p.at, yaw: p.yaw, to: None, wait: rnd(k, 41) * 9.0, speed: 0.0, step: rnd(k, 42), breath: rnd(k, 43), // (the smallest a little bigger than life: a spider you'd run from)
+            h.all.push(Beast { kind, twin: None, look: k, mate: None, shoots: None, aims: 0.0, home: p.at.truncate(), range: p.range, at: p.at, yaw: p.yaw, to: None, wait: rnd(k, 41) * 9.0, speed: 0.0, step: rnd(k, 42), breath: rnd(k, 43), // (the smallest a little bigger than life: a spider you'd run from)
                 size: p.grown.unwrap_or_else(|| (0.88 + 0.26 * rnd(k, 44)) * (0.80 / h.kinds[kind].tall.max(h.kinds[kind].round * 1.3)).clamp(1.0, 2.3)), floor: p.floor, turns: 0, health: 1.0, whole: 1.0, angry: false, blow: 0.0, hurt: 9.0, push: Vec2::ZERO, fallen: None, clip: 0, into: 0.0, from: Vec::new(), since: 9.0, flinched: 9.0 });
         }
+        h.arrow = Some([r.add_mesh(&hearth_render::shapes::cube())?, r.add_mesh(&hearth_render::shapes::cone(6))?]);
         for b in &mut h.all {
             let k = &h.kinds[b.kind];
+            b.shoots = match (&k.folk, &k.rider) {
+                (Some(f), _) => f.hero.shoots,
+                (_, Some(r)) if !r.looks.is_empty() => h.kinds[r.looks[b.look % r.looks.len()].0].folk.as_ref().and_then(|f| f.hero.shoots),
+                _ => None,
+            };
             b.whole = (16.0 + k.stage as f32 * 13.0 + k.size_ft * 2.0) * b.size.max(0.8);
             b.health = b.whole;
         }
@@ -616,6 +652,7 @@ impl Horde {
         let mut hero = Hero::for_wardrobe(r, m.file, shared)?;
         // (the dead and the mummies shamble)
         hero.shambles = match f.track.as_str() { "Rot" => 1.0, "Wrap" => 0.75, "Hunger" if f.stage < 6 => 0.6, _ => 0.0 };
+        hero.shoots = m.shoots;
         let look = hero.for_crowds()?;
         hero.learn(&[motion.join("ual1.glb"), motion.join("ual2.glb")])?;
         let colors = vec![m.colors];
@@ -670,6 +707,7 @@ impl Horde {
             }
             let Some(rider) = b.mate.map(|m| &mut f.twins[m.1].1) else { continue };
             rider.sits_up = true;
+            (rider.aims, rider.drawn) = (b.aims, Self::drawing(b.blow));
             let Some(act) = rider.acting.as_mut() else { continue };
             let (blow, up) = was[k];
             act.ready = b.angry;
@@ -680,7 +718,7 @@ impl Horde {
                 }
             } else if b.flinched <= dt * 1.5 {
                 act.hit(false);
-            } else if blow < begin && b.blow >= begin {
+            } else if blow < begin && b.blow >= begin && b.aims < 0.5 {
                 act.strike();
             }
         }
@@ -721,6 +759,9 @@ impl Horde {
                     }
                 }
             }
+            if let Some(h) = b.twin.map(|t| &mut f.twins[t].1) {
+                (h.aims, h.drawn) = (if b.fallen.is_some() { 0.0 } else { b.aims }, Self::drawing(b.blow));
+            }
             let Some(act) = b.twin.and_then(|t| f.twins[t].1.acting.as_mut()) else { continue };
             let (blow, up) = was[k];
             act.ready = b.angry;
@@ -734,7 +775,7 @@ impl Horde {
             }
             if b.flinched <= dt * 1.5 {
                 act.hit(false);
-            } else if blow < begin && b.blow >= begin {
+            } else if blow < begin && b.blow >= begin && b.aims < 0.5 {
                 act.strike();
             }
             // its own steps carry it, but not into whoever it's striking
@@ -774,6 +815,7 @@ impl Horde {
         let mut turn: Vec<(f32, usize)> = player.filter(|_| self.fights).map(|p| self.all.iter().enumerate().filter(|(_, b)| b.angry && b.fallen.is_none()).map(|(k, b)| (b.at.truncate().distance(p.truncate()) - self.kinds[b.kind].round * b.size - if b.blow > 0.0 { 6.0 } else { 0.0 }, k)).collect()).unwrap_or_default();
         turn.sort_by(|a, b| a.0.total_cmp(&b.0));
         turn.truncate(2);
+        let mut shooting = self.all.iter().filter(|b| b.shoots.is_some() && b.aims > 0.5 && b.blow > 0.0 && b.fallen.is_none()).count().min(1);
         for (k, b) in self.all.iter_mut().enumerate() {
             let kind = &self.kinds[b.kind];
             let off = b.at.truncate().distance(eye.truncate());
@@ -800,7 +842,7 @@ impl Horde {
                 // (the small and young leave people alone until they're hit)
                 // (monster people guard their own from the first; those high on a watchtower stay at their post)
                 let post = b.floor && b.at.z - ground(b.at) > 1.6;
-                if !b.angry && !post && (kind.stage > 2 || kind.folk.is_some()) && d < if ahead { 13.0 } else { 6.0 } + kind.round && (p.z - b.at.z).abs() < 6.0 {
+                if !b.angry && !post && (kind.stage > 2 || kind.folk.is_some()) && d < if b.shoots.is_some() && ahead { 17.0 } else if ahead { 13.0 } else { 6.0 } + kind.round && (p.z - b.at.z).abs() < 6.0 {
                     b.angry = true;
                     b.blow = -0.6 - rnd(k, 47);
                     roused.push(b.at);
@@ -815,7 +857,44 @@ impl Horde {
             if b.angry && b.floor {
                 b.floor = false;
             }
-            if let Some(p) = near.filter(|_| b.angry) {
+            let away = near.map_or(0.0, |p| p.truncate().distance(b.at.truncate()));
+            let far = b.shoots.is_some() && b.angry && (away > SHOOTS.0 + kind.round * b.size || b.blow > 0.0 && b.aims > 0.5);
+            b.aims += (if far && away < SHOOTS.1 + 3.0 { 1.0 } else { 0.0 } - b.aims) * (1.0 - (-dt * 7.0).exp());
+            if let Some(p) = near.filter(|_| far) {
+                let way = (p - b.at).truncate();
+                if b.hurt > 0.25 && b.blow < LAND {
+                    b.yaw = turn_to(b.yaw, way.y.atan2(way.x), 1.0 - (-dt * 7.0).exp());
+                }
+                let was = b.blow;
+                if was < 0.0 {
+                    b.blow = (was + dt).min(0.0);
+                } else if was > 0.0 || away < SHOOTS.1 && b.aims > 0.8 && shooting < 2 {
+                    shooting += 1;
+                    b.blow += dt;
+                    if was < LAND && b.blow >= LAND {
+                        let tall = if kind.rider.is_some() { kind.size_ft * 0.3048 } else { kind.tall } * b.size;
+                        let ahead = Vec3::new(b.yaw.cos(), b.yaw.sin(), 0.0);
+                        let from = b.at + Vec3::Z * tall * 0.76 + ahead * (kind.round * b.size * 0.5 + 0.4);
+                        let bolt = (b.shoots == Some(Shoots::Staff)).then(|| bolt_color(&kind.name, k));
+                        let to = p + Vec3::Z * 1.05 + Vec3::new(rnd(k, 71 + b.turns) - 0.5, rnd(k, 72 + b.turns) - 0.5, 0.3 * (rnd(k, 73 + b.turns) - 0.5)) * 0.5;
+                        self.shots.push(Shot { at: from, go: (to - from).normalize_or(ahead) * if bolt.is_some() { 13.0 } else { 26.0 }, harm: 3.0 + kind.stage as f32 * 1.1, bolt, age: 0.0, stuck: None });
+                    }
+                    if b.blow > OVER {
+                        b.blow = -(1.3 + 1.6 * rnd(k, 48 + b.turns));
+                        b.turns += 1;
+                    }
+                }
+                if away > SHOOTS.1 - 2.0 && b.blow <= 0.0 && b.hurt > 0.3 {
+                    want = (kind.pace * 2.0).clamp(2.2, 5.0);
+                }
+                for (_, q) in crowding.iter().enumerate().filter(|(j, _)| *j != k) {
+                    let apart = b.at.truncate() - q.0;
+                    let least = (kind.round * b.size + q.1) * 1.05;
+                    if apart.length_squared() > 1e-4 && apart.length() < least {
+                        b.at += (apart.normalize() * (least - apart.length()) * (dt * 4.0).min(1.0)).extend(0.0);
+                    }
+                }
+            } else if let Some(p) = near.filter(|_| b.angry) {
                 let mut way = (p - b.at).truncate();
                 let mine = turn.iter().any(|t| t.1 == k);
                 let wide = kind.round * b.size;
@@ -899,7 +978,7 @@ impl Horde {
                 }
             }
             // (thrown at the player as the blow comes)
-            if let Some(p) = near.filter(|_| b.angry && !kind.blows.is_empty() && b.blow > WIND - 0.03 && b.blow < LAND) {
+            if let Some(p) = near.filter(|_| b.angry && !far && !kind.blows.is_empty() && b.blow > WIND - 0.03 && b.blow < LAND) {
                 let way = (p - b.at).truncate();
                 let gap = way.length() - (0.36 + kind.round * b.size * 0.74);
                 b.at += (way.normalize_or_zero() * (gap.max(0.0) * 9.0).min(4.5) * dt).extend(0.0);
@@ -951,7 +1030,75 @@ impl Horde {
                 b.blow = -1.0;
             }
         }
+        self.fly(dt, player, ground);
         self.whole(dt, eye, &was);
+    }
+
+    /// The arrows and bolts on their way, past the player or into them, into the ground, a wall or a post.
+    fn fly(&mut self, dt: f32, player: Option<Vec3>, ground: &dyn Fn(Vec3) -> f32) {
+        let walls = &self.walls;
+        let bites = &mut self.bites;
+        self.shots.retain_mut(|s| {
+            s.age += dt;
+            if let Some(t) = &mut s.stuck {
+                *t += dt;
+                return *t < if s.bolt.is_some() { 0.25 } else { 9.0 };
+            }
+            if s.bolt.is_none() {
+                s.go.z -= 3.0 * dt;
+            }
+            let to = s.at + s.go * dt;
+            if let Some(p) = player {
+                // (the nearest it comes to somebody standing there)
+                let on = ((p - s.at).truncate().dot(s.go.truncate()) / s.go.truncate().length_squared().max(0.01)).clamp(0.0, dt);
+                let q = s.at + s.go * on;
+                if q.truncate().distance(p.truncate()) < if s.bolt.is_some() { 0.42 } else { 0.32 } && q.z > p.z && q.z < p.z + 1.75 {
+                    bites.push(Bite { harm: s.harm, from: q - s.go.normalize_or_zero() });
+                    s.at = q;
+                    s.stuck = Some(if s.bolt.is_some() { 0.0 } else { 99.0 });
+                    return s.bolt.is_some();
+                }
+            }
+            s.at = to;
+            if s.at.z < ground(s.at) + 0.02 || walls.out(s.at.truncate(), 0.05) != Vec2::ZERO && s.at.z < ground(s.at) + 2.2 {
+                s.stuck = Some(0.0);
+            }
+            s.age < 5.0
+        });
+    }
+
+    /// The arrows to draw, and the bolts' light.
+    pub fn shots(&self, still: &mut Vec<Object>, light: &mut Vec<hearth_render::Particle>) {
+        let Some([cube, cone]) = self.arrow else { return };
+        let mat = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], kind: MaterialKind::Toon, roughness: 0.9, shade: Some([0.62, 0.58, 0.74]), ..Default::default() };
+        for s in &self.shots {
+            let way = s.go.normalize_or(Vec3::X);
+            if let Some(c) = s.bolt {
+                let puff = s.stuck.map_or(0.0, |t| t / 0.25);
+                for i in 0..12 {
+                    let t = i as f32 / 12.0;
+                    let a = s.age * 21.0 + i as f32 * 2.4;
+                    let side = way.any_orthonormal_vector();
+                    let off = (side * a.cos() + way.cross(side) * a.sin()) * (0.05 + 0.07 * t + puff * 0.6);
+                    let k = (1.0 - t).powf(1.4) * (1.0 - puff);
+                    light.push(hearth_render::Particle { position: s.at - way * t * 0.95 * (1.0 - puff) + off, size: 0.26 * (1.0 - t * 0.75) * (1.0 + puff), color: [c[0] * k, c[1] * k, c[2] * k, k.min(1.0)], rotation: a });
+                }
+                continue;
+            }
+            let turn = Quat::from_rotation_arc(Vec3::Z, way);
+            // (its head is at `at`; stuck, it's in by a hand)
+            let at = Mat4::from_rotation_translation(turn, s.at + way * if s.stuck.is_some() { 0.08 } else { 0.0 });
+            let mut part = |mesh, x: Vec3, z: f32, c: [f32; 3], a: f32| still.push(Object { mesh, transform: at * Mat4::from_rotation_z(a) * Mat4::from_translation(Vec3::Z * z) * Mat4::from_scale(x), material: mat(c) });
+            part(cube, Vec3::new(0.014, 0.014, 0.74), -0.42, [0.42, 0.28, 0.16], 0.0);
+            part(cone, Vec3::new(0.034, 0.034, 0.10), -0.03, [0.40, 0.42, 0.48], 0.0);
+            part(cube, Vec3::new(0.085, 0.006, 0.15), -0.70, [0.92, 0.90, 0.86], 0.0);
+            part(cube, Vec3::new(0.085, 0.006, 0.15), -0.70, [0.72, 0.16, 0.14], FRAC_PI_2);
+        }
+    }
+
+    /// How far drawn a bow is, `blow` seconds into its shot, and let go.
+    fn drawing(blow: f32) -> f32 {
+        if blow <= 0.0 { 0.0 } else if blow < LAND { (blow / (LAND * 0.8)).min(1.0) } else { (1.0 - (blow - LAND) / 0.10).max(0.0) }
     }
 
     /// Everything in front of `at` (looking `yaw`) within `reach` is struck, `half` radians either side.
@@ -1044,7 +1191,7 @@ impl Horde {
 
     /// Whether a blow is about to land on somebody at `at` (a moment to dodge).
     pub fn landing(&self, at: Vec3) -> bool {
-        self.all.iter().any(|b| b.fallen.is_none() && b.blow > LAND - 0.17 && b.blow < LAND && b.at.distance(at) < 2.2 + self.kinds[b.kind].round * b.size)
+        self.all.iter().any(|b| b.fallen.is_none() && b.aims < 0.5 && b.blow > LAND - 0.17 && b.blow < LAND && b.at.distance(at) < 2.2 + self.kinds[b.kind].round * b.size)
     }
 
     /// Those in a fight: over whose head, how much is left (0 to 1), its name, and whether its blow is coming.

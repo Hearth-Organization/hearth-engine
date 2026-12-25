@@ -55,6 +55,11 @@ const RICH: [u32; 3] = [18, 4, 12];
 /// (cloth, second, trousers, shoes): hides, soot, old blood, moss, dust.
 const DYES: [[u32; 4]; 8] = [[0x5a4632, 0x9a8868, 0x3a3630, 0x3e2c1e], [0x6c2e28, 0x40383a, 0x2e2a2c, 0x3a281c], [0x46503a, 0x6a5a3a, 0x3a322a, 0x46321f], [0x3c3a44, 0x6e2f2a, 0x2a282c, 0x30241c], [0x7a5a34, 0x3c4c40, 0x40382e, 0x4a3420], [0x34485a, 0x7e7466, 0x322e2a, 0x3a2a1e], [0x4a3a52, 0x5e5648, 0x2c2830, 0x2e221a], [0x8a8272, 0x54402c, 0x34302c, 0x40301f]];
 
+/// Whether it's one who shoots: archers, rangers, and most of the scouts and hunters.
+fn bowman(id: &str) -> bool {
+    ["archer", "ranger", "scout", "hunter"].iter().any(|w| id.ends_with(w)) && !["ghoul", "shark", "yeti"].iter().any(|w| id.contains(w))
+}
+
 /// Whether a garment covers someone below the waist.
 fn below(w: &str) -> bool {
     use hearth_charmaker::garments::{item, Slot};
@@ -210,7 +215,7 @@ impl Shaped {
         }
         under_robes(&mut wears);
         let c = if self.dyes.is_empty() { DYES[(d.unit() * DYES.len() as f32) as usize % DYES.len()] } else { let k = &self.dyes[(d.unit() * self.dyes.len() as f32) as usize % self.dyes.len()]; [0, 1, 2, 3].map(|i| hex(&k[i])) };
-        let weapon = if self.weapons.is_empty() { String::new() } else { self.weapons[which % self.weapons.len()].clone() };
+        let weapon = if bowman(id) { "bow".into() } else if self.weapons.is_empty() { String::new() } else { self.weapons[which % self.weapons.len()].clone() };
         let colors = vec![(slot::SKIN, pick(d, &self.skin, 0xe8c8b0)), (slot::HAIR, pick(d, &self.hair, 0x2a2018)), (slot::EYES, pick(d, &self.eyes, 0x6a4a30)), (slot::CLOTH, c[0]), (slot::SECOND, c[1]), (slot::BOTTOM, c[2]), (slot::SHOES, c[3])];
         One { man, hair: seed as usize / 7 + which * 5, wears, weapon, colors }
     }
@@ -266,7 +271,7 @@ pub fn half(f: &Form, which: usize) -> Option<Half> {
             wears.push(format!("{}{}", ["braids", "tails", "twintails", "sidelocks", "buns"][(d.unit() * 5.0) as usize % 5], n(d, 20.0)));
         }
     }
-    let weapon = if mage { "staff" } else if soldier || matches!(f.body.as_str(), "half-scorpion" | "half-horse") { "spear" } else { ["dagger", "spear", "staff"][which % 3] };
+    let weapon = if bowman(&f.id) { "bow" } else if mage { "staff" } else if soldier || matches!(f.body.as_str(), "half-scorpion" | "half-horse") { "spear" } else { ["dagger", "spear", "staff"][which % 3] };
     let colors = vec![(slot::SKIN, of(d, skins)), (slot::HAIR, of(d, hairs)), (slot::EYES, eyes), (slot::CLOTH, of(d, cloths)), (slot::SECOND, of(d, seconds)), (slot::BOTTOM, 0x2a2628), (slot::SHOES, 0x2a2420)];
     let build = if man { "height=1.03,shoulders=1.16,chest=1.10,waist=0.98,bust=0.6,muscle=1.20,arm_thickness=1.10" } else { "height=1.04,head=0.90,neck=1.05,waist=0.92,bust=0.95" };
     Some(Half { man, build, hair: seed as usize / 7 + which * 5, gear: Gear { wears, weapon, colors } })
