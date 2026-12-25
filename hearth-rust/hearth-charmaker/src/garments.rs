@@ -2263,7 +2263,17 @@ fn share<T: Sync, R: Send>(of: &[T], hands: usize, make: &(dyn Fn(&T) -> R + Syn
 /// garment a part of its own, all on, to be shown or not. The skin is split into `ZONES` (materials `..._SKIN_zone_<zone>`);
 /// the trunk's is gone. Gives the names of what was made.
 pub fn put_on(file: &mut ModelFile, man: bool, names: &[&str]) -> Vec<Item> {
+    sew(file, man, names, false)
+}
+
+/// The same over what they already have on (a cloak, a hat, bracers on somebody's own outfit).
+pub fn put_over(file: &mut ModelFile, man: bool, names: &[&str]) -> Vec<Item> {
+    sew(file, man, names, true)
+}
+
+fn sew(file: &mut ModelFile, man: bool, names: &[&str], over: bool) -> Vec<Item> {
     let Some(d) = Dummy::new(file, man) else { return Vec::new() };
+    if !over {
     let clothes: Vec<bool> = file.materials.iter().map(|m| crate::outfits::is_clothing(&m.name)).collect();
     for mesh in &mut file.meshes {
         let keep: Vec<bool> = mesh.parts.iter().map(|(_, m)| !m.is_some_and(|m| clothes[m])).collect();
@@ -2275,6 +2285,7 @@ pub fn put_on(file: &mut ModelFile, man: bool, names: &[&str]) -> Vec<Item> {
         mesh.parts.retain(|_| *k.next().unwrap());
     }
     zones(file, &d);
+    }
     let world = rest_world(file);
     let mut joints: Vec<usize> = Vec::new();
     let mut parts: Vec<(MeshData, Option<usize>)> = Vec::new();

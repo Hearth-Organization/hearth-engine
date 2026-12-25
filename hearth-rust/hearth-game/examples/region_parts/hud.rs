@@ -72,6 +72,22 @@ pub fn photo(r: &mut Renderer, like: &Scene, skinned: Vec<SkinnedObject>, still:
     Some(Photo(egui::ColorImage::new([wide, wide], out)))
 }
 
+/// The same of a thing by itself, clear all round it: taken on black and on white, and what differs is what's behind.
+pub fn cutout(r: &mut Renderer, like: &Scene, still: Vec<Object>, cam: Camera, wide: usize) -> Option<egui::ColorImage> {
+    let plain = Scene { sun: like.sun, ..Scene::default() };
+    let b = photo(r, &plain, Vec::new(), still.clone(), cam, [0.0; 3], wide)?.0;
+    let w = photo(r, &plain, Vec::new(), still, cam, [1.0; 3], wide)?.0;
+    let behind = (w.pixels[0].g() as f32 - b.pixels[0].g() as f32).max(1.0);
+    let out = b.pixels.iter().zip(&w.pixels).map(|(b, w)| {
+        let a = (1.0 - (w.g() as f32 - b.g() as f32) / behind).clamp(0.0, 1.0);
+        Color32::from_rgba_premultiplied(b.r(), b.g(), b.b(), ((a * 255.0) as u8).max(b.r().max(b.g()).max(b.b())))
+    }).collect();
+    let mut out = egui::ColorImage::new([wide, wide], out);
+    // (the black picture isn't quite black behind: what's clear is clear)
+    for p in &mut out.pixels { if p.a() < 10 { *p = Color32::TRANSPARENT } }
+    Some(out)
+}
+
 /// The country round her from above, painted a piece at a time on a thread of its own.
 #[derive(Default)]
 pub struct Chart {
@@ -234,6 +250,17 @@ const ICONS: &[(&str, &str)] = &[
     ("moon", "M20 14.5 C18 19 14 21 11 20.4 C6 19.6 3 16 3 11.5 C3 8 6 4.4 10 3.6 C8.6 8 11 14.6 20 14.5 M17 4 L17 7 M15.5 5.5 L18.5 5.5"),
     ("potion", "M9.5 3 L14.5 3 M10.5 3 L10.5 8 L6 16.5 C5 19 6.5 21 8.7 21 L15.3 21 C17.5 21 19 19 18 16.5 L13.5 8 L13.5 3 M7.5 15 L16.5 15"),
     ("torch", "M12 21 L12 12 M9 12 L15 12 L14 15 L10 15 L9 12 M12 11 C9 9 10 6 12 3 C14 6 15 9 12 11"),
+    ("shield", "M12 3 C15 5 18 5.5 20 5.5 L20 11 C20 16 16 19.5 12 21 C8 19.5 4 16 4 11 L4 5.5 C6 5.5 9 5 12 3"),
+    ("helm", "M5 19 L5 12 C5 8 8 5 12 5 C16 5 19 8 19 12 L19 19 L15 19 L15 14 L13 14 L13 12 L11 12 L11 14 L9 14 L9 19 L5 19 M12 5 L12 2"),
+    ("chest", "M7 4 L10 6 L14 6 L17 4 L21 7 L19 11 L19 20 L5 20 L5 11 L3 7 L7 4 M12 7 L12 20"),
+    ("legs", "M7 3 L17 3 L18 21 L14 21 L12 10 L10 21 L6 21 L7 3"),
+    ("boots", "M8 3 L13 3 L13 13 L19 16 C20 16.5 20 18 20 20 L7 20 C6 14 8 11 8 3 M8 8 L13 8"),
+    ("glove", "M8 21 L8 15 L5 11 L6.5 9.5 L9 12 L9 4.5 C9 3 11.6 3 11.6 4.5 L11.6 10 L11.6 3.5 C11.6 2 14.2 2 14.2 3.5 L14.2 10 L14.2 4.5 C14.2 3 16.8 3 16.8 4.5 L16.8 15 L15.8 21 L8 21"),
+    ("neck", "M5 3 C5 10 8 14 12 15 C16 14 19 10 19 3 M12 15 L9.5 18 L12 22 L14.5 18 L12 15"),
+    ("cloak", "M9 3 L15 3 L20 20 C17 21.5 15 20.5 12 20.5 C9 20.5 7 21.5 4 20 L9 3 M9 3 C10 6 14 6 15 3"),
+    ("ring", "O12 15 6 0 6.2832 M9.5 6 L14.5 6 L12 9 L9.5 6 L11 3 L13 3 L14.5 6"),
+    ("bread", "M4 13 C4 9 8 7 12 7 C16 7 20 9 20 13 C20 14 19 15 18 15 L18 18 L6 18 L6 15 C5 15 4 14 4 13 M9 10 L10 12 M13 9.5 L14 11.5"),
+    ("gem", "M7 4 L17 4 L21 9 L12 20 L3 9 L7 4 M3 9 L21 9 M9 9 L12 20 L15 9 L12 4 L9 9"),
     ("paper", "M6 3 L18 3 L18 21 L9 21 C7 21 6 20 6 18 L6 3 M9 8 L15 8 M9 12 L15 12 M6 17 L14 17"),
     ("book", "M12 6 C10 4 7 3.6 4 4.5 L4 18.5 C7 17.6 10 18 12 20 C14 18 17 17.6 20 18.5 L20 4.5 C17 3.6 14 4 12 6 L12 20"),
     ("check", "M5 12.5 L10 17.5 L19 7"),
@@ -585,12 +612,21 @@ pub struct Life {
     pub quests: std::collections::BTreeMap<String, crate::quests::Taken>,
     #[serde(default)]
     pub follows: Option<String>,
+    /// Everything else she carries, what she's wearing with it.
+    #[serde(default = "first_things")]
+    pub bag: Vec<crate::things::Thing>,
+}
+
+/// What she sets out with: her coat, her blade, some bread.
+fn first_things() -> Vec<crate::things::Thing> {
+    use crate::things::{Thing, FIRST_BLADE, OWN};
+    vec![Thing { on: true, ..Thing::new(OWN, 2) }, Thing { on: true, ..Thing::new(FIRST_BLADE, 2) }, Thing { n: 2, ..Thing::new("bread", 0) }]
 }
 
 fn three() -> u32 { 3 }
 
 impl Default for Life {
-    fn default() -> Life { Life { learned: 0, crowns: None, potions: 3, torches: 3, quests: Default::default(), follows: None } }
+    fn default() -> Life { Life { learned: 0, crowns: None, potions: 3, torches: 3, quests: Default::default(), follows: None, bag: first_things() } }
 }
 
 /// All that's been learned by the time a level's reached.

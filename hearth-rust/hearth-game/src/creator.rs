@@ -1453,6 +1453,8 @@ pub struct Hero {
     /// How much she holds her left hand up before her, as with a torch (0 to 1), and where that hand was drawn.
     pub carries: f32,
     left: Option<(usize, Vec3, Mat4)>,
+    /// Her left elbow as it was drawn.
+    elbow: Option<Mat4>,
 }
 
 /// Fighting from far off: a bow held in the right hand and drawn with the left, or a staff raised to cast.
@@ -1718,7 +1720,7 @@ impl Hero {
         let world = crate::vrm::world_matrices(&live.file, &live.rest);
         let hand = live.file.humanoid.iter().find(|(b, _)| b == "rightHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
         let left = live.file.humanoid.iter().find(|(b, _)| b == "leftHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
-        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, head_at: None, sits_up: false, shambles: 0.0, shoots: None, aims: 0.0, drawn: 0.0, bulky: false, carries: 0.0, left })
+        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, head_at: None, sits_up: false, shambles: 0.0, shoots: None, aims: 0.0, drawn: 0.0, bulky: false, carries: 0.0, left, elbow: None })
     }
 
     /// Someone else who looks the same, moving on their own (one more person in a crowd: nothing new on the
@@ -1936,6 +1938,7 @@ impl Hero {
         self.chest_at = live.chest.map(|n| now[n].w_axis.truncate());
         self.head_at = live.file.humanoid.iter().find(|(b, _)| b == "head").map(|(_, n)| (now[*n].w_axis.truncate(), (now[*n] * crate::vrm::world_matrices(&live.file, &live.rest)[*n].inverse()).to_scale_rotation_translation().1));
         self.hips_at = live.hips.map(|n| now[n].w_axis.truncate());
+        self.elbow = live.file.humanoid.iter().find(|(b, _)| b == "leftLowerArm").map(|(_, n)| now[*n]);
         if let Some((n, _, to)) = &mut self.left {
             *to = now[*n];
         }
@@ -1968,6 +1971,13 @@ impl Hero {
         Ok(())
     }
 
+    /// The same moves worked out for a model that isn't on the graphics card yet (on any thread).
+    pub fn moves_for(file: &ModelFile, files: &[impl AsRef<Path>]) -> Result<crate::moves::Moves, String> {
+        let rest: Vec<Quat> = file.nodes.iter().map(|n| n.rotation).collect();
+        let hand = file.humanoid.iter().find(|(b, _)| b == "rightHand").map(|(_, n)| crate::vrm::world_matrices(file, &rest)[*n].w_axis.truncate()).unwrap_or(Vec3::ZERO);
+        crate::moves::Moves::load(files, file, &rest, hand + Vec3::Z * 0.75)
+    }
+
     /// The blade she holds, from near the guard to its point, as she stands at `at` facing `yaw`.
     pub fn blade(&self, at: Vec3, yaw: f32) -> Option<(Vec3, Vec3)> {
         let (_, palm, to) = self.hand.filter(|_| self.blade > 0.1)?;
@@ -1979,6 +1989,40 @@ impl Hero {
     pub fn left_hand(&self, at: Vec3, yaw: f32) -> Option<Vec3> {
         let to = self.left?.2;
         Some((Mat4::from_translation(at) * Mat4::from_rotation_z(yaw + std::f32::consts::FRAC_PI_2) * self.built.upright).transform_point3(to.w_axis.truncate()))
+    }
+
+    /// From the model's space to the world's, standing there.
+    pub fn standing(&self, at: Vec3, yaw: f32) -> Mat4 {
+        Mat4::from_translation(at) * Mat4::from_rotation_z(yaw + std::f32::consts::FRAC_PI_2) * self.built.upright
+    }
+
+    /// Her right hand at rest and as it is now (in the model).
+    pub fn right_hand(&self) -> Option<(Mat4, Mat4)> {
+        let (n, _, to) = self.hand?;
+        let live = self.built.live.as_ref()?;
+        let rest = crate::vrm::world_matrices(&live.file, &live.rest)[n];
+        Some((rest, to * rest))
+    }
+
+    /// Her left elbow and wrist at rest, and the elbow as it is now.
+    pub fn left_forearm(&self) -> Option<(Mat4, Mat4, Mat4)> {
+        let live = self.built.live.as_ref()?;
+        let bone = |b: &str| live.file.humanoid.iter().find(|(n, _)| n == b).map(|(_, n)| *n);
+        let rest = crate::vrm::world_matrices(&live.file, &live.rest);
+        Some((rest[bone("leftLowerArm")?], rest[bone("leftHand")?], self.elbow?))
+    }
+
+    /// How far a blade held now reaches past her hand (metres).
+    pub fn reaches(&mut self, blade: f32) { self.blade = blade }
+
+    pub fn each_part(&mut self, mut change: impl FnMut(&str, &mut Material)) {
+        for ((_, m, _), n) in self.built.parts.iter_mut().zip(&self.built.names) { change(n, m) }
+    }
+
+    /// Off the graphics card.
+    pub fn leave(self, r: &mut Renderer) {
+        for m in &self.built.gpu.0 { r.remove_mesh(*m) }
+        for t in &self.built.gpu.1 { r.remove_texture(*t) }
     }
 
     /// Where the middle of her face is, standing there, and which way it looks.

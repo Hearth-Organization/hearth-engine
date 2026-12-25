@@ -264,6 +264,11 @@ pub(crate) fn numbered(name: &str) -> Option<(&'static str, Carry, u32)> {
 
 const GEMS: &[Stuff] = &[Stuff::Gem(0), Stuff::Gem(1), Stuff::Gem(2), Stuff::Gem(3), Stuff::Gem(4)];
 
+/// How fine a weapon's made (0 to 1): under 0.35 plain iron, over 0.80 a treasure's metal.
+pub fn fineness(name: &str) -> f32 {
+    numbered(name).map_or(0.0, |(kind, _, n)| Pick::new(kind, n).unit())
+}
+
 /// A weapon by its name ("swords12"). `sheathed`: in its scabbard, for one that has one.
 pub fn weapon(name: &str, sheathed: bool) -> Garment {
     let mut g = Garment::default();

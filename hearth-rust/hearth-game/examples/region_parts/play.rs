@@ -358,6 +358,8 @@ struct Play {
     posed: bool,
     /// Her moves' waits, what's come over her; what her weapon does best; and a torch's handle and head.
     kit: crate::arms::Kit,
+    /// The bag's screen, and what she's holding and wearing out of it.
+    pack: Pack,
     edge: crate::arms::Edge,
     torch: Option<[(MeshId, Material); 2]>,
     /// Whom she's talking to, and everything that's asked of anybody.
@@ -366,6 +368,70 @@ struct Play {
     quests: Vec<crate::quests::Quest>,
     booking: Option<crate::voyage::Craft>,
     outside: Option<crate::voyage::Outside>,
+}
+
+/// The bag: its screen (which filter, which thing, how far down), its pictures, and what's in her hands and on her back.
+struct Pack {
+    open: bool,
+    filter: usize,
+    on: usize,
+    first: usize,
+    compare: bool,
+    /// About to drop this for good (asked once).
+    sure: Option<usize>,
+    says: (String, f32),
+    did: crate::bag::Did,
+    /// Designs that want a picture, those that have one, and pictures just taken.
+    want: Vec<String>,
+    had: HashSet<String>,
+    fresh: Vec<(String, egui::ColorImage)>,
+    camera: Option<Entity>,
+    /// What's in each hand: its design and, once it's on the card, itself.
+    hands: [(String, Option<hearth_game::gear::Held>); 2],
+    /// The clothes she's drawn in, and those being cut (on a thread).
+    wears: String,
+    cutting: Option<(String, Receiver<Result<(hearth_assets::ModelFile, hearth_game::moves::Moves), String>>)>,
+    /// What she had before, kept on the card till no frame still being drawn wants it (frames left).
+    old: Vec<(u8, Result<hearth_game::gear::Held, Hero>)>,
+    character: Option<hearth_game::creator::Character>,
+    skins: Vec<String>,
+    /// Swings that have hit (for the sixth), and things just picked up: which, and how long ago.
+    hits: u32,
+    got: Vec<(String, u8, f32)>,
+}
+
+impl Pack {
+    fn new() -> Pack {
+        let read = |k: &str| std::env::var(k).ok().and_then(|f| std::fs::read_to_string(f).ok());
+        let character = read("HERO").and_then(|s| serde_json::from_str(&s).ok());
+        let skins = read("PEOPLE").and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| Some(v["kinds"].as_array()?.iter().find(|k| k["man"] == false)?["skins"].as_array()?.iter().filter_map(|s| s.as_str().map(str::to_string)).collect())).unwrap_or_default();
+        Pack { open: false, filter: 0, on: 0, first: 0, compare: false, sure: None, says: (String::new(), 9.0), did: Default::default(), want: Vec::new(), had: HashSet::new(), fresh: Vec::new(), camera: None, hands: [("?".into(), None), (String::new(), None)], wears: ";own".into(), cutting: None, old: Vec::new(), character, skins, hits: 0, got: Vec::new() }
+    }
+
+    fn tell(&mut self, s: impl Into<String>) { self.says = (s.into(), 0.0) }
+}
+
+/// What her clothes are cut under: the names, and whether they go over her own coat. (She's never without: a shirt, trousers and shoes
+/// where nothing's worn.)
+fn cut_names(bag: &[crate::things::Thing]) -> (Vec<String>, bool) {
+    use crate::things::{Spot, OWN};
+    use hearth_game::gear::{cut_as, is_gown};
+    let on = |s: Spot| bag.iter().find(|t| t.on && t.spot() == Some(s)).map(|t| t.design.clone());
+    let mut names: Vec<String> = [Spot::Head, Spot::Hands, Spot::Back].into_iter().filter_map(on).flat_map(|d| cut_as(&d)).collect();
+    let body = on(Spot::Body);
+    if body.as_deref() == Some(OWN) { return (names, true) }
+    let body = body.unwrap_or("linenshirt".into());
+    let feet = on(Spot::Feet).unwrap_or("ankleboots".into());
+    if !is_gown(&body) {
+        let legs = on(Spot::Legs).unwrap_or("trousers".into());
+        let numbered = |d: &str| d.ends_with(|c: char| c.is_ascii_digit());
+        let high = hearth_charmaker::garments::item(&feet).is_some_and(|i| i.covers.contains(&"shin"));
+        let skirt = legs.starts_with("skirts");
+        for b in cut_as(&body) { names.push(if skirt && numbered(&b) && ["tunics", "shirt", "jackets", "wraps"].iter().any(|k| b.starts_with(k)) { b + "t" } else { b }) }
+        names.push(if high && legs.starts_with("pants") { legs + "t" } else { legs });
+    } else { names.push(body) }
+    names.push(feet);
+    (names, false)
 }
 
 /// What the monsters shout in a fight: how long till another may, how many have been, how many have fallen in it, since when nobody's been
@@ -406,7 +472,40 @@ fn end_talk(w: &mut World, _: Entity) {
 }
 
 impl Play {
-    fn busy(&self) -> bool { self.menu || self.talks.is_some() }
+    fn busy(&self) -> bool { self.menu || self.talks.is_some() || self.pack.open }
+
+    fn holds(&self) -> Option<&crate::things::Thing> { self.life.0.bag.iter().find(|t| t.on && t.spot() == Some(crate::things::Spot::Main)) }
+    fn gift(&self) -> Option<crate::things::Gift> { self.holds().and_then(|t| t.gift()) }
+    fn has_on(&self, id: &str) -> bool { self.life.0.bag.iter().any(|t| t.on && t.design == id) }
+    fn sum(&self) -> crate::things::Sum { crate::things::sum(&self.life.0.bag, self.life.0.potions, self.life.0.torches) }
+
+    /// Something for her bag.
+    fn gain(&mut self, t: crate::things::Thing) {
+        self.pack.got.push((t.name(), t.grade, 0.0));
+        let same = self.life.0.bag.iter_mut().find(|o| o.is_food() && o.design == t.design);
+        match same { Some(o) => o.n += t.n, None => self.life.0.bag.push(t) }
+        self.life.1 = true;
+    }
+
+    fn cells(&self) -> Vec<crate::bag::Cell> { crate::bag::cells(&self.life.0.bag, self.life.0.potions, self.life.0.torches, self.pack.filter) }
+
+    /// Puts on (or takes off) the `k`th thing in the bag. Why not, when it can't be.
+    fn put_on(bag: &mut [crate::things::Thing], k: usize) -> Result<(), &'static str> {
+        use crate::things::{Spot, OWN};
+        let t = bag[k].clone();
+        let Some(spot) = t.spot() else { return Err("That isn't something to wear") };
+        if t.on { bag[k].on = false; return Ok(()) }
+        let worn = |f: &dyn Fn(&crate::things::Thing) -> bool| bag.iter().any(|t| t.on && f(t));
+        if matches!(spot, Spot::Legs | Spot::Feet) && worn(&|t| t.design == OWN) { return Err("Her coat's all one outfit: put something else on first") }
+        if spot == Spot::Legs && worn(&|t| t.spot() == Some(Spot::Body) && hearth_game::gear::is_gown(&t.design)) { return Err("Not under a gown") }
+        if spot == Spot::Off && worn(&|t| t.two_handed()) { return Err("That weapon takes both hands") }
+        for o in bag.iter_mut() {
+            let gone = o.spot() == Some(spot) || t.two_handed() && o.spot() == Some(Spot::Off) || t.design == OWN && matches!(o.spot(), Some(Spot::Legs | Spot::Feet)) || spot == Spot::Body && hearth_game::gear::is_gown(&t.design) && o.spot() == Some(Spot::Legs);
+            if gone { o.on = false }
+        }
+        bag[k].on = true;
+        Ok(())
+    }
 
     /// Learns by doing; a level reached is shown.
     fn learn(&mut self, much: u32) {
@@ -837,6 +936,16 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
             i.bind(&format!("move {}", k + 1), Control::Key(key));
             i.bind(&format!("pad move {}", k + 1), Control::Pad(pad));
         }
+        for (what, a, b, pad) in [("say left", Code::KeyA, Code::ArrowLeft, PadButton::Left), ("say right", Code::KeyD, Code::ArrowRight, PadButton::Right), ("bag", Code::KeyI, Code::KeyB, PadButton::Select)] {
+            i.bind(what, Control::Key(a));
+            i.bind(what, Control::Key(b));
+            i.bind(what, Control::Pad(pad));
+        }
+        i.bind("compare", Control::Key(Code::KeyF));
+        i.bind("compare", Control::Pad(PadButton::North));
+        i.bind("drop", Control::Key(Code::KeyX));
+        i.bind("drop", Control::Pad(PadButton::East));
+        for (k, key) in [Code::Digit1, Code::Digit2, Code::Digit3, Code::Digit4, Code::Digit5, Code::Digit6, Code::Digit7].into_iter().enumerate() { i.bind(&format!("filter {}", k + 1), Control::Key(key)) }
         for (what, a, b, pad) in [("say up", Code::KeyW, Code::ArrowUp, PadButton::Up), ("say down", Code::KeyS, Code::ArrowDown, PadButton::Down)] {
             i.bind(what, Control::Key(a));
             i.bind(what, Control::Key(b));
@@ -885,6 +994,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
     w.insert_resource(WholeScene(scene));
     let life = crate::hud::Life::read();
     let edge = std::env::var("HERO").ok().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["held"].as_str().map(|h| crate::arms::Edge::of(h.rsplit('/').nth(1).unwrap_or(h)))).unwrap_or(crate::arms::Edge::Cuts);
+    let pack = Pack::new();
     let called = std::env::var("HERO").ok().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["name"].as_str().map(str::to_string)).filter(|n| !n.is_empty()).unwrap_or("Hero".into());
     // (her own crowns, unless she's only just come over from the square before with them)
     let purse = if trip.paid { trip.purse } else { life.crowns.unwrap_or(trip.purse) };
@@ -894,7 +1004,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
         let land = std::fs::read_to_string(&trip.file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["continent"].as_str().map(str::to_string)).unwrap_or_default();
         crate::talk::Talk::read(&regions.join("voices/lines.json"), &land, &stem)
     };
-    w.insert_resource(Play { called, vigor: (1.0, 9.0, false), life: (life, false, 0.0), rose: (0, 99.0), chart: Default::default(), photos: [None, None], posed: false, kit: crate::arms::Kit::new(), edge, torch: None, talks: None, shouts: Shouts::default(), quests: crate::quests::all(), booking: None, outside: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, sea: crate::sea::Sea::new(), inside: None, knock, helm: false });
+    w.insert_resource(Play { called, vigor: (1.0, 9.0, false), life: (life, false, 0.0), rose: (0, 99.0), chart: Default::default(), photos: [None, None], posed: false, kit: crate::arms::Kit::new(), pack, edge, torch: None, talks: None, shouts: Shouts::default(), quests: crate::quests::all(), booking: None, outside: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, sea: crate::sea::Sea::new(), inside: None, knock, helm: false });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -927,7 +1037,10 @@ fn system(w: &mut World) {
     let mut boats = boat.as_ref().is_some_and(|b| b.aboard);
     let (mut mx, mut my, sprint, slow, jump, menu) = w.resource::<Input>().map(|i| (i.axis("move_x"), i.axis("move_y"), i.held("sprint"), i.held("crouch") && !i.held("moves"), i.pressed("jump") && !i.held("moves"), i.pressed("menu"))).unwrap_or_default();
     let jump = jump && !boats;
-    if menu && p.talks.is_some() {
+    if menu && p.pack.open {
+        p.pack.open = false;
+        end_talk(w, p.seen);
+    } else if menu && p.talks.is_some() {
         p.talks = None;
         end_talk(w, p.seen);
     } else if menu {
@@ -1016,19 +1129,21 @@ fn system(w: &mut World) {
             hearth_audio::events::play_later(w, &format!("from:22:{:.3}:{}", take.pitch, take.file.display()), mouth);
         }
     }
+    bag_open(&mut p, w, dt, boats);
     // her own moves, a potion, a torch
     let asked = w.resource::<Input>().and_then(|i| (1..=hearth_game::moves::SKILLS).find(|k| i.pressed(&format!("move {k}")) || i.held("moves") && i.pressed(&format!("pad move {k}")))).map(|k| k - 1);
     let (potion, torch) = w.resource::<Input>().map(|i| (i.pressed("potion"), i.pressed("torch"))).unwrap_or_default();
     let able = !p.busy() && p.fight.down.is_none();
     if let Some(k) = asked.filter(|_| able) {
         let s = &crate::arms::SKILL[k];
+        let light = if p.gift() == Some(crate::things::Gift::Light) { 0.5 } else { 1.0 };
         if boats || p.herd.ridden.is_some() { p.kit.refuse("Not while riding or sailing") }
         else if p.swim.on { p.kit.refuse("Not in deep water") }
         else if p.kit.waits[k] > 0.0 { p.kit.refuse("Not ready yet") }
-        else if p.vigor.0 < s.breath { p.kit.refuse("Too out of breath") }
+        else if p.vigor.0 < s.breath * light { p.kit.refuse("Too out of breath") }
         else if p.hero.acting.as_mut().unwrap().skill(k) {
             p.kit.waits[k] = s.wait;
-            (p.vigor.0, p.vigor.1) = (p.vigor.0 - s.breath, 0.0);
+            (p.vigor.0, p.vigor.1) = (p.vigor.0 - s.breath * light, 0.0);
             if my.abs() + mx.abs() > 0.05 {
                 let turned = w.query::<Orbit>().next().map_or(0.0, |(_, o)| o.yaw.to_radians());
                 let (sin, cos) = turned.sin_cos();
@@ -1075,6 +1190,7 @@ fn system(w: &mut World) {
             p.found = (gold, 0.0);
             // (and something useful, more often than not)
             match crate::people::rnd(p.frames as usize, 31) { q if q < 0.40 => p.life.0.potions += 1, q if q < 0.70 => p.life.0.torches += 1, _ => {} }
+            p.gain(crate::things::find(p.frames as u32 ^ 0x5EED, 0.45));
             p.life.1 = true;
         }
     } else if let Some(to) = (match &p.place { Place::Under(b) => b.ladder(p.at).map(|l| l.0), _ => None }).filter(|_| use_it && !p.busy()) {
@@ -1278,12 +1394,13 @@ fn system(w: &mut World) {
     let (walk, run) = if !rides { (walk, run) } else if p.swim.on { (1.4, 1.9) } else { (step, trot * 1.15) };
     // (running flat out and dodging take breath; spent, she only runs till she has a third of it back)
     p.vigor.1 += dt;
+    let all = p.sum();
     p.vigor.2 = p.vigor.0 <= 0.01 || p.vigor.2 && p.vigor.0 < 0.34;
     let sprint = sprint && (rides || !p.vigor.2);
     if sprint && !rides && !boats && push >= 0.55 && p.speed > 1.0 {
         (p.vigor.0, p.vigor.1) = ((p.vigor.0 - dt * 0.075).max(0.0), 0.0);
     } else if p.vigor.1 > 0.7 {
-        p.vigor.0 = (p.vigor.0 + dt * 0.22 * p.kit.breath()).min(1.0);
+        p.vigor.0 = (p.vigor.0 + dt * 0.22 * p.kit.breath() * all.breath).min(1.0);
     }
     let top = if push < 0.05 {
         0.0
@@ -1294,7 +1411,7 @@ fn system(w: &mut World) {
     } else {
         run
     };
-    let top = if rides { if p.ride.on < 1.0 || p.ride.off { 0.0 } else { top } } else if free { top * p.kit.pace() } else { 0.0 };
+    let top = if rides { if p.ride.on < 1.0 || p.ride.off { 0.0 } else { top } } else if free { top * p.kit.pace() * all.pace } else { 0.0 };
     p.speed += (top - p.speed) * (1.0 - (-dt * match (rides, top > p.speed) { (false, true) => 7.0, (false, false) => 11.0, (true, true) => 1.7, (true, false) => 2.6 }).exp());
     let before = p.yaw;
     // striking, she turns to whichever monster is nearest
@@ -1462,7 +1579,7 @@ fn system(w: &mut World) {
     p.fight.step(dt);
     // what's come over her: a potion mends, fire and poison hurt
     if !p.busy() {
-        let more = p.kit.step(dt, p.swim.on) * WHOLE;
+        let more = (p.kit.step(dt, p.swim.on) + if p.fight.down.is_none() { all.heals * dt } else { 0.0 }) * WHOLE;
         if p.fight.down.is_none() {
             p.fight.health = (p.fight.health + more).min(WHOLE);
             if p.fight.health <= 0.0 {
@@ -1520,14 +1637,29 @@ fn system(w: &mut World) {
         p.fight.heard.push((now, if k == 2 { "great swing" } else { "swing" }));
         let own = k.checked_sub(hearth_game::moves::BLOWS);
         let (reach, half, harm) = own.map_or_else(|| BLOWS[k], |s| { let s = &crate::arms::SKILL[s]; (s.reach, s.half, s.harm) });
-        let k = if own.is_some_and(|s| s >= 2) { 2 } else { k.min(1) };
+        let k = match own { Some(s) => if s >= 2 { 2 } else { 1 }, None => k };
         if own == Some(3) { p.fight.ring(from_ground(p.at), reach) }
-        let harm = harm * (1.0 + 0.03 * (p.life.0.level() - 1) as f32);
+        let harm = harm * (1.0 + 0.03 * (p.life.0.level() - 1) as f32) * all.harm;
+        // (what's in her hand: how far it reaches, and what the great ones do)
+        let (reach, gift) = ((reach + p.holds().map_or(-0.6, |t| t.reach())).max(1.2), p.gift());
+        use crate::things::Gift;
+        let harm = harm * if gift == Some(Gift::Cornered) { 1.0 + 0.5 * (1.0 - p.fight.health / WHOLE) } else { 1.0 };
+        let harm = harm * if gift == Some(Gift::Keen) && p.pack.hits % 6 == 5 { 2.0 } else { 1.0 };
+        let harm = harm * if p.has_on("charm-turnip") && crate::people::rnd(p.frames as usize, 61) < 0.05 { 10.0 } else { 1.0 };
         let from = p.at;
         // (from the saddle: to either side, and harder the faster she's going)
         let (reach, half, harm) = if rides { (reach + 0.9, 2.3, (harm * (1.0 + p.speed * 0.08)).round()) } else { (reach, half, harm) };
         let mut struck = p.folk.horde.strike(from, p.yaw, reach, half, harm, p.edge);
         struck.extend(p.herd.strike(from, p.yaw, reach, half, harm));
+        if !struck.is_empty() {
+            p.pack.hits += 1;
+            if gift == Some(Gift::Bursts) && k == 2 && own.is_none() {
+                p.fight.ring(from_ground(from + Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0) * 1.2), 3.2);
+                struck.extend(p.folk.horde.strike(from, p.yaw, 3.4, std::f32::consts::PI, harm * 0.45, p.edge));
+            }
+            if gift == Some(Gift::Drinks) { p.fight.health = (p.fight.health + 1.6 * struck.len() as f32).min(WHOLE) }
+            if gift == Some(Gift::Wind) && struck.iter().any(|b| b.fell) { p.vigor.0 = (p.vigor.0 + 0.4).min(1.0) }
+        }
         for b in struck {
             p.fight.hold = if k == 2 || b.fell { 0.10 } else { 0.055 };
             p.fight.burst(b.at, from, if b.fell { 46 } else { 20 }, if k == 2 { 7.5 } else { 5.0 });
@@ -1536,6 +1668,9 @@ fn system(w: &mut World) {
             if b.fell {
                 p.learn(crate::hud::teaches(b.stage));
                 p.fell(&b.name);
+                // (now and then it had something on it)
+                let luck = crate::people::rnd(p.frames as usize + p.fight.beaten as usize * 31, 93);
+                if luck < 0.22 { p.gain(crate::things::find(p.frames as u32 ^ (p.fight.beaten << 9), (b.stage as f32 / 16.0).min(1.0))) } else if luck < 0.32 { p.gain(crate::things::Thing::new("bread", 0)) }
                 p.shouts.fallen += 1;
                 // (some have a last word)
                 if crate::people::rnd(p.frames as usize, 91) < 0.6 && p.shouts.now.as_ref().is_none_or(|s| s.2 > 1.0) { dying = Some((b.name.clone(), b.at)) }
@@ -1549,7 +1684,7 @@ fn system(w: &mut World) {
         if p.hero.acting.as_ref().unwrap().safe() || p.fight.down.is_some() || p.fight.hurt < 0.45 {
             continue;
         }
-        let harm = b.harm.round();
+        let harm = (b.harm * crate::things::through(all.defense)).round().max(1.0);
         p.fight.health -= harm;
         p.fight.hurt = 0.0;
         p.fight.heard.push((now, "bitten"));
@@ -1599,9 +1734,16 @@ fn system(w: &mut World) {
     // (her blade's put by while she sails)
     if boats {
         still.clear();
+    }
+    // (what's in her hands is drawn by itself, so it can be changed)
+    if boats || p.pack.hands[0].1.is_some() || !p.life.0.bag.iter().any(|t| t.on && t.design == crate::things::FIRST_BLADE) {
         let mut held = p.hero.part_names().map(|(_, n)| n.starts_with("held_"));
         skinned.retain(|_| !held.next().unwrap_or(false));
     }
+    if !boats {
+        if let Some(h) = &p.pack.hands[0].1 { if let Some(at) = p.hero.in_hand(hero_at, hero_yaw, h.grip) { h.draw(at, &mut still) } }
+    }
+    if let Some(h) = &p.pack.hands[1].1 { if let Some(at) = p.hero.on_arm(hero_at, hero_yaw) { h.draw(at, &mut still) } }
     if let Some(b) = boat.as_ref().filter(|_| p.inside.is_none()) {
         b.draw(w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0), &mut still);
     }
@@ -1787,6 +1929,9 @@ fn system(w: &mut World) {
                 s.0.instanced.extend(g.homes.copies.iter().filter(|c| c.near(at, 26.0)).map(|c| c.drawn.clone()));
             }
         }
+    }
+    if p.kits_out() {
+        if let Some(jobs) = w.resource_mut::<RendererJobs>() { jobs.0.push(Box::new(kit_out)) }
     }
     if p.knock.is_some() || !p.posed && p.frames > 40 && !boats {
         if let Some(jobs) = w.resource_mut::<RendererJobs>() {
@@ -2112,6 +2257,19 @@ fn play_shown(ctx: &egui::Context, w: &mut World) {
     p.chart = chart;
 }
 
+/// Things just picked up, down the left.
+fn got_shown(ctx: &egui::Context, w: &World) {
+    let Some(p) = w.resource::<Play>() else { return };
+    let (rect, k) = (ctx.content_rect(), crate::hud::scale(ctx.content_rect()));
+    let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("got")));
+    for (n, (name, grade, ago)) in p.pack.got.iter().rev().take(5).enumerate() {
+        let a = (ago / 0.2).min(1.0) * ((4.0 - ago) / 0.7).clamp(0.0, 1.0);
+        let at = rect.left_center() + egui::vec2((68.0 - 30.0 * (1.0 - (ago / 0.2).min(1.0))) * k, (-60.0 + 40.0 * n as f32) * k);
+        let r = crate::hud::text(&paint, at, egui::Align2::LEFT_CENTER, "+ ", crate::hud::strong(27.0 * k), crate::hud::GOLD.gamma_multiply(a));
+        crate::hud::text(&paint, egui::pos2(r.right(), at.y), egui::Align2::LEFT_CENTER, name, crate::hud::strong(27.0 * k), crate::bag::grade_color(*grade).gamma_multiply(a));
+    }
+}
+
 /// Crowns just come by.
 fn found_shown(ctx: &egui::Context, w: &World) {
     let Some((gold, ago)) = w.resource::<Play>().map(|p| p.found).filter(|f| f.1 < 3.0) else { return };
@@ -2176,6 +2334,11 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
         found_shown(&ctx, w);
         return;
     }
+    if w.resource::<Play>().is_some_and(|p| p.pack.open) {
+        bag_shown(&ctx, w);
+        return;
+    }
+    got_shown(&ctx, w);
     fight_shown(&ctx, w);
     helm_shown(&ctx, w);
     compass_shown(&ctx, w);
@@ -2239,7 +2402,7 @@ let turn = ((t - p.with.1) / 6.5).max(0.0) as usize;
         let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("controls"))).with_clip_rect(rect);
         let mut paint = paint;
         paint.set_opacity(fade);
-        for (n, line) in ["WASD: run    Shift: sprint    C: walk    Space: jump    E: use, talk, ride    H: whistle for your horse", "Left click: strike    Right click: dodge    1 to 4: her moves    Q: potion    T: torch    Esc: menu"].iter().enumerate() {
+        for (n, line) in ["WASD: run    Shift: sprint    C: walk    Space: jump    E: use, talk, ride    H: whistle for your horse", "Left click: strike    Right click: dodge    1 to 4: her moves    Q: potion    T: torch    I: bag    Esc: menu"].iter().enumerate() {
             crate::hud::keys(&paint, egui::pos2(rect.center().x, rect.top() + (208.0 + 62.0 * n as f32) * k), line, k * 0.86, true);
         }
     }
@@ -2509,6 +2672,28 @@ pub fn test(dir: &std::path::Path) {
                     }
                 }
             }
+        } else if std::env::var("BAG").is_ok() {
+            // BAG=1: a full bag; opened, a great sword taken up, then armour and a cloak put on, then shut and a walk
+            if k == 30 {
+                let p = g.world.resource_mut::<Play>().unwrap();
+                use crate::things::make;
+                for (n, (kind, grade)) in [("greatswords", 4), ("swords", 2), ("sabres", 1), ("axes", 2), ("maces", 0), ("hammers", 3), ("spears", 2), ("tridents", 2), ("glaives", 3), ("staffs", 3), ("daggers", 1), ("rapiers", 0), ("greataxes", 1), ("halberds", 1), ("shields", 2), ("shields", 0), ("cuirass", 3), ("helms", 1), ("tunics", 1), ("cloaks", 3), ("boots", 1), ("pants", 0), ("vambraces", 1), ("robes", 2)].into_iter().enumerate() { p.life.0.bag.push(make(kind, 40 + n as u32, grade)) }
+                p.life.0.bag.extend([crate::things::Thing::new("ring-embers", 3), crate::things::Thing::new("charm-wolf", 2)]);
+            }
+            let put = |g: &mut Game, kinds: &[&str]| { let p = g.world.resource_mut::<Play>().unwrap(); for kind in kinds { if let Some(n) = p.life.0.bag.iter().position(|t| t.design.starts_with(kind)) { Play::put_on(&mut p.life.0.bag, n).expect("on") } } };
+            if k == 420 { put(&mut g, &["cloaks", "ring", "charm"]) }
+            if k == 1440 { let p = g.world.resource_mut::<Play>().unwrap(); p.life.0.bag.retain(|t| !t.design.starts_with("cloaks")); for n in ["cloaks12", "cloaks90"] { p.life.0.bag.push(crate::things::Thing::new(n, 3)) } }
+            if k == 1450 { put(&mut g, &["cloaks12", "own-coat", "daggers"]) }
+            if k == 720 { put(&mut g, &["cuirass", "pants", "boots", "swords", "shields", "vambraces"]) }
+            let i = g.world.resource_mut::<Input>().unwrap();
+            let at = |f: &[i32]| f.iter().any(|f| (*f..*f + 4).contains(&k));
+            i.set(Control::Key(K::KeyI), at(&[120, 1200]));
+            i.set(Control::Key(K::KeyD), at(&[200]));
+            i.set(Control::Key(K::KeyE), at(&[330]));
+            i.set(Control::Key(K::KeyF), at(&[560]));
+            i.set(Control::Key(K::KeyS), at(&[600]));
+            i.set(Control::Key(K::KeyW), k > 1320 && k < 1500);
+            i.set(Control::Mouse(winit::event::MouseButton::Left), at(&[1560, 1590, 1620]));
         } else if let Ok(name) = std::env::var("TALK") {
             // TALK=name: put down in front of them; asks for work, takes it, leaves; then (the counting done for her) back with the news
             if k == 20 || k == 40 {
@@ -2677,7 +2862,9 @@ fn pose(p: &mut Play, r: &mut Renderer, like: &Scene) {
         }
     }
     let held: Vec<bool> = p.hero.part_names().map(|(_, n)| n.starts_with("held_")).collect();
-    let (all, still) = p.hero.parts(Vec3::ZERO, 0.0);
+    let (all, mut still) = p.hero.parts(Vec3::ZERO, 0.0);
+    if let Some(h) = &p.pack.hands[0].1 { if let Some(at) = p.hero.in_hand(Vec3::ZERO, 0.0, h.grip) { h.draw(at, &mut still) } }
+    let own = p.pack.hands[0].1.is_none();
     let of = |arm: bool| -> Vec<_> { all.iter().zip(&held).filter(|(_, h)| **h == arm).map(|(o, _)| o.clone()).collect() };
     let mut like = Scene { sun: like.sun, post: like.post, ..Scene::default() };
     // (lit from in front of her, whatever the hour)
@@ -2696,8 +2883,221 @@ fn pose(p: &mut Play, r: &mut Renderer, like: &Scene) {
         let far = (tip - hilt).length() * 2.3;
         let mut c = cam(mid + side * far, mid, 28.0);
         c.up = (side.cross(along) * -1.0 + along * 0.32).normalize();
-        p.photos[1] = crate::hud::photo(r, &like, of(true), still, c, [0.032, 0.040, 0.092], 512).map(|q| q.0);
+        p.photos[1] = crate::hud::photo(r, &like, if own { of(true) } else { Vec::new() }, still, c, [0.032, 0.040, 0.092], 512).map(|q| q.0);
     }
+}
+
+impl Play {
+    /// Whether anything of hers wants changing on the graphics card.
+    fn kits_out(&self) -> bool {
+        let k = &self.pack;
+        let hand = |s: crate::things::Spot| self.life.0.bag.iter().find(|t| t.on && t.spot() == Some(s)).map_or("", |t| t.design.as_str());
+        hand(crate::things::Spot::Main) != k.hands[0].0 || hand(crate::things::Spot::Off) != k.hands[1].0 || !k.want.is_empty() || k.cutting.is_some() || !k.old.is_empty() || clothes_key(&self.life.0.bag) != k.wears
+    }
+}
+
+fn clothes_key(bag: &[crate::things::Thing]) -> String {
+    let (n, own) = cut_names(bag);
+    n.join("+") + if own { ";own" } else { ";cut" }
+}
+
+/// Puts what she's chosen in her hands and on her, and takes the bag's pictures, one a frame.
+fn kit_out(w: &mut World, r: &mut Renderer) {
+    use crate::things::{Spot, FIRST_BLADE};
+    use hearth_game::gear::Held;
+    let Some(mut p) = w.remove_resource::<Play>() else { return };
+    for (left, what) in std::mem::take(&mut p.pack.old) {
+        if left > 0 { p.pack.old.push((left - 1, what)) } else { match what { Ok(h) => h.leave(r), Err(h) => h.leave(r) } }
+    }
+    let first = p.pack.character.as_ref().map(|c| c.held.clone()).unwrap_or_default();
+    let spec = |d: &str| if d == FIRST_BLADE { first.clone() } else { d.to_string() };
+    for (k, spot) in [Spot::Main, Spot::Off].into_iter().enumerate() {
+        let want = p.life.0.bag.iter().find(|t| t.on && t.spot() == Some(spot)).cloned();
+        let design = want.as_ref().map(|t| t.design.clone()).unwrap_or_default();
+        if design == p.pack.hands[k].0 { continue }
+        if let Some(old) = p.pack.hands[k].1.take() { p.pack.old.push((4, Ok(old))) }
+        let new = if design.is_empty() || spec(&design).is_empty() { None } else { Held::new(r, &spec(&design)).map_err(|e| eprintln!("{design}: {e}")).ok() };
+        if k == 0 {
+            p.hero.reaches(new.as_ref().map_or(0.0, |h| h.top));
+            p.edge = want.as_ref().map_or(crate::arms::Edge::Crushes, |t| t.edge());
+            if let Some(a) = p.hero.acting.as_mut() { a.haste = want.as_ref().map_or(1.15, |t| t.quick()) }
+            p.posed = false;
+        }
+        p.pack.hands[k] = (design, new);
+    }
+    // clothes: cut on a thread, then put on her all at once
+    let key = clothes_key(&p.life.0.bag);
+    if let Some((of, rx)) = &p.pack.cutting {
+        match rx.try_recv() {
+            Ok(Ok((file, moves))) => {
+                let of = of.clone();
+                if let Some(c) = p.pack.character.clone() {
+                    match hearth_game::creator::Hero::from_fitted(r, file, &c) {
+                        Ok(mut h) => {
+                            let mut a = hearth_game::moves::Acting::new(moves);
+                            a.haste = p.hero.acting.as_ref().map_or(1.0, |a| a.haste);
+                            h.acting = Some(a);
+                            (h.riding, h.carries) = (p.hero.riding, p.hero.carries);
+                            h.reaches(p.pack.hands[0].1.as_ref().map_or(0.0, |h| h.top));
+                            let old = std::mem::replace(&mut p.hero, h);
+                            p.pack.old.push((4, Err(old)));
+                            p.posed = false;
+                        }
+                        Err(e) => eprintln!("her clothes: {e}"),
+                    }
+                }
+                (p.pack.wears, p.pack.cutting) = (of, None);
+            }
+            Ok(Err(e)) => { let of = of.clone(); eprintln!("her clothes: {e}"); p.pack.tell("That can't be put on"); (p.pack.wears, p.pack.cutting) = (of, None) }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => { eprintln!("her clothes: the cutting stopped"); (p.pack.wears, p.pack.cutting) = (of.clone(), None) }
+            Err(_) => {}
+        }
+    } else if key != p.pack.wears {
+        if let Some(c) = p.pack.character.clone() {
+            let (names, own) = cut_names(&p.life.0.bag);
+            let skins = p.pack.skins.clone();
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let t = std::time::Instant::now();
+                let names: Vec<&str> = names.iter().map(|n| n.as_str()).collect();
+                let motion = std::path::PathBuf::from(std::env::var("MOTION").unwrap_or("../motion".into()));
+                let made = hearth_game::creator::Hero::fitted(&c, &names, own, &skins, false).and_then(|f| { let m = hearth_game::creator::Hero::moves_for(&f, &[motion.join("ual1.glb"), motion.join("ual2.glb")])?; Ok((f, m)) });
+                eprintln!("cut {} in {:.1} s", names.join("+"), t.elapsed().as_secs_f32());
+                let _ = tx.send(made);
+            });
+            p.pack.cutting = Some((key, rx));
+        } else { p.pack.wears = key }
+    }
+    // a picture
+    if let Some(d) = p.pack.want.pop() {
+        if let (Ok(h), Some(s)) = (Held::new(r, &spec(&d)), w.resource::<WholeScene>()) {
+            let shield = d.starts_with("shields");
+            let mid = h.grip + Vec3::Y * (h.top + h.low) * 0.5;
+            let long = h.top - h.low;
+            // (a long one runs off the corners, as it's drawn: near enough to see what it is)
+            let shown = if shield { long * 1.10 } else { (long * 0.86).min(1.10) };
+            let mid = if shield || long < 1.3 { mid } else { h.grip + Vec3::Y * (h.top - shown * 0.62) };
+            let mut like = Scene { sun: s.0.sun, ..Scene::default() };
+            if let Some(s) = &mut like.sun { (s.direction, s.color, s.intensity) = (Vec3::new(0.35, -0.55, -0.75).normalize(), [1.0, 0.96, 0.90], 1.9) }
+            let far = shown * 0.5 / (9.0f32).to_radians().tan();
+            let up = if shield { Vec3::Y } else { Quat::from_rotation_z(0.68) * Vec3::Y };
+            let cam = hearth_render::Camera { eye: mid + Vec3::new(0.0, 0.0, far), target: mid, up, fov: 18.0, near: 0.05, far: 60.0, ..s.0.camera };
+            let mut still = Vec::new();
+            h.draw(Mat4::IDENTITY, &mut still);
+            if let Some(img) = crate::hud::cutout(r, &like, still, cam, 220) { p.pack.fresh.push((d.clone(), img)) }
+            h.leave(r);
+        }
+    }
+    w.insert_resource(p);
+}
+
+/// The bag's screen: opened and shut, moved about in, and what's asked of it done.
+fn bag_open(p: &mut Play, w: &mut World, dt: f32, boats: bool) {
+    use crate::bag::Cell;
+    p.pack.says.1 += dt;
+    p.pack.got.iter_mut().for_each(|g| g.2 += dt);
+    p.pack.got.retain(|g| g.2 < 4.0);
+    let i = |n: &str| w.resource::<Input>().is_some_and(|i| i.pressed(n));
+    let (key, up, down, left, right, pick, compare, drop) = (i("bag"), i("say up"), i("say down"), i("say left"), i("say right"), i("interact"), i("compare"), i("drop"));
+    let filter = (0..7).find(|k| i(&format!("filter {}", k + 1)));
+    if key && (p.pack.open || !p.busy()) && p.fight.down.is_none() {
+        if !p.pack.open && (boats || p.herd.ridden.is_some() || p.swim.on) { p.kit.refuse("Not just now: stand on your own feet first"); return }
+        p.pack.open = !p.pack.open;
+        if p.pack.open {
+            let camera = match p.pack.camera { Some(c) => c, None => w.spawn_named("bag camera", Transform::default()) };
+            p.pack.camera = Some(camera);
+            w.insert(camera, View { fov: 34.0, near: 0.08, far: 30_000.0 });
+            if let Some(c) = w.resource_mut::<Cameras>() { c.blend_to(camera, 0.35) }
+            steady(w, true);
+            (p.pack.sure, p.pack.did) = (None, Default::default());
+        } else { end_talk(w, p.seen) }
+        return;
+    }
+    if !p.pack.open { return }
+    if p.fight.hurt < 0.1 || p.fight.down.is_some() { p.pack.open = false; end_talk(w, p.seen); return }
+    // she stands on the left of the picture, seen from in front
+    let ahead = Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0);
+    let clear = w.resource::<hearth_physics::Physics>().and_then(|f| f.ray(p.at + Vec3::Z * 1.3, ahead, 4.9, Some(p.walker))).map_or(4.7, |h| (h.1 - 0.25).clamp(1.5, 4.7));
+    let eye = p.at + ahead * clear + Vec3::Z * 1.60;
+    let fov = 2.0 * (1.44 / clear).atan();
+    let aside = (0.49 * 1.7778 * (fov * 0.5).tan()).atan();
+    let look = (Quat::from_rotation_z(-aside) * -ahead).normalize();
+    if let Some(c) = p.pack.camera {
+        if let Some(t) = w.get_mut::<Transform>(c) { (t.translation, t.rotation) = (eye, hearth_game::cameras::look_rotation(eye, eye + look)) }
+        if let Some(v) = w.get_mut::<View>(c) { v.fov = fov.to_degrees() }
+    }
+    // moved about in
+    let did = std::mem::take(&mut p.pack.did);
+    if let Some(f) = did.filter.or(filter) { (p.pack.filter, p.pack.on, p.pack.first, p.pack.sure) = (f, 0, 0, None) }
+    let cells = p.cells();
+    let was = p.pack.on;
+    let n = cells.len();
+    let mut on = p.pack.on as i32 + right as i32 - left as i32 + 6 * (down as i32 - up as i32);
+    if let Some(o) = did.over.filter(|o| *o < n) { on = o as i32 }
+    if on >= 0 && (on as usize) < n { p.pack.on = on as usize }
+    p.pack.on = p.pack.on.min(n.saturating_sub(1));
+    if p.pack.on != was { p.pack.sure = None }
+    let rows = n.div_ceil(6);
+    p.pack.first = (p.pack.first as i32 + did.wheel).clamp(0, rows.saturating_sub(5) as i32) as usize;
+    if left || right || up || down { p.pack.first = p.pack.first.clamp((p.pack.on / 6).saturating_sub(4), p.pack.on / 6) }
+    if compare { p.pack.compare = !p.pack.compare }
+    if let Some(s) = did.off { if let Some(t) = p.life.0.bag.iter_mut().find(|t| t.on && t.spot() == Some(s)) { t.on = false; p.life.1 = true } }
+    let Some(cell) = cells.get(p.pack.on).copied() else { return };
+    if pick || did.clicked {
+        match cell {
+            Cell::Thing(k) if p.life.0.bag[k].is_food() => {
+                if p.fight.health >= WHOLE { p.pack.tell("You're not hurt") } else {
+                    p.kit.eat();
+                    p.life.0.bag[k].n -= 1;
+                    if p.life.0.bag[k].n == 0 { p.life.0.bag.remove(k); }
+                    p.life.1 = true;
+                    p.pack.tell("That's better");
+                }
+            }
+            Cell::Thing(k) => match Play::put_on(&mut p.life.0.bag, k) { Ok(()) => p.life.1 = true, Err(why) => p.pack.tell(why) },
+            Cell::Potions => if p.fight.health >= WHOLE { p.pack.tell("You're not hurt") } else { p.life.0.potions -= 1; p.life.1 = true; p.kit.drink() },
+            Cell::Torches => if p.kit.torch(&mut p.life.0.torches) { p.life.1 = true },
+        }
+    }
+    if drop {
+        if let Cell::Thing(k) = cell {
+            let t = &p.life.0.bag[k];
+            if t.design == crate::things::OWN || t.design == crate::things::FIRST_BLADE { p.pack.tell("No. That one's yours") }
+            else if (t.grade >= 2 || t.on) && p.pack.sure != Some(k) { p.pack.sure = Some(k); p.pack.tell("Press it again to leave it behind for good") }
+            else {
+                let left = t.name();
+                if t.n > 1 { p.life.0.bag[k].n -= 1 } else { p.life.0.bag.remove(k); }
+                (p.pack.sure, p.life.1) = (None, true);
+                p.pack.tell(format!("Left behind: {left}"));
+            }
+        } else { p.pack.tell("Better to keep those") }
+    }
+    // (pictures it'll want)
+    let shown: Vec<String> = p.life.0.bag.iter().filter(|t| matches!(t.spot(), Some(crate::things::Spot::Main | crate::things::Spot::Off))).map(|t| t.design.clone()).collect();
+    for d in shown { if p.pack.had.insert(d.clone()) { p.pack.want.push(d) } }
+}
+
+/// Draws it, and notes what the pointer did.
+fn bag_shown(ctx: &egui::Context, w: &mut World) {
+    let pad = w.resource::<Input>().is_some_and(|i| i.gamepad);
+    let Some(p) = w.resource_mut::<Play>() else { return };
+    let id = egui::Id::new("neverdeep things");
+    let mut kept = ctx.data(|m| m.get_temp::<crate::bag::Pictures>(id)).unwrap_or_default();
+    for (d, i) in p.pack.fresh.drain(..) { kept.insert(d.clone(), ctx.load_texture(d, i, egui::TextureOptions::LINEAR)); }
+    ctx.data_mut(|m| m.insert_temp(id, kept.clone()));
+    let cells = p.cells();
+    let now = p.sum();
+    let then = match cells.get(p.pack.on) {
+        Some(crate::bag::Cell::Thing(k)) if p.life.0.bag[*k].spot().is_some() && !p.life.0.bag[*k].on => { let mut b = p.life.0.bag.clone(); Play::put_on(&mut b, *k).ok().map(|_| crate::things::sum(&b, p.life.0.potions, p.life.0.torches)) }
+        _ => None,
+    };
+    let says = if p.pack.says.1 < 2.6 { p.pack.says.0.clone() } else if p.pack.cutting.is_some() { "Getting changed\u{2026}".into() } else { String::new() };
+    let d = crate::bag::Shown { bag: &p.life.0.bag, cells: &cells, filter: p.pack.filter, on: p.pack.on, first_row: p.pack.first, compare: p.pack.compare, now: &now, then, crowns: p.purse, counts: (p.life.0.potions, p.life.0.torches), says: &says, pad };
+    let mut did = crate::bag::show(ctx, &d, &kept);
+    // (the pointer picks only when it's moved, so the keys can too)
+    let moved = ctx.input(|i| i.pointer.delta() != egui::Vec2::ZERO);
+    if !moved && !did.clicked { did.over = None }
+    p.pack.did = did;
 }
 
 /// In by the front door she's at, or out by it.

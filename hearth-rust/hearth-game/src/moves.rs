@@ -254,6 +254,8 @@ pub struct Acting {
     /// How far round she's turned in a move of her own (radians), and how high she is over the ground (metres).
     pub spin: f32,
     pub lift: f32,
+    /// How quick her blows are with what's in her hand (1: as made).
+    pub haste: f32,
 }
 
 /// How quick each blow is played: up to its strike, then after.
@@ -266,7 +268,7 @@ impl Acting {
 
     /// Another's moves, done by themselves.
     pub fn sharing(moves: std::sync::Arc<Moves>) -> Acting {
-        Acting { moves, doing: Doing::Going, t: 0.0, again: false, landed: None, from: None, since: 9.0, now: None, phase: 0.0, speed: 0.0, ready: false, swims: false, wet: 0.0, stroke: 0.0, guard: 0.0, idle: 0.0, drive: Vec3::ZERO, spin: 0.0, lift: 0.0 }
+        Acting { moves, doing: Doing::Going, t: 0.0, again: false, landed: None, from: None, since: 9.0, now: None, phase: 0.0, speed: 0.0, ready: false, swims: false, wet: 0.0, stroke: 0.0, guard: 0.0, idle: 0.0, drive: Vec3::ZERO, spin: 0.0, lift: 0.0, haste: 1.0 }
     }
 
     fn begin(&mut self, d: Doing, fade: f32) {
@@ -403,7 +405,7 @@ impl Acting {
             Doing::Going => None,
             Doing::Blow(k) => {
                 let m = self.moves.get(BLOW[k].0);
-                quick = if self.t < m.lands { QUICK[k].0 } else { QUICK[k].1 };
+                quick = if self.t < m.lands { QUICK[k].0 } else { QUICK[k].1 } * self.haste;
                 let to = self.t + dt * quick;
                 if self.t < m.lands && to >= m.lands {
                     self.landed = Some(k);
@@ -421,7 +423,7 @@ impl Acting {
             Doing::Skill(k, i) => {
                 let part = &SKILL[k][i];
                 let m = self.moves.get(BLOW[part.clip].0);
-                quick = if self.t < m.lands { part.quick.0 } else { part.quick.1 };
+                quick = if self.t < m.lands { part.quick.0 } else { part.quick.1 } * self.haste;
                 let to = self.t + dt * quick;
                 if self.t < m.lands && to >= m.lands {
                     self.landed = Some(BLOWS + k);

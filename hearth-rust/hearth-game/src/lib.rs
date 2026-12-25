@@ -14,6 +14,7 @@ pub mod foliage;
 pub mod bestiary;
 pub mod closet;
 pub mod folk;
+pub mod gear;
 pub mod automation;
 pub mod serialize;
 pub mod achievements;

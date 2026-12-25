@@ -34,6 +34,10 @@ mod voyage;
 mod skiff;
 #[path = "region_parts/arms.rs"]
 mod arms;
+#[path = "region_parts/things.rs"]
+mod things;
+#[path = "region_parts/bag.rs"]
+mod bag;
 #[path = "region_parts/quests.rs"]
 mod quests;
 #[path = "region_parts/hud.rs"]

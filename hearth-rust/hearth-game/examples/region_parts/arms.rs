@@ -80,6 +80,7 @@ pub struct Kit {
     pub torch: f32,
     pub lit: bool,
     mending: f32,
+    fed: f32,
     burning: f32,
     poisoned: f32,
     chilled: f32,
@@ -102,6 +103,9 @@ impl Kit {
         self.lit = true;
         true
     }
+
+    /// Something eaten: a sixth of her health back, slowly.
+    pub fn eat(&mut self) { self.fed = 8.0 }
 
     pub fn drink(&mut self) {
         self.mending = POTION.1;
@@ -129,6 +133,7 @@ impl Kit {
         let mut gives = 0.0;
         let mut on = |t: &mut f32, rate: f32| { gives += t.min(dt) * rate; *t = (*t - dt).max(0.0) };
         on(&mut self.mending, POTION.0 / POTION.1);
+        on(&mut self.fed, 0.16 / 8.0);
         on(&mut self.burning, -0.025);
         on(&mut self.poisoned, -0.012);
         on(&mut self.chilled, 0.0);
@@ -144,7 +149,7 @@ impl Kit {
     pub fn breath(&self) -> f32 { if self.numbed > 0.0 { 0.0 } else if self.soaked > 0.0 { 0.75 } else { 1.0 } }
 
     pub fn upon(&self, spent: bool) -> Vec<Upon> {
-        [(self.lit, Upon::Torch), (self.mending > 0.0, Upon::Mending), (self.burning > 0.0, Upon::Burning), (self.poisoned > 0.0, Upon::Poisoned), (self.chilled > 0.0, Upon::Chilled), (self.numbed > 0.0, Upon::Numbed), (self.soaked > 0.0, Upon::Soaked), (spent, Upon::Spent)].into_iter().filter(|u| u.0).map(|u| u.1).collect()
+        [(self.lit, Upon::Torch), (self.mending > 0.0 || self.fed > 0.0, Upon::Mending), (self.burning > 0.0, Upon::Burning), (self.poisoned > 0.0, Upon::Poisoned), (self.chilled > 0.0, Upon::Chilled), (self.numbed > 0.0, Upon::Numbed), (self.soaked > 0.0, Upon::Soaked), (spent, Upon::Spent)].into_iter().filter(|u| u.0).map(|u| u.1).collect()
     }
 
     /// The torch's own light, its flame at `at` (hardly seen by day: 0 night, 1 day).
