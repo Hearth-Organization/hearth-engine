@@ -23,7 +23,7 @@ fn main() {
     let mut at = 0;
     for p in &people {
         let get = |k: &str| p[k].as_str().unwrap_or("").to_string();
-        let sets: Vec<Vec<String>> = p["wear"].as_array().into_iter().flatten().map(|s| s.as_str().unwrap_or("").split('+').map(str::to_string).collect()).collect();
+        let sets: Vec<Vec<String>> = p["wear"].as_array().into_iter().flatten().map(|s| s.as_str().unwrap_or("").split('+').filter(|x| !x.is_empty()).map(str::to_string).collect()).collect();
         let man = p["man"].as_bool().unwrap_or(true);
         let c = Character { base: get("base"), body: get("body"), beast: get("beast"), hair: get("hair"), outfit: get("skins"), ..Default::default() };
         let names: Vec<&str> = sets.iter().flatten().map(|s| s.as_str()).collect();
