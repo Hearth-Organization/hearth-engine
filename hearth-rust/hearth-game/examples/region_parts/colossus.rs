@@ -21,8 +21,8 @@ pub const GATE: usize = usize::MAX;
 pub struct Port {
     pub name: String,
     pub land: String,
-    region: String,
-    at: [f64; 2],
+    pub region: String,
+    pub at: [f64; 2],
 }
 
 /// On the way to one.
@@ -65,7 +65,7 @@ pub struct Colossus {
     pub kept: PathBuf,
 }
 
-fn regions() -> PathBuf {
+pub fn regions() -> PathBuf {
     PathBuf::from(std::env::var("REGIONS").unwrap_or("all".into()))
 }
 
@@ -86,6 +86,32 @@ pub fn ports() -> Vec<Port> {
 fn ball(at: [f64; 2]) -> [f64; 3] {
     let (a, o) = (at[0].to_radians(), at[1].to_radians());
     [a.cos() * o.cos(), a.cos() * o.sin(), a.sin()]
+}
+
+/// The way over the ball of the world from one to the other.
+pub fn miles_between(a: &Port, b: &Port) -> f64 {
+    miles(a.at, b.at)
+}
+
+pub fn miles(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (a, b) = (ball(a), ball(b));
+    (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0).acos() * 3959.0
+}
+
+/// Which land lies under each two-hundredth of the straight way there (none: the sea).
+pub fn over(from: &Port, to: &Port) -> Vec<Option<usize>> {
+    let (a, b) = (ball(from.at), ball(to.at));
+    let turn = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0).acos();
+    let dir = PathBuf::from(std::env::var("PLANET").unwrap_or("planet".into()));
+    let planet = crate::planet::Planet::open(&dir.join("world"), &dir.join("heights.bin")).ok();
+    (0..200).map(|i| {
+        let t = (i as f64 + 0.5) / 200.0;
+        let (p, q) = (((1.0 - t) * turn).sin() / turn.sin().max(1e-9), (t * turn).sin() / turn.sin().max(1e-9));
+        let v = [0, 1, 2].map(|k| a[k] * p + b[k] * q);
+        let w = planet.as_ref()?;
+        let s = w.square_at(v[2].asin().to_degrees(), v[1].atan2(v[0]).to_degrees());
+        w.is_land(s).then_some(s.continent as usize)
+    }).collect()
 }
 
 impl Colossus {
@@ -176,17 +202,10 @@ impl Colossus {
     pub fn set_course(&mut self, to: Port) {
         let all = ports();
         let Some(from) = all.iter().find(|p| p.region == self.here).map(|p| p.at).filter(|_| !self.is_here(&to)) else { return };
-        let (a, b) = (ball(from), ball(to.at));
-        let turn = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0).acos();
-        let dir = PathBuf::from(std::env::var("PLANET").unwrap_or("planet".into()));
-        let planet = crate::planet::Planet::open(&dir.join("world"), &dir.join("heights.bin")).ok();
-        let sea = (0..200).map(|i| {
-            let t = (i as f64 + 0.5) / 200.0;
-            let (p, q) = (((1.0 - t) * turn).sin() / turn.sin().max(1e-9), (t * turn).sin() / turn.sin().max(1e-9));
-            let v = [0, 1, 2].map(|k| a[k] * p + b[k] * q);
-            planet.as_ref().is_some_and(|w| !w.is_land(w.square_at(v[2].asin().to_degrees(), v[1].atan2(v[0]).to_degrees())))
-        }).collect();
-        self.voyage = Some(Voyage { to, miles: turn * 3959.0, done: 0.0, sea });
+        let from = Port { at: from, ..to.clone() };
+        let miles = miles_between(&from, &to);
+        let sea = over(&from, &to).into_iter().map(|l| l.is_none()).collect();
+        self.voyage = Some(Voyage { to, miles, done: 0.0, sea });
     }
 
     /// Further on its way. Gives the region it has come to, once it's there.

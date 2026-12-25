@@ -336,6 +336,9 @@ struct Play {
     knock: Option<usize>,
     /// At the Colossus's helm, choosing where to.
     helm: bool,
+    /// Asking about a passage; and what's round her aboard.
+    booking: Option<crate::voyage::Craft>,
+    outside: Option<crate::voyage::Outside>,
 }
 
 impl Play {
@@ -347,8 +350,9 @@ impl Play {
     /// The front door she's at (from the street, or from within), and what to say.
     fn front_door(&self) -> Option<(usize, String)> {
         match &self.inside {
-            Some(_) if self.at_helm() => None,
+            Some(i) if self.at_helm() || i.craft.is_some() => None,
             Some(i) => (i.out.distance(self.at) < 1.7).then(|| (i.door, if self.trip.colossus.as_ref().is_some_and(|c| c.voyage.is_some()) { "The hatch is sealed until the Colossus stops".into() } else { "E: go out".into() })),
+            None if self.herd.ridden.is_none() && self.dock().is_some() => self.dock().map(|d| (d.craft.door(), match d.craft { crate::voyage::Craft::Ship => "E: ask about a passage by ship".into(), crate::voyage::Craft::Airship => "E: ask about a passage by airship".into() })),
             None if self.herd.ridden.is_none() && self.gate_step().is_some_and(|(p, _)| p.truncate().distance(self.at.truncate()) < 5.0) => Some((crate::colossus::GATE, "E: go up into the Fortress Colossus".into())),
             None => self.place.country().filter(|_| self.herd.ridden.is_none() && !self.swim.on)?.homes.at(self.at),
         }
@@ -360,8 +364,12 @@ impl Play {
         Some(c.gate(&|q| self.place.stand(q)))
     }
 
+    fn dock(&self) -> Option<&crate::voyage::Dock> {
+        self.trip.docks.iter().find(|d| d.at.distance(self.at) < 4.0)
+    }
+
     fn at_helm(&self) -> bool {
-        self.inside.as_ref().and_then(|i| i.helm).is_some_and(|h| h.distance(self.at) < 2.4)
+        self.inside.as_ref().filter(|i| i.craft.is_none()).and_then(|i| i.helm).is_some_and(|h| h.distance(self.at) < 2.4)
     }
 
     /// The way to somewhere else she's standing at: where it goes, and what to say.
@@ -633,7 +641,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
         w.insert_resource(RendererJobs::default());
     }
     // (come by the Colossus: still aboard)
-    let knock = (std::env::var("ABOARD").as_deref() == Ok("1") && trip.colossus.is_some()).then_some(crate::colossus::GATE);
+    let knock = (std::env::var("ABOARD").as_deref() == Ok("1") && trip.colossus.is_some()).then_some(crate::colossus::GATE).or(trip.passage.as_ref().map(|q| q.craft.door()));
     std::env::remove_var("ABOARD");
     let (lamps, copied) = (if place.country().is_some() { scene.lights.clone() } else { Vec::new() }, scene.instanced.len());
     w.insert_resource(WholeScene(scene));
@@ -644,7 +652,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
         let land = std::fs::read_to_string(&trip.file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["continent"].as_str().map(str::to_string)).unwrap_or_default();
         crate::talk::Talk::read(&regions.join("voices/lines.json"), &land, &stem)
     };
-    w.insert_resource(Play { hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, inside: None, knock, helm: false });
+    w.insert_resource(Play { booking: None, outside: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, inside: None, knock, helm: false });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -736,7 +744,13 @@ fn system(w: &mut World) {
         p.helm = !p.helm;
         steady(w, p.helm);
     } else if let Some((k, _)) = p.front_door().filter(|_| use_it && !p.menu && p.knock.is_none() && (p.inside.is_none() || p.trip.colossus.as_ref().is_none_or(|c| c.voyage.is_none()))) {
-        p.knock = Some(k);
+        if let Some(c) = crate::voyage::Craft::ALL.into_iter().find(|c| c.door() == k) {
+            p.booking = if p.booking.is_some() { None } else { Some(c) };
+            let open = p.booking.is_some();
+            steady(w, open);
+        } else {
+            p.knock = Some(k);
+        }
     } else if let Some((to, _)) = p.way().filter(|_| use_it && !p.menu && p.herd.ridden.is_none()) {
         p.trip.through(&to, p.fight.health, p.purse, [p.at.x as f64 / crate::FT, p.at.y as f64 / crate::FT]);
     } else if use_it && !p.menu {
@@ -1071,6 +1085,17 @@ fn system(w: &mut World) {
             c.draw(&mut skinned);
         }
     }
+    // a passage over: ashore where it was going
+    if p.trip.passage.as_ref().is_some_and(|q| q.arrived()) {
+        let q = p.trip.passage.take().unwrap();
+        std::env::set_var("DOCK", q.craft.name());
+        let to = q.ashore();
+        p.trip.through(&to, p.fight.health, p.purse, [0.0, 0.0]);
+    }
+    if p.booking.is_some() && (p.dock().is_none() || p.inside.is_some()) {
+        p.booking = None;
+        steady(w, false);
+    }
     if let Some(to) = came {
         std::env::set_var("ABOARD", "1");
         p.trip.through(&to, p.fight.health, p.purse, [0.0, 0.0]);
@@ -1109,7 +1134,7 @@ fn system(w: &mut World) {
     }
     let mut motes = Vec::new();
     if let Some(i) = &p.inside {
-        i.draw(&mut still);
+        i.draw(w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0), &mut still);
         if let Some(c) = p.trip.colossus.as_mut().filter(|_| i.town) {
             let (pace, sea) = c.going();
             if let Some(o) = &mut c.outside {
@@ -1121,8 +1146,15 @@ fn system(w: &mut World) {
         if let Some(s) = w.resource_mut::<WholeScene>() {
             let place = &p.place;
             air.step(dt, eye.0, &mut s.0, &|q| place.stand(q), &|q| place.water(q));
-            if p.inside.is_some() {
-                air.shut_out(&mut s.0, p.inside.as_ref().is_some_and(|i| i.great));
+            if let (Some(i), Some(o), Some(q)) = (p.inside.as_ref().filter(|i| i.craft.is_some()), &mut p.outside, &p.trip.passage) {
+                s.0.objects.clear();
+                s.0.instanced.clear();
+                if p.at.z < i.place.w_axis.z - 0.4 {
+                    air.dry(&mut s.0);
+                }
+                o.draw(dt, i.place, q, &mut s.0, &mut still, &mut motes);
+            } else if p.inside.is_some() {
+                air.shut_out(&mut s.0, p.inside.as_ref().is_some_and(|i| i.great), p.inside.as_ref().is_some_and(|i| i.town));
                 if let (Some(c), true) = (&p.trip.colossus, p.inside.as_ref().is_some_and(|i| i.town)) {
                     crate::deep::light(&mut s.0, c.going().1);
                 }
@@ -1172,7 +1204,7 @@ fn system(w: &mut World) {
             s.0.lights.truncate(220);
             if let Place::Country(g) = &p.place {
                 s.0.instanced.truncate(p.copied);
-                s.0.instanced.extend(g.homes.copies.iter().filter(|c| c.near(eye.0, 14.0)).map(|c| c.drawn.clone()));
+                s.0.instanced.extend(g.homes.copies.iter().filter(|c| c.near(at, 26.0)).map(|c| c.drawn.clone()));
             }
         }
     }
@@ -1281,8 +1313,69 @@ fn steady(w: &mut World, on: bool) {
     }
 }
 
+/// A passage by ship or airship: where they go from here, how far and how long. Aboard: how it's getting on.
+fn passages_shown(ctx: &egui::Context, w: &mut World) {
+    use crate::voyage::{self, Craft, Passage};
+    let Some(p) = w.resource::<Play>() else { return };
+    if let Some(q) = p.trip.passage.as_ref().filter(|_| p.inside.as_ref().is_some_and(|i| i.craft.is_some())) {
+        let says = q.says();
+        egui::Area::new(egui::Id::new("passage")).anchor(egui::Align2::CENTER_TOP, [0.0, 22.0]).show(ctx, |ui| {
+            egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(20, 8)).show(ui, |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(says).size(20.0).color(egui::Color32::from_rgb(255, 240, 210))).extend());
+            });
+        });
+        return;
+    }
+    let Some(craft) = p.booking else { return };
+    let here = p.trip.file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let calls = voyage::calls(craft, &here, p.trip.place);
+    let (mut chosen, mut shut) = (None, false);
+    egui::Area::new(egui::Id::new("booking")).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+        egui::Frame::popup(ui.style()).inner_margin(26.0).show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.heading(if craft == Craft::Ship { "A passage by ship" } else { "A passage by airship" });
+                ui.label(if craft == Craft::Ship { "An hour at sea is an hour. She sails on while you're away." } else { "An hour goes by for every minute aloft. She flies on while you're away." });
+                ui.add_space(10.0);
+                if calls.is_empty() {
+                    ui.label("Nothing sails from here just now.");
+                }
+            });
+            egui::ScrollArea::vertical().max_height(560.0).show(ui, |ui| {
+                egui::Grid::new("passages").num_columns(4).spacing([26.0, 7.0]).show(ui, |ui| {
+                    for c in &calls {
+                        if ui.add_sized([270.0, 30.0], egui::Button::new(&c.name)).clicked() {
+                            chosen = Some(c);
+                        }
+                        ui.label(if c.lane.is_empty() { &c.land } else { &c.lane });
+                        ui.label(format!("{:.0} miles", c.miles));
+                        ui.label(voyage::how_long(voyage::minutes(craft, c.miles)));
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.vertical_centered(|ui| {
+                ui.add_space(8.0);
+                shut = ui.add_sized([190.0, 30.0], egui::Button::new("Not today")).clicked();
+            });
+        });
+    });
+    if chosen.is_none() && !shut {
+        return;
+    }
+    let passage = chosen.map(|c| Passage::book(craft, &here, c));
+    if let Some(p) = w.resource_mut::<Play>() {
+        p.booking = None;
+        if passage.is_some() {
+            p.trip.passage = passage;
+            p.knock = Some(craft.door());
+        }
+    }
+    steady(w, false);
+}
+
 /// The helm: every city of the world, how far it is and how long the walk. While it's under way, how it's getting on.
 fn helm_shown(ctx: &egui::Context, w: &mut World) {
+    passages_shown(ctx, w);
     let Some(p) = w.resource::<Play>().filter(|p| p.inside.is_some()) else { return };
     let Some(c) = &p.trip.colossus else { return };
     if let Some(v) = &c.voyage {
@@ -1782,13 +1875,16 @@ fn through_the_door(w: &mut World, r: &mut Renderer) {
                 p.picked = None;
                 Some((at, yaw, far))
             }
-            None => (if k == crate::colossus::GATE {
+            None => (if let Some(c) = crate::voyage::Craft::ALL.into_iter().find(|c| c.door() == k) { homes.aboard(c, p.at) } else if k == crate::colossus::GATE {
                 if let Some(c) = p.trip.colossus.as_mut().filter(|c| c.outside.is_none()) {
                     c.outside = crate::deep::Deep::new(r, &c.kept.clone());
                 }
                 p.gate_step().and_then(|(at, yaw)| homes.gate(at, yaw)) } else { homes.doors.get(k).cloned() }).and_then(|d| homes.enter(w, r, k, &d)).map(|(mut i, at, yaw)| {
                 i.far = was;
                 p.folk.invite(&i.folk, i.seed, p.at);
+                if let Some(c) = i.craft {
+                    p.outside = Some(crate::voyage::Outside::new(r, c, i.place, &i.hull));
+                }
                 p.inside = Some(i);
                 (at, yaw, 2.9)
             }),

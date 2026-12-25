@@ -157,7 +157,7 @@ impl Air {
     }
 
     /// Indoors: no rain, no sun, the light of the windows and the lamps.
-    pub fn shut_out(&self, scene: &mut Scene, great: bool) {
+    pub fn shut_out(&self, scene: &mut Scene, great: bool, windows: bool) {
         scene.lines.clear();
         scene.particles[self.batch].particles.clear();
         if let Some(s) = &mut scene.sun {
@@ -168,10 +168,26 @@ impl Air {
             (s.horizon, s.zenith, s.clouds) = ([0.03, 0.025, 0.02], [0.02, 0.018, 0.016], 0.0);
         }
         // (a great room is a long way from its lamps)
-        scene.ambient = if great { [2.9, 2.65, 2.45] } else { [1.65, 1.48, 1.36] };
+        scene.ambient = if great { [4.6, 4.2, 3.9] } else { [2.3, 2.1, 1.95] };
+        if !windows {
+            // (with a sky, the shading takes its light from that instead)
+            scene.sky = None;
+            scene.clear = [0.02, 0.017, 0.014, 1.0];
+            scene.ambient = if great { [0.40, 0.36, 0.34] } else { [0.22, 0.20, 0.19] };
+        }
+        if self.land == "mordessa" {
+            // (black stone and dark wood give little of it back)
+            scene.ambient = scene.ambient.map(|v| v * 1.5);
+        }
         scene.fog = None;
         scene.weather = Default::default();
         scene.wind = Vec3::ZERO;
+    }
+
+    /// Below decks: no rain.
+    pub fn dry(&self, scene: &mut Scene) {
+        scene.lines.clear();
+        scene.particles[self.batch].particles.clear();
     }
 
     /// The sky grayed, the sun behind cloud, the haze nearer, and what's lying or standing on everything.

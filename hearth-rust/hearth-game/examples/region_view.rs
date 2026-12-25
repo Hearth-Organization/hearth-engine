@@ -26,6 +26,8 @@ mod talk;
 mod deep;
 #[path = "region_parts/colossus.rs"]
 mod colossus;
+#[path = "region_parts/voyage.rs"]
+mod voyage;
 #[path = "region_parts/home.rs"]
 mod home;
 #[path = "region_parts/stock.rs"]
@@ -3276,6 +3278,78 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             claim(&mut occupied, Vec3::new(q[0] as f32, q[1] as f32 - 5.0, 0.0), 0.0, 10.0, 10.0, false);
         }
     }
+    // a docking tower for airships by each great city, near its road, and a ship at the pier where a sea lane comes in
+    let mut docks: Vec<voyage::Dock> = Vec::new();
+    let mut vessels = if game.is_some() || std::env::var("VESSELS").is_ok() { stock::shelf(&path).map(|d| stock::Stock::open(&d, &["vessel"])).unwrap_or_default() } else { stock::Stock::default() };
+    let vessel_rooms = vessels.take_rooms();
+    let mut moored: Vec<stock::Stood> = Vec::new();
+    {
+        let of = |kind: &str| vessels.made.iter().position(|m| m.kind == kind);
+        let stand = |k: usize, at: Mat4| { let mut s = stock::Stood::new(k, at, [0.20, 0.36, 0.42], [0.16, 0.34, 0.52]); s.tints.0[..4].fill([1.0; 3]); s.tints.0[6] = [1.0; 3]; s };
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let great = land.towns.iter().max_by(|a, b| a.radius.total_cmp(&b.radius)).filter(|_| colossus::ports().iter().any(|p| p.region == name));
+        if let (Some(t), Some(tower), Some(craft)) = (great, of("airdock"), of("airship")) {
+            let (c, rad) = ([t.at[0] * FT, t.at[1] * FT], t.radius * FT);
+            let half = land.f.half * FT - 120.0;
+            let spot = (0..1400).find_map(|k| {
+                let (a, d) = (k as f64 * 2.399, rad * if t.walls { 1.10 } else { 0.85 } + 34.0 + 0.42 * k as f64);
+                let (x, y) = (c[0] + a.cos() * d, c[1] + a.sin() * d);
+                if x.abs().max(y.abs()) > half { return None }
+                let road = land.roads.iter().filter(|(_, r, _)| r.kind != "street").map(|(l, r, _)| l.dist(x, y).0 - r.width * FT / 2.0).fold(f64::MAX, f64::min);
+                if !(14.0..46.0).contains(&road) { return None }
+                let mut z = (f32::MAX, f32::MIN);
+                for i in 0..17 {
+                    let (b, e) = (i as f64 * 2.399, 13.0 * (i as f64 / 16.0).sqrt());
+                    let (px, py) = (x + b.cos() * e, y + b.sin() * e);
+                    if land.water_level_near(px, py).is_some_and(|l| land.height(px, py) < l + 1.0) { return None }
+                    let q = gz(px, py);
+                    z = (z.0.min(q), z.1.max(q));
+                }
+                if z.1 - z.0 > 2.2 || land.castles.iter().any(|q| ((q.at[0] * FT - x).powi(2) + (q.at[1] * FT - y).powi(2)).sqrt() < 170.0 * q.size.max(0.3)) { return None }
+                // (its door to the road)
+                let (l, _, _) = land.roads.iter().filter(|(_, r, _)| r.kind != "street").min_by(|a, b| a.0.dist(x, y).0.total_cmp(&b.0.dist(x, y).0))?;
+                let q = l.at(l.dist(x, y).1).0;
+                let turn = ((q[1] - y).atan2(q[0] - x)) as f32 + std::f32::consts::FRAC_PI_2;
+                Some(Mat4::from_translation(Vec3::new(x as f32, y as f32, z.0 - 0.1)) * Mat4::from_rotation_z(turn))
+            });
+            if let Some(at) = spot {
+                claim(&mut occupied, at.transform_point3(Vec3::new(0.0, -15.0, 0.0)), 0.0, 30.0, 30.0, false);
+                moored.push(stand(tower, at));
+                let berth = at * Mat4::from_translation(vessels.made[tower].berth.unwrap_or(Vec3::new(0.0, -30.0, 50.0)));
+                moored.push(stand(craft, berth));
+                if let Some(p) = of("propeller") {
+                    moored.extend(vessels.made[craft].propellers.iter().enumerate().map(|(k, h)| stand(p, berth * Mat4::from_translation(*h) * Mat4::from_rotation_y(k as f32))));
+                }
+                let d = at.transform_point3(vessels.made[tower].doors.first().copied().unwrap_or(Vec3::new(0.0, -8.0, 0.0)));
+                let way = at.transform_vector3(Vec3::Y);
+                docks.push(voyage::Dock { craft: voyage::Craft::Airship, at: Vec3::new(d.x, d.y, gz(d.x as f64, d.y as f64)), yaw: way.y.atan2(way.x) });
+                eprintln!("the docking tower stands at {:.0},{:.0} ft; its door at {:.1},{:.1}", at.w_axis.x / FT as f32, at.w_axis.y / FT as f32, d.x / FT as f32, d.y / FT as f32);
+            }
+        }
+        if let Some(ship) = of("ship") {
+            let sea = land.coast.as_ref().map(|c| c.1.level).or(land.islands.first().map(|c| c.1.level)).unwrap_or(0.0) * FT;
+            let pier = land.f.things.iter().filter(|t| t.kind == "pier").filter_map(|t| {
+                let (x, y) = (t.at[0] * FT, t.at[1] * FT);
+                let turn = (t.facing as f32).to_radians();
+                let deep = |q: Vec3| { let p = Mat4::from_translation(Vec3::new(x as f32, y as f32, 0.0)) * Mat4::from_rotation_z(turn); let p = p.transform_point3(q); sea - land.height(p.x as f64, p.y as f64) };
+                // (which side of it has the deeper water, alongside its far end)
+                let side = [-1.0f32, 1.0].into_iter().max_by(|a, b| deep(Vec3::new(a * 9.0, 60.0, 0.0)).total_cmp(&deep(Vec3::new(b * 9.0, 60.0, 0.0))))?;
+                Some((deep(Vec3::new(side * 9.0, 60.0, 0.0)), x, y, turn, side))
+            }).max_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, x, y, turn, side)) = pier.filter(|_| !voyage::calls(voyage::Craft::Ship, &name, trip.place).is_empty()) {
+                let at_sea = (sea - Land::drop(x, y)) as f32;
+                let pier = Mat4::from_translation(Vec3::new(x as f32, y as f32, at_sea)) * Mat4::from_rotation_z(turn);
+                // (her gangway side to the pier: bow to the shore on one side, out to sea on the other)
+                let wide = vessels.made[ship].wide.max(9.0) * 0.5;
+                let at = pier * Mat4::from_translation(Vec3::new(side * (1.6 + wide), 52.0, 0.0)) * Mat4::from_rotation_z(if side < 0.0 { 0.0 } else { std::f32::consts::PI });
+                moored.push(stand(ship, at));
+                let d = pier.transform_point3(Vec3::new(side * 0.6, 52.0, 1.2));
+                let way = pier.transform_vector3(Vec3::X * side);
+                docks.push(voyage::Dock { craft: voyage::Craft::Ship, at: d, yaw: way.y.atan2(way.x) });
+                eprintln!("the ship lies at {:.1},{:.1} ft", d.x / FT as f32, d.y / FT as f32);
+            }
+        }
+    }
     // the house kinds: 64 townhouses, made once and placed many times
     let specs: Vec<hearth_game::town::HouseSpec> = (0..64u64).map(|k| hearth_game::town::HouseSpec::random(k * 7919 + 13)).collect();
     let stilts = land.f.houses == "stilt";
@@ -3306,6 +3380,10 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     let mut rooms = stock.take_rooms();
     let great = stock.join(palace_stock, palaces);
     built.stood.extend(great);
+    let propeller = vessels.made.iter().position(|m| m.kind == "propeller").map(|k| stock::Made { name: "propeller".into(), levels: vessels.made[k].levels.iter().take(1).map(|b| Building { parts: b.parts.iter().map(|(s, m)| (*s, m.clone())).collect() }).collect(), ..Default::default() });
+    let moored = stock.join(vessels, moored);
+    built.stood.extend(moored);
+    rooms.extend(vessel_rooms);
     if let Some(d) = shelf.as_ref().filter(|_| game.is_some() && set != "homely") {
         rooms.extend(stock::Stock::open(d, &["homely"]).take_rooms());
     }
@@ -4592,7 +4670,9 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     if game.is_none() {
         instanced.extend(copies.iter().map(|c| c.drawn.clone()));
     }
-    let insides = std::sync::Arc::new(home::Homes::gather(&stock, &built.stood, rooms, &mats, copies));
+    let mut insides = home::Homes::gather(&stock, &built.stood, rooms, &mats, copies);
+    insides.propeller = propeller;
+    let insides = std::sync::Arc::new(insides);
     // (played: whole trees only close by, lighter ones out to where the plain crowns begin)
     let near_reach = if game.is_some() { 80.0 } else { 520.0 };
     for (i, places) in broad_places.iter().enumerate() {
@@ -4902,6 +4982,10 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         (q(i, j) * (1.0 - a) + q(i + 1, j) * a) * (1.0 - b) + (q(i, j + 1) * (1.0 - a) + q(i + 1, j + 1) * a) * b
     };
     let mut real_falls: Vec<RealFall> = Vec::new();
+    for (tall, sheet) in stock::falls(&stock, &built.stood) {
+        let material = r.falls_material(hearth_render::looks::Falls { speed: 5.0, white: 0.55, height: tall }).expect("the falls look");
+        objs.push(Object { mesh: r.add_mesh(&sheet).unwrap(), transform: Mat4::IDENTITY, material });
+    }
     let decals: Vec<hearth_render::Decal> = Vec::new();
     for (k, fall) in land.f.falls.iter().enumerate() {
         let Some(n) = land.notches.iter().find(|n| n.fall == k) else { continue };
@@ -5922,6 +6006,11 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             let (at, yaw) = trip.came.as_ref().and_then(|c| doors.iter().find(|d| d.to == *c)).map_or((at, yaw), |d| { let q = d.at + (at - d.at).truncate().normalize_or(glam::Vec2::X).extend(0.0) * 7.0; (q.truncate().extend(on_foot(q.x as f64, q.y as f64)), (at - d.at).y.atan2((at - d.at).x)) });
             // the Fortress Colossus, where it's keeping: outside the biggest town, on open level ground
             let mut trip = trip;
+            // (come by ship or airship: on the quay, or at the tower's foot)
+            let came = std::env::var("DOCK").ok().and_then(|c| docks.iter().find(|d| d.craft.name() == c).copied());
+            std::env::remove_var("DOCK");
+            let (at, yaw) = came.map_or((at, yaw), |d| (d.at, d.yaw + std::f32::consts::PI));
+            trip.docks = docks;
             trip.colossus = colossus::Colossus::gather(&mut r, &path, || {
                 let t = land.towns.iter().max_by(|a, b| a.radius.total_cmp(&b.radius))?;
                 let (c, rad) = ([t.at[0] * FT, t.at[1] * FT], t.radius * FT);

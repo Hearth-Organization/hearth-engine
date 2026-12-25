@@ -709,12 +709,15 @@ impl People {
         for (i, (at, yaw, trade)) in spots.iter().enumerate() {
             let first = (rnd(seed as usize, 700 + i as u64) * n as f32) as usize;
             // (nobody she's just been looking at in the street, and nobody with a name of their own)
-            let Some(k) = (0..n.min(400)).map(|j| (first + j * 7) % n.max(1)).find(|k| { let p = &self.all[*k]; p.who.says.is_empty() && !p.floor && p.at.distance(away_from) > 30.0 && !self.guests.iter().any(|g| g.0 == *k) }) else { return };
+            let Some(k) = (0..n.min(400)).map(|j| (first + j * 7) % n.max(1)).find(|k| { let p = &self.all[*k]; p.who.size[1] < 1.2 && p.who.says.is_empty() && !p.floor && p.at.distance(away_from) > 30.0 && !self.guests.iter().any(|g| g.0 == *k) }) else { return };
             let p = &mut self.all[k];
             let was = std::mem::replace(&mut p.does, Does::Stands);
             let did = if trade.is_empty() { p.who.trade.clone() } else { std::mem::replace(&mut p.who.trade, trade.clone()) };
             self.guests.push((k, p.at, p.yaw, p.floor, Some(was), did));
             (p.at, p.yaw, p.floor, p.speed) = (*at, *yaw, true, 0.0);
+            if std::env::var("GUESTS").is_ok() {
+                eprintln!("at home: {} ({}), {}, at {:.2?}, size {:?}", p.who.name, p.who.trade, p.who.man, at, p.who.size);
+            }
         }
     }
 

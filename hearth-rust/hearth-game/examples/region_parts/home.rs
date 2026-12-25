@@ -73,6 +73,8 @@ pub struct Homes {
     mats: HashMap<Surface, Material>,
     /// The buildings' outsides, to be drawn where any stand near enough.
     pub copies: Vec<crate::stock::Copies>,
+    /// An airship's propeller.
+    pub propeller: Option<Made>,
 }
 
 /// Where she is indoors.
@@ -86,6 +88,11 @@ pub struct Inside {
     /// Where its rooms stand, and whether they're the Colossus's.
     pub place: Mat4,
     pub town: bool,
+    /// Aboard a ship or an airship, and its propellers: what they're made of, where each turns.
+    pub craft: Option<crate::voyage::Craft>,
+    blades: Vec<Object>,
+    hubs: Vec<Vec3>,
+    pub hull: Vec<Vec3>,
     /// A church or a hall, high and long.
     pub great: bool,
     objects: Vec<Object>,
@@ -109,7 +116,7 @@ impl Homes {
         let mut doors = Vec::new();
         for s in stood {
             let m = &stock.made[s.made];
-            let Some(p) = m.doors.first() else { continue };
+            let Some(p) = m.doors.first().filter(|_| !matches!(m.kind.as_str(), "ship" | "airship" | "airdock")) else { continue };
             let want = match m.kind.as_str() { "house" | "cottage" => "room".to_string(), k => format!("{k}room") };
             // (its own land's rooms where there are any, else the heartland's)
             let set = m.name.split('-').next().unwrap_or_default();
@@ -138,13 +145,20 @@ impl Homes {
                 }
             }
         }
-        Homes { doors, rooms, mats: mats.clone(), copies }
+        Homes { doors, rooms, mats: mats.clone(), copies, propeller: None }
     }
 
     /// The Colossus's gate, wherever it stands now (`yaw`: the way in).
     pub fn gate(&self, at: Vec3, yaw: f32) -> Option<Doorway> {
         let room = self.rooms.iter().position(|r| r.kind == "townroom")?;
         Some(Doorway { at, turn: yaw - std::f32::consts::FRAC_PI_2, room, seed: 400, kind: "colossus".into(), tints: Tints::of(400, [0.36, 0.48, 0.42], [0.62, 0.22, 0.20]) })
+    }
+
+    /// The way aboard a ship or an airship.
+    pub fn aboard(&self, craft: crate::voyage::Craft, at: Vec3) -> Option<Doorway> {
+        let room = self.rooms.iter().position(|r| r.kind == format!("{}room", craft.name()))?;
+        let at = Vec3::new(0.0, 0.0, at.z.min(200.0));
+        Some(Doorway { at, turn: 0.0, room, seed: 77, kind: craft.name().into(), tints: Tints::of(77, [0.20, 0.36, 0.42], [0.16, 0.34, 0.52]) })
     }
 
     /// The door she's at, and what to say.
@@ -158,12 +172,15 @@ impl Homes {
     pub fn enter(&self, w: &mut World, r: &mut Renderer, k: usize, d: &Doorway) -> Option<(Inside, Vec3, f32)> {
         let room = self.rooms.get(d.room)?;
         let town = d.kind == "colossus";
-        let flip = !town && crate::hash(d.seed as i64, 7, 1459) < 0.5;
+        let craft = crate::voyage::Craft::ALL.into_iter().find(|c| c.name() == d.kind);
+        let flip = !town && craft.is_none() && crate::hash(d.seed as i64, 7, 1459) < 0.5;
         let sign = if flip { -1.0 } else { 1.0 };
-        let place = Mat4::from_translation(d.at - Vec3::Z * if town { DEEP } else { UNDER }) * Mat4::from_rotation_z(d.turn);
+        let place = Mat4::from_translation(d.at - Vec3::Z * if town { DEEP } else if craft.is_some() { -crate::voyage::ALOFT } else { UNDER }) * Mat4::from_rotation_z(d.turn);
         let set = |p: &Vec3| place.transform_point3(Vec3::new(p.x * sign, p.y, p.z));
         // (its walls inside another colour than out, its cloths its own)
         let tints = Tints::of(d.seed ^ 0x5bd1, d.tints.0[4], [[0.62, 0.20, 0.18], [0.22, 0.40, 0.52], [0.30, 0.46, 0.26], [0.70, 0.52, 0.20], [0.46, 0.28, 0.50], [0.76, 0.42, 0.24]][d.seed as usize % 6]);
+        // (the elves' temple has its pools of the painted cloth's surface: water, never red)
+        let tints = if room.name.starts_with("elven-temple") { Tints::of(d.seed ^ 0x5bd1, [0.16, 0.44, 0.50], [0.30, 0.46, 0.26]) } else { tints };
         let (mut objects, mut vertices, mut triangles) = (Vec::new(), Vec::new(), Vec::new());
         for (surf, m) in &room.levels[0].parts {
             let turned = if flip { Some(flipped(m)) } else { None };
@@ -174,7 +191,7 @@ impl Homes {
                 let t = tints.0[slot];
                 material.color = if slot == 4 || slot == 5 { [t[0], t[1], t[2], 1.0] } else { [material.color[0] * t[0], material.color[1] * t[1], material.color[2] * t[2], 1.0] };
             }
-            material.sheltered = true;
+            material.sheltered = craft.is_none();
             objects.push(Object { mesh: r.add_mesh(m).ok()?, transform: place, material });
             if !matches!(surf, Surface::Leaf | Surface::Bloom) {
                 let n = vertices.len() as u32;
@@ -182,6 +199,8 @@ impl Homes {
                 triangles.extend(m.indices.chunks_exact(3).map(|t| [t[0] + n, t[1] + n, t[2] + n]));
             }
         }
+        let hubs: Vec<Vec3> = room.propellers.iter().map(&set).collect();
+        let blades = self.propeller.iter().filter(|_| !hubs.is_empty()).flat_map(|p| &p.levels[0].parts).filter_map(|(surf, m)| Some(Object { mesh: r.add_mesh(m).ok()?, transform: Mat4::IDENTITY, material: *self.mats.get(surf)? })).collect();
         let solid = w.spawn_named("indoors", Transform::default());
         w.insert(solid, Body::Fixed);
         w.insert(solid, Shape::new(ShapeKind::Mesh { vertices, triangles }));
@@ -203,14 +222,18 @@ impl Homes {
         }
         // (yaw 0 faces the front door, 90 along +x; hers and theirs are measured from the world's +x)
         let folk = room.folk.iter().map(|(p, yaw, trade)| { let a = yaw.to_radians(); let way = place.transform_vector3(Vec3::new(a.sin() * sign, -a.cos(), 0.0)); (set(p), way.y.atan2(way.x), trade.clone()) }).collect();
-        Some((Inside { place, town, great: matches!(room.kind.as_str(), "templeroom" | "hallroom"), door: k, out: door, way: d.clone(), helm: room.helm.map(|p| set(&p)), objects, solid, lamps, fires, far: 3.9, folk, seed: d.seed }, start, d.turn + std::f32::consts::FRAC_PI_2))
+        Some((Inside { place, town, craft, blades, hubs, hull: room.hull.clone(), great: matches!(room.kind.as_str(), "templeroom" | "hallroom"), door: k, out: door, way: d.clone(), helm: room.helm.map(|p| set(&p)), objects, solid, lamps, fires, far: 3.9, folk, seed: d.seed }, start, d.turn + std::f32::consts::FRAC_PI_2))
     }
 }
 
 impl Inside {
     /// The rooms, to be drawn.
-    pub fn draw(&self, out: &mut Vec<Object>) {
+    pub fn draw(&self, time: f32, out: &mut Vec<Object>) {
         out.extend(self.objects.iter().cloned());
+        for (k, h) in self.hubs.iter().enumerate() {
+            let spin = Mat4::from_translation(*h) * Mat4::from_rotation_y(time * 9.0 * if k % 2 == 0 { 1.0 } else { -1.0 } + k as f32);
+            out.extend(self.blades.iter().map(|b| Object { transform: spin, ..b.clone() }));
+        }
     }
 
     /// Out again: where she stands before the door, facing the street.

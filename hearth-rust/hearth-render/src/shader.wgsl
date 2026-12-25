@@ -1514,7 +1514,8 @@ fn fs_main(i: VOut, @builtin(front_facing) facing: bool) -> @location(0) vec4<f3
         let lit_tone = albedo / PI * sun * (0.82 + 0.18 * smoothstep(0.8, 0.84, ndl));
         if (object.scatter.w > 1.5) {
             // the model's own painted shadow colour (a VRM's MToon shade colour)
-            let fill = albedo * flat_sky * 0.12;
+            // (indoors, with no sun at all, the soft light of the room is all there is)
+            let fill = albedo * flat_sky * select(0.62, 0.12, frame.sun_color.a > 0.0 && dot(sun, sun) > 0.0);
             let shade_tone = albedo * object.scatter.rgb * (sun / PI * 0.82) * mix(1.0, open, 0.4) + fill;
             if (object.scatter.w > 2.5) {
                 // painted skin: round, not flat (the lit side brightens toward the light, the shade toward the sky);

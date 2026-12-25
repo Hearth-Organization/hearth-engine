@@ -29,6 +29,11 @@ pub struct Journey {
     pub purse: u32,
     /// The Fortress Colossus, if it's here.
     pub colossus: Option<crate::colossus::Colossus>,
+    /// Where ships and airships can be had here, and the passage she's on.
+    /// The square's middle (degrees north and east).
+    pub place: Option<(f64, f64)>,
+    pub docks: Vec<crate::voyage::Dock>,
+    pub passage: Option<crate::voyage::Passage>,
 }
 
 impl Journey {
@@ -71,6 +76,7 @@ impl Journey {
             },
             _ => PathBuf::from(what),
         };
+        let place = planet.as_ref().zip(square).map(|(p, s)| p.middle(s));
         let square = planet.zip(square).map(|(p, s)| (s, [-1, 0, 1].map(|n| [-1, 0, 1].map(|e| p.is_land(p.next(s, e, n))))));
         if let Some((s, _)) = &square {
             eprintln!("square {} north, {} east: {}", s.row, s.col, file.display());
@@ -78,7 +84,7 @@ impl Journey {
         let came = std::env::var("CAME").ok().filter(|c| !c.is_empty());
         // (through a door she keeps how she was, wherever that door is)
         let from = from.or_else(|| (came.is_some() && !how.is_empty()).then(|| Arrives { at: [f64::NAN; 2], yaw: 0.0, rides: None, health: how.get(2).copied().unwrap_or(100.0) as f32 }));
-        Journey { colossus: None, file, from, square, came, purse: how.get(3).copied().unwrap_or(0.0).max(0.0) as u32 }
+        Journey { colossus: None, place, docks: Vec::new(), passage: crate::voyage::Passage::kept(), file, from, square, came, purse: how.get(3).copied().unwrap_or(0.0).max(0.0) as u32 }
     }
 
     /// Whether there's land over the edge she's at (feet).
