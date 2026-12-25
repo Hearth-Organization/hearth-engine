@@ -43,11 +43,17 @@ pub fn forms(file: &std::path::Path) -> Result<Vec<Form>, String> {
     Ok(list.forms)
 }
 
-/// Takes those with a person's shape out of the list, to be made as people; their wings, where they have them, stay.
-pub fn people_among(forms: &[Form], all: &mut Vec<Place>) -> Vec<(Place, Form, bestiary::Like)> {
+/// The folder of the monster people's parts, by the regions' folder.
+pub fn folk_dir(near: &std::path::Path) -> Option<std::path::PathBuf> {
+    [near.join("folk"), near.join("../folk"), std::path::PathBuf::from("folk")].into_iter().find(|p| p.join("weapons").is_dir())
+}
+
+/// Takes those with a person's shape out of the list, to be made as people; their wings, where they have them, stay. (Those in
+/// `folk.json` stay whole: they're made on the shared body with wings and all of their own.)
+pub fn people_among(forms: &[Form], shaped: &HashMap<String, kin::Shaped>, all: &mut Vec<Place>) -> Vec<(Place, Form, bestiary::Like)> {
     let mut out = Vec::new();
     for p in std::mem::take(all) {
-        let Some((f, like)) = forms.iter().find(|f| f.name == p.form).and_then(|f| Some((f.clone(), bestiary::person(f)?))) else {
+        let Some((f, like)) = forms.iter().find(|f| f.name == p.form && !shaped.contains_key(&f.id)).and_then(|f| Some((f.clone(), bestiary::person(f)?))) else {
             all.push(p);
             continue;
         };
@@ -168,7 +174,9 @@ impl Maker {
             let one = s.one(&f.id, which);
             let bodies: Bodies = serde_json::from_str(&std::fs::read_to_string(&self.wardrobe).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             let b = bodies.kinds.iter().find(|b| b.man == one.man).ok_or("no body for it in the wardrobe")?;
-            let hair = if b.fronts.is_empty() { String::new() } else { format!("file:{}", b.fronts[one.hair % b.fronts.len()]) };
+            // (heads of hair with cat ears of their own would give a fox four)
+            let fronts: Vec<&String> = b.fronts.iter().filter(|f| !f.contains("AvatarSample_D")).collect();
+            let hair = if fronts.is_empty() { String::new() } else { format!("file:{}", fronts[one.hair % fronts.len()]) };
             let beast = if s.parts.is_empty() { String::new() } else { self.parts.join(format!("{}.glb", s.parts)).display().to_string() };
             let c = Character { base: b.base.clone(), body: if one.man { s.man.clone() } else { s.woman.clone() }, beast, hair, outfit: format!("skin:{}", b.skins.join("|")), ..Default::default() };
             let names: Vec<&str> = one.wears.iter().map(String::as_str).collect();

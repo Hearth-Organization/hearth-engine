@@ -2815,7 +2815,7 @@ fn under(r: &mut Renderer, g: &mut hearth_game::Game, floor: labyrinth::Floor, t
     let list = std::env::var("MONSTERS").map(std::path::PathBuf::from).unwrap_or_else(|_| [regions.join("monsters.json"), "monsters.json".into()].into_iter().find(|p| p.exists()).unwrap_or_default());
     let forms = monsters::forms(&list).map_err(|e| eprintln!("no monsters: {e}")).ok();
     // whoever lives, trades or shelters down here, and the monsters that have become people
-    let strangers = forms.as_ref().map(|f| monsters::people_among(f, &mut wants)).unwrap_or_default();
+    let strangers = forms.as_ref().map(|f| monsters::people_among(f, &monsters::folk_dir(&regions).map(|p| monsters::shaped(&p)).unwrap_or_default(), &mut wants)).unwrap_or_default();
     let wardrobe = std::env::var("PEOPLE").ok();
     if let Some(w) = wardrobe.as_ref().filter(|_| !dwellers.is_empty() || !strangers.is_empty()) {
         use hearth_game::folk::{People as P, Someone};
@@ -5713,7 +5713,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
         let miles: f32 = streets[before..].iter().map(|s| s.line.windows(2).map(|w| w[0].distance(w[1])).sum::<f32>()).sum();
         strollers.push((miles / 107.0 * (people::out_of_doors(hour) / people::out_of_doors(13.0)).min(1.0)).min(90.0) as usize);
         // (monsters that have grown into people are dressed with everyone else)
-        let strangers = forms.as_ref().map(|f| monsters::people_among(f, &mut monsters)).unwrap_or_default();
+        let strangers = forms.as_ref().map(|f| monsters::people_among(f, &monsters::folk_dir(path.parent().unwrap_or(std::path::Path::new("."))).map(|p| monsters::shaped(&p)).unwrap_or_default(), &mut monsters)).unwrap_or_default();
         let known: Vec<people::Known> = land.f.known.iter().filter_map(|q| {
             let Some((at, yaw)) = q.place(&land) else {
                 eprintln!("{}: nowhere called {:?}", q.name, q.by);
