@@ -232,11 +232,13 @@ pub fn half(f: &Form, which: usize) -> Option<Half> {
         "half-fish" => (&[0xf8e4d8, 0xe8dcd8, 0xd8e4e8, 0xe8c4a8], &[0x3a8aa8, 0xf0a0b8, 0x58b8a0, 0xf4e4b0, 0x7a68c0, 0xd05a4a], 0x2a90c0, &[0x2a6a9a, 0xe8d8e8, 0x3a9a8a, 0xc85a78], &[0xf4ecd8, 0xe0b860, 0x7ac8d8]),
         "half-spider" => (&[0xf0e4ea, 0xd8c8d8, 0xe8d8d0], &[0x141218, 0xe8e4f0, 0x4a2a5a, 0x7a1c2c], 0xc02848, &[0x241a2c, 0x5a1a2a, 0x3a3048], &[0xb83048, 0xd8d0e0, 0x8a6ab0]),
         "half-scorpion" => (&[0xc08a5a, 0xa87048, 0xd8a878], &[0x181210, 0x5a2a18, 0xe0c890], 0xe09020, &[0x7a3a1c, 0x2a2430, 0x8a6a2a], &[0xd8a840, 0xc8b898, 0x5a1c18]),
+        "half-horse" => (&[0xf0cfae, 0xd8a47c, 0xa8744c, 0x7a5236, 0xe8c4a0], &[0x2a1c14, 0x6a4426, 0xc89a58, 0x1a1a1e, 0x8a3a20, 0xe8e0d0], 0x6a4a2a, &[0x2f4a30, 0x6a2c22, 0x2c3c5a, 0x5a4326, 0x7a5a2a], &[0xd8b878, 0xe8dcc0, 0x3a2a1c]),
+        "half-lion" => (&[0xd8a878, 0xb88050, 0xf0d0a0, 0x8a5c3c], &[0x14100e, 0x1c2a4a, 0xe8d8a0, 0x4a1c1c], 0xe8b020, &[0xf4ecd8, 0x1f4a7a, 0x7a1f2a, 0x1c1c24], &[0xe8b840, 0x2aa0a0, 0xc85a30]),
         _ => return None,
     };
-    let man = f.body == "half-scorpion" && which % 3 != 1 || f.body == "half-fish" && f.stage < 6 && which % 4 == 2;
-    let mage = has(&["sorceress", "priest", "witch", "sage", "spinner", "singer", "singer", "song", "spirit", "siren", "goddess", "matriarch", "mother", "voice"]);
-    let soldier = !mage && has(&["warrior", "warlord", "general", "sovereign", "emperor", "queen", "empress", "coil of"]);
+    let man = f.body == "half-horse" && which % 2 == 0 || f.body == "half-scorpion" && which % 3 != 1 || f.body == "half-fish" && f.stage < 6 && which % 4 == 2;
+    let mage = has(&["sorceress", "priest", "witch", "sage", "spinner", "singer", "singer", "song", "spirit", "siren", "goddess", "matriarch", "mother", "voice", "sage", "stargazer", "oracle", "riddles", "unanswered", "sphinx of"]);
+    let soldier = !mage && has(&["warrior", "warlord", "general", "sovereign", "emperor", "queen", "empress", "coil of", "lancer", "captain", "khan", "warden", "guardian", "lord of", "great sphinx", "charger"]);
     let n = |d: &mut Dice, most: f32| 1 + (d.unit() * most) as u32;
     let mut wears = Vec::new();
     if soldier {
@@ -255,7 +257,7 @@ pub fn half(f: &Form, which: usize) -> Option<Half> {
             wears.push(format!("{}{}", ["braids", "tails", "twintails", "sidelocks", "buns"][(d.unit() * 5.0) as usize % 5], n(d, 20.0)));
         }
     }
-    let weapon = if mage { "staff" } else if soldier || f.body == "half-scorpion" { "spear" } else { ["dagger", "spear", "staff"][which % 3] };
+    let weapon = if mage { "staff" } else if soldier || matches!(f.body.as_str(), "half-scorpion" | "half-horse") { "spear" } else { ["dagger", "spear", "staff"][which % 3] };
     let colors = vec![(slot::SKIN, of(d, skins)), (slot::HAIR, of(d, hairs)), (slot::EYES, eyes), (slot::CLOTH, of(d, cloths)), (slot::SECOND, of(d, seconds)), (slot::BOTTOM, 0x2a2628), (slot::SHOES, 0x2a2420)];
     let build = if man { "height=1.03,shoulders=1.16,chest=1.10,waist=0.98,bust=0.6,muscle=1.20,arm_thickness=1.10" } else { "height=1.04,head=0.90,neck=1.05,waist=0.92,bust=0.95" };
     Some(Half { man, build, hair: seed as usize / 7 + which * 5, gear: Gear { wears, weapon, colors } })
@@ -329,7 +331,7 @@ mod tests {
 
     #[test]
     fn half_people_wear_real_clothes() {
-        for (name, body) in [("Lamia", "half-serpent"), ("Naga Warrior", "half-serpent"), ("Mermaid", "half-fish"), ("Arachne", "half-spider"), ("Sand Warlord", "half-scorpion"), ("Silk Empress", "half-spider")] {
+        for (name, body) in [("Lamia", "half-serpent"), ("Naga Warrior", "half-serpent"), ("Mermaid", "half-fish"), ("Arachne", "half-spider"), ("Sand Warlord", "half-scorpion"), ("Silk Empress", "half-spider"), ("Centaur Archer", "half-horse"), ("Centaur Khan", "half-horse"), ("Great Sphinx", "half-lion")] {
             for stage in [4, 12] {
                 let f = Form { id: name.to_lowercase().replace(' ', "-"), name: name.into(), family: String::new(), track: String::new(), stage, body: body.into(), size_ft: 9.0 };
                 for i in 0..6 {
