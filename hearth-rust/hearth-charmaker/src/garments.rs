@@ -1330,7 +1330,9 @@ pub fn cape(d: &Dummy, g: &mut Garment, s: Stuff, lining: Stuff, to: f32, hood: 
         let hem = q.p.y - low - 0.035 * smooth(0.0, 0.05, q.p.z);
         let neck = (vec2(q.p.x, q.p.z - d.neck.z).length() - 0.062).min(0.1) + (d.neck.y - 0.02 - q.p.y).max(0.0);
         let front = if q.p.z > d.neck.z + 0.02 { q.p.x.abs() - mix(0.018, 0.075, smooth(d.neck.y - 0.03, low, q.p.y)) } else { 1.0 };
-        arm.min(hem).min(neck).min(front)
+        // (the back of the head is the body's own skin too: a cloak stops at the neck)
+        let skull = d.neck.y + 0.035 - q.p.y;
+        arm.min(hem).min(neck).min(front).min(skull)
     };
     let shape = |q: &Spot, p: Vec3| {
         let r = vec3(p.x, 0.0, p.z - d.neck.z).normalize_or(Vec3::Z);

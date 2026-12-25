@@ -55,6 +55,16 @@ const RICH: [u32; 3] = [18, 4, 12];
 /// (cloth, second, trousers, shoes): hides, soot, old blood, moss, dust.
 const DYES: [[u32; 4]; 8] = [[0x5a4632, 0x9a8868, 0x3a3630, 0x3e2c1e], [0x6c2e28, 0x40383a, 0x2e2a2c, 0x3a281c], [0x46503a, 0x6a5a3a, 0x3a322a, 0x46321f], [0x3c3a44, 0x6e2f2a, 0x2a282c, 0x30241c], [0x7a5a34, 0x3c4c40, 0x40382e, 0x4a3420], [0x34485a, 0x7e7466, 0x322e2a, 0x3a2a1e], [0x4a3a52, 0x5e5648, 0x2c2830, 0x2e221a], [0x8a8272, 0x54402c, 0x34302c, 0x40301f]];
 
+/// Under a robe to the ground: no trousers and low shoes, which would come through its back at every stride.
+fn under_robes(wears: &mut Vec<String>) {
+    if wears.iter().any(|w| w.starts_with("robes")) {
+        wears.retain(|w| !w.starts_with("pants") && !w.starts_with("greaves"));
+        for w in wears.iter_mut().filter(|w| w.starts_with("boots")) {
+            *w = "boots1".into();
+        }
+    }
+}
+
 /// The `which`th one of a form's gear.
 pub fn gear(f: &Form, k: &Kin, which: usize) -> Gear {
     let mut seed = 0xcbf2_9ce4_8422_2325u64;
@@ -106,6 +116,7 @@ pub fn gear(f: &Form, k: &Kin, which: usize) -> Gear {
             }
         }
     }
+    under_robes(&mut wears);
     let arms: &[&'static str] = match k.parts {
         _ if mage => &["staff"],
         "orc" if lord || has(&["berserker"]) => &["greataxe"],
@@ -184,6 +195,11 @@ impl Shaped {
             let fits = hearth_charmaker::garments::item(&name).is_some_and(|i| i.by.contains(&if man { "m" } else { "w" }));
             wears.push(if fits { name } else { format!("tunics{}", 1 + (d.unit() * 40.0) as u32) });
         }
+        // (nobody goes without something below the waist: a skirt that became a tunic leaves the legs bare)
+        if !wears.iter().any(|w| ["pants", "skirts", "robes", "dresses"].iter().any(|k| w.starts_with(k))) {
+            wears.push(format!("pants{}", 1 + (d.unit() * 30.0) as u32));
+        }
+        under_robes(&mut wears);
         let c = if self.dyes.is_empty() { DYES[(d.unit() * DYES.len() as f32) as usize % DYES.len()] } else { let k = &self.dyes[(d.unit() * self.dyes.len() as f32) as usize % self.dyes.len()]; [0, 1, 2, 3].map(|i| hex(&k[i])) };
         let weapon = if self.weapons.is_empty() { String::new() } else { self.weapons[which % self.weapons.len()].clone() };
         let colors = vec![(slot::SKIN, pick(d, &self.skin, 0xe8c8b0)), (slot::HAIR, pick(d, &self.hair, 0x2a2018)), (slot::EYES, pick(d, &self.eyes, 0x6a4a30)), (slot::CLOTH, c[0]), (slot::SECOND, c[1]), (slot::BOTTOM, c[2]), (slot::SHOES, c[3])];
@@ -303,7 +319,7 @@ mod tests {
         let s: Shaped = serde_json::from_str(r##"{"parts": "angel", "women": 50, "skin": ["#ffeedd"], "wears": ["blouses?40+skirts?20+boots9", "mail4+cuirass4+pants4t+boots4"]}"##).unwrap();
         for i in 0..12 {
             let o = s.one("seraph", i);
-            assert!(o.weapon.is_empty() && !o.wears.is_empty());
+            assert!(o.weapon.is_empty() && o.wears.iter().any(|w| ["pants", "skirts", "robes", "dresses"].iter().any(|k| w.starts_with(k))), "{:?}", o.wears);
             for w in &o.wears {
                 assert!(hearth_charmaker::garments::item(w).is_some_and(|k| k.by.contains(&if o.man { "m" } else { "w" })), "{w}");
             }
