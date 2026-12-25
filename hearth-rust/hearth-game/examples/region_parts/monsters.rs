@@ -171,7 +171,7 @@ impl Maker {
     fn by_day(&self, f: &Form, which: usize) -> Result<MadeFolk, String> {
         let mut s = self.shaped.get(&f.id).ok_or("it has no person's shape")?.clone();
         let l = |c: &[&str]| c.iter().map(|x| x.to_string()).collect::<Vec<String>>();
-        s.parts = String::new();
+        (s.parts, s.parts_woman) = (String::new(), String::new());
         (s.man, s.woman) = ("height=1.02,shoulders=1.10,waist=0.96,bust=0.6".into(), "height=1.00,head=0.94".into());
         (s.skin, s.hair, s.eyes) = (l(&["#f0cfae", "#d8a47c", "#a8744c", "#e8c4a0"]), l(&["#2a1c14", "#6a4426", "#c89a58", "#1a1a1e", "#8a3a20"]), l(&["#c89030", "#8a6a2a"]));
         s.weapons = Vec::new();
@@ -197,7 +197,8 @@ impl Maker {
             // (heads of hair with cat ears of their own would give a fox four)
             let fronts: Vec<&String> = b.fronts.iter().filter(|f| !f.contains("AvatarSample_D")).collect();
             let hair = if fronts.is_empty() { String::new() } else { format!("file:{}", fronts[one.hair % fronts.len()]) };
-            let beast = if s.parts.is_empty() { String::new() } else { self.parts.join(format!("{}.glb", s.parts)).display().to_string() };
+            let parts = s.parts(one.man);
+            let beast = if parts.is_empty() { String::new() } else { self.parts.join(format!("{parts}.glb")).display().to_string() };
             let c = Character { base: b.base.clone(), body: if one.man { s.man.clone() } else { s.woman.clone() }, beast, hair, outfit: format!("skin:{}", b.skins.join("|")), ..Default::default() };
             let names: Vec<&str> = one.wears.iter().map(String::as_str).collect();
             let file = Hero::with_wardrobe(&c, one.man, &names)?;

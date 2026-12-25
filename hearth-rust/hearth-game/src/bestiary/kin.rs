@@ -149,6 +149,9 @@ pub fn gear(f: &Form, k: &Kin, which: usize) -> Gear {
 pub struct Shaped {
     #[serde(default)]
     pub parts: String,
+    /// The women's, where theirs are not the men's.
+    #[serde(default)]
+    pub parts_woman: String,
     /// Its parts are a whole body, with whatever it wears below the waist on it already.
     #[serde(default)]
     pub whole: bool,
@@ -190,6 +193,11 @@ pub struct One {
 }
 
 impl Shaped {
+    /// Whose parts a man or a woman of them has.
+    pub fn parts(&self, man: bool) -> &str {
+        if man || self.parts_woman.is_empty() { &self.parts } else { &self.parts_woman }
+    }
+
     pub fn one(&self, id: &str, which: usize) -> One {
         let mut seed = 0xcbf2_9ce4_8422_2325u64;
         id.bytes().for_each(|b| seed = (seed ^ b as u64).wrapping_mul(0x100_0000_01b3));
@@ -347,6 +355,14 @@ mod tests {
             }
         }
         assert!((0..12).any(|i| s.one("seraph", i).man) && (0..12).any(|i| !s.one("seraph", i).man));
+    }
+
+    #[test]
+    fn women_have_parts_of_their_own() {
+        let s: Shaped = serde_json::from_str(r##"{"parts": "hob-goblin", "parts_woman": "hob-goblin-w", "skin": [], "wears": [""]}"##).unwrap();
+        assert_eq!((s.parts(true), s.parts(false)), ("hob-goblin", "hob-goblin-w"));
+        let s: Shaped = serde_json::from_str(r##"{"parts": "wild-orc", "skin": [], "wears": [""]}"##).unwrap();
+        assert_eq!((s.parts(true), s.parts(false)), ("wild-orc", "wild-orc"));
     }
 
     #[test]
