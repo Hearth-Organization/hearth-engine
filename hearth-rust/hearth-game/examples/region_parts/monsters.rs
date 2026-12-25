@@ -394,6 +394,7 @@ struct Shot {
     go: Vec3,
     harm: f32,
     bolt: Option<[f32; 3]>,
+    brings: Option<crate::arms::Ill>,
     age: f32,
     stuck: Option<f32>,
 }
@@ -415,6 +416,8 @@ fn bolt_color(name: &str, k: usize) -> [f32; 3] {
 pub struct Bite {
     pub harm: f32,
     pub from: Vec3,
+    /// What it may leave behind.
+    pub brings: Option<crate::arms::Ill>,
 }
 
 /// One the player struck: where, how hard, and whether it fell.
@@ -422,8 +425,9 @@ pub struct Struck {
     pub at: Vec3,
     pub harm: f32,
     pub fell: bool,
-    /// What stage of its kind it was.
+    /// What stage of its kind it was, and whether it was struck with what it takes worst.
     pub stage: u32,
+    pub worst: bool,
 }
 
 /// How long its blow takes to come (its warning), when it lands, and when it's over (seconds).
@@ -929,7 +933,7 @@ impl Horde {
                         let from = b.at + Vec3::Z * tall * 0.76 + ahead * (kind.round * b.size * 0.5 + 0.4);
                         let bolt = (b.shoots == Some(Shoots::Staff)).then(|| bolt_color(&kind.name, k));
                         let to = p + Vec3::Z * 1.05 + Vec3::new(rnd(k, 71 + b.turns) - 0.5, rnd(k, 72 + b.turns) - 0.5, 0.3 * (rnd(k, 73 + b.turns) - 0.5)) * 0.5;
-                        self.shots.push(Shot { at: from, go: (to - from).normalize_or(ahead) * if bolt.is_some() { 13.0 } else { 26.0 }, harm: 3.0 + kind.stage as f32 * 1.1, bolt, age: 0.0, stuck: None });
+                        self.shots.push(Shot { at: from, go: (to - from).normalize_or(ahead) * if bolt.is_some() { 13.0 } else { 26.0 }, harm: 3.0 + kind.stage as f32 * 1.1, bolt, brings: crate::arms::Ill::from(&kind.name), age: 0.0, stuck: None });
                     }
                     if b.blow > OVER {
                         b.blow = -(1.3 + 1.6 * rnd(k, 48 + b.turns));
@@ -985,7 +989,7 @@ impl Horde {
                 } else if was > 0.0 || mine && way.length() < reach + 0.35 {
                     b.blow += dt;
                     if was < LAND && b.blow >= LAND && way.length() < reach + 1.0 && (p.z - b.at.z).abs() < 2.0 + kind.tall {
-                        self.bites.push(Bite { harm: 4.0 + kind.stage as f32 * 1.2, from: b.at });
+                        self.bites.push(Bite { harm: 4.0 + kind.stage as f32 * 1.2, from: b.at, brings: crate::arms::Ill::from(&kind.name) });
                     }
                     if b.blow > OVER {
                         b.blow = -(0.5 + 1.1 * rnd(k, 48 + b.turns));
@@ -1105,7 +1109,7 @@ impl Horde {
                 let on = ((p - s.at).truncate().dot(s.go.truncate()) / s.go.truncate().length_squared().max(0.01)).clamp(0.0, dt);
                 let q = s.at + s.go * on;
                 if q.truncate().distance(p.truncate()) < if s.bolt.is_some() { 0.42 } else { 0.32 } && q.z > p.z && q.z < p.z + 1.75 {
-                    bites.push(Bite { harm: s.harm, from: q - s.go.normalize_or_zero() });
+                    bites.push(Bite { harm: s.harm, from: q - s.go.normalize_or_zero(), brings: s.brings });
                     s.at = q;
                     s.stuck = Some(if s.bolt.is_some() { 0.0 } else { 99.0 });
                     return s.bolt.is_some();
@@ -1163,7 +1167,7 @@ impl Horde {
     }
 
     /// Everything in front of `at` (looking `yaw`) within `reach` is struck, `half` radians either side.
-    pub fn strike(&mut self, at: Vec3, yaw: f32, reach: f32, half: f32, harm: f32) -> Vec<Struck> {
+    pub fn strike(&mut self, at: Vec3, yaw: f32, reach: f32, half: f32, harm: f32, edge: crate::arms::Edge) -> Vec<Struck> {
         let ahead = Vec2::new(yaw.cos(), yaw.sin());
         let mut out = Vec::new();
         for (k, b) in self.all.iter_mut().enumerate().filter(|(_, b)| b.fallen.is_none()) {
@@ -1173,7 +1177,8 @@ impl Horde {
             if way.length() > reach + body || (b.at.z - at.z).abs() > 2.2 + kind.tall || way.length() > body + 0.4 && way.angle_to(ahead).abs() > half {
                 continue;
             }
-            let harm = (harm * (0.85 + 0.3 * rnd(k, 60 + (b.health * 10.0) as u64))).round();
+            let worst = crate::arms::Edge::worst(&kind.name) == edge;
+            let harm = (harm * if worst { crate::arms::WORST } else { 1.0 } * (0.85 + 0.3 * rnd(k, 60 + (b.health * 10.0) as u64))).round();
             b.health -= harm;
             (b.hurt, b.angry) = (0.0, true);
             // (the big shrug off all but one blow in a while)
@@ -1190,7 +1195,7 @@ impl Horde {
                 b.fallen = Some(0.0);
                 b.push *= 1.6;
             }
-            out.push(Struck { at: b.at + Vec3::Z * kind.tall * b.size * 0.6, harm, fell, stage: kind.stage });
+            out.push(Struck { at: b.at + Vec3::Z * kind.tall * b.size * 0.6, harm, fell, stage: kind.stage, worst });
         }
         out
     }

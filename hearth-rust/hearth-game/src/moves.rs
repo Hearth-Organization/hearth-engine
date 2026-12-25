@@ -54,6 +54,22 @@ pub const USED: [&str; 17] = ["Swim_Idle_Loop", "Swim_Fwd_Loop", "Idle_Loop", "S
 pub const BLOWS: usize = 3;
 const BLOW: [(&str, Option<&str>); BLOWS] = [("Sword_Regular_A", Some("Sword_Regular_A_Rec")), ("Sword_Regular_B", Some("Sword_Regular_B_Rec")), ("Sword_Regular_C", None)];
 
+/// Her own moves with the blade, done at a word: each a blow or two of the three, quicker, turning, rushing or leaping.
+pub const SKILLS: usize = 4;
+
+/// One blow of such a move: which clip, how quick up to its strike and after, how many times round she turns, how high she
+/// leaps (metres), and how fast she rushes ahead until it lands (metres a second).
+struct Part { clip: usize, quick: (f32, f32), turns: f32, leap: f32, rush: f32 }
+
+const SKILL: [&[Part]; SKILLS] = [
+    &[Part { clip: 0, quick: (1.45, 1.7), turns: 0.0, leap: 0.0, rush: 1.5 }, Part { clip: 1, quick: (1.45, 1.3), turns: 0.0, leap: 0.0, rush: 1.5 }],
+    &[Part { clip: 1, quick: (1.15, 1.5), turns: 1.0, leap: 0.0, rush: 0.0 }, Part { clip: 1, quick: (1.25, 1.2), turns: 1.0, leap: 0.0, rush: 0.0 }],
+    &[Part { clip: 0, quick: (0.95, 1.1), turns: 0.0, leap: 0.0, rush: 15.0 }],
+    &[Part { clip: 2, quick: (0.85, 1.1), turns: 0.0, leap: 1.7, rush: 4.5 }],
+];
+/// How long before its strike each begins (the windup's cut short; seconds of the clip).
+const LEAD: f32 = 0.34;
+
 /// One move on one character.
 pub struct Move {
     pub length: f32,
@@ -204,6 +220,8 @@ enum Doing {
     /// Coming back to her stance after a blow.
     Recovering(usize),
     Dodging,
+    /// One of her own moves, and which blow of it.
+    Skill(usize, usize),
     Hit(bool),
     /// Up off her back.
     Rising,
@@ -233,6 +251,9 @@ pub struct Acting {
     idle: f32,
     /// How fast her own steps carry her just now (her space, metres a second).
     pub drive: Vec3,
+    /// How far round she's turned in a move of her own (radians), and how high she is over the ground (metres).
+    pub spin: f32,
+    pub lift: f32,
 }
 
 /// How quick each blow is played: up to its strike, then after.
@@ -245,7 +266,7 @@ impl Acting {
 
     /// Another's moves, done by themselves.
     pub fn sharing(moves: std::sync::Arc<Moves>) -> Acting {
-        Acting { moves, doing: Doing::Going, t: 0.0, again: false, landed: None, from: None, since: 9.0, now: None, phase: 0.0, speed: 0.0, ready: false, swims: false, wet: 0.0, stroke: 0.0, guard: 0.0, idle: 0.0, drive: Vec3::ZERO }
+        Acting { moves, doing: Doing::Going, t: 0.0, again: false, landed: None, from: None, since: 9.0, now: None, phase: 0.0, speed: 0.0, ready: false, swims: false, wet: 0.0, stroke: 0.0, guard: 0.0, idle: 0.0, drive: Vec3::ZERO, spin: 0.0, lift: 0.0 }
     }
 
     fn begin(&mut self, d: Doing, fade: f32) {
@@ -265,6 +286,28 @@ impl Acting {
             Doing::Blow(_) => self.again = true,
             _ => {}
         }
+    }
+
+    /// One of her own moves. False when she can't just now.
+    pub fn skill(&mut self, k: usize) -> bool {
+        let free = !self.swims && k < SKILLS && match self.doing {
+            Doing::Going | Doing::Recovering(_) => true,
+            Doing::Blow(b) => self.t > self.moves.get(BLOW[b].0).cuts.1,
+            Doing::Dodging => self.t > 0.75,
+            _ => false,
+        };
+        if free { self.skill_part(k, 0) }
+        free
+    }
+
+    fn skill_part(&mut self, k: usize, i: usize) {
+        self.begin(Doing::Skill(k, i), if i == 0 { 0.10 } else { 0.06 });
+        self.t = self.skill_from(k, i);
+    }
+
+    /// When in its clip a move's blow begins.
+    fn skill_from(&self, k: usize, i: usize) -> f32 {
+        (self.moves.get(BLOW[SKILL[k][i].clip].0).lands - LEAD).max(0.0)
     }
 
     pub fn moves(&self) -> std::sync::Arc<Moves> {
@@ -311,7 +354,7 @@ impl Acting {
     }
 
     pub fn striking(&self) -> bool {
-        matches!(self.doing, Doing::Blow(_))
+        matches!(self.doing, Doing::Blow(_) | Doing::Skill(..))
     }
 
     /// Whether she can be steered (else her own steps carry her).
@@ -321,16 +364,16 @@ impl Acting {
 
     /// Whether blows pass her by.
     pub fn safe(&self) -> bool {
-        self.doing == Doing::Dodging && self.t > 0.02 && self.t < 0.95 || matches!(self.doing, Doing::Hit(true) | Doing::Rising)
+        self.doing == Doing::Dodging && self.t > 0.02 && self.t < 0.95 || matches!(self.doing, Doing::Hit(true) | Doing::Rising) || matches!(self.doing, Doing::Skill(k, i) if SKILL[k][i].rush > 4.0 && self.t < self.moves.get(BLOW[SKILL[k][i].clip].0).lands)
     }
 
     /// Whether she can still turn to what she's striking.
     pub fn aiming(&self) -> bool {
-        matches!(self.doing, Doing::Blow(k) if self.t < self.moves.get(BLOW[k].0).cuts.0 + 0.03)
+        matches!(self.doing, Doing::Blow(k) if self.t < self.moves.get(BLOW[k].0).cuts.0 + 0.03) || matches!(self.doing, Doing::Skill(k, i) if SKILL[k][i].turns == 0.0 && self.t < self.moves.get(BLOW[SKILL[k][i].clip].0).cuts.0)
     }
 
     pub fn cutting(&self) -> bool {
-        matches!(self.doing, Doing::Blow(k) if { let c = self.moves.get(BLOW[k].0).cuts; self.t >= c.0 - 0.02 && self.t <= c.1 + 0.03 })
+        matches!(self.doing, Doing::Blow(k) if { let c = self.moves.get(BLOW[k].0).cuts; self.t >= c.0 - 0.02 && self.t <= c.1 + 0.03 }) || matches!(self.doing, Doing::Skill(k, i) if { let c = self.moves.get(BLOW[SKILL[k][i].clip].0).cuts; (SKILL[k][i].turns > 0.0 || self.t >= c.0 - 0.02) && self.t <= c.1 + 0.05 })
     }
 
     pub fn landed(&mut self) -> Option<usize> {
@@ -375,6 +418,21 @@ impl Acting {
                 }
                 Some(())
             }
+            Doing::Skill(k, i) => {
+                let part = &SKILL[k][i];
+                let m = self.moves.get(BLOW[part.clip].0);
+                quick = if self.t < m.lands { part.quick.0 } else { part.quick.1 };
+                let to = self.t + dt * quick;
+                if self.t < m.lands && to >= m.lands {
+                    self.landed = Some(BLOWS + k);
+                }
+                if i + 1 < SKILL[k].len() {
+                    if to >= m.cuts.1 + 0.05 { self.skill_part(k, i + 1) }
+                } else if to >= m.length - 0.02 || to > m.cuts.1 + 0.30 && speed > 0.6 {
+                    self.begin(Doing::Going, 0.28);
+                }
+                Some(())
+            }
             Doing::Recovering(k) => {
                 let m = self.moves.get(BLOW[k].1.unwrap());
                 if self.t + dt >= m.length || self.t > 0.25 && speed > 0.6 {
@@ -411,6 +469,7 @@ impl Acting {
         let clip = match self.doing {
             Doing::Going => None,
             Doing::Blow(k) => Some(BLOW[k].0),
+            Doing::Skill(k, i) => Some(BLOW[SKILL[k][i].clip].0),
             Doing::Recovering(k) => BLOW[k].1,
             Doing::Dodging => Some("Roll_RM"),
             Doing::Hit(h) => Some(if h { "Hit_Knockback" } else { "Hit_Chest" }),
@@ -431,6 +490,17 @@ impl Acting {
                 self.going(dt)
             }
         };
+        (self.spin, self.lift) = (0.0, 0.0);
+        if let Doing::Skill(k, i) = self.doing {
+            let (part, start) = (&SKILL[k][i], self.skill_from(k, i));
+            let m = self.moves.get(BLOW[part.clip].0);
+            // (round once and facing ahead again as the blade stops)
+            let x = ((self.t - start) / (m.cuts.1 + 0.05 - start)).clamp(0.0, 1.0);
+            self.spin = std::f32::consts::TAU * part.turns * x;
+            let up = ((self.t - start) / (m.lands - start)).clamp(0.0, 1.0);
+            self.lift = part.leap * 4.0 * up * (1.0 - up);
+            if self.t < m.lands { self.drive.z = self.drive.z.max(0.0) + part.rush }
+        }
         if let Some((fl, fh, fade)) = &self.from {
             if self.since < *fade {
                 let k = self.since / fade;

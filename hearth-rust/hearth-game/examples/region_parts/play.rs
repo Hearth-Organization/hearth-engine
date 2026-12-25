@@ -356,6 +356,10 @@ struct Play {
     chart: crate::hud::Chart,
     photos: [Option<egui::ColorImage>; 2],
     posed: bool,
+    /// Her moves' waits, what's come over her; what her weapon does best; and a torch's handle and head.
+    kit: crate::arms::Kit,
+    edge: crate::arms::Edge,
+    torch: Option<[(MeshId, Material); 2]>,
     booking: Option<crate::voyage::Craft>,
     outside: Option<crate::voyage::Outside>,
 }
@@ -495,6 +499,12 @@ impl Swim {
     }
 }
 
+/// Whose harm a number tells: a monster's (with what it takes worst, in gold), or hers.
+#[derive(Clone, Copy, PartialEq)]
+enum Told { Harm, Worst, Hers }
+
+fn from_ground(at: Vec3) -> Vec3 { at + Vec3::Z * 0.15 }
+
 /// Her part of a fight.
 struct Fight {
     health: f32,
@@ -508,7 +518,7 @@ struct Fight {
     /// The moment held still as a blow lands (seconds left).
     hold: f32,
     /// Harm done, rising and fading: where, how much, since when, and whether it was done to her.
-    numbers: Vec<(Vec3, f32, f32, bool)>,
+    numbers: Vec<(Vec3, f32, f32, Told)>,
     /// Sparks: where, going which way, since when, how big.
     sparks: Vec<(Vec3, Vec3, f32, f32)>,
     /// Where the blade has just been: near the guard, its point, since when.
@@ -528,6 +538,17 @@ const TRAIL: f32 = 0.22;
 const BLOWS: [(f32, f32, f32); hearth_game::moves::BLOWS] = [(2.1, 1.45, 14.0), (2.2, 1.45, 16.0), (2.7, 1.1, 32.0)];
 
 impl Fight {
+    /// Sparks out all round along the ground, from a leap's landing.
+    fn ring(&mut self, at: Vec3, reach: f32) {
+        for k in 0..90 {
+            let a = k as f32 / 90.0 * std::f32::consts::TAU;
+            let way = Vec3::new(a.cos(), a.sin(), 0.0);
+            let q = crate::people::rnd(k, 811);
+            self.sparks.push((at + way * 0.5, way * reach * (2.2 + 1.2 * q) + Vec3::Z * (0.5 + 1.8 * crate::people::rnd(k, 812)), 0.0, 0.05 + 0.05 * q));
+        }
+        self.hold = 0.09;
+    }
+
     /// The blade's path as a crescent: full width at the blade, drawn out to a point behind it.
     fn ribbon(&self) -> Option<MeshData> {
         if self.trail.len() < 3 {
@@ -653,6 +674,16 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
         use hearth_game::input::{Control, PadButton};
         i.bind("whistle", Control::Key(winit::keyboard::KeyCode::KeyH));
         i.bind("whistle", Control::Pad(PadButton::Up));
+        use winit::keyboard::KeyCode as Code;
+        for (k, (key, pad)) in [(Code::Digit1, PadButton::West), (Code::Digit2, PadButton::North), (Code::Digit3, PadButton::East), (Code::Digit4, PadButton::South)].into_iter().enumerate() {
+            i.bind(&format!("move {}", k + 1), Control::Key(key));
+            i.bind(&format!("pad move {}", k + 1), Control::Pad(pad));
+        }
+        i.bind("moves", Control::Pad(PadButton::LeftBumper));
+        i.bind("potion", Control::Key(Code::KeyQ));
+        i.bind("potion", Control::Pad(PadButton::Down));
+        i.bind("torch", Control::Key(Code::KeyT));
+        i.bind("torch", Control::Pad(PadButton::Left));
     }
     let walker = w.spawn_named("hero", Transform { translation: at + Vec3::Z * (TALL + 0.1), ..Transform::default() });
     w.insert(walker, Body::Moved);
@@ -690,6 +721,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
     let (lamps, copied) = (if place.country().is_some() { scene.lights.clone() } else { Vec::new() }, scene.instanced.len());
     w.insert_resource(WholeScene(scene));
     let life = crate::hud::Life::read();
+    let edge = std::env::var("HERO").ok().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["held"].as_str().map(|h| crate::arms::Edge::of(h.rsplit('/').nth(1).unwrap_or(h)))).unwrap_or(crate::arms::Edge::Cuts);
     let called = std::env::var("HERO").ok().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["name"].as_str().map(str::to_string)).filter(|n| !n.is_empty()).unwrap_or("Hero".into());
     // (her own crowns, unless she's only just come over from the square before with them)
     let purse = if trip.paid { trip.purse } else { life.crowns.unwrap_or(trip.purse) };
@@ -699,7 +731,7 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
         let land = std::fs::read_to_string(&trip.file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["continent"].as_str().map(str::to_string)).unwrap_or_default();
         crate::talk::Talk::read(&regions.join("voices/lines.json"), &land, &stem)
     };
-    w.insert_resource(Play { called, vigor: (1.0, 9.0, false), life: (life, false, 0.0), rose: (0, 99.0), chart: Default::default(), photos: [None, None], posed: false, booking: None, outside: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, sea: crate::sea::Sea::new(), inside: None, knock, helm: false });
+    w.insert_resource(Play { called, vigor: (1.0, 9.0, false), life: (life, false, 0.0), rose: (0, 99.0), chart: Default::default(), photos: [None, None], posed: false, kit: crate::arms::Kit::new(), edge, torch: None, booking: None, outside: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, sea: crate::sea::Sea::new(), inside: None, knock, helm: false });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -730,7 +762,7 @@ fn system(w: &mut World) {
     // (her boat's out of the way of the rest while it's moved, back at the end)
     let mut boat = p.trip.boat.take();
     let mut boats = boat.as_ref().is_some_and(|b| b.aboard);
-    let (mut mx, mut my, sprint, slow, jump, menu) = w.resource::<Input>().map(|i| (i.axis("move_x"), i.axis("move_y"), i.held("sprint"), i.held("crouch"), i.pressed("jump"), i.pressed("menu"))).unwrap_or_default();
+    let (mut mx, mut my, sprint, slow, jump, menu) = w.resource::<Input>().map(|i| (i.axis("move_x"), i.axis("move_y"), i.held("sprint"), i.held("crouch") && !i.held("moves"), i.pressed("jump") && !i.held("moves"), i.pressed("menu"))).unwrap_or_default();
     let jump = jump && !boats;
     if menu {
         p.menu = !p.menu;
@@ -764,6 +796,7 @@ fn system(w: &mut World) {
             (p.fight.down, p.fight.health, p.fight.hurt) = (None, WHOLE, 99.0);
             p.at = p.fight.start;
             p.hero.acting.as_mut().unwrap().rise();
+            p.kit.clear();
             if let Some(t) = w.get_mut::<Transform>(p.walker) {
                 t.translation = p.fight.start + Vec3::Z * (TALL + 0.1);
             }
@@ -774,8 +807,39 @@ fn system(w: &mut World) {
     } else if hit {
         p.hero.acting.as_mut().unwrap().strike();
     }
+    // her own moves, a potion, a torch
+    let asked = w.resource::<Input>().and_then(|i| (1..=hearth_game::moves::SKILLS).find(|k| i.pressed(&format!("move {k}")) || i.held("moves") && i.pressed(&format!("pad move {k}")))).map(|k| k - 1);
+    let (potion, torch) = w.resource::<Input>().map(|i| (i.pressed("potion"), i.pressed("torch"))).unwrap_or_default();
+    let able = !p.menu && p.fight.down.is_none();
+    if let Some(k) = asked.filter(|_| able) {
+        let s = &crate::arms::SKILL[k];
+        if boats || p.herd.ridden.is_some() { p.kit.refuse("Not while riding or sailing") }
+        else if p.swim.on { p.kit.refuse("Not in deep water") }
+        else if p.kit.waits[k] > 0.0 { p.kit.refuse("Not ready yet") }
+        else if p.vigor.0 < s.breath { p.kit.refuse("Too out of breath") }
+        else if p.hero.acting.as_mut().unwrap().skill(k) {
+            p.kit.waits[k] = s.wait;
+            (p.vigor.0, p.vigor.1) = (p.vigor.0 - s.breath, 0.0);
+            if my.abs() + mx.abs() > 0.05 {
+                let turned = w.query::<Orbit>().next().map_or(0.0, |(_, o)| o.yaw.to_radians());
+                let (sin, cos) = turned.sin_cos();
+                p.yaw = (Vec3::new(-sin, cos, 0.0) * my + Vec3::new(cos, sin, 0.0) * mx).truncate().to_angle();
+            }
+            let t = w.resource::<Time>().map_or(0.0, |t| t.elapsed as f32);
+            p.fight.heard.push((t, "great swing"));
+        }
+    }
+    if potion && able {
+        if p.life.0.potions == 0 { p.kit.refuse("No potions left") }
+        else if p.fight.health >= WHOLE { p.kit.refuse("You're not hurt") }
+        else { p.life.0.potions -= 1; p.life.1 = true; p.kit.drink() }
+    }
+    if torch && able {
+        if p.swim.on { p.kit.refuse("It won't light in the water") }
+        else { let p = &mut p; if p.kit.torch(&mut p.life.0.torches) { p.life.1 = true } else { p.kit.refuse("No torches left") } }
+    }
     // getting on a horse and off it, and whistling for it
-    let (use_it, whistle) = w.resource::<Input>().map(|i| (i.pressed("interact"), i.pressed("whistle"))).unwrap_or_default();
+    let (use_it, whistle) = w.resource::<Input>().map(|i| (i.pressed("interact") && !i.held("moves"), i.pressed("whistle"))).unwrap_or_default();
     let mut put = None;
     if p.fight.down.is_some() && p.herd.ridden.is_some() {
         p.herd.leave();
@@ -800,6 +864,9 @@ fn system(w: &mut World) {
             let gold = b.unlock(k);
             p.purse += gold;
             p.found = (gold, 0.0);
+            // (and something useful, more often than not)
+            match crate::people::rnd(p.frames as usize, 31) { q if q < 0.40 => p.life.0.potions += 1, q if q < 0.70 => p.life.0.torches += 1, _ => {} }
+            p.life.1 = true;
         }
     } else if let Some(to) = (match &p.place { Place::Under(b) => b.ladder(p.at).map(|l| l.0), _ => None }).filter(|_| use_it && !p.menu) {
         (p.at, p.speed) = (to, 0.0);
@@ -996,7 +1063,7 @@ fn system(w: &mut World) {
     if sprint && !rides && !boats && push >= 0.55 && p.speed > 1.0 {
         (p.vigor.0, p.vigor.1) = ((p.vigor.0 - dt * 0.075).max(0.0), 0.0);
     } else if p.vigor.1 > 0.7 {
-        p.vigor.0 = (p.vigor.0 + dt * 0.22).min(1.0);
+        p.vigor.0 = (p.vigor.0 + dt * 0.22 * p.kit.breath()).min(1.0);
     }
     let top = if push < 0.05 {
         0.0
@@ -1007,7 +1074,7 @@ fn system(w: &mut World) {
     } else {
         run
     };
-    let top = if rides { if p.ride.on < 1.0 || p.ride.off { 0.0 } else { top } } else if free { top } else { 0.0 };
+    let top = if rides { if p.ride.on < 1.0 || p.ride.off { 0.0 } else { top } } else if free { top * p.kit.pace() } else { 0.0 };
     p.speed += (top - p.speed) * (1.0 - (-dt * match (rides, top > p.speed) { (false, true) => 7.0, (false, false) => 11.0, (true, true) => 1.7, (true, false) => 2.6 }).exp());
     let before = p.yaw;
     // striking, she turns to whichever monster is nearest
@@ -1173,6 +1240,22 @@ fn system(w: &mut World) {
     }
     if let Place::Country(g) = &p.place { if p.inside.is_none() { p.chart.follow(p.at, g) } }
     p.fight.step(dt);
+    // what's come over her: a potion mends, fire and poison hurt
+    if !p.menu {
+        let more = p.kit.step(dt, p.swim.on) * WHOLE;
+        if p.fight.down.is_none() {
+            p.fight.health = (p.fight.health + more).min(WHOLE);
+            if p.fight.health <= 0.0 {
+                p.fight.health = 0.0;
+                p.fight.down = Some(0.0);
+                p.hero.acting.as_mut().unwrap().fall();
+            }
+        }
+    }
+    {
+        let up = if p.kit.lit && !boats && p.herd.ridden.is_none() && p.fight.down.is_none() && !p.hero.acting.as_ref().unwrap().striking() { 1.0 } else { 0.0 };
+        p.hero.carries += (up - p.hero.carries) * (1.0 - (-dt * 9.0).exp());
+    }
     p.fight.hold -= dt;
     let slow = if p.fight.hold > 0.0 { 0.06 } else { 1.0 };
     // on its back: she's where the saddle is, or partway there
@@ -1195,6 +1278,12 @@ fn system(w: &mut World) {
         }
     }
     p.hero.step(dt * slow, if grounded || p.swim.on { moved } else { moved * 0.35 }, turn.clamp(-6.0, 6.0));
+    // (turning round in a whirl, up in a leap)
+    if !rides && !boats {
+        let a = p.hero.acting.as_ref().unwrap();
+        hero_yaw -= a.spin;
+        hero_at.z += a.lift;
+    }
     if let Some(t) = w.get_mut::<Transform>(p.seen) {
         // the camera looks past her shoulder
         t.translation = p.at + right * 0.42 + Vec3::Z * (0.85 * p.ride.on + boat.as_ref().map_or(0.0, |b| b.lifted));
@@ -1208,17 +1297,20 @@ fn system(w: &mut World) {
     let landed = p.hero.acting.as_mut().unwrap().landed();
     if let Some(k) = landed {
         p.fight.heard.push((now, if k == 2 { "great swing" } else { "swing" }));
-        let (reach, half, harm) = BLOWS[k];
+        let own = k.checked_sub(hearth_game::moves::BLOWS);
+        let (reach, half, harm) = own.map_or_else(|| BLOWS[k], |s| { let s = &crate::arms::SKILL[s]; (s.reach, s.half, s.harm) });
+        let k = if own.is_some_and(|s| s >= 2) { 2 } else { k.min(1) };
+        if own == Some(3) { p.fight.ring(from_ground(p.at), reach) }
         let harm = harm * (1.0 + 0.03 * (p.life.0.level() - 1) as f32);
         let from = p.at;
         // (from the saddle: to either side, and harder the faster she's going)
         let (reach, half, harm) = if rides { (reach + 0.9, 2.3, (harm * (1.0 + p.speed * 0.08)).round()) } else { (reach, half, harm) };
-        let mut struck = p.folk.horde.strike(from, p.yaw, reach, half, harm);
+        let mut struck = p.folk.horde.strike(from, p.yaw, reach, half, harm, p.edge);
         struck.extend(p.herd.strike(from, p.yaw, reach, half, harm));
         for b in struck {
             p.fight.hold = if k == 2 || b.fell { 0.10 } else { 0.055 };
             p.fight.burst(b.at, from, if b.fell { 46 } else { 20 }, if k == 2 { 7.5 } else { 5.0 });
-            p.fight.numbers.push((b.at, b.harm, 0.0, false));
+            p.fight.numbers.push((b.at, b.harm, 0.0, if b.worst { Told::Worst } else { Told::Harm }));
             p.fight.beaten += b.fell as u32;
             if b.fell {
                 let was = p.life.0.level();
@@ -1247,7 +1339,9 @@ fn system(w: &mut World) {
         let to = b.from - p.at;
         if hard { p.yaw = to.y.atan2(to.x) }
         p.fight.push = (p.at - b.from).truncate().normalize_or_zero().extend(0.0) * if hard { 0.0 } else { 2.2 };
-        p.fight.numbers.push((p.at + Vec3::Z * 1.5, harm, 0.0, true));
+        p.fight.numbers.push((p.at + Vec3::Z * 1.5, harm, 0.0, Told::Hers));
+        // (one blow in three or so leaves something behind)
+        if let Some(ill) = b.brings.filter(|_| crate::people::rnd(p.frames as usize, 77) < 0.36) { p.kit.struck(ill) }
         p.fight.burst(p.at + Vec3::Z * 1.1, b.from, 10, 3.5);
         if p.fight.health <= 0.0 {
             p.fight.health = 0.0;
@@ -1265,6 +1359,19 @@ fn system(w: &mut World) {
     if let Some(b) = boat.as_ref().filter(|_| p.inside.is_none()) {
         b.draw(w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0), &mut still);
     }
+    // the torch in her other hand
+    let flame = p.hero.left_hand(hero_at, hero_yaw).filter(|_| p.kit.lit && !boats && p.fight.down.is_none()).map(|hand| {
+        let lean = (Vec3::Z + Vec3::new(hero_yaw.cos(), hero_yaw.sin(), 0.0) * 0.22).normalize();
+        let turn = Quat::from_rotation_arc(Vec3::Z, lean);
+        let part = |along: f32, wide: f32, long: f32| Mat4::from_scale_rotation_translation(Vec3::new(wide, wide, long), turn, hand + lean * along);
+        if let Some([wood, head]) = p.torch {
+            still.push(Object { mesh: wood.0, transform: part(0.10, 0.034, 0.52), material: wood.1 });
+            still.push(Object { mesh: head.0, transform: part(0.38, 0.072, 0.12), material: head.1 });
+        }
+        hand + lean * 0.42
+    });
+    let day = if p.inside.is_some() || p.place.country().is_none() { 0.0 } else { ((p.trip.hour - 5.5).min(20.0 - p.trip.hour) / 1.5).clamp(0.0, 1.0) };
+    let shines = flame.map(|f| crate::arms::Kit::light(f, w.resource::<Time>().map_or(0.0, |t| t.elapsed as f32), day));
     let eye = hearth_game::cameras::final_camera(w).map(|c| (c.eye, c.target)).unwrap_or((p.at, p.at + right));
     {
         let place = &p.place;
@@ -1384,6 +1491,7 @@ fn system(w: &mut World) {
         if let Place::Country(g) = &p.place {
             burn(p.inside.as_ref().map_or(&g.fires, |i| &i.fires), eye.0, burning, &mut b.particles);
         }
+        if let Some(at) = flame { burn(&[(at, 0.075, 0.30)], eye.0, burning, &mut b.particles) }
         p.folk.horde.shots(&mut still, &mut b.particles);
         b.particles.extend(p.fight.sparks.iter().map(|(at, _, t, size)| {
             let k = 1.0 - t / 0.45;
@@ -1394,6 +1502,14 @@ fn system(w: &mut World) {
         b.particles.clear();
         b.particles.extend(p.swim.drops.iter().map(|(at, _, t, size)| Particle { position: *at, size: *size, color: [0.93, 0.96, 1.0, 0.92 * (1.0 - (t - 1.5).max(0.0) * 2.0)], rotation: 0.0 }));
         b.particles.append(&mut motes);
+    }
+    if let Some(jobs) = w.resource_mut::<RendererJobs>() {
+        // (put with the place's own lights, whichever those are just now)
+        jobs.0.push(Box::new(move |w: &mut World, _: &mut Renderer| {
+            let Some(s) = w.resource_mut::<WholeScene>() else { return };
+            s.0.lights.retain(|l| l.range != crate::arms::TORCH_REACH);
+            s.0.lights.extend(shines);
+        }));
     }
     if let Some(m) = w.resource_mut::<MoreSkinned>() {
         m.0 = skinned;
@@ -1718,11 +1834,12 @@ fn prompt(ctx: &egui::Context, says: &str) {
 fn play_shown(ctx: &egui::Context, w: &mut World) {
     use crate::hud::{self, Mark};
     let looks = w.query::<Orbit>().next().map_or(0.0, |(_, o)| (o.yaw + 90.0).to_radians());
+    let pad = w.resource::<Input>().is_some_and(|i| i.gamepad);
     let Some(p) = w.resource_mut::<Play>() else { return };
     let photos = std::mem::take(&mut p.photos);
     let mut chart = std::mem::take(&mut p.chart);
     let (foes, great) = p.folk.horde.spots(p.at, 120.0);
-    let great = great.map(|(name, left, level)| hud::Great { name: name.to_string(), left, level });
+    let great = great.map(|(name, left, level)| hud::Great { name: name.to_string(), left, level, worst: crate::arms::Edge::worst(name).says() });
     let mut marks: Vec<(Vec3, Mark)> = foes.into_iter().map(|q| (q, Mark::Foe)).collect();
     marks.extend(p.doors.iter().map(|d| (d.at, Mark::Labyrinth)));
     marks.extend(p.trip.docks.iter().filter(|d| d.craft == crate::voyage::Craft::Ship).map(|d| (d.at, Mark::Harbor)));
@@ -1731,7 +1848,7 @@ fn play_shown(ctx: &egui::Context, w: &mut World) {
     marks.extend(p.trip.boat.as_ref().filter(|b| !b.aboard).and_then(|b| b.at).map(|q| (q, Mark::Boat)));
     marks.extend(p.herd.hers.filter(|k| Some(*k) != p.herd.ridden).map(|k| (p.herd.at(k).0.at, Mark::Horse)));
     let place = p.place_name();
-    let shown = hud::Shown { name: &p.called, level: p.life.0.level(), grown: p.life.0.on_the_way(), health: p.fight.health / WHOLE, whole: WHOLE, vigor: p.vigor.0, place: &place, clock: hud::clock(p.trip.hour), crowns: p.purse, at: p.at, yaw: p.yaw, looks, marks, great, arm: "" };
+    let shown = hud::Shown { name: &p.called, level: p.life.0.level(), grown: p.life.0.on_the_way(), health: p.fight.health / WHOLE, whole: WHOLE, vigor: p.vigor.0, place: &place, clock: hud::clock(p.trip.hour), crowns: p.purse, at: p.at, yaw: p.yaw, looks, marks, great, arm: "", upon: p.kit.upon(p.vigor.2), waits: std::array::from_fn(|k| (p.kit.waits[k], p.vigor.0 >= crate::arms::SKILL[k].breath)), pad, things: [p.life.0.potions, p.life.0.torches], no: Some(p.kit.no).filter(|n| n.1 < 1.6) };
     if p.inside.is_some() || p.place.country().is_none() {
         // (no country to see from indoors or under the ground)
         let mut none = hud::Chart::default();
@@ -1846,7 +1963,7 @@ let turn = ((t - p.with.1) / 6.5).max(0.0) as usize;
         let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("controls"))).with_clip_rect(rect);
         let mut paint = paint;
         paint.set_opacity(fade);
-        for (n, line) in ["WASD: run    Shift: sprint    C: walk    Space: jump    E: use, talk, ride    H: whistle for your horse", "Left click: strike    Right click: dodge    Mouse: look    Esc: menu"].iter().enumerate() {
+        for (n, line) in ["WASD: run    Shift: sprint    C: walk    Space: jump    E: use, talk, ride    H: whistle for your horse", "Left click: strike    Right click: dodge    1 to 4: her moves    Q: potion    T: torch    Esc: menu"].iter().enumerate() {
             crate::hud::keys(&paint, egui::pos2(rect.center().x, rect.top() + (208.0 + 62.0 * n as f32) * k), line, k * 0.86, true);
         }
     }
@@ -1897,11 +2014,12 @@ fn fight_shown(ctx: &egui::Context, w: &World) {
             text(q - egui::vec2(0.0, 58.0), "!".into(), 52.0, egui::Color32::from_rgb(255, 96, 60), 1.0);
         }
     }
-    for (at, harm, t, hers) in &p.fight.numbers {
+    for (at, harm, t, told) in &p.fight.numbers {
+        let (hers, great) = (&(*told == Told::Hers), *told == Told::Worst);
         let Some((q, _)) = on_screen(&c, rect, *at + Vec3::Z * (0.25 + 0.5 * (1.0 - (-t * 5.0).exp()))) else { continue };
         let pop = 1.0 + 0.7 * (-t * 14.0).exp();
-        let big = if *hers { 40.0 } else if *harm >= 20.0 { 62.0 } else { 44.0 };
-        text(q + egui::vec2((at.x * 37.0).sin() * 26.0, 0.0), format!("{harm:.0}"), big * pop, if *hers { egui::Color32::from_rgb(255, 90, 80) } else if *harm >= 20.0 { egui::Color32::from_rgb(255, 210, 80) } else { egui::Color32::WHITE }, ((0.9 - t) / 0.3).clamp(0.0, 1.0));
+        let big = if *hers { 40.0 } else if great { 62.0 } else { 44.0 };
+        text(q + egui::vec2((at.x * 37.0).sin() * 26.0, 0.0), format!("{harm:.0}"), big * pop, if *hers { egui::Color32::from_rgb(255, 90, 80) } else if great { egui::Color32::from_rgb(255, 210, 80) } else { egui::Color32::WHITE }, ((0.9 - t) / 0.3).clamp(0.0, 1.0));
     }
     if p.rose.1 < 4.0 {
         let a = (p.rose.1 / 0.3).min(1.0) * ((4.0 - p.rose.1) / 0.8).clamp(0.0, 1.0);
@@ -1984,7 +2102,13 @@ pub fn test(dir: &std::path::Path) {
             }
             let i = g.world.resource_mut::<Input>().unwrap();
             i.set(Control::Key(K::KeyW), t > 0.5 && !near);
-            i.set(Control::Mouse(winit::event::MouseButton::Left), near && k % 20 < 3);
+            // (MOVES: her own moves in turn, one every two seconds and a half; a torch; a potion)
+            let moves = std::env::var("MOVES").is_ok();
+            let turn = k / 75 + std::env::var("MOVES").ok().and_then(|m| m.parse::<i32>().ok()).unwrap_or(0);
+            i.set(Control::Mouse(winit::event::MouseButton::Left), near && !moves && k % 20 < 3);
+            for (n, key) in [K::Digit1, K::Digit2, K::Digit3, K::Digit4].into_iter().enumerate() { i.set(Control::Key(key), moves && near && turn as usize % 4 == n && k % 75 < 3) }
+            i.set(Control::Key(K::KeyT), moves && (30..33).contains(&k));
+            i.set(Control::Key(K::KeyQ), moves && k % 150 < 3 && k > 200);
             i.set(Control::Mouse(winit::event::MouseButton::Right), dodge);
         } else if std::env::var("RIDE").is_ok() {
             // RIDE=1: up on the nearest horse, a walk, a trot, a gallop, a jump, a blow, and off again; the camera to one side
@@ -2231,6 +2355,13 @@ fn burn(fires: &[(Vec3, f32, f32)], eye: Vec3, time: f32, out: &mut Vec<Particle
 
 /// Pictures of her face and of what's in her hand, for the screen.
 fn pose(p: &mut Play, r: &mut Renderer, like: &Scene) {
+    if p.torch.is_none() {
+        let round = hearth_render::shapes::cylinder(14);
+        if let (Ok(a), Ok(b)) = (r.add_mesh(&round), r.add_mesh(&round)) {
+            let of = |c: [f32; 3]| Material { color: [c[0], c[1], c[2], 1.0], roughness: 0.9, ..Material::default() };
+            p.torch = Some([(a, of([0.16, 0.085, 0.04])), (b, of([0.05, 0.035, 0.03]))]);
+        }
+    }
     let held: Vec<bool> = p.hero.part_names().map(|(_, n)| n.starts_with("held_")).collect();
     let (all, still) = p.hero.parts(Vec3::ZERO, 0.0);
     let of = |arm: bool| -> Vec<_> { all.iter().zip(&held).filter(|(_, h)| **h == arm).map(|(o, _)| o.clone()).collect() };

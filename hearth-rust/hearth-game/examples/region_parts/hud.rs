@@ -146,7 +146,7 @@ fn paint(g: &Grower, mid: [f32; 2]) -> egui::ColorImage {
 pub enum Mark { Foe, Boat, Horse, Harbor, Labyrinth }
 
 /// A great foe she's fighting.
-pub struct Great { pub name: String, pub left: f32, pub level: u32 }
+pub struct Great { pub name: String, pub left: f32, pub level: u32, pub worst: &'static str }
 
 /// Everything the play screen shows, this frame.
 pub struct Shown<'a> {
@@ -166,6 +166,13 @@ pub struct Shown<'a> {
     pub marks: Vec<(Vec3, Mark)>,
     pub great: Option<Great>,
     pub arm: &'a str,
+    /// What's helping or hurting her; each move's wait and whether she's breath for it; a controller in hand; how many potions and
+    /// torches; and why what she asked for couldn't be done.
+    pub upon: Vec<crate::arms::Upon>,
+    pub waits: [(f32, bool); 4],
+    pub pad: bool,
+    pub things: [u32; 2],
+    pub no: Option<(&'static str, f32)>,
 }
 
 /// The pictures the screen keeps on the graphics card.
@@ -215,6 +222,54 @@ fn disc(p: &egui::Painter, tex: egui::TextureId, mid: Pos2, r: f32, uv: impl Fn(
         m.add_triangle(0, 1 + k, 1 + (k + 1) % N);
     }
     p.add(Shape::mesh(m));
+}
+
+/// The screen's own little pictures, drawn in lines on a square 24 across: moves (M), lines (L) and curves (C, S's written out), ends round.
+const ICONS: &[(&str, &str)] = &[
+    ("slash", "M4 20 C10 18 18 10 20 3 M7 21 C14 18 20 13 21 8 M4 20 L7 19"),
+    ("spin", "O12 12 8 -0.3 5.2 M20 3 L20 7 L16 7 O12 12 3.5 0.1 5.1"),
+    ("bolt", "M13 2 L5 14 L11 14 L10 22 L18 10 L12 10 L13 2"),
+    ("moon", "M20 14.5 C18 19 14 21 11 20.4 C6 19.6 3 16 3 11.5 C3 8 6 4.4 10 3.6 C8.6 8 11 14.6 20 14.5 M17 4 L17 7 M15.5 5.5 L18.5 5.5"),
+    ("potion", "M9.5 3 L14.5 3 M10.5 3 L10.5 8 L6 16.5 C5 19 6.5 21 8.7 21 L15.3 21 C17.5 21 19 19 18 16.5 L13.5 8 L13.5 3 M7.5 15 L16.5 15"),
+    ("torch", "M12 21 L12 12 M9 12 L15 12 L14 15 L10 15 L9 12 M12 11 C9 9 10 6 12 3 C14 6 15 9 12 11"),
+    ("sun", "O12 12 3.6 0 6.2832 M12 3 L12 5 M12 19 L12 21 M3 12 L5 12 M19 12 L21 12 M5.6 5.6 L7 7 M17 17 L18.4 18.4 M5.6 18.4 L7 17 M17 7 L18.4 5.6"),
+    ("leaf", "M20 4 C10 4 5 8 5 14 C5 17 7 19 10 19 C16 19 20 14 20 4 M4 21 C6 16 10 12 14 10"),
+    ("flame", "M12 21 C7 21 5 17.5 6 14 C7 11 10 9 10.5 3 C14 6 14 9 14.5 11 C15.5 10.5 16 9.5 16 8.5 C19 12 19.5 21 12 21"),
+    ("skull", "M8 20 L8 17 C2 13 4 4 12 4 C20 4 22 13 16 17 L16 20 L8 20 O9 11.5 1.3 0 6.2832 O15 11.5 1.3 0 6.2832 M12 17 L12 20"),
+    ("snow", "M12 3 L12 21 M4.2 7.5 L19.8 16.5 M4.2 16.5 L19.8 7.5 M9.5 4.5 L12 7 L14.5 4.5 M9.5 19.5 L12 17 L14.5 19.5"),
+    ("drop", "M12 3 C15 8 18 11 18 15 C18 18.5 15.5 21 12 21 C8.5 21 6 18.5 6 15 C6 11 9 8 12 3"),
+    ("lungs", "M12 4 L12 11 L8 14 M12 11 L16 14 M9 7 C5 9 3 14 4 19 C7 20 9 18 9 16 L9 7 M15 7 C19 9 21 14 20 19 C17 20 15 18 15 16 L15 7"),
+];
+
+pub fn icon(p: &egui::Painter, what: &str, mid: Pos2, size: f32, c: Color32) {
+    let Some((_, d)) = ICONS.iter().find(|i| i.0 == what) else { return };
+    let k = size / 24.0;
+    let to = |x: f32, y: f32| mid + vec2(x - 12.0, y - 12.0) * k;
+    let stroke = Stroke::new(2.0 * k, c);
+    let mut lines: Vec<Vec<Pos2>> = Vec::new();
+    let mut words = d.split_whitespace();
+    while let Some(w) = words.next() {
+        let first: f32 = w[1..].parse().unwrap_or(0.0);
+        let mut next = || words.next().and_then(|n| n.parse::<f32>().ok()).unwrap_or(0.0);
+        match w.as_bytes()[0] {
+            b'M' => { let y = next(); lines.push(vec![to(first, y)]) }
+            b'L' => { let y = next(); lines.last_mut().unwrap().push(to(first, y)) }
+            b'C' => {
+                let l = lines.last_mut().unwrap();
+                let a = *l.last().unwrap();
+                let (b, e, z) = (to(first, next()), to(next(), next()), to(next(), next()));
+                l.extend((1..=14).map(|i| { let t = i as f32 / 14.0; let u = 1.0 - t; pos2(0.0, 0.0) + a.to_vec2() * u * u * u + b.to_vec2() * 3.0 * u * u * t + e.to_vec2() * 3.0 * u * t * t + z.to_vec2() * t * t * t }));
+            }
+            _ => {
+                let (y, r, from, on) = (next(), next(), next(), next());
+                lines.push((0..=36).map(|i| { let a = from + on * i as f32 / 36.0; to(first + a.cos() * r, y + a.sin() * r) }).collect());
+            }
+        }
+    }
+    for l in lines {
+        for q in [l[0], *l.last().unwrap()] { p.circle_filled(q, k, c); }
+        p.add(Shape::line(l, stroke));
+    }
 }
 
 /// How big everything is on this screen.
@@ -307,6 +362,51 @@ pub fn show(ctx: &egui::Context, d: &Shown, photos: [Option<egui::ColorImage>; 2
     bar(&p, Rect::from_min_size(pos2(x, y - 78.0 * s), vec2(300.0, 12.0) * s), d.vigor, green, s);
     bar(&p, Rect::from_min_size(pos2(x, y - 50.0 * s), vec2(220.0, 5.0) * s), d.grown, GOLD, s);
 
+    // what's helping her, and what's hurting her
+    for (k, u) in d.upon.iter().take(6).enumerate() {
+        let r = Rect::from_min_size(pos2(x + 56.0 * s * k as f32, y - 32.0 * s), vec2(46.0, 46.0) * s);
+        p.rect_filled(r, 6.0 * s, GLASS);
+        p.rect_stroke(r, 6.0 * s, Stroke::new(1.5 * s, LINE.gamma_multiply(0.42)), egui::StrokeKind::Inside);
+        use crate::arms::Upon as U;
+        let (what, c) = match u { U::Torch => ("sun", GOLD), U::Mending => ("leaf", VIGOR), U::Spent => ("lungs", HEALTH), U::Burning => ("flame", HEALTH), U::Poisoned => ("skull", HEALTH), U::Chilled => ("snow", HEALTH), U::Numbed => ("bolt", HEALTH), U::Soaked => ("drop", HEALTH) };
+        icon(&p, what, r.center(), 28.0 * s, c);
+    }
+
+    // her four moves
+    for (k, what) in ["slash", "spin", "bolt", "moon"].into_iter().enumerate() {
+        let c = pos2(rect.center().x + (k as f32 - 1.5) * 108.0 * s, rect.bottom() - 133.0 * s);
+        let (wait, able) = d.waits[k];
+        let r = 47.0 * s;
+        let edge = [(0.0, -r), (r, 0.0), (0.0, r), (-r, 0.0)].map(|(x, y)| c + vec2(x, y));
+        // (its corners a little rounded)
+        let mut line = Vec::new();
+        for i in 0..4 {
+            let (a, b, z) = (edge[(i + 3) % 4], edge[i], edge[(i + 1) % 4]);
+            let (from, to) = (b + (a - b) * 0.14, b + (z - b) * 0.14);
+            line.extend((0..=5).map(|q| { let q = q as f32 / 5.0; let (m, n) = (from + (b - from) * q, b + (to - b) * q); m + (n - m) * q }));
+        }
+        p.add(Shape::convex_polygon(line, GLASS, Stroke::new(2.3 * s, if able { LINE } else { LINE.gamma_multiply(0.5) })));
+        icon(&p, what, c, 54.0 * s, INK.gamma_multiply(if wait > 0.0 { 0.35 } else if able { 1.0 } else { 0.5 }));
+        if wait > 0.0 { text(&p, c, Align2::CENTER_CENTER, &format!("{:.0}", wait.ceil()), title(40.0 * s), Color32::WHITE); }
+        let key = Rect::from_center_size(c + vec2(0.0, 58.0 * s), vec2(34.0, 34.0) * s);
+        p.rect_filled(key, 6.0 * s, DEEP);
+        p.rect_stroke(key, 6.0 * s, Stroke::new(1.5 * s, LINE), egui::StrokeKind::Inside);
+        p.text(key.center(), Align2::CENTER_CENTER, if d.pad { ["X", "Y", "B", "A"][k] } else { ["1", "2", "3", "4"][k] }, strong(20.0 * s), LINE);
+    }
+    if let Some((why, ago)) = d.no {
+        let a = ((1.6 - ago) / 0.5).clamp(0.0, 1.0);
+        text(&p, pos2(rect.center().x, rect.bottom() - 226.0 * s), Align2::CENTER_CENTER, why, plain(27.0 * s), INK.gamma_multiply(a));
+    }
+
+    // what's to hand: potions and torches
+    for (k, (what, c)) in [("potion", HEALTH), ("torch", GOLD)].into_iter().enumerate() {
+        let r = Rect::from_min_size(pos2(rect.right() - (522.0 - 108.0 * k as f32) * s, rect.bottom() - 144.0 * s), vec2(92.0, 92.0) * s);
+        p.rect_filled(r, 6.0 * s, GLASS);
+        p.rect_stroke(r, 6.0 * s, Stroke::new(1.5 * s, LINE.gamma_multiply(0.42)), egui::StrokeKind::Inside);
+        icon(&p, what, r.center(), 55.0 * s, c.gamma_multiply(if d.things[k] > 0 { 1.0 } else { 0.35 }));
+        p.text(r.right_bottom() - vec2(9.0, 5.0) * s, Align2::RIGHT_BOTTOM, d.things[k].to_string(), strong(20.0 * s), INK);
+    }
+
     // what's in her hand
     if let Some(t) = &kept.arm {
         let r = Rect::from_min_max(pos2(rect.right() - 306.0 * s, rect.bottom() - 180.0 * s), pos2(rect.right() - 56.0 * s, rect.bottom() - 52.0 * s));
@@ -373,7 +473,7 @@ pub fn show(ctx: &egui::Context, d: &Shown, photos: [Option<egui::ColorImage>; 2
         text(&p, pos2(c, y - 16.0 * s), Align2::CENTER_BOTTOM, &g.name, title(37.0 * s), Color32::WHITE);
         bar(&p, Rect::from_center_size(pos2(c, y), vec2(w, 14.0 * s)), g.left, HEALTH, s);
         for x in [-1.0, 1.0] { diamond(&p, pos2(c + x * (w / 2.0 + 20.0 * s), y), 9.0 * s, LINE, Stroke::NONE) }
-        text(&p, pos2(c, y + 15.0 * s), Align2::CENTER_TOP, &format!("Level {}", g.level), plain(23.0 * s), INK);
+        text(&p, pos2(c, y + 15.0 * s), Align2::CENTER_TOP, &format!("Level {}  \u{b7}  weak to {}", g.level, g.worst), plain(23.0 * s), INK);
     }
 }
 
@@ -382,12 +482,22 @@ pub fn thousands(n: u32) -> String {
 }
 
 /// What she's learned by fighting: kept in `life.json`, with her crowns.
-#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Life {
     #[serde(default)]
     pub learned: u32,
     #[serde(default)]
     pub crowns: Option<u32>,
+    #[serde(default = "three")]
+    pub potions: u32,
+    #[serde(default = "three")]
+    pub torches: u32,
+}
+
+fn three() -> u32 { 3 }
+
+impl Default for Life {
+    fn default() -> Life { Life { learned: 0, crowns: None, potions: 3, torches: 3 } }
 }
 
 /// All that's been learned by the time a level's reached.

@@ -436,7 +436,7 @@ impl Herd {
                         a.c.once(b, "Attack");
                     }
                     if a.bit > 0.35 && a.bit - dt <= 0.35 && near < reach + 0.7 {
-                        self.bites.push(Bite { harm: 3.0 + a.max * 0.09, from: me });
+                        self.bites.push(Bite { harm: 3.0 + a.max * 0.09, from: me, brings: None });
                     }
                 } else if let Some(to) = a.to {
                     let d = (to - me).truncate();
@@ -564,7 +564,7 @@ impl Herd {
                 a.fallen = Some(0.0);
             }
             a.c.once(b, if fell { "Death" } else { "Hit" });
-            out.push(Struck { at: a.c.at + Vec3::Z * 0.6, harm, fell, stage: 1 });
+            out.push(Struck { at: a.c.at + Vec3::Z * 0.6, harm, fell, stage: 1, worst: false });
         }
         out
     }

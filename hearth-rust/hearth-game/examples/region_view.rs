@@ -32,6 +32,8 @@ mod sea;
 mod voyage;
 #[path = "region_parts/skiff.rs"]
 mod skiff;
+#[path = "region_parts/arms.rs"]
+mod arms;
 #[path = "region_parts/hud.rs"]
 mod hud;
 #[path = "region_parts/home.rs"]
