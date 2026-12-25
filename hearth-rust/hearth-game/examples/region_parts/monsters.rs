@@ -422,6 +422,8 @@ pub struct Struck {
     pub at: Vec3,
     pub harm: f32,
     pub fell: bool,
+    /// What stage of its kind it was.
+    pub stage: u32,
 }
 
 /// How long its blow takes to come (its warning), when it lands, and when it's over (seconds).
@@ -1188,7 +1190,7 @@ impl Horde {
                 b.fallen = Some(0.0);
                 b.push *= 1.6;
             }
-            out.push(Struck { at: b.at + Vec3::Z * kind.tall * b.size * 0.6, harm, fell });
+            out.push(Struck { at: b.at + Vec3::Z * kind.tall * b.size * 0.6, harm, fell, stage: kind.stage });
         }
         out
     }
@@ -1259,6 +1261,14 @@ impl Horde {
             let k = &self.kinds[b.kind];
             (b.at + Vec3::Z * (k.tall * b.size + 0.35), (b.health / b.whole).clamp(0.0, 1.0), k.name.as_str(), b.blow > 0.0 && b.blow < LAND)
         })
+    }
+
+    /// Those near enough to mark on a map, and the greatest of those she's fighting (its name, how much is left, its level): only one
+    /// that stands well over the rest.
+    pub fn spots(&self, at: Vec3, within: f32) -> (Vec<Vec3>, Option<(&str, f32, u32)>) {
+        let near = || self.all.iter().filter(move |b| b.fallen.is_none() && b.at.distance(at) < within);
+        let great = near().filter(|b| b.angry && (self.kinds[b.kind].stage >= 8 || self.kinds[b.kind].size_ft >= 9.0)).max_by(|a, b| a.whole.total_cmp(&b.whole));
+        (near().map(|b| b.at).collect(), great.map(|b| (self.kinds[b.kind].name.as_str(), (b.health / b.whole).clamp(0.0, 1.0), self.kinds[b.kind].stage.max(1) * 5 - 4)))
     }
 
     /// Adds everyone in view to the crowd.

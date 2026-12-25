@@ -1438,6 +1438,8 @@ pub struct Hero {
     hips_at: Option<Vec3>,
     /// And her chest.
     chest_at: Option<Vec3>,
+    /// And her head, with how it's turned from rest.
+    head_at: Option<(Vec3, Quat)>,
     /// She has an animal's body from the hips down: she fights sitting up, not crouched over legs she hasn't got.
     pub sits_up: bool,
     /// How much they shamble (0 to 1): bent over, head to one side, arms reaching, as the dead walk.
@@ -1702,7 +1704,7 @@ impl Hero {
         let strides = crate::stride::Strides::new(&live.file, &live.rest)?;
         let world = crate::vrm::world_matrices(&live.file, &live.rest);
         let hand = live.file.humanoid.iter().find(|(b, _)| b == "rightHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
-        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, sits_up: false, shambles: 0.0, shoots: None, aims: 0.0, drawn: 0.0, bulky: false })
+        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, head_at: None, sits_up: false, shambles: 0.0, shoots: None, aims: 0.0, drawn: 0.0, bulky: false })
     }
 
     /// Someone else who looks the same, moving on their own (one more person in a crowd: nothing new on the
@@ -1915,6 +1917,7 @@ impl Hero {
         }
         let now = live.springs.step_moved(&live.file, &mut l, moved, dt);
         self.chest_at = live.chest.map(|n| now[n].w_axis.truncate());
+        self.head_at = live.file.humanoid.iter().find(|(b, _)| b == "head").map(|(_, n)| (now[*n].w_axis.truncate(), (now[*n] * crate::vrm::world_matrices(&live.file, &live.rest)[*n].inverse()).to_scale_rotation_translation().1));
         self.hips_at = live.hips.map(|n| now[n].w_axis.truncate());
         if let Some((n, _, to)) = &mut self.hand {
             *to = now[*n] * crate::vrm::world_matrices(&live.file, &live.rest)[*n].inverse();
@@ -1950,6 +1953,16 @@ impl Hero {
         let (_, palm, to) = self.hand.filter(|_| self.blade > 0.1)?;
         let m = Mat4::from_translation(at) * Mat4::from_rotation_z(yaw + std::f32::consts::FRAC_PI_2) * self.built.upright * to;
         Some((m.transform_point3(palm + Vec3::Z * self.blade * 0.3), m.transform_point3(palm + Vec3::Z * self.blade)))
+    }
+
+    /// Where the middle of her face is, standing there, and which way it looks.
+    pub fn face(&self, at: Vec3, yaw: f32) -> Option<(Vec3, Vec3)> {
+        let (head, turned) = self.head_at?;
+        let live = self.built.live.as_ref()?;
+        let left = live.file.humanoid.iter().find(|(b, _)| b == "leftHand").map(|(_, n)| crate::vrm::world_matrices(&live.file, &live.rest)[*n].w_axis.x).unwrap_or(1.0);
+        let m = Mat4::from_translation(at) * Mat4::from_rotation_z(yaw + std::f32::consts::FRAC_PI_2) * self.built.upright;
+        let ahead = m.transform_vector3(turned * Vec3::new(0.0, 0.0, if left < 0.0 { -1.0 } else { 1.0 })).normalize_or(Vec3::X);
+        Some((m.transform_point3(head + turned * Vec3::Y * 0.075), ahead))
     }
 
     /// Her parts to draw, standing at `at` (her feet) and facing `yaw` (radians; 0 along +x).

@@ -32,6 +32,8 @@ mod sea;
 mod voyage;
 #[path = "region_parts/skiff.rs"]
 mod skiff;
+#[path = "region_parts/hud.rs"]
+mod hud;
 #[path = "region_parts/home.rs"]
 mod home;
 #[path = "region_parts/stock.rs"]
@@ -6036,6 +6038,7 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
             std::env::remove_var("DOCK");
             let (at, yaw) = came.map_or((at, yaw), |d| (d.at, d.yaw + std::f32::consts::PI));
             trip.docks = docks;
+            trip.hour = match land.f.time.as_str() { "evening" => 19.0, "sunset" => 18.0, "night" => 23.0, "morning" => 8.0, _ => 13.0 };
             let here = trip.square.as_ref().map_or(path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), |(s, _)| format!("{},{}", s.row, s.col));
             trip.boat = skiff::Skiff::gather(&mut r, &hers, &mats, here);
             trip.colossus = colossus::Colossus::gather(&mut r, &path, || {

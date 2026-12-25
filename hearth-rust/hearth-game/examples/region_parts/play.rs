@@ -4,7 +4,7 @@
 use crate::herd::Herd;
 use crate::people::People;
 use crate::{append, tuft_mesh, Built, Grower, Land, FT};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use hearth_game::cameras::{Cameras, Orbit};
 use hearth_game::creator::Hero;
 use hearth_game::{Game, Input, MoreObjects, MoreSkinned, RendererJobs, View, Walker, WholeScene};
@@ -345,6 +345,17 @@ struct Play {
     /// At the Colossus's helm, choosing where to.
     helm: bool,
     /// Asking about a passage; and what's round her aboard.
+    /// Her name.
+    called: String,
+    /// How much breath she has for running and dodging (0 to 1), how long since she used any, and whether she's spent.
+    vigor: (f32, f32, bool),
+    /// What she's learned, whether it's to be kept yet, and since when; the level she just reached, and how long ago.
+    life: (crate::hud::Life, bool, f32),
+    rose: (u32, f32),
+    /// The country from above; pictures of her face and what she holds, just taken; whether they have been.
+    chart: crate::hud::Chart,
+    photos: [Option<egui::ColorImage>; 2],
+    posed: bool,
     booking: Option<crate::voyage::Craft>,
     outside: Option<crate::voyage::Outside>,
 }
@@ -353,6 +364,18 @@ impl Play {
     /// The shut chest she's at.
     fn chest(&self) -> Option<usize> {
         match &self.place { Place::Under(b) => b.chest(self.at), _ => None }
+    }
+
+    /// What the place she's in is called: the town, the castle, the labyrinth's floor, or the country.
+    fn place_name(&self) -> String {
+        let Some(g) = self.place.country() else { return self.trip.file.file_stem().map(|s| hearth_title(&s.to_string_lossy())).unwrap_or_default() };
+        let (x, y) = (self.at.x as f64 / crate::FT, self.at.y as f64 / crate::FT);
+        let far = |q: [f64; 2]| (q[0] - x).hypot(q[1] - y);
+        let town = g.land.towns.iter().filter(|t| !t.name.is_empty() && far(t.at) < t.radius * 1.15).min_by(|a, b| (far(a.at) / a.radius).total_cmp(&(far(b.at) / b.radius)));
+        if let Some(t) = town { return t.name.clone() }
+        if let Some(c) = g.land.castles.iter().find(|c| !c.name.is_empty() && far(c.at) < 420.0 * c.size.max(0.5)) { return c.name.clone() }
+        if let Some(t) = g.land.f.things.iter().filter(|t| !t.name.is_empty() && far(t.at) < 260.0).min_by(|a, b| far(a.at).total_cmp(&far(b.at))) { return hearth_title(&t.name) }
+        hearth_title(&g.land.f.name)
     }
 
     /// The front door she's at (from the street, or from within), and what to say.
@@ -388,6 +411,13 @@ impl Play {
         }
         self.doors.iter().find(|d| d.at.distance(self.at) < 9.0).map(|d| (d.to.clone(), format!("E: go down into {}", d.name)))
     }
+}
+
+/// A name fit for the screen: no dashes, a capital to begin with.
+fn hearth_title(s: &str) -> String {
+    let s = s.replace('-', " ");
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
 /// Her on a horse: getting on and off is a leap from where she was to where she'll be.
@@ -659,14 +689,17 @@ fn begin(g: &mut Game, hero: Hero, herd: Herd, folk: People, at: Vec3, yaw: f32,
     std::env::remove_var("ABOARD");
     let (lamps, copied) = (if place.country().is_some() { scene.lights.clone() } else { Vec::new() }, scene.instanced.len());
     w.insert_resource(WholeScene(scene));
-    let purse = trip.purse;
+    let life = crate::hud::Life::read();
+    let called = std::env::var("HERO").ok().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["name"].as_str().map(str::to_string)).filter(|n| !n.is_empty()).unwrap_or("Hero".into());
+    // (her own crowns, unless she's only just come over from the square before with them)
+    let purse = if trip.paid { trip.purse } else { life.crowns.unwrap_or(trip.purse) };
     let talk = {
         let stem = trip.file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         let regions = std::path::PathBuf::from(std::env::var("REGIONS").unwrap_or("all".into()));
         let land = std::fs::read_to_string(&trip.file).ok().and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok()).and_then(|v| v["continent"].as_str().map(str::to_string)).unwrap_or_default();
         crate::talk::Talk::read(&regions.join("voices/lines.json"), &land, &stem)
     };
-    w.insert_resource(Play { booking: None, outside: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, sea: crate::sea::Sea::new(), inside: None, knock, helm: false });
+    w.insert_resource(Play { called, vigor: (1.0, 9.0, false), life: (life, false, 0.0), rose: (0, 99.0), chart: Default::default(), photos: [None, None], posed: false, booking: None, outside: None, hero, folk, herd, ride: Ride { on: if on_horse.is_some() { 1.0 } else { 0.0 }, from: (at, yaw), ..Ride::default() }, footing, trip, walker, seen, place, doors, near_trees, city, yaw, speed: 0.0, at, things, picked: None, plots: HashMap::new(), asked: HashSet::new(), ask, grown, mats, menu: false, frames: 0, fight: Fight { health, hurt: 99.0, down: None, floored: 99.0, push: Vec3::ZERO, hold: 0.0, numbers: Vec::new(), sparks: Vec::new(), trail: Vec::new(), trail_mesh: None, batch, start: at, beaten: 0, heard: Vec::new() }, swim: Swim { on: false, leap: 0.0, top: None, under: 0.0, stroke: 0.0, wake: hearth_game::wake::Wake::new(24.0), maps: None, pictures: Default::default(), drops: Vec::new(), batch: drops, seed: 0 }, purse, found: (0, 99.0), talk, with: (String::new(), 0.0, 0), lamps, copied, air, sea: crate::sea::Sea::new(), inside: None, knock, helm: false });
     g.update.add("hero", system);
     g.add_ui("hints", hints);
 }
@@ -722,7 +755,7 @@ fn system(w: &mut World) {
         });
     }
     let (hit, dodge) = w.resource::<Input>().map(|i| (i.pressed("fire"), i.pressed("aim"))).unwrap_or_default();
-    let (hit, dodge) = (hit && !boats, dodge && !boats);
+    let (hit, dodge) = (hit && !boats, dodge && !boats && p.vigor.0 > 0.08);
     p.found.1 += dt;
     if let Some(t) = &mut p.fight.down {
         *t += dt;
@@ -956,6 +989,15 @@ fn system(w: &mut World) {
     let [step, trot, gallop] = p.herd.ridden.map(|k| p.herd.at(k).1.speeds()).unwrap_or_default();
     // (a horse walks, trots or gallops)
     let (walk, run) = if !rides { (walk, run) } else if p.swim.on { (1.4, 1.9) } else { (step, trot * 1.15) };
+    // (running flat out and dodging take breath; spent, she only runs till she has a third of it back)
+    p.vigor.1 += dt;
+    p.vigor.2 = p.vigor.0 <= 0.01 || p.vigor.2 && p.vigor.0 < 0.34;
+    let sprint = sprint && (rides || !p.vigor.2);
+    if sprint && !rides && !boats && push >= 0.55 && p.speed > 1.0 {
+        (p.vigor.0, p.vigor.1) = ((p.vigor.0 - dt * 0.075).max(0.0), 0.0);
+    } else if p.vigor.1 > 0.7 {
+        p.vigor.0 = (p.vigor.0 + dt * 0.22).min(1.0);
+    }
     let top = if push < 0.05 {
         0.0
     } else if slow || push < 0.55 {
@@ -987,8 +1029,9 @@ fn system(w: &mut World) {
     let going = Vec3::new(p.yaw.cos(), p.yaw.sin(), 0.0) * p.speed;
     let going = if p.speed > 0.05 { p.folk.round(p.at, going) } else { going };
     // a dodge: a roll the way she's going, nothing touching her meanwhile
-    if dodge && !rides && !p.menu && p.fight.down.is_none() && p.hero.acting.as_mut().unwrap().dodge() && push >= 0.05 {
-        p.yaw = dir.y.atan2(dir.x);
+    if dodge && !rides && !p.menu && p.fight.down.is_none() && p.hero.acting.as_mut().unwrap().dodge() {
+        (p.vigor.0, p.vigor.1) = ((p.vigor.0 - 0.20).max(0.0), 0.0);
+        if push >= 0.05 { p.yaw = dir.y.atan2(dir.x) }
     }
     // out of her own steps, it's her steps that carry her (held back from walking into what she's striking)
     let d = if rides { Vec3::ZERO } else { p.hero.acting.as_ref().unwrap().drive };
@@ -1120,6 +1163,15 @@ fn system(w: &mut World) {
     let moved = ((p.at - was).truncate().length() / dt).min(12.0);
     if let Some(s) = sat.filter(|_| boats) { p.at = s.0 }
     let on_foot = p.at;
+    p.rose.1 += dt;
+    p.life.2 += dt;
+    if p.life.0.crowns != Some(p.purse) { (p.life.0.crowns, p.life.1) = (Some(p.purse), true) }
+    // (only a real game is kept)
+    if p.life.1 && p.life.2 > 3.0 && std::env::var("PLAY").is_ok() && std::env::var("PLAY_TEST").is_err() {
+        p.life.0.keep();
+        (p.life.1, p.life.2) = (false, 0.0);
+    }
+    if let Place::Country(g) = &p.place { if p.inside.is_none() { p.chart.follow(p.at, g) } }
     p.fight.step(dt);
     p.fight.hold -= dt;
     let slow = if p.fight.hold > 0.0 { 0.06 } else { 1.0 };
@@ -1157,6 +1209,7 @@ fn system(w: &mut World) {
     if let Some(k) = landed {
         p.fight.heard.push((now, if k == 2 { "great swing" } else { "swing" }));
         let (reach, half, harm) = BLOWS[k];
+        let harm = harm * (1.0 + 0.03 * (p.life.0.level() - 1) as f32);
         let from = p.at;
         // (from the saddle: to either side, and harder the faster she's going)
         let (reach, half, harm) = if rides { (reach + 0.9, 2.3, (harm * (1.0 + p.speed * 0.08)).round()) } else { (reach, half, harm) };
@@ -1167,6 +1220,12 @@ fn system(w: &mut World) {
             p.fight.burst(b.at, from, if b.fell { 46 } else { 20 }, if k == 2 { 7.5 } else { 5.0 });
             p.fight.numbers.push((b.at, b.harm, 0.0, false));
             p.fight.beaten += b.fell as u32;
+            if b.fell {
+                let was = p.life.0.level();
+                p.life.0.learned += crate::hud::teaches(b.stage);
+                p.life.1 = true;
+                if p.life.0.level() > was { p.rose = (p.life.0.level(), 0.0) }
+            }
             p.fight.heard.push((now, if b.fell { "fell" } else if k == 2 { "great hit" } else { "hit" }));
         }
     }
@@ -1367,7 +1426,7 @@ fn system(w: &mut World) {
             }
         }
     }
-    if p.knock.is_some() {
+    if p.knock.is_some() || !p.posed && p.frames > 40 && !boats {
         if let Some(jobs) = w.resource_mut::<RendererJobs>() {
             jobs.0.push(Box::new(through_the_door));
         }
@@ -1648,11 +1707,50 @@ fn helm_shown(ctx: &egui::Context, w: &mut World) {
     }
 }
 
+/// What she can do here: the key and what it does.
+fn prompt(ctx: &egui::Context, says: &str) {
+    let (rect, k) = (ctx.content_rect(), crate::hud::scale(ctx.content_rect()));
+    let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("prompt")));
+    crate::hud::keys(&paint, egui::pos2(rect.center().x, rect.bottom() - 122.0 * k), says, k, true);
+}
+
+/// The play screen: herself, what she holds, where she is, whom she's fighting.
+fn play_shown(ctx: &egui::Context, w: &mut World) {
+    use crate::hud::{self, Mark};
+    let looks = w.query::<Orbit>().next().map_or(0.0, |(_, o)| (o.yaw + 90.0).to_radians());
+    let Some(p) = w.resource_mut::<Play>() else { return };
+    let photos = std::mem::take(&mut p.photos);
+    let mut chart = std::mem::take(&mut p.chart);
+    let (foes, great) = p.folk.horde.spots(p.at, 120.0);
+    let great = great.map(|(name, left, level)| hud::Great { name: name.to_string(), left, level });
+    let mut marks: Vec<(Vec3, Mark)> = foes.into_iter().map(|q| (q, Mark::Foe)).collect();
+    marks.extend(p.doors.iter().map(|d| (d.at, Mark::Labyrinth)));
+    marks.extend(p.trip.docks.iter().filter(|d| d.craft == crate::voyage::Craft::Ship).map(|d| (d.at, Mark::Harbor)));
+    // (those far away stay at the map's edge, but only what's worth going to: a mile at most)
+    marks.retain(|(q, m)| *m == Mark::Foe || q.truncate().distance(p.at.truncate()) < 1600.0);
+    marks.extend(p.trip.boat.as_ref().filter(|b| !b.aboard).and_then(|b| b.at).map(|q| (q, Mark::Boat)));
+    marks.extend(p.herd.hers.filter(|k| Some(*k) != p.herd.ridden).map(|k| (p.herd.at(k).0.at, Mark::Horse)));
+    let place = p.place_name();
+    let shown = hud::Shown { name: &p.called, level: p.life.0.level(), grown: p.life.0.on_the_way(), health: p.fight.health / WHOLE, whole: WHOLE, vigor: p.vigor.0, place: &place, clock: hud::clock(p.trip.hour), crowns: p.purse, at: p.at, yaw: p.yaw, looks, marks, great, arm: "" };
+    if p.inside.is_some() || p.place.country().is_none() {
+        // (no country to see from indoors or under the ground)
+        let mut none = hud::Chart::default();
+        hud::show(ctx, &shown, photos, &mut none);
+    } else {
+        hud::show(ctx, &shown, photos, &mut chart);
+    }
+    p.chart = chart;
+}
+
 /// The controls for the first moments, and the menu.
 fn hints(ui: &mut egui::Ui, w: &mut World) {
     let t = w.resource::<Time>().map(|t| t.elapsed as f32).unwrap_or(0.0);
     let menu = w.resource::<Play>().is_some_and(|p| p.menu);
     let ctx = ui.ctx().clone();
+    // (its letters are there from the second frame on)
+    if !crate::hud::letters(&ctx) {
+        return;
+    }
     if menu {
         egui::Area::new(egui::Id::new("menu")).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(&ctx, |ui| {
             egui::Frame::popup(ui.style()).inner_margin(28.0).show(ui, |ui| {
@@ -1686,16 +1784,12 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
     helm_shown(&ctx, w);
     compass_shown(&ctx, w);
     // her purse, and what's just been found
-    if let Some((purse, (gold, ago))) = w.resource::<Play>().map(|p| (p.purse, p.found)) {
-        if purse > 0 {
-            egui::Area::new(egui::Id::new("purse")).anchor(egui::Align2::RIGHT_TOP, [-28.0, 22.0]).show(&ctx, |ui| {
-                ui.label(egui::RichText::new(format!(" {purse} crowns ")).size(22.0).color(egui::Color32::from_rgb(255, 220, 120)).background_color(egui::Color32::from_black_alpha(110)));
-            });
-        }
+    play_shown(&ctx, w);
+    if let Some((gold, ago)) = w.resource::<Play>().map(|p| p.found) {
         if ago < 3.0 {
             let a = ((3.0 - ago) / 0.8).clamp(0.0, 1.0);
             egui::Area::new(egui::Id::new("found")).anchor(egui::Align2::CENTER_CENTER, [0.0, -150.0 - ago * 14.0]).show(&ctx, |ui| {
-                ui.label(egui::RichText::new(format!("+{gold} crowns")).size(34.0).color(egui::Color32::from_rgb(255, 220, 120).gamma_multiply(a)));
+                ui.label(egui::RichText::new(format!("+{gold} crowns")).font(crate::hud::title(40.0)).color(crate::hud::GOLD.gamma_multiply(a)));
             });
         }
     }
@@ -1705,11 +1799,7 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
         if says.is_empty() {
             return;
         }
-        egui::Area::new(egui::Id::new("ride")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -96.0]).show(&ctx, |ui| {
-            egui::Frame::new().fill(egui::Color32::from_black_alpha(120)).corner_radius(8.0).inner_margin(egui::Margin::symmetric(22, 10)).show(ui, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(says).size(26.0).color(egui::Color32::from_rgb(255, 240, 210))).extend());
-            });
-        });
+        prompt(&ctx, &says);
         return;
     }
     // whoever she's looking at: their name and what they do
@@ -1752,9 +1842,13 @@ let turn = ((t - p.with.1) / 6.5).max(0.0) as usize;
     }
     if t < 14.0 && std::env::var("FILM").is_err() {
         let fade = ((14.0 - t) / 2.0).clamp(0.0, 1.0);
-        egui::Area::new(egui::Id::new("controls")).anchor(egui::Align2::CENTER_BOTTOM, [0.0, -36.0]).show(&ctx, |ui| {
-            ui.label(egui::RichText::new("WASD or left stick: run    Shift: sprint    C: walk    Space: jump    Left click: strike    Right click: dodge    E: get on or off a horse    H: whistle for it    Mouse or right stick: look    Esc: menu").size(20.0).color(egui::Color32::from_white_alpha((fade * 235.0) as u8)).background_color(egui::Color32::from_black_alpha((fade * 110.0) as u8)));
-        });
+        let (rect, k) = (ctx.content_rect(), crate::hud::scale(ctx.content_rect()));
+        let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("controls"))).with_clip_rect(rect);
+        let mut paint = paint;
+        paint.set_opacity(fade);
+        for (n, line) in ["WASD: run    Shift: sprint    C: walk    Space: jump    E: use, talk, ride    H: whistle for your horse", "Left click: strike    Right click: dodge    Mouse: look    Esc: menu"].iter().enumerate() {
+            crate::hud::keys(&paint, egui::pos2(rect.center().x, rect.top() + (208.0 + 62.0 * n as f32) * k), line, k * 0.86, true);
+        }
     }
 }
 
@@ -1776,12 +1870,14 @@ fn fight_shown(ctx: &egui::Context, w: &World) {
     let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("fight")));
     let shade = |a: f32| egui::Color32::from_black_alpha((a * 255.0) as u8);
     let text = |at: egui::Pos2, says: String, size: f32, color: egui::Color32, a: f32| {
-        let font = egui::FontId::proportional(size);
+        let font = crate::hud::title(size);
         for (x, y) in [(-1.5, 0.0), (1.5, 0.0), (0.0, -1.5), (0.0, 1.5)] {
             paint.text(at + egui::vec2(x, y), egui::Align2::CENTER_CENTER, &says, font.clone(), shade(0.65 * a));
         }
         paint.text(at, egui::Align2::CENTER_CENTER, &says, font, color.gamma_multiply(a));
     };
+    // (a great foe's bar is over the screen's top instead, but still warns)
+    let great = p.folk.horde.spots(p.at, 120.0).1.map(|g| g.0);
     for (at, left, name, coming) in p.folk.horde.bars() {
         let Some((q, far)) = on_screen(&c, rect, at) else { continue };
         if far > 34.0 {
@@ -1789,9 +1885,13 @@ fn fight_shown(ctx: &egui::Context, w: &World) {
         }
         let size = egui::vec2(150.0, 9.0);
         let bar = egui::Rect::from_center_size(q, size);
-        paint.rect_filled(bar.expand(1.5), 4.0, shade(0.6));
-        paint.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(size.x * left, size.y)), 3.0, egui::Color32::from_rgb(232, 74, 62));
-        text(q - egui::vec2(0.0, 21.0), name.to_string(), 22.0, egui::Color32::from_rgb(255, 236, 214), 1.0);
+        let shown = great != Some(name);
+        if shown {
+        paint.rect_filled(bar.expand(1.5), 6.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 90));
+        paint.rect_filled(bar, 5.0, egui::Color32::from_rgb(15, 18, 38));
+        paint.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(size.x * left, size.y)), 5.0, crate::hud::HEALTH);
+        crate::hud::text(&paint, q - egui::vec2(0.0, 10.0), egui::Align2::CENTER_BOTTOM, name, crate::hud::strong(23.0), crate::hud::INK);
+        }
         // its blow is on the way: time to dodge
         if coming {
             text(q - egui::vec2(0.0, 58.0), "!".into(), 52.0, egui::Color32::from_rgb(255, 96, 60), 1.0);
@@ -1803,12 +1903,12 @@ fn fight_shown(ctx: &egui::Context, w: &World) {
         let big = if *hers { 40.0 } else if *harm >= 20.0 { 62.0 } else { 44.0 };
         text(q + egui::vec2((at.x * 37.0).sin() * 26.0, 0.0), format!("{harm:.0}"), big * pop, if *hers { egui::Color32::from_rgb(255, 90, 80) } else if *harm >= 20.0 { egui::Color32::from_rgb(255, 210, 80) } else { egui::Color32::WHITE }, ((0.9 - t) / 0.3).clamp(0.0, 1.0));
     }
-    let bar = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.bottom() - if rect.height() > rect.width() { 150.0 } else { 40.0 }), egui::vec2(520.0, 18.0));
-    paint.rect_filled(bar.expand(2.5), 8.0, shade(0.55));
-    let left = p.fight.health / WHOLE;
-    let color = if left > 0.5 { egui::Color32::from_rgb(134, 222, 88) } else if left > 0.25 { egui::Color32::from_rgb(246, 190, 70) } else { egui::Color32::from_rgb(236, 72, 60) };
-    paint.rect_filled(egui::Rect::from_min_size(bar.min, egui::vec2(bar.width() * left, bar.height())), 6.0, color);
-    text(bar.center(), format!("{:.0} / {WHOLE:.0}", p.fight.health), 19.0, egui::Color32::WHITE, 1.0);
+    if p.rose.1 < 4.0 {
+        let a = (p.rose.1 / 0.3).min(1.0) * ((4.0 - p.rose.1) / 0.8).clamp(0.0, 1.0);
+        let k = crate::hud::scale(rect);
+        crate::hud::text(&paint, rect.center() - egui::vec2(0.0, 250.0 * k), egui::Align2::CENTER_CENTER, &format!("Level {}", p.rose.0), crate::hud::title(78.0 * k), crate::hud::GOLD.gamma_multiply(a));
+        crate::hud::text(&paint, rect.center() - egui::vec2(0.0, 186.0 * k), egui::Align2::CENTER_CENTER, "Your blows land harder", crate::hud::plain(28.0 * k), crate::hud::INK.gamma_multiply(a));
+    }
     if p.fight.hurt < 0.35 {
         paint.rect_stroke(rect, 0.0, egui::Stroke::new(26.0, egui::Color32::from_rgb(200, 30, 24).gamma_multiply(0.5 * (1.0 - p.fight.hurt / 0.35))), egui::StrokeKind::Inside);
     }
@@ -2129,9 +2229,41 @@ fn burn(fires: &[(Vec3, f32, f32)], eye: Vec3, time: f32, out: &mut Vec<Particle
     }
 }
 
+/// Pictures of her face and of what's in her hand, for the screen.
+fn pose(p: &mut Play, r: &mut Renderer, like: &Scene) {
+    let held: Vec<bool> = p.hero.part_names().map(|(_, n)| n.starts_with("held_")).collect();
+    let (all, still) = p.hero.parts(Vec3::ZERO, 0.0);
+    let of = |arm: bool| -> Vec<_> { all.iter().zip(&held).filter(|(_, h)| **h == arm).map(|(o, _)| o.clone()).collect() };
+    let mut like = Scene { sun: like.sun, post: like.post, ..Scene::default() };
+    // (lit from in front of her, whatever the hour)
+    let tall = p.hero.hips_high() * 1.70;
+    let (face, ahead) = p.hero.face(Vec3::ZERO, 0.0).unwrap_or((Vec3::new(0.03, 0.0, tall * 0.93), Vec3::X));
+    // (from a little to one side of where she's looking, level with her eyes)
+    let from = Quat::from_rotation_z(-0.36) * ahead.with_z(ahead.z * 0.5).normalize_or(Vec3::X);
+    if let Some(s) = &mut like.sun { s.direction = -(Quat::from_rotation_z(0.75) * ahead.with_z(0.0).normalize_or(Vec3::X) + Vec3::Z * 0.7).normalize() }
+    let cam = |eye: Vec3, target: Vec3, fov: f32| hearth_render::Camera { eye, target, fov, near: 0.05, far: 60.0, ..like.camera };
+    p.photos[0] = crate::hud::photo(r, &like, of(false), Vec::new(), cam(face + from * 1.62, face, 15.5), [0.20, 0.21, 0.36], 256).map(|q| q.0);
+    if let Some((guard, tip)) = p.hero.blade(Vec3::ZERO, 0.0) {
+        let hilt = guard + (guard - tip) * 0.42;
+        let (mid, along) = ((hilt + tip) * 0.5, (tip - hilt).normalize_or(Vec3::Z));
+        // (the blade across the picture, a little up: seen from its side, the picture turned to it)
+        let side = along.cross(Vec3::Z).normalize_or(Vec3::Y);
+        let far = (tip - hilt).length() * 2.3;
+        let mut c = cam(mid + side * far, mid, 28.0);
+        c.up = (side.cross(along) * -1.0 + along * 0.32).normalize();
+        p.photos[1] = crate::hud::photo(r, &like, of(true), still, c, [0.032, 0.040, 0.092], 512).map(|q| q.0);
+    }
+}
+
 /// In by the front door she's at, or out by it.
 fn through_the_door(w: &mut World, r: &mut Renderer) {
     let Some(mut p) = w.remove_resource::<Play>() else { return };
+    if !p.posed && p.frames > 40 && p.hero.acting.as_ref().is_some_and(|a| a.free()) {
+        p.posed = true;
+        if let Some(s) = w.resource::<WholeScene>() {
+            pose(&mut p, r, &s.0);
+        }
+    }
     if let (Some(k), Some(homes)) = (p.knock.take(), p.place.country().map(|g| g.homes.clone())) {
         let cams: Vec<Entity> = w.query::<Orbit>().map(|(e, _)| e).collect();
         let was = cams.first().and_then(|c| w.get_mut::<Orbit>(*c)).map_or(3.9, |o| o.distance);

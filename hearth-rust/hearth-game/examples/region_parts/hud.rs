@@ -1,0 +1,440 @@
+//! What's on the screen while playing, in the look the owner chose (Midnight, Dec 25, 2026: hearth-workspace
+//! `anime-game/mockups/2026-12-25-game-ui`, `checklist.md` says what's in): dark blue glass, gold, health as a ring round her
+//! portrait. Everything's measured on a screen 1,080 high and grows with it.
+
+use crate::Grower;
+use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Shape, Stroke, Vec2};
+use glam::Vec3;
+use hearth_render::{Camera, Object, Renderer, Scene, SkinnedObject};
+use std::sync::mpsc::{channel, Receiver};
+
+pub const GLASS: Color32 = Color32::from_rgba_premultiplied(13, 16, 35, 204);
+pub const DEEP: Color32 = Color32::from_rgb(13, 17, 41);
+pub const LINE: Color32 = Color32::from_rgb(216, 180, 108);
+pub const INK: Color32 = Color32::from_rgb(246, 238, 219);
+pub const GOLD: Color32 = Color32::from_rgb(255, 216, 131);
+pub const HEALTH: Color32 = Color32::from_rgb(255, 125, 115);
+pub const VIGOR: Color32 = Color32::from_rgb(143, 220, 138);
+
+/// The titles' letters, the plain ones, and the strong ones.
+pub fn title(size: f32) -> FontId { FontId::new(size, egui::FontFamily::Name("nd-title".into())) }
+pub fn plain(size: f32) -> FontId { FontId::proportional(size) }
+pub fn strong(size: f32) -> FontId { FontId::new(size, egui::FontFamily::Name("nd-strong".into())) }
+
+/// Its letters, put in once; false on the frame they're put in (they're there from the next).
+pub fn letters(ctx: &egui::Context) -> bool {
+    let id = egui::Id::new("neverdeep letters");
+    let was = ctx.data(|d| d.get_temp::<u64>(id));
+    let now = ctx.cumulative_pass_nr();
+    if let Some(since) = was {
+        return now > since;
+    }
+    let mut f = egui::FontDefinitions::default();
+    let fallback = f.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+    for (name, bytes) in [("nd-title", include_bytes!("../../assets/fonts/MarcellusSC-Regular.ttf").as_slice()), ("nd-plain", include_bytes!("../../assets/fonts/AlegreyaSans-Medium.ttf").as_slice()), ("nd-strong", include_bytes!("../../assets/fonts/AlegreyaSans-Bold.ttf").as_slice())] {
+        f.font_data.insert(name.into(), std::sync::Arc::new(egui::FontData::from_static(bytes)));
+        let list: Vec<String> = std::iter::once(name.to_string()).chain(fallback.iter().cloned()).collect();
+        f.families.insert(if name == "nd-plain" { egui::FontFamily::Proportional } else { egui::FontFamily::Name(name.into()) }, list);
+    }
+    ctx.set_fonts(f);
+    ctx.data_mut(|d| d.insert_temp(id, now));
+    false
+}
+
+/// A picture of something of hers: small and square, clear where there's nothing.
+pub struct Photo(pub egui::ColorImage);
+
+/// Takes one of `skinned` and `still` as `cam` sees them, over the middle of the picture. (Drawn where the game's own frame
+/// goes, just before that's drawn.)
+pub fn photo(r: &mut Renderer, like: &Scene, skinned: Vec<SkinnedObject>, still: Vec<Object>, cam: Camera, sheet: [f32; 3], wide: usize) -> Option<Photo> {
+    let scene = Scene { camera: cam, sun: like.sun, ambient: [0.62, 0.62, 0.70], objects: still, skinned, clear: [sheet[0], sheet[1], sheet[2], 1.0], post: like.post, ..Scene::default() };
+    let px = r.render(&scene).ok()?;
+    let (w, h) = (r.width as usize, r.height as usize);
+    if px.len() != w * h * 4 || h == 0 {
+        return None;
+    }
+    // (the middle square, brought down to size by averaging)
+    let side = w.min(h);
+    let (x0, y0) = ((w - side) / 2, (h - side) / 2);
+    let out = (0..wide * wide).map(|k| {
+        let span = |i: usize| (i * side / wide, ((i + 1) * side / wide).max(i * side / wide + 1));
+        let ((xa, xb), (ya, yb)) = (span(k % wide), span(k / wide));
+        let mut sum = [0u32; 3];
+        for y in ya..yb {
+            for x in xa..xb {
+                let o = ((y0 + y) * w + x0 + x) * 4;
+                (0..3).for_each(|c| sum[c] += px[o + c] as u32);
+            }
+        }
+        let n = ((xb - xa) * (yb - ya)) as u32;
+        Color32::from_rgb((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8)
+    }).collect();
+    Some(Photo(egui::ColorImage::new([wide, wide], out)))
+}
+
+/// The country round her from above, painted a piece at a time on a thread of its own.
+#[derive(Default)]
+pub struct Chart {
+    /// Its middle (metres), and the picture (a number for each, so the screen knows a new one).
+    pub done: Option<([f32; 2], u64)>,
+    pub fresh: Option<egui::ColorImage>,
+    coming: Option<Receiver<([f32; 2], egui::ColorImage)>>,
+    made: u64,
+}
+
+/// How much country a chart shows, one side to the other (metres), and how much of that's on the round map.
+const WIDE: f32 = 560.0;
+const SHOWN: f32 = 230.0;
+const DOTS: usize = 320;
+
+impl Chart {
+    pub fn follow(&mut self, at: Vec3, g: &Grower) {
+        if let Some(rx) = &self.coming {
+            match rx.try_recv() {
+                Ok((mid, img)) => {
+                    self.made += 1;
+                    (self.done, self.fresh, self.coming) = (Some((mid, self.made)), Some(img), None);
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.coming = None,
+                _ => {}
+            }
+            return;
+        }
+        if self.done.is_some_and(|(m, _)| (m[0] - at.x).abs().max((m[1] - at.y).abs()) < (WIDE - SHOWN) * 0.5 * 0.55) {
+            return;
+        }
+        let (tx, rx) = channel();
+        self.coming = Some(rx);
+        let (g, mid) = (g.clone(), [at.x, at.y]);
+        std::thread::spawn(move || {
+            let _ = tx.send((mid, paint(&g, mid)));
+        });
+    }
+}
+
+fn paint(g: &Grower, mid: [f32; 2]) -> egui::ColorImage {
+    let step = (WIDE / DOTS as f32) as f64;
+    let spot = |i: usize, j: usize| (mid[0] as f64 + (i as f64 + 0.5 - DOTS as f64 / 2.0) * step, mid[1] as f64 + (DOTS as f64 / 2.0 - j as f64 - 0.5) * step);
+    let ways: Vec<_> = g.land.roads.iter().filter(|(l, r, _)| l.dist(mid[0] as f64, mid[1] as f64).0 < WIDE as f64 * 0.75 + r.width * crate::FT).collect();
+    let (snowy, sandy) = (g.lk.northern, g.lk.desert);
+    let ground = if snowy { [214.0, 222.0, 232.0] } else if sandy { [214.0, 188.0, 134.0] } else { [140.0, 156.0, 104.0] };
+    let mut out = Vec::with_capacity(DOTS * DOTS);
+    for j in 0..DOTS {
+        for i in 0..DOTS {
+            let (x, y) = spot(i, j);
+            let z = g.stand(x, y);
+            // (lit from the north-west, so hills stand out)
+            let lit = (((z - g.stand(x - 4.0, y + 4.0)) / 5.6).clamp(-0.9, 0.9) * 42.0) as f64;
+            let mut c = ground.map(|v: f64| v + lit);
+            let wet = g.land.water_level_near(x, y).map(|l| (l - crate::Land::drop(x, y)) as f32 - z);
+            if let Some(deep) = wet.filter(|d| *d > 0.05) {
+                let k = (deep as f64 / 9.0).min(1.0);
+                c = if g.land.molten(x, y) { [232.0, 104.0, 44.0] } else { [96.0 - 50.0 * k, 158.0 - 56.0 * k, 186.0 - 36.0 * k] };
+            } else {
+                let way = ways.iter().map(|(l, r, _)| l.dist(x, y).0 - (r.width * crate::FT / 2.0).max(1.8)).fold(f64::MAX, f64::min);
+                if way < 0.0 { c = [232.0, 217.0, 176.0] } else if way < step { c = [150.0, 134.0, 104.0] }
+                if g.occupied.contains(&((x / 2.0).floor() as i64, (y / 2.0).floor() as i64)) && way > 0.0 { c = [98.0 + lit * 0.4, 84.0 + lit * 0.4, 92.0 + lit * 0.4] }
+            }
+            out.push(Color32::from_rgb(c[0].clamp(0.0, 255.0) as u8, c[1].clamp(0.0, 255.0) as u8, c[2].clamp(0.0, 255.0) as u8));
+        }
+    }
+    egui::ColorImage::new([DOTS, DOTS], out)
+}
+
+/// What the round map marks.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mark { Foe, Boat, Horse, Harbor, Labyrinth }
+
+/// A great foe she's fighting.
+pub struct Great { pub name: String, pub left: f32, pub level: u32 }
+
+/// Everything the play screen shows, this frame.
+pub struct Shown<'a> {
+    pub name: &'a str,
+    pub level: u32,
+    /// How far to the next level, health and stamina (all 0 to 1), and health as it's written.
+    pub grown: f32,
+    pub health: f32,
+    pub whole: f32,
+    pub vigor: f32,
+    pub place: &'a str,
+    pub clock: String,
+    pub crowns: u32,
+    pub at: Vec3,
+    pub yaw: f32,
+    pub looks: f32,
+    pub marks: Vec<(Vec3, Mark)>,
+    pub great: Option<Great>,
+    pub arm: &'a str,
+}
+
+/// The pictures the screen keeps on the graphics card.
+#[derive(Clone, Default)]
+pub struct Kept { face: Option<egui::TextureHandle>, arm: Option<egui::TextureHandle>, chart: Option<(u64, egui::TextureHandle)> }
+
+pub fn text(p: &egui::Painter, at: Pos2, to: Align2, says: &str, font: FontId, c: Color32) -> Rect {
+    let s = font.size;
+    let dark = Color32::from_black_alpha((c.a() as f32 * 0.62) as u8);
+    for d in [vec2(0.0, s * 0.07), vec2(s * 0.05, s * 0.04), vec2(-s * 0.05, s * 0.04)] {
+        p.text(at + d, to, says, font.clone(), dark);
+    }
+    p.text(at, to, says, font, c)
+}
+
+/// Part of a ring, from `a` to `b` (radians, clockwise from the right), its ends round.
+fn arc(p: &egui::Painter, mid: Pos2, r: f32, a: f32, b: f32, wide: f32, c: Color32) {
+    if b - a < 0.004 { return }
+    let n = ((b - a) * r / 5.0).ceil().max(2.0) as usize;
+    let at = |t: f32| mid + vec2(t.cos(), t.sin()) * r;
+    p.add(Shape::line((0..=n).map(|k| at(a + (b - a) * k as f32 / n as f32)).collect(), Stroke::new(wide, c)));
+    p.circle_filled(at(a), wide / 2.0, c);
+    p.circle_filled(at(b), wide / 2.0, c);
+}
+
+fn bar(p: &egui::Painter, r: Rect, much: f32, c: Color32, s: f32) {
+    p.rect_filled(r.expand(1.5 * s), r.height(), Color32::from_rgba_unmultiplied(255, 255, 255, 88));
+    p.rect_filled(r, r.height() / 2.0, Color32::from_rgb(15, 18, 38));
+    if much > 0.004 {
+        p.rect_filled(Rect::from_min_size(r.min, vec2((r.width() * much.min(1.0)).max(r.height() * 0.7), r.height())), r.height() / 2.0, c);
+    }
+}
+
+fn diamond(p: &egui::Painter, at: Pos2, r: f32, c: Color32, edge: Stroke) {
+    p.add(Shape::convex_polygon(vec![at - vec2(0.0, r), at + vec2(r, 0.0), at + vec2(0.0, r), at - vec2(r, 0.0)], c, edge));
+}
+
+/// A round picture.
+fn disc(p: &egui::Painter, tex: egui::TextureId, mid: Pos2, r: f32, uv: impl Fn(Vec2) -> Pos2) {
+    let mut m = egui::Mesh::with_texture(tex);
+    let v = |m: &mut egui::Mesh, d: Vec2| m.vertices.push(egui::epaint::Vertex { pos: mid + d * r, uv: uv(d), color: Color32::WHITE });
+    v(&mut m, Vec2::ZERO);
+    const N: u32 = 72;
+    for k in 0..N {
+        let a = k as f32 / N as f32 * std::f32::consts::TAU;
+        v(&mut m, vec2(a.cos(), a.sin()));
+        m.add_triangle(0, 1 + k, 1 + (k + 1) % N);
+    }
+    p.add(Shape::mesh(m));
+}
+
+/// How big everything is on this screen.
+pub fn scale(rect: Rect) -> f32 {
+    (rect.height() / 1080.0).min(rect.width() / 1180.0).max(0.45)
+}
+
+/// Keys and what they do (`E: go in    Esc: leave`), each key in its own little frame, in a row about `mid`.
+pub fn keys(p: &egui::Painter, mid: Pos2, says: &str, s: f32, back: bool) {
+    let (key_f, word_f) = (strong(23.0 * s), plain(27.0 * s));
+    let parts: Vec<(Option<std::sync::Arc<egui::Galley>>, std::sync::Arc<egui::Galley>)> = says.split("    ").map(|part| {
+        // (a key's name is short: "The Baker: ..." isn't one)
+        let (k, what) = part.split_once(": ").filter(|(k, _)| k.chars().count() < 22 && !says.contains("  :")).unwrap_or(("", part));
+        let mut what = what.trim().to_string();
+        if !k.is_empty() { if let Some(c) = what.get(..1) { what = c.to_uppercase() + &what[1..] } }
+        ((!k.is_empty()).then(|| p.layout_no_wrap(k.trim().to_string(), key_f.clone(), LINE)), p.layout_no_wrap(what, word_f.clone(), INK))
+    }).collect();
+    let (gap, pad) = (30.0 * s, 9.0 * s);
+    let one = |k: &Option<std::sync::Arc<egui::Galley>>, w: &egui::Galley| w.size().x + k.as_ref().map_or(0.0, |k| k.size().x.max(16.0 * s) + pad * 2.0 + 10.0 * s);
+    let whole: f32 = parts.iter().map(|(k, w)| one(k, w)).sum::<f32>() + gap * (parts.len() - 1) as f32;
+    let tall = 38.0 * s;
+    if back {
+        let r = Rect::from_center_size(mid, vec2(whole + 52.0 * s, tall + 26.0 * s));
+        p.rect_filled(r, 6.0 * s, GLASS);
+        p.rect_stroke(r, 6.0 * s, Stroke::new(1.5 * s, LINE.gamma_multiply(0.42)), egui::StrokeKind::Inside);
+    }
+    let mut x = mid.x - whole / 2.0;
+    for (k, w) in parts {
+        let next = x + one(&k, &w) + gap;
+        if let Some(k) = k {
+            let r = Rect::from_min_size(pos2(x, mid.y - tall / 2.0), vec2(k.size().x.max(16.0 * s) + pad * 2.0, tall));
+            p.rect_filled(r, 7.0 * s, DEEP);
+            p.rect_stroke(r, 7.0 * s, Stroke::new(1.6 * s, LINE), egui::StrokeKind::Inside);
+            p.galley(r.center() - k.size() / 2.0, k, LINE);
+            x = r.right() + 10.0 * s;
+        }
+        p.galley(pos2(x, mid.y - w.size().y / 2.0), w, INK);
+        x = next;
+    }
+}
+
+/// Draws it. `photos`: new pictures of her face and of what she holds, once; `chart`: the country round her.
+pub fn show(ctx: &egui::Context, d: &Shown, photos: [Option<egui::ColorImage>; 2], chart: &mut Chart) {
+    let id = egui::Id::new("neverdeep pictures");
+    let mut kept = ctx.data(|m| m.get_temp::<Kept>(id)).unwrap_or_default();
+    let [face, arm] = photos;
+    if let Some(i) = face { kept.face = Some(ctx.load_texture("her face", i, egui::TextureOptions::LINEAR)) }
+    if let Some(i) = arm { kept.arm = Some(ctx.load_texture("in hand", i, egui::TextureOptions::LINEAR)) }
+    if let (Some(i), Some((_, n))) = (chart.fresh.take(), chart.done) { kept.chart = Some((n, ctx.load_texture("the country", i, egui::TextureOptions::LINEAR))) }
+    ctx.data_mut(|m| m.insert_temp(id, kept.clone()));
+
+    let rect = ctx.content_rect();
+    let s = scale(rect);
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Background, egui::Id::new("play screen")));
+    // the picture's a little darker behind what's written
+    let shade = |y0: f32, y1: f32, a: u8, b: u8| {
+        let mut m = egui::Mesh::default();
+        for (y, c) in [(y0, a), (y1, b)] { for x in [rect.left(), rect.right()] { m.colored_vertex(pos2(x, y), Color32::from_rgba_unmultiplied(6, 8, 24, c)) } }
+        m.add_triangle(0, 1, 2); m.add_triangle(1, 2, 3);
+        p.add(Shape::mesh(m));
+    };
+    shade(rect.top(), rect.top() + 190.0 * s, 100, 0);
+    shade(rect.bottom() - 260.0 * s, rect.bottom(), 0, 140);
+
+    // herself, her health a ring round her
+    let mid = pos2(rect.left() + 166.0 * s, rect.bottom() - 154.0 * s);
+    let (from, turn) = (std::f32::consts::PI * 0.75, std::f32::consts::PI * 1.5);
+    p.circle_filled(mid, 108.0 * s, GLASS);
+    arc(&p, mid, 99.0 * s, from, from + turn, 17.0 * s, Color32::from_rgba_unmultiplied(8, 10, 24, 190));
+    let low = d.health < 0.3;
+    let beat = if low { 0.72 + 0.28 * (ctx.input(|i| i.time) as f32 * 7.0).sin() } else { 1.0 };
+    arc(&p, mid, 99.0 * s, from, from + turn * d.health.clamp(0.0, 1.0), 13.0 * s, HEALTH.gamma_multiply(beat));
+    if let Some(t) = &kept.face {
+        disc(&p, t.id(), mid, 82.0 * s, |d| pos2(0.5 + d.x * 0.5, 0.5 + d.y * 0.5));
+    } else {
+        p.circle_filled(mid, 82.0 * s, DEEP);
+        text(&p, mid, Align2::CENTER_CENTER, &d.name.chars().take(1).collect::<String>(), title(80.0 * s), LINE);
+    }
+    p.circle_stroke(mid, 82.0 * s, Stroke::new(3.0 * s, LINE));
+    let tag = Rect::from_center_size(mid + vec2(0.0, 97.0 * s), vec2(66.0, 44.0) * s);
+    p.rect_filled(tag, 22.0 * s, DEEP);
+    p.rect_stroke(tag, 22.0 * s, Stroke::new(2.0 * s, LINE), egui::StrokeKind::Inside);
+    p.text(tag.center(), Align2::CENTER_CENTER, d.level.to_string(), title(29.0 * s), INK);
+    let x = mid.x + 130.0 * s;
+    let y = rect.bottom() - 58.0 * s;
+    text(&p, pos2(x, y - 128.0 * s), Align2::LEFT_BOTTOM, d.name, title(33.0 * s), Color32::WHITE);
+    let n = text(&p, pos2(x, y - 90.0 * s), Align2::LEFT_BOTTOM, &format!("{:.0}", d.health * d.whole), strong(32.0 * s), Color32::WHITE);
+    text(&p, pos2(n.right() + 7.0 * s, y - 92.0 * s), Align2::LEFT_BOTTOM, &format!("/ {:.0}", d.whole), strong(24.0 * s), Color32::WHITE);
+    let green = if d.vigor < 0.2 { Color32::from_rgb(240, 190, 90) } else { VIGOR };
+    bar(&p, Rect::from_min_size(pos2(x, y - 78.0 * s), vec2(300.0, 12.0) * s), d.vigor, green, s);
+    bar(&p, Rect::from_min_size(pos2(x, y - 50.0 * s), vec2(220.0, 5.0) * s), d.grown, GOLD, s);
+
+    // what's in her hand
+    if let Some(t) = &kept.arm {
+        let r = Rect::from_min_max(pos2(rect.right() - 306.0 * s, rect.bottom() - 180.0 * s), pos2(rect.right() - 56.0 * s, rect.bottom() - 52.0 * s));
+        p.rect_filled(r, 6.0 * s, GLASS);
+        // (a wide window on a square picture)
+        let k = r.height() / r.width() / 2.0;
+        p.with_clip_rect(r.shrink(2.0 * s)).image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.5 - k), pos2(1.0, 0.5 + k)), Color32::WHITE);
+        p.rect_stroke(r, 6.0 * s, Stroke::new(1.6 * s, LINE), egui::StrokeKind::Inside);
+        if !d.arm.is_empty() { text(&p, r.left_top() - vec2(0.0, 8.0 * s), Align2::LEFT_BOTTOM, d.arm, plain(23.0 * s), INK); }
+    }
+
+    // where she is
+    let r = 118.0 * s;
+    let m = pos2(rect.right() - 174.0 * s, rect.top() + 162.0 * s);
+    let mut words = rect.right() - 56.0 * s;
+    if let (Some((_, t)), Some((c, _))) = (&kept.chart, chart.done) {
+        words = m.x - r - 22.0 * s;
+        let here = vec2((d.at.x - c[0]) / WIDE, -(d.at.y - c[1]) / WIDE);
+        disc(&p, t.id(), m, r, |q| pos2(0.5, 0.5) + here + q * (SHOWN / WIDE / 2.0));
+        // which way she's looking
+        let look = -d.looks;
+        let mut cone = egui::Mesh::default();
+        cone.colored_vertex(m, Color32::from_white_alpha(120));
+        for k in 0..=12 { let a = look + (k as f32 / 12.0 - 0.5) * 1.05; cone.colored_vertex(m + vec2(a.cos(), a.sin()) * r * 0.86, Color32::from_white_alpha(0)); }
+        for k in 0..12 { cone.add_triangle(0, k + 1, k + 2) }
+        p.add(Shape::mesh(cone));
+        for (at, what) in &d.marks {
+            let mut q = vec2(at.x - d.at.x, d.at.y - at.y) * (2.0 * r / SHOWN);
+            let far = q.length() > r - 12.0 * s;
+            if far && matches!(what, Mark::Foe) { continue }
+            if far { q = q.normalized() * (r - 9.0 * s) }
+            let dark = Stroke::new(1.8 * s, Color32::from_rgb(34, 30, 44));
+            match what {
+                Mark::Foe => { p.circle(m + q, 6.5 * s, Color32::from_rgb(226, 87, 74), dark); }
+                Mark::Boat => diamond(&p, m + q, 10.0 * s, Color32::from_rgb(110, 190, 255), dark),
+                Mark::Horse => diamond(&p, m + q, 9.0 * s, Color32::from_rgb(222, 170, 110), dark),
+                Mark::Harbor => diamond(&p, m + q, 10.0 * s, Color32::from_rgb(79, 208, 200), dark),
+                Mark::Labyrinth => diamond(&p, m + q, 10.0 * s, Color32::from_rgb(180, 128, 242), dark),
+            }
+        }
+        let (f, l) = (vec2(d.yaw.cos(), -d.yaw.sin()), vec2(d.yaw.sin(), d.yaw.cos()));
+        let tip = m + f * 14.0 * s;
+        for (w, c) in [(1.35, Color32::from_rgb(34, 48, 76)), (1.0, Color32::WHITE)] {
+            let at = |v: Vec2| m + (v - vec2(0.0, 0.0)) * w;
+            let (a, b, t) = (at(l * 9.0 * s - f * 10.0 * s), at(-l * 9.0 * s - f * 10.0 * s), m + (tip - m) * w);
+            let notch = at(-f * 4.0 * s);
+            p.add(Shape::convex_polygon(vec![t, a, notch], c, Stroke::NONE));
+            p.add(Shape::convex_polygon(vec![t, notch, b], c, Stroke::NONE));
+        }
+        p.circle_stroke(m, r, Stroke::new(4.0 * s, LINE));
+        let north = m - vec2(0.0, r);
+        p.circle(north, 16.0 * s, DEEP, Stroke::new(2.0 * s, LINE));
+        p.text(north, Align2::CENTER_CENTER, "N", title(20.0 * s), INK);
+    }
+    let top = rect.top() + 60.0 * s;
+    text(&p, pos2(words, top), Align2::RIGHT_TOP, d.place, title(31.0 * s), Color32::WHITE);
+    text(&p, pos2(words, top + 40.0 * s), Align2::RIGHT_TOP, &d.clock, plain(24.0 * s), INK);
+    text(&p, pos2(words, top + 80.0 * s), Align2::RIGHT_TOP, &format!("{} crowns", thousands(d.crowns)), strong(24.0 * s), GOLD);
+
+    // the great foe
+    if let Some(g) = &d.great {
+        let c = rect.center().x;
+        let (y, w) = (rect.top() + 100.0 * s, 610.0 * s);
+        text(&p, pos2(c, y - 16.0 * s), Align2::CENTER_BOTTOM, &g.name, title(37.0 * s), Color32::WHITE);
+        bar(&p, Rect::from_center_size(pos2(c, y), vec2(w, 14.0 * s)), g.left, HEALTH, s);
+        for x in [-1.0, 1.0] { diamond(&p, pos2(c + x * (w / 2.0 + 20.0 * s), y), 9.0 * s, LINE, Stroke::NONE) }
+        text(&p, pos2(c, y + 15.0 * s), Align2::CENTER_TOP, &format!("Level {}", g.level), plain(23.0 * s), INK);
+    }
+}
+
+pub fn thousands(n: u32) -> String {
+    if n < 1000 { n.to_string() } else { format!("{},{:03}", thousands(n / 1000), n % 1000) }
+}
+
+/// What she's learned by fighting: kept in `life.json`, with her crowns.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Life {
+    #[serde(default)]
+    pub learned: u32,
+    #[serde(default)]
+    pub crowns: Option<u32>,
+}
+
+/// All that's been learned by the time a level's reached.
+fn needs(level: u32) -> u32 {
+    (55.0 * (level.saturating_sub(1) as f32).powf(1.9)).round() as u32
+}
+
+impl Life {
+    fn file() -> std::path::PathBuf { crate::colossus::regions().join("life.json") }
+
+    /// As it was left. (A file that can't be read is set aside, never written over.)
+    pub fn read() -> Life {
+        let f = Life::file();
+        let Ok(s) = std::fs::read_to_string(&f) else { return Life::default() };
+        serde_json::from_str(&s).unwrap_or_else(|e| {
+            eprintln!("her life can't be read ({e}): kept as life.broken.json");
+            let _ = std::fs::copy(&f, f.with_extension("broken.json"));
+            Life::default()
+        })
+    }
+
+    pub fn keep(&self) {
+        let (f, new) = (Life::file(), Life::file().with_extension("new"));
+        if let Err(e) = std::fs::write(&new, serde_json::to_string(self).unwrap_or_default()).and_then(|_| std::fs::rename(&new, &f)) {
+            eprintln!("her life wasn't kept: {e}");
+        }
+    }
+
+    pub fn level(&self) -> u32 {
+        (2..=100).take_while(|l| self.learned >= needs(*l)).count() as u32 + 1
+    }
+
+    /// How far to the next (0 to 1).
+    pub fn on_the_way(&self) -> f32 {
+        let l = self.level();
+        (self.learned - needs(l)) as f32 / (needs(l + 1) - needs(l)).max(1) as f32
+    }
+}
+
+/// What beating one teaches, by its stage.
+pub fn teaches(stage: u32) -> u32 {
+    (9.0 * (stage.max(1) as f32).powf(1.45)).round() as u32
+}
+
+/// The clock as one would say it.
+pub fn clock(hour: f32) -> String {
+    let (h, m) = (hour as u32 % 24, (hour.fract() * 60.0) as u32);
+    let part = match h { 5..=11 => "in the morning", 12..=16 => "in the afternoon", 17..=20 => "in the evening", _ => "at night" };
+    format!("{}:{m:02} {part}", if h % 12 == 0 { 12 } else { h % 12 })
+}

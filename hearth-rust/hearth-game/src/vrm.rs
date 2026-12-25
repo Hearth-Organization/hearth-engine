@@ -113,6 +113,8 @@ struct Joint {
     colliders: Vec<usize>,
     /// Hair (it catches the wind fully; clothes a little, the body not at all).
     catches_wind: f32,
+    /// The furthest it swings from how it hangs (radians): little at the roots, more at the tips.
+    most: f32,
 }
 
 /// Soft body (the chest, the rear), as VTuber rigs and games do it: a weight on a spring. It lags when she starts to
@@ -185,6 +187,8 @@ pub struct Springs {
     soft: Vec<Soft>,
     /// A breeze (model space, metres a second each second): `set_wind`.
     wind: Vec3,
+    /// How long the last step was, in sixtieths of a second (none yet: 0).
+    last: f32,
 }
 
 impl Springs {
@@ -210,7 +214,7 @@ impl Springs {
                     continue;
                 }
             }
-            for pair in chain.joints.windows(2) {
+            for (at, pair) in chain.joints.windows(2).enumerate() {
                 let (j, next) = (pair[0], pair[1]);
                 let (Some(node), Some(child)) = (file.nodes.get(j.node), file.nodes.get(next.node)) else { continue };
                 let _ = node;
@@ -237,10 +241,14 @@ impl Springs {
                         let n = file.nodes[j.node].name.to_ascii_lowercase();
                         if n.contains("hair") { 1.0 } else if n.contains("bust") || n.contains("butt") { 0.0 } else { 0.35 }
                     },
+                    most: {
+                        let down = at as f32 / (chain.joints.len() as f32 - 2.0).max(1.0);
+                        if file.nodes[j.node].name.to_ascii_lowercase().contains("hair") { 0.45 + 0.50 * down } else { 1.35 }
+                    },
                 });
             }
         }
-        Springs { joints, soft, wind: Vec3::ZERO }
+        Springs { joints, soft, wind: Vec3::ZERO, last: 0.0 }
     }
 
     /// A breeze on the hair (and a little on clothes), changed as often as wanted.
@@ -311,51 +319,72 @@ impl Springs {
                 todo.extend(file.nodes[n].children.iter().map(|&c| { let nd = &file.nodes[c]; (c, m * Mat4::from_scale_rotation_translation(nd.scale, locals[c], nd.translation)) }));
             }
         }
-        for j in &mut self.joints {
-            let pw = j.parent.map(|p| world[p]).unwrap_or(Mat4::IDENTITY);
-            let (_, parent_turn, _) = pw.to_scale_rotation_translation();
-            let node = &file.nodes[j.node];
-            let head = pw.transform_point3(node.translation);
-            let rest_way = parent_turn * j.rest * j.axis;
-            // keep going as it was, slowed by drag; pulled back toward rest; pulled by gravity
-            let mut next = j.tip + (j.tip - j.tip_before) * (1.0 - j.drag) + rest_way * j.stiffness * dt + j.gravity * dt + self.wind * (j.catches_wind * dt);
-            next = head + (next - head).normalize_or(rest_way) * j.length;
-            // out of the colliders (balls and capsules on the body)
-            for &c in &j.colliders {
-                let Some(col) = file.spring_colliders.get(c) else { continue };
-                let cw = world[col.node];
-                let a = cw.transform_point3(col.offset);
-                let centre = match col.tail {
-                    Some(t) => {
-                        let b = cw.transform_point3(t);
-                        let ab = b - a;
-                        let k = ((next - a).dot(ab) / ab.length_squared().max(1.0e-9)).clamp(0.0, 1.0);
-                        a + ab * k
+        // where each one would point if nothing swung: how far it may go is measured from there
+        let still: Vec<Vec3> = self.joints.iter().map(|j| (j.parent.map(|p| world[p].to_scale_rotation_translation().1).unwrap_or(Quat::IDENTITY) * j.rest * j.axis).normalize_or(Vec3::Y)).collect();
+        // steps of a sixtieth of a second or less, so it swings the same at any frame rate
+        let steps = (dt * 60.0 - 0.01).ceil().max(1.0);
+        let h = dt / steps;
+        let k = h * 60.0;
+        for _ in 0..steps as u32 {
+            let same = if self.last > 0.0 { k / self.last } else { 1.0 };
+            self.last = k;
+            for (j, &still) in self.joints.iter_mut().zip(&still) {
+                let pw = j.parent.map(|p| world[p]).unwrap_or(Mat4::IDENTITY);
+                let (_, parent_turn, _) = pw.to_scale_rotation_translation();
+                let node = &file.nodes[j.node];
+                let head = pw.transform_point3(node.translation);
+                let rest_way = parent_turn * j.rest * j.axis;
+                // keep going as it was, slowed by drag; pulled back toward rest; pulled by gravity
+                let mut next = j.tip + (j.tip - j.tip_before) * same * (1.0 - j.drag).powf(k) + (rest_way * j.stiffness + j.gravity + self.wind * j.catches_wind) * h * k;
+                next = head + (next - head).normalize_or(rest_way) * j.length;
+                // out of the colliders (balls and capsules on the body)
+                for &c in &j.colliders {
+                    let Some(col) = file.spring_colliders.get(c) else { continue };
+                    let cw = world[col.node];
+                    let a = cw.transform_point3(col.offset);
+                    let centre = match col.tail {
+                        Some(t) => {
+                            let b = cw.transform_point3(t);
+                            let ab = b - a;
+                            let k = ((next - a).dot(ab) / ab.length_squared().max(1.0e-9)).clamp(0.0, 1.0);
+                            a + ab * k
+                        }
+                        None => a,
+                    };
+                    let reach = col.radius + j.hit_radius;
+                    let away = next - centre;
+                    if away.length() < reach {
+                        next = centre + away.normalize_or(rest_way) * reach;
+                        next = head + (next - head).normalize_or(rest_way) * j.length;
                     }
-                    None => a,
-                };
-                let reach = col.radius + j.hit_radius;
-                let away = next - centre;
-                if away.length() < reach {
-                    next = centre + away.normalize_or(rest_way) * reach;
-                    next = head + (next - head).normalize_or(rest_way) * j.length;
                 }
-            }
-            j.tip_before = j.tip;
-            j.tip = next;
-            // turn the joint so it points at its tip
-            let to = (next - head).normalize_or(rest_way);
-            let turned = Quat::from_rotation_arc(rest_way.normalize_or(Vec3::Y), to) * parent_turn * j.rest;
-            let local = parent_turn.inverse() * turned;
-            locals[j.node] = local;
-            world[j.node] = pw * Mat4::from_scale_rotation_translation(node.scale, local, node.translation);
-            // its children follow at once, so the next joint in the chain starts from here
-            let mut todo: Vec<(usize, Mat4)> = node.children.iter().map(|&c| (c, world[j.node])).collect();
-            while let Some((n, p)) = todo.pop() {
-                let nd = &file.nodes[n];
-                let m = p * Mat4::from_scale_rotation_translation(nd.scale, locals[n], nd.translation);
-                world[n] = m;
-                todo.extend(nd.children.iter().map(|&c| (c, m)));
+                // never flung over her head: past two thirds of what it may, it meets more and more resistance
+                let (way, far) = ((next - head).normalize_or(rest_way), 0.66 * j.most);
+                let bent = still.angle_between(way);
+                if bent > far {
+                    let to = far + (j.most - far) * ((bent - far) / (j.most - far)).tanh();
+                    let axis = still.cross(way).normalize_or(still.any_orthonormal_vector());
+                    let held = head + Quat::from_axis_angle(axis, to) * still * j.length;
+                    // (and what was throwing it out goes)
+                    j.tip += (held - next) * 0.5;
+                    next = held;
+                }
+                j.tip_before = j.tip;
+                j.tip = next;
+                // turn the joint so it points at its tip
+                let to = (next - head).normalize_or(rest_way);
+                let turned = Quat::from_rotation_arc(rest_way.normalize_or(Vec3::Y), to) * parent_turn * j.rest;
+                let local = parent_turn.inverse() * turned;
+                locals[j.node] = local;
+                world[j.node] = pw * Mat4::from_scale_rotation_translation(node.scale, local, node.translation);
+                // its children follow at once, so the next joint in the chain starts from here
+                let mut todo: Vec<(usize, Mat4)> = node.children.iter().map(|&c| (c, world[j.node])).collect();
+                while let Some((n, p)) = todo.pop() {
+                    let nd = &file.nodes[n];
+                    let m = p * Mat4::from_scale_rotation_translation(nd.scale, locals[n], nd.translation);
+                    world[n] = m;
+                    todo.extend(nd.children.iter().map(|&c| (c, m)));
+                }
             }
         }
         world
