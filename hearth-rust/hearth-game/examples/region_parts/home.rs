@@ -86,6 +86,8 @@ pub struct Inside {
     /// Where its rooms stand, and whether they're the Colossus's.
     pub place: Mat4,
     pub town: bool,
+    /// A church or a hall, high and long.
+    pub great: bool,
     objects: Vec<Object>,
     solid: Entity,
     lamps: usize,
@@ -123,6 +125,19 @@ impl Homes {
         }
         let first = doors.first().map(|d: &Doorway| { let a = d.turn - std::f32::consts::FRAC_PI_2; let p = (d.at + Vec3::new(a.cos(), a.sin(), 0.0) * 0.6) / 0.3048; format!("; one at {:.1},{:.1}", p.x, p.y) }).unwrap_or_default();
         eprintln!("{} front doors to go in by, {} kinds of rooms{first}", doors.len(), rooms.len());
+        // (DOORS=1: where each kind's first few are, for looking at them)
+        if std::env::var("DOORS").is_ok() {
+            let mut told = HashMap::new();
+            for d in &doors {
+                let n = told.entry((d.kind.clone(), d.room)).or_insert(0);
+                *n += 1;
+                if *n == 1 {
+                    let a = d.turn - std::f32::consts::FRAC_PI_2;
+                    let p = (d.at + Vec3::new(a.cos(), a.sin(), 0.0) * 0.6) / 0.3048;
+                    eprintln!("door: {} into {} at {:.1},{:.1} facing {:.0}", d.kind, rooms[d.room].name, p.x, p.y, a.to_degrees());
+                }
+            }
+        }
         Homes { doors, rooms, mats: mats.clone(), copies }
     }
 
@@ -188,7 +203,7 @@ impl Homes {
         }
         // (yaw 0 faces the front door, 90 along +x; hers and theirs are measured from the world's +x)
         let folk = room.folk.iter().map(|(p, yaw, trade)| { let a = yaw.to_radians(); let way = place.transform_vector3(Vec3::new(a.sin() * sign, -a.cos(), 0.0)); (set(p), way.y.atan2(way.x), trade.clone()) }).collect();
-        Some((Inside { place, town, door: k, out: door, way: d.clone(), helm: room.helm.map(|p| set(&p)), objects, solid, lamps, fires, far: 3.9, folk, seed: d.seed }, start, d.turn + std::f32::consts::FRAC_PI_2))
+        Some((Inside { place, town, great: matches!(room.kind.as_str(), "templeroom" | "hallroom"), door: k, out: door, way: d.clone(), helm: room.helm.map(|p| set(&p)), objects, solid, lamps, fires, far: 3.9, folk, seed: d.seed }, start, d.turn + std::f32::consts::FRAC_PI_2))
     }
 }
 

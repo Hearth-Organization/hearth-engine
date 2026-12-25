@@ -1122,7 +1122,7 @@ fn system(w: &mut World) {
             let place = &p.place;
             air.step(dt, eye.0, &mut s.0, &|q| place.stand(q), &|q| place.water(q));
             if p.inside.is_some() {
-                air.shut_out(&mut s.0);
+                air.shut_out(&mut s.0, p.inside.as_ref().is_some_and(|i| i.great));
                 if let (Some(c), true) = (&p.trip.colossus, p.inside.as_ref().is_some_and(|i| i.town)) {
                     crate::deep::light(&mut s.0, c.going().1);
                 }

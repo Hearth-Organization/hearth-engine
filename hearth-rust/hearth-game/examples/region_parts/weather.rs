@@ -157,7 +157,7 @@ impl Air {
     }
 
     /// Indoors: no rain, no sun, the light of the windows and the lamps.
-    pub fn shut_out(&self, scene: &mut Scene) {
+    pub fn shut_out(&self, scene: &mut Scene, great: bool) {
         scene.lines.clear();
         scene.particles[self.batch].particles.clear();
         if let Some(s) = &mut scene.sun {
@@ -167,7 +167,8 @@ impl Air {
         if let Some(s) = &mut scene.sky {
             (s.horizon, s.zenith, s.clouds) = ([0.03, 0.025, 0.02], [0.02, 0.018, 0.016], 0.0);
         }
-        scene.ambient = [1.65, 1.48, 1.36];
+        // (a great room is a long way from its lamps)
+        scene.ambient = if great { [2.9, 2.65, 2.45] } else { [1.65, 1.48, 1.36] };
         scene.fog = None;
         scene.weather = Default::default();
         scene.wind = Vec3::ZERO;
