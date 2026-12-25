@@ -3,7 +3,7 @@
 //! drawn as a crowd, simpler the further off.
 
 use super::people::{rnd, turn_to};
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use hearth_game::bestiary::{self, Form, kin};
 use hearth_game::creator::{Character, Hero};
 use hearth_render::crowd::{BakedClip, CrowdOf, Crowds, crowd_place};
@@ -107,8 +107,8 @@ struct Rider {
 
 impl Rider {
     /// Where a person stands to have their hips (`hips`, as they stand by themselves) on the seat, the animal's bones as `bone`.
-    fn place(&self, animal: Mat4, bone: Mat4, scale: f32, hips: Vec3) -> Mat4 {
-        animal * bone * Mat4::from_translation(self.seat.at) * Mat4::from_rotation_x(self.seat.lean) * Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_translation(-hips)
+    fn place(&self, animal: Mat4, bone: Mat4, scale: f32, hips: Vec3, back: Quat) -> Mat4 {
+        animal * bone * Mat4::from_translation(self.seat.at) * Mat4::from_rotation_x(self.seat.lean) * Mat4::from_scale(Vec3::splat(scale)) * Mat4::from_quat(back) * Mat4::from_translation(-hips)
     }
 }
 
@@ -455,7 +455,9 @@ impl Horde {
                     let sink = b.fallen.map_or(0.0, |t| (t - LIES).max(0.0) * kind.tall * b.size * 0.35);
                     let animal = Mat4::from_translation(b.at - Vec3::Z * sink) * Mat4::from_rotation_z(b.yaw + FRAC_PI_2) * Mat4::from_scale(Vec3::splat(b.size));
                     let bone = b.pose(kind).get(r.seat.bone).copied().unwrap_or(Mat4::IDENTITY);
-                    let place = r.place(animal, bone, r.seat.person * 1.67 / f.stands, h.hips());
+                    // (a fighter's crouch is for legs: on the animal they sit straighter)
+                    let back = if b.fallen.is_some() { Quat::IDENTITY } else { Quat::IDENTITY.slerp(h.unbow(), 0.5) };
+                    let place = r.place(animal, bone, r.seat.person * 1.67 / f.stands, h.hips(), back);
                     let own: Vec<_> = h.part_names().map(|(m, _)| m).collect();
                     out.extend(h.parts_worn(Vec3::ZERO, -FRAC_PI_2, off, [1.0, 1.0], &f.colors, &|k, _| own.get(k).copied()).into_iter().map(|mut o| {
                         o.object.transform = place * o.object.transform;
@@ -632,7 +634,9 @@ impl Horde {
                     }
                 }
             }
-            let Some(act) = b.mate.and_then(|m| f.twins[m.1].1.acting.as_mut()) else { continue };
+            let Some(rider) = b.mate.map(|m| &mut f.twins[m.1].1) else { continue };
+            rider.sits_up = true;
+            let Some(act) = rider.acting.as_mut() else { continue };
             let (blow, up) = was[k];
             act.ready = b.angry;
             let begin = (LAND - act.lands()).max(0.01);
@@ -673,6 +677,7 @@ impl Horde {
             if b.twin.is_none() && wants {
                 if let Some(i) = f.twins.iter().position(|t| t.0.is_none()) {
                     f.twins[i].0 = Some(k);
+                    f.twins[i].1.sits_up = false;
                     if let Ok(mut h) = f.hero.twin(b.step) {
                         h.take_over(b.step, b.speed > 0.2);
                         f.twins[i].1 = h;
@@ -1061,7 +1066,7 @@ impl Horde {
                 let bone = kind.frames.matrices.get(row * kind.frames.bones + r.seat.bone).copied().unwrap_or(Mat4::IDENTITY);
                 let k = &self.kinds[l];
                 let f = k.folk.as_ref().unwrap();
-                let at = r.place(place, bone, r.seat.person * 1.67 / f.stands, hips) * f.hero.upright();
+                let at = r.place(place, bone, r.seat.person * 1.67 / f.stands, hips, Quat::IDENTITY) * f.hero.upright();
                 self.places[l][usize::from(off > FINE * big)].push(hearth_render::crowd::of_person(crowd_place(at, &k.clips[0], 0.0, b.breath * k.clips[0].frames as f32 / hearth_render::crowd::BAKE_FPS), 0));
             }
             if let Some(f) = &kind.folk {

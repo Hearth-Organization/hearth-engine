@@ -1434,6 +1434,10 @@ pub struct Hero {
     hand: Option<(usize, Vec3, Mat4)>,
     /// Where her hips were drawn (in the model), once she's moved.
     hips_at: Option<Vec3>,
+    /// And her chest.
+    chest_at: Option<Vec3>,
+    /// She has an animal's body from the hips down: she fights sitting up, not crouched over legs she hasn't got.
+    pub sits_up: bool,
 }
 
 impl Hero {
@@ -1518,6 +1522,13 @@ impl Hero {
     }
 
     /// Where her hips' middle is just now, standing as `upright` stands her (metres).
+    /// The turn about her hips that would set her back upright.
+    pub fn unbow(&self) -> Quat {
+        let (Some(a), Some(b)) = (self.hips_at, self.chest_at) else { return Quat::IDENTITY };
+        let back = self.built.upright.transform_vector3(b - a).normalize_or(Vec3::Z);
+        Quat::from_rotation_arc(back, Vec3::Z)
+    }
+
     pub fn hips(&self) -> Vec3 {
         if let Some(at) = self.hips_at {
             return self.built.upright.transform_point3(at);
@@ -1584,7 +1595,7 @@ impl Hero {
         let strides = crate::stride::Strides::new(&live.file, &live.rest)?;
         let world = crate::vrm::world_matrices(&live.file, &live.rest);
         let hand = live.file.humanoid.iter().find(|(b, _)| b == "rightHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
-        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None })
+        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None, chest_at: None, sits_up: false })
     }
 
     /// Someone else who looks the same, moving on their own (one more person in a crowd: nothing new on the
@@ -1736,8 +1747,15 @@ impl Hero {
         if let Some(a) = &mut self.acting {
             let (pose, at) = a.step(dt, if self.riding.is_some() { 0.0 } else { speed });
             // (what the moves don't have, hair and skirts, keeps its own)
-            l = pose;
+            let stood = std::mem::replace(&mut l, pose);
             moved = Some((a.hips(), at));
+            if self.sits_up {
+                for (bone, how) in [("hips", 0.85), ("spine", 0.6), ("chest", 0.6), ("upperChest", 0.5), ("neck", 0.6), ("head", 0.6)] {
+                    if let Some((_, n)) = live.file.humanoid.iter().find(|(b, _)| b == bone) {
+                        l[*n] = l[*n].slerp(stood[*n], how);
+                    }
+                }
+            }
         }
         if let Some(a) = self.riding {
             let mut up = l.clone();
@@ -1763,6 +1781,7 @@ impl Hero {
             }
         }
         let now = live.springs.step_moved(&live.file, &mut l, moved, dt);
+        self.chest_at = live.chest.map(|n| now[n].w_axis.truncate());
         self.hips_at = live.hips.map(|n| now[n].w_axis.truncate());
         if let Some((n, _, to)) = &mut self.hand {
             *to = now[*n] * crate::vrm::world_matrices(&live.file, &live.rest)[*n].inverse();
