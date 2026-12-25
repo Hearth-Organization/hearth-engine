@@ -55,6 +55,12 @@ const RICH: [u32; 3] = [18, 4, 12];
 /// (cloth, second, trousers, shoes): hides, soot, old blood, moss, dust.
 const DYES: [[u32; 4]; 8] = [[0x5a4632, 0x9a8868, 0x3a3630, 0x3e2c1e], [0x6c2e28, 0x40383a, 0x2e2a2c, 0x3a281c], [0x46503a, 0x6a5a3a, 0x3a322a, 0x46321f], [0x3c3a44, 0x6e2f2a, 0x2a282c, 0x30241c], [0x7a5a34, 0x3c4c40, 0x40382e, 0x4a3420], [0x34485a, 0x7e7466, 0x322e2a, 0x3a2a1e], [0x4a3a52, 0x5e5648, 0x2c2830, 0x2e221a], [0x8a8272, 0x54402c, 0x34302c, 0x40301f]];
 
+/// Whether a garment covers someone below the waist.
+fn below(w: &str) -> bool {
+    use hearth_charmaker::garments::{item, Slot};
+    item(w).is_some_and(|i| matches!(i.slot, Slot::Bottom | Slot::Gown))
+}
+
 /// Under a robe to the ground: no trousers and low shoes, which would come through its back at every stride.
 fn under_robes(wears: &mut Vec<String>) {
     if wears.iter().any(|w| w.starts_with("robes")) {
@@ -192,11 +198,14 @@ impl Shaped {
                 format!("{kind}{}{}", 1 + (d.unit() * n.parse::<f32>().unwrap_or(1.0)) as u32, &tail[n.len()..])
             };
             // (a woman's blouse or gown is a man's tunic)
-            let fits = hearth_charmaker::garments::item(&name).is_some_and(|i| i.by.contains(&if man { "m" } else { "w" }));
-            wears.push(if fits { name } else { format!("tunics{}", 1 + (d.unit() * 40.0) as u32) });
+            let known = hearth_charmaker::garments::item(&name);
+            let fits = known.as_ref().is_some_and(|i| i.by.contains(&if man { "m" } else { "w" }));
+            // (and a man's breeches are a woman's trousers)
+            wears.push(if fits { name } else if !man && known.is_some_and(|i| i.slot == hearth_charmaker::garments::Slot::Bottom) { "trousers".into() } else { format!("tunics{}", 1 + (d.unit() * 40.0) as u32) });
         }
         // (nobody goes without something below the waist: a skirt that became a tunic leaves the legs bare)
-        if !wears.iter().any(|w| ["pants", "skirts", "robes", "dresses"].iter().any(|k| w.starts_with(k))) {
+        // (asked of the clothes themselves: the dead once wore plaid over their own plain trousers)
+        if !wears.iter().any(|w| ["pants", "skirts", "robes", "dresses"].iter().any(|k| w.starts_with(k)) || below(w)) {
             wears.push(format!("pants{}", 1 + (d.unit() * 30.0) as u32));
         }
         under_robes(&mut wears);
@@ -327,6 +336,15 @@ mod tests {
             }
         }
         assert!((0..12).any(|i| s.one("seraph", i).man) && (0..12).any(|i| !s.one("seraph", i).man));
+    }
+
+    #[test]
+    fn one_pair_of_trousers_each() {
+        let s: Shaped = serde_json::from_str(r##"{"parts": "undead-rot", "women": 50, "skin": ["#7d8578"], "wears": ["linenshirt+trousers", "rolledshirt+breeches", "knit+hose", "robe"]}"##).unwrap();
+        for i in 0..24 {
+            let one = s.one("zombie", i);
+            assert_eq!(one.wears.iter().filter(|w| below(w)).count(), 1, "{:?}", one.wears);
+        }
     }
 
     #[test]
