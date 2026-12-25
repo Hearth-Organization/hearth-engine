@@ -131,6 +131,39 @@ fn bends_with(p: Vec3) -> Vec<(String, f32)> {
     out
 }
 
+/// The middle of the little loose piece each point belongs to (a rock, a spike, a tooth: under 9 inches across, in no way
+/// joined to the rest), which goes with its bone as it is; none for a point of the body itself.
+fn lumps(points: &[Vec3], indices: &[u32]) -> Vec<Option<Vec3>> {
+    let mut up: Vec<usize> = (0..points.len()).collect();
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    // (points doubled at a crease or a seam of the picture are one)
+    let mut at: std::collections::HashMap<[i32; 3], usize> = Default::default();
+    for (i, p) in points.iter().enumerate() {
+        let j = *at.entry((*p * 20000.0).round().as_ivec3().to_array()).or_insert(i);
+        let (a, b) = (root(&mut up, i), root(&mut up, j));
+        up[a] = b;
+    }
+    for t in indices.chunks_exact(3) {
+        for k in [t[1], t[2]] {
+            let (a, b) = (root(&mut up, t[0] as usize), root(&mut up, k as usize));
+            up[a] = b;
+        }
+    }
+    let mut size: std::collections::HashMap<usize, (Vec3, Vec3)> = Default::default();
+    let of: Vec<usize> = (0..points.len()).map(|i| root(&mut up, i)).collect();
+    for (p, r) in points.iter().zip(&of) {
+        let b = size.entry(*r).or_insert((*p, *p));
+        *b = (b.0.min(*p), b.1.max(*p));
+    }
+    of.iter().map(|r| { let (a, b) = size[r]; ((b - a).max_element() < 0.23).then_some((a + b) * 0.5) }).collect()
+}
+
 /// Puts a whole body on: every point where it belongs on this base, bending with the bones it's near. Gives the bones.
 fn whole_body(file: &ModelFile, world: &[Mat4], theirs: Mat4, data: &mut [(hearth_render::MeshData, Option<usize>)]) -> Result<Vec<usize>, String> {
     let mut names: Vec<String> = WHOLE.iter().flat_map(|b| if let Some(r) = b.0.strip_prefix("left") { vec![b.0.to_string(), format!("right{r}")] } else { vec![b.0.to_string()] }).collect();
@@ -140,11 +173,13 @@ fn whole_body(file: &ModelFile, world: &[Mat4], theirs: Mat4, data: &mut [(heart
     let place: Vec<Mat4> = names.iter().zip(&node).map(|(n, b)| moved(file, world, n, *b)).collect();
     names.shrink_to_fit();
     for (d, _) in data.iter_mut() {
+        let points: Vec<Vec3> = d.vertices.iter().map(|v| theirs.transform_point3(Vec3::from(v.pos))).collect();
+        let lump = lumps(&points, &d.indices);
         (d.joints, d.weights) = (Vec::with_capacity(d.vertices.len()), Vec::with_capacity(d.vertices.len()));
-        for v in &mut d.vertices {
+        for (v, lump) in d.vertices.iter_mut().zip(lump) {
             let (p, n) = (theirs.transform_point3(Vec3::from(v.pos)), theirs.transform_vector3(Vec3::from(v.normal)));
             let (mut at, mut out, mut j, mut w) = (Vec3::ZERO, Vec3::ZERO, [0u8; 4], [0.0f32; 4]);
-            for (i, (bone, k)) in bends_with(p).into_iter().enumerate() {
+            for (i, (bone, k)) in bends_with(lump.unwrap_or(p)).into_iter().enumerate() {
                 let b = names.iter().position(|x| *x == bone).unwrap();
                 at += place[b].transform_point3(p) * k;
                 out += place[b].transform_vector3(n) * k;
@@ -441,6 +476,15 @@ mod tests {
         let w = bends_with(Vec3::new(0.37, 1.434, 0.05));
         assert!(w.len() == 2 && (w[0].1 - 0.5).abs() < 0.1, "{w:?}");
         assert!(!bends_with(Vec3::new(0.02, 0.7, 0.0)).iter().any(|x| x.0.starts_with("right")));
+    }
+
+    #[test]
+    fn a_rock_goes_as_one_and_a_leg_bends() {
+        let v = |x: f32, y: f32| Vec3::new(x, y, 0.0);
+        let points = [v(0.05, 0.7), v(-0.05, 0.7), v(0.0, 0.75), v(0.1, 0.9), v(0.1, 0.5), v(0.1, 0.2)];
+        let l = lumps(&points, &[0, 1, 2, 3, 4, 5]);
+        assert!(l[0].is_some() && l[0] == l[1] && l[1] == l[2]);
+        assert!(l[3].is_none() && l[5].is_none());
     }
 
     #[test]
