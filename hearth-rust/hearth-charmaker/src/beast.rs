@@ -346,7 +346,7 @@ fn limber(file: &mut ModelFile, parts: &mut [(hearth_render::MeshData, Option<us
 }
 
 /// Bones and plates in place of a body (`.bones`) tucked in under what's worn over them, so a hip or a knee doesn't stick
-/// out through trousers or a robe. Heads, tails and wings stay as they are. Gives how many points moved.
+/// out through trousers or a robe. Heads, tails, wings and whole bodies stay as they are. Gives how many points moved.
 pub fn tuck_in(file: &mut ModelFile) -> usize {
     const CELL: f32 = 0.03;
     let worn: Vec<bool> = file.materials.iter().map(|m| {
@@ -363,7 +363,7 @@ pub fn tuck_in(file: &mut ModelFile) -> usize {
         }
     }
     let mut moved = 0;
-    for mesh in file.meshes.iter_mut().filter(|m| m.name.strip_prefix("Beast_").is_some_and(|n| !n.starts_with("head") && !n.contains("_Tail") && !n.contains("_Wings"))) {
+    for mesh in file.meshes.iter_mut().filter(|m| m.name.strip_prefix("Beast_").is_some_and(|n| !n.starts_with("head") && !n.starts_with("body") && !n.contains("_Tail") && !n.contains("_Wings"))) {
         for (d, _) in &mut mesh.parts {
             for v in &mut d.vertices {
                 let p = Vec3::from(v.pos);
