@@ -1262,6 +1262,16 @@ impl Horde {
         self.all.iter().any(|b| b.fallen.is_none() && b.aims < 0.5 && b.blow > LAND - 0.17 && b.blow < LAND && b.at.distance(at) < 2.2 + self.kinds[b.kind].round * b.size)
     }
 
+    /// Those fighting her near `at`: which, what it's called, and where its mouth is.
+    pub fn fighting(&self, at: Vec3, within: f32) -> Vec<(usize, &str, Vec3)> {
+        self.all.iter().enumerate().filter(|(_, b)| b.angry && b.fallen.is_none() && b.at.distance(at) < within).map(|(k, b)| (k, self.kinds[b.kind].name.as_str(), self.mouth(k))).collect()
+    }
+
+    pub fn mouth(&self, k: usize) -> Vec3 {
+        let b = &self.all[k];
+        b.at + Vec3::Z * self.kinds[b.kind].tall * b.size * 0.9
+    }
+
     /// Those in a fight: over whose head, how much is left (0 to 1), its name, and whether its blow is coming.
     pub fn bars(&self) -> impl Iterator<Item = (Vec3, f32, &str, bool)> {
         self.all.iter().filter(|b| b.fallen.is_none() && (b.angry || b.health < b.whole)).map(|b| {

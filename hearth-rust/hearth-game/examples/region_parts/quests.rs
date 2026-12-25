@@ -50,18 +50,26 @@ pub fn all() -> Vec<Quest> {
     all.into_values().flatten().collect()
 }
 
-/// What anybody knows about the Neverdeep.
+/// What anybody might say when she asks for work or about the Neverdeep (`sayings.json`; every voice has them recorded).
+#[derive(Deserialize)]
+pub struct Sayings { pub deep: Vec<String>, pub marked: String, pub fair: String, pub done: String, pub nothing: String, pub other: String, pub roads: String }
+
+pub fn sayings() -> &'static Sayings {
+    static S: std::sync::OnceLock<Sayings> = std::sync::OnceLock::new();
+    S.get_or_init(|| serde_json::from_str(include_str!("sayings.json")).expect("sayings.json"))
+}
+
+/// What somebody knows about the Neverdeep: always the same for the same person.
 pub fn of_the_deep(who: &str) -> &'static str {
-    const KNOWN: [&str; 9] = [
-        "It goes down. That's all anyone agrees on. My uncle says it goes down and then sideways.",
-        "Seven lands on top and one dark underneath joining the lot. You could walk from here to the ice and never see the sun.",
-        "People go in for gold. The ones who come out don't talk about gold.",
-        "They say the first floor is safe. They say that about most first floors.",
-        "Take a torch. Then take another one. It's the second one everybody forgets.",
-        "Things are born down there. Not hatched, not raised. One day the dark just has eyes in it.",
-        "There's folk living in it, you know. Shops and all. I wouldn't ask what's in the soup.",
-        "My gran heard it breathing once, through a well. We drink from the river now.",
-        "Nobody's found the bottom. Nobody who came back to say so, anyway.",
-    ];
-    KNOWN[who.bytes().fold(7usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize)) % KNOWN.len()]
+    let d = &sayings().deep;
+    &d[who.bytes().fold(7usize, |a, b| a.wrapping_mul(31).wrapping_add(b as usize)) % d.len()]
+}
+
+/// Every line of the quests and sayings, and what its take is called.
+pub fn spoken() -> Vec<(String, String)> {
+    let s = sayings();
+    let mut out: Vec<(String, String)> = s.deep.iter().enumerate().map(|(k, t)| (format!("say-deep-{}", k + 1), t.clone())).collect();
+    out.extend([("marked", &s.marked), ("fair", &s.fair), ("done", &s.done), ("nothing", &s.nothing), ("other", &s.other), ("roads", &s.roads)].map(|(k, t)| (format!("say-{k}"), t.clone())));
+    for q in all() { out.extend([("asks", q.asks), ("still", q.still), ("thanks", q.thanks)].map(|(k, t)| (format!("quest-{}-{k}", q.id), t))) }
+    out
 }
