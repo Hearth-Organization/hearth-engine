@@ -830,7 +830,7 @@ fn system(w: &mut World) {
         let half = p.place.country().map_or(crate::planet::HALF, |g| g.land.f.half) - 70.0;
         if let Some(at) = b.at.as_mut() {
             let (x, y) = (at.x as f64 / crate::FT, at.y as f64 / crate::FT);
-            let on = std::env::var("PLAY").is_ok() && p.trip.goes_on(x + x.signum() * 30.0, y + y.signum() * 30.0);
+            let on = std::env::var("PLAY").is_ok() && p.trip.goes_on(x + x.signum() * 30.0, y + y.signum() * 30.0, true);
             if x.abs().max(y.abs()) > half && !on {
                 (at.x, at.y) = ((x.clamp(-half, half) * crate::FT) as f32, (y.clamp(-half, half) * crate::FT) as f32);
                 b.speed = b.speed.min(0.4);
@@ -900,6 +900,18 @@ fn system(w: &mut World) {
                 if boats && !p.menu { o.yaw += (b.turning * dt).to_degrees() }
             }
         }
+    }
+    // (a wave never rolls over the camera: it goes up ahead of one, and comes down slowly after)
+    if let Some(b) = boat.as_mut() {
+        let need = if boats {
+            let (water, _) = round(&p, w);
+            hearth_game::cameras::final_camera(w).map_or(0.0, |c| {
+                let e = c.eye;
+                let over = [Vec3::ZERO, Vec3::X * 2.5, Vec3::NEG_X * 2.5, Vec3::Y * 2.5, Vec3::NEG_Y * 2.5].iter().filter_map(|d| water(e.x + d.x, e.y + d.y)).map(|q| q.0).fold(f32::MIN, f32::max);
+                (over + 1.1 - (e.z - b.lifted)).clamp(0.0, 7.0)
+            })
+        } else { 0.0 };
+        b.lifted += (need - b.lifted) * (1.0 - (-dt * if need > b.lifted { 7.0 } else { 0.9 }).exp());
     }
     // where she sits in it, or partway there
     let sat = boat.as_ref().filter(|b| b.aboard).map(|b| {
@@ -1095,7 +1107,7 @@ fn system(w: &mut World) {
     // drawn between physics' steps: carried on at the speed she's really going, eased to where she really is
     // over the square's edge: on into the one beside it
     let (fx, fy) = (feet.x as f64 / crate::FT, feet.y as f64 / crate::FT);
-    if fx.abs().max(fy.abs()) > crate::planet::HALF - 55.0 && p.trip.goes_on(fx, fy) && std::env::var("PLAY").is_ok() {
+    if fx.abs().max(fy.abs()) > crate::planet::HALF - 55.0 && p.trip.goes_on(fx, fy, boats) && std::env::var("PLAY").is_ok() {
         // (well over, so it's the square beside she comes out in)
         let over = |v: f64| if v.abs() > crate::planet::HALF - 60.0 { v.signum() * (crate::planet::HALF + 95.0) } else { v };
         p.trip.go(over(fx), over(fy), p.yaw, if boats { Some(crate::skiff::MARK) } else { p.herd.mark() }, p.fight.health, p.purse);
@@ -1133,7 +1145,7 @@ fn system(w: &mut World) {
     p.hero.step(dt * slow, if grounded || p.swim.on { moved } else { moved * 0.35 }, turn.clamp(-6.0, 6.0));
     if let Some(t) = w.get_mut::<Transform>(p.seen) {
         // the camera looks past her shoulder
-        t.translation = p.at + right * 0.42 + Vec3::Z * 0.85 * p.ride.on;
+        t.translation = p.at + right * 0.42 + Vec3::Z * (0.85 * p.ride.on + boat.as_ref().map_or(0.0, |b| b.lifted));
     }
     if let Some((guard, tip)) = p.hero.blade(hero_at, hero_yaw) {
         if p.hero.acting.as_ref().unwrap().cutting() && slow > 0.5 {
@@ -1479,6 +1491,38 @@ fn steady(w: &mut World, on: bool) {
     }
 }
 
+/// The boat's compass: its bow always up, a gold needle to the nearest harbour, and how far that is.
+fn compass_shown(ctx: &egui::Context, w: &World) {
+    let Some(p) = w.resource::<Play>() else { return };
+    let Some((b, middle)) = p.trip.boat.as_ref().filter(|b| b.aboard).zip(p.trip.place) else { return };
+    let paint = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("compass")));
+    let mid = egui::pos2(ctx.content_rect().center().x, 84.0);
+    let r = 52.0;
+    let (gold, pale) = (egui::Color32::from_rgb(255, 214, 110), egui::Color32::from_rgb(255, 244, 220));
+    paint.circle(mid, r + 9.0, egui::Color32::from_rgba_unmultiplied(12, 22, 40, 190), egui::Stroke::new(3.0, egui::Color32::from_rgb(206, 160, 76)));
+    // (which way on the dial something lies, by its bearing in the world)
+    let dial = |bearing: f32, out: f32| { let a = bearing - b.yaw; mid + egui::vec2(-a.sin(), -a.cos()) * out };
+    for k in 0..16 {
+        let a = k as f32 * std::f32::consts::TAU / 16.0;
+        paint.line_segment([dial(a, r + 4.0), dial(a, r + if k % 4 == 0 { -5.0 } else { -1.0 })], egui::Stroke::new(1.6, pale.gamma_multiply(0.7)));
+    }
+    for (k, l) in ["E", "N", "W", "S"].iter().enumerate() {
+        paint.text(dial(k as f32 * std::f32::consts::FRAC_PI_2, r - 17.0), egui::Align2::CENTER_CENTER, l, egui::FontId::proportional(19.0), if *l == "N" { egui::Color32::from_rgb(255, 120, 100) } else { pale });
+    }
+    // the bow
+    paint.add(egui::Shape::convex_polygon(vec![mid + egui::vec2(0.0, -r - 17.0), mid + egui::vec2(6.0, -r - 6.0), mid + egui::vec2(-6.0, -r - 6.0)], pale, egui::Stroke::NONE));
+    let Some((name, miles, way)) = b.harbor(middle) else { return };
+    let tip = dial(way as f32, r - 3.0);
+    let side = (tip - mid).normalized().rot90() * 5.0;
+    paint.add(egui::Shape::convex_polygon(vec![tip, mid + side, mid - side], gold, egui::Stroke::NONE));
+    paint.circle_filled(mid, 5.0, gold);
+    let far = if miles < 10.0 { format!("{miles:.1}") } else if miles < 1000.0 { format!("{miles:.0}") } else { format!("{},{:03}", miles as u32 / 1000, miles as u32 % 1000) };
+    let says = paint.layout_no_wrap(format!("{name}, {far} miles"), egui::FontId::proportional(19.0), gold);
+    let at = egui::pos2(mid.x - says.size().x / 2.0, mid.y + r + 15.0);
+    paint.rect_filled(egui::Rect::from_min_size(at, says.size()).expand2(egui::vec2(10.0, 3.0)), 7.0, egui::Color32::from_black_alpha(130));
+    paint.galley(at, says, gold);
+}
+
 /// A passage by ship or airship: where they go from here, how far and how long. Aboard: how it's getting on.
 fn passages_shown(ctx: &egui::Context, w: &mut World) {
     use crate::voyage::{self, Craft, Passage};
@@ -1640,6 +1684,7 @@ fn hints(ui: &mut egui::Ui, w: &mut World) {
     }
     fight_shown(&ctx, w);
     helm_shown(&ctx, w);
+    compass_shown(&ctx, w);
     // her purse, and what's just been found
     if let Some((purse, (gold, ago))) = w.resource::<Play>().map(|p| (p.purse, p.found)) {
         if purse > 0 {

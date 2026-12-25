@@ -79,6 +79,10 @@ pub struct Skiff {
     pub bumped: f32,
     pub edge: f32,
     since_kept: f32,
+    /// How far the camera's lifted to keep it over the waves (metres).
+    pub lifted: f32,
+    /// Every harbour there is, for its compass.
+    harbors: Vec<(String, [f64; 2])>,
 }
 
 fn file() -> PathBuf {
@@ -104,12 +108,22 @@ impl Skiff {
         };
         let made = [one("boat")?, one("boatspar")?, one("boatsail")?];
         let kept = std::fs::read_to_string(file()).ok().and_then(|s| serde_json::from_str::<Kept>(&s).map_err(|e| eprintln!("the boat's place can't be read: {e}")).ok());
-        let mut b = Skiff { made, kept: kept.clone(), here, at: None, yaw: 0.0, speed: 0.0, turning: 0.0, tip: [0.0; 2], sail: 0.0, swung: 1.0, on: 0.0, from: (Vec3::ZERO, 0.0), aboard: false, leaving: false, was_far: 0.0, wanted: false, bumped: 99.0, edge: 99.0, since_kept: 0.0 };
+        let mut b = Skiff { made, kept: kept.clone(), here, at: None, yaw: 0.0, speed: 0.0, turning: 0.0, tip: [0.0; 2], sail: 0.0, swung: 1.0, on: 0.0, from: (Vec3::ZERO, 0.0), aboard: false, leaving: false, was_far: 0.0, wanted: false, bumped: 99.0, edge: 99.0, since_kept: 0.0, lifted: 0.0, harbors: crate::voyage::harbors() };
         if let Some(k) = kept.filter(|k| k.place == b.here) {
             b.at = Some(Vec3::new((k.at[0] * crate::FT) as f32, (k.at[1] * crate::FT) as f32, 0.0));
             b.yaw = k.yaw;
         }
         Some(b)
+    }
+
+    /// The nearest harbour: its name, how far (miles), which way (radians, 0 east). `middle`: the square's (degrees north and east).
+    pub fn harbor(&self, middle: (f64, f64)) -> Option<(&str, f64, f64)> {
+        let at = self.at?;
+        let north = middle.0 + at.y as f64 / crate::FT / crate::planet::FT_DEG;
+        let here = [north, middle.1 + at.x as f64 / crate::FT / (crate::planet::FT_DEG * north.to_radians().cos().max(0.02))];
+        let far = |h: &(String, [f64; 2])| crate::colossus::miles(here, h.1);
+        let h = self.harbors.iter().min_by(|a, b| far(a).total_cmp(&far(b)))?;
+        Some((&h.0, far(h), crate::voyage::toward(here, h.1)))
     }
 
     /// Whether she has one at all, wherever it is.

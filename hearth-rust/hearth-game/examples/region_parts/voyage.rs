@@ -90,6 +90,30 @@ fn roads() -> serde_json::Value {
     std::fs::read_to_string(dir.join("world/great-roads.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
+/// Every harbour of the world and each city a sea lane puts in at: its name and place (degrees north and east).
+pub fn harbors() -> Vec<(String, [f64; 2])> {
+    let v = roads();
+    let at = |p: &serde_json::Value| Some([p[0].as_f64()?, p[1].as_f64()?]);
+    let mut out: Vec<(String, [f64; 2])> = v["harbors"].as_array().into_iter().flatten().filter_map(|h| Some((h["name"].as_str()?.to_string(), at(&h["water"]).or(at(&h["at"]))?))).collect();
+    for r in v["roads"].as_array().into_iter().flatten().filter(|r| r["kind"] == "sea") {
+        let Some(line) = r["points"].as_array() else { continue };
+        for (p, who) in [(line.first(), "from"), (line.last(), "to")] {
+            if let (Some(q), Some(name)) = (p.and_then(at), r[who].as_str()) {
+                if !out.iter().any(|h| colossus::miles(h.1, q) < 12.0) {
+                    out.push((name.to_string(), q));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Which way one place lies from another over the round world (radians, 0 due east, a quarter turn north).
+pub fn toward(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (la, lb, d) = (a[0].to_radians(), b[0].to_radians(), (b[1] - a[1]).to_radians());
+    (la.cos() * lb.sin() - la.sin() * lb.cos() * d.cos()).atan2(d.sin() * lb.cos())
+}
+
 /// Where a craft goes from here: an airship to every city, a ship along the lanes that touch this shore. Nearest first.
 /// `place`: degrees north and east.
 pub fn calls(craft: Craft, region: &str, place: Option<(f64, f64)>) -> Vec<Call> {

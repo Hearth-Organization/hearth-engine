@@ -250,8 +250,10 @@ impl Herd {
             let z = g.stand(mid.x as f64, mid.y as f64) as f64 + Land::drop(mid.x as f64, mid.y as f64);
             let cold = g.lk.northern || z > g.lk.snow_line - 60.0;
             let wet = home == Water;
+            // (swans and ducks keep to the shore; out at sea there are only shoals)
+            let out = wet && g.land.sea_there(mid.x as f64, mid.y as f64).is_some_and(|(_, off)| off > 200.0);
             let sown = home == Field && crop(g, mid);
-            let lives: Vec<_> = LIVES.iter().filter(|l| l.1 == home && suits(l.0, &g.lk, cold)).filter(|l| !sown || matches!(l.0, "mouse" | "crow" | "hare" | "pigeon")).filter_map(|l| Some((self.kind(l.0)?, l))).collect();
+            let lives: Vec<_> = LIVES.iter().filter(|l| l.1 == home && suits(l.0, &g.lk, cold)).filter(|l| !sown || matches!(l.0, "mouse" | "crow" | "hare" | "pigeon")).filter(|l| !out || l.0 == "salmon").filter_map(|l| Some((self.kind(l.0)?, l))).collect();
             // (some squares have nothing living in them)
             let whole: f32 = lives.iter().map(|l| l.1 .3).sum::<f32>();
             let mut roll = rnd(key, 3 + herd * 9) * whole.max(match home { Field => 2.2, Town => 2.0, _ => 3.0 });

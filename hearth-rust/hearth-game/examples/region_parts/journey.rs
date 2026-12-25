@@ -84,7 +84,7 @@ impl Journey {
         let place = planet.as_ref().zip(square).map(|(p, s)| p.middle(s));
         let square = planet.zip(square).map(|(p, s)| (s, [-1, 0, 1].map(|n| [-1, 0, 1].map(|e| p.is_land(p.next(s, e, n))))));
         if let Some((s, _)) = &square {
-            eprintln!("square {} north, {} east: {}", s.row, s.col, file.display());
+            eprintln!("square {} north, {} east{}: {}", s.row, s.col, if square.as_ref().is_some_and(|(_, l)| l[1][1]) { "" } else { " (open sea)" }, file.display());
         }
         let came = std::env::var("CAME").ok().filter(|c| !c.is_empty());
         // (through a door she keeps how she was, wherever that door is)
@@ -92,10 +92,10 @@ impl Journey {
         Journey { boat: None, colossus: None, place, docks: Vec::new(), passage: crate::voyage::Passage::kept(), file, from, square, came, purse: how.get(3).copied().unwrap_or(FIRST).max(0.0) as u32 }
     }
 
-    /// Whether there's land over the edge she's at (feet).
-    pub fn goes_on(&self, x: f64, y: f64) -> bool {
+    /// Whether she can go on over the edge she's at (feet): on foot where there's land, `afloat` out over the open sea too.
+    pub fn goes_on(&self, x: f64, y: f64, afloat: bool) -> bool {
         let side = |v: f64| if v > HALF - 60.0 { 2 } else if v < -HALF + 60.0 { 0 } else { 1 };
-        self.square.as_ref().is_some_and(|(_, land)| land[side(y)][side(x)])
+        self.square.as_ref().is_some_and(|(s, land)| land[side(y)][side(x)] || afloat && (1..crate::planet::ROWS - 1).contains(&s.row))
     }
 
     /// Through a door to another place: a floor's or a region's name, or a spot (`at:...`). `here`: where she goes in from
