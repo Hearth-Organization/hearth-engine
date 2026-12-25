@@ -3356,10 +3356,11 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
                 let at_sea = (sea - Land::drop(x, y)) as f32;
                 let pier = Mat4::from_translation(Vec3::new(x as f32, y as f32, at_sea)) * Mat4::from_rotation_z(turn);
                 // (her gangway side to the pier: bow to the shore on one side, out to sea on the other)
-                let wide = vessels.made[ship].wide.max(9.0) * 0.5;
-                let at = pier * Mat4::from_translation(Vec3::new(side * (1.6 + wide), 52.0, 0.0)) * Mat4::from_rotation_z(if side < 0.0 { 0.0 } else { std::f32::consts::PI });
+                // (as far off as brings the foot of her gangway to the pier's middle; laden, so a little lower in the water)
+                let foot = vessels.made[ship].doors.first().copied().unwrap_or(Vec3::new(11.6, -4.4, 2.0));
+                let at = pier * Mat4::from_translation(Vec3::new(side * (foot.x - 0.6), 46.0, 1.25 - foot.z)) * Mat4::from_rotation_z(if side < 0.0 { 0.0 } else { std::f32::consts::PI });
                 moored.push(stand(ship, at));
-                let d = pier.transform_point3(Vec3::new(side * 0.6, 52.0, 1.2));
+                let d = pier.transform_point3(pier.inverse().transform_point3(at.transform_point3(foot)).with_z(1.2));
                 let way = pier.transform_vector3(Vec3::X * side);
                 docks.push(voyage::Dock { craft: voyage::Craft::Ship, at: d, yaw: way.y.atan2(way.x) });
                 eprintln!("the ship lies at {:.1},{:.1} ft", d.x / FT as f32, d.y / FT as f32);
