@@ -1432,6 +1432,8 @@ pub struct Hero {
     pub riding: Option<Astride>,
     blade: f32,
     hand: Option<(usize, Vec3, Mat4)>,
+    /// Where her hips were drawn (in the model), once she's moved.
+    hips_at: Option<Vec3>,
 }
 
 impl Hero {
@@ -1517,6 +1519,9 @@ impl Hero {
 
     /// Where her hips' middle is just now, standing as `upright` stands her (metres).
     pub fn hips(&self) -> Vec3 {
+        if let Some(at) = self.hips_at {
+            return self.built.upright.transform_point3(at);
+        }
         let Some(live) = self.built.live.as_ref() else { return Vec3::Z };
         let Some((_, n)) = live.file.humanoid.iter().find(|(b, _)| b == "hips") else { return Vec3::Z };
         self.built.upright.transform_point3(crate::vrm::world_matrices_moved(&live.file, &live.pose, live.moved)[*n].w_axis.truncate())
@@ -1579,7 +1584,7 @@ impl Hero {
         let strides = crate::stride::Strides::new(&live.file, &live.rest)?;
         let world = crate::vrm::world_matrices(&live.file, &live.rest);
         let hand = live.file.humanoid.iter().find(|(b, _)| b == "rightHand").map(|&(_, n)| (n, world[n].w_axis.truncate(), Mat4::IDENTITY));
-        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand })
+        Ok(Hero { built, strides, phase: 0.0, going: 0.0, running: 0.0, settled: false, acting: None, riding: None, blade: 0.0, hand, hips_at: None })
     }
 
     /// Someone else who looks the same, moving on their own (one more person in a crowd: nothing new on the
@@ -1758,6 +1763,7 @@ impl Hero {
             }
         }
         let now = live.springs.step_moved(&live.file, &mut l, moved, dt);
+        self.hips_at = live.hips.map(|n| now[n].w_axis.truncate());
         if let Some((n, _, to)) = &mut self.hand {
             *to = now[*n] * crate::vrm::world_matrices(&live.file, &live.rest)[*n].inverse();
         }
