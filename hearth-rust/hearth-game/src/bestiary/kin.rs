@@ -149,6 +149,9 @@ pub fn gear(f: &Form, k: &Kin, which: usize) -> Gear {
 pub struct Shaped {
     #[serde(default)]
     pub parts: String,
+    /// Its parts are a whole body, with whatever it wears below the waist on it already.
+    #[serde(default)]
+    pub whole: bool,
     #[serde(default)]
     pub man: String,
     #[serde(default)]
@@ -210,7 +213,7 @@ impl Shaped {
         }
         // (nobody goes without something below the waist: a skirt that became a tunic leaves the legs bare)
         // (asked of the clothes themselves: the dead once wore plaid over their own plain trousers)
-        if !wears.iter().any(|w| ["pants", "skirts", "robes", "dresses"].iter().any(|k| w.starts_with(k)) || below(w)) {
+        if !self.whole && !wears.iter().any(|w| ["pants", "skirts", "robes", "dresses"].iter().any(|k| w.starts_with(k)) || below(w)) {
             wears.push(format!("pants{}", 1 + (d.unit() * 30.0) as u32));
         }
         under_robes(&mut wears);

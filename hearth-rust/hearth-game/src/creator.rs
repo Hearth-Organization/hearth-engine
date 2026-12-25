@@ -1568,7 +1568,8 @@ impl Hero {
             (hearth_charmaker::beast::attach(&mut file, &parts).map_err(|e| format!("{}: {e}", c.beast))?, hearth_charmaker::beast::bare_bones(&parts), hearth_charmaker::beast::helmet(&parts))
         };
         let mut file = shape::reshape(&file, &shape::Body::from_spec(&c.body));
-        if hearth_charmaker::garments::put_on(&mut file, man, names).is_empty() {
+        // (a monster with a whole body of its own may wear nothing of ours: what it has on is part of it)
+        if hearth_charmaker::garments::put_on(&mut file, man, names).is_empty() && !(names.is_empty() && bones) {
             return Err("no clothes could be cut for this body".into());
         }
         if helm != 1.0 {

@@ -7,7 +7,9 @@
 //! after a `.` or `_` left out), its points where they belong on the base standing in its rest pose, metres, y up,
 //! facing +z. A node named `head…` takes the place of the base's own face and hair; `headAdd…` is ears or horns on the
 //! base's own face. `headFace…` goes on the base's own face too, and `headOwn…` in place of it, but both are fitted to that
-//! face (its box, `FACE_BOX`), so tusks sit at the mouth and ears where its ears are on any base. A part whose material is
+//! face (its box, `FACE_BOX`), so tusks sit at the mouth and ears where its ears are on any base. A node named `body…` is a monster's whole body in one piece, for one that isn't built like a person (the owner, Dec 24:
+//! "They just need to share the human part not the entire body"): it bends smoothly with every bone it's near, and nothing of
+//! the base's own body is left under it (as with `.bones`). A part whose material is
 //! called `Skin` has the base's own skin, whatever colour that's given; `Fine` is too small for an ink line. A head bigger than a person's says how much roomier its helmets are cut: `head_Orc.helm128` (1.28).
 
 use crate::hair_parts::rest_world;
@@ -89,6 +91,73 @@ fn plain_skin(file: &ModelFile) -> Option<(usize, [f32; 2])> {
     best.map(|(_, t, uv)| (t, uv))
 }
 
+/// A whole body's bones: from where to where each goes (on `MADE_ON`; the left side), and which it blends into.
+const WHOLE: &[(&str, [f32; 3], [f32; 3], &[&str])] = &[
+    ("hips", [0.0, 0.94, 0.0], [0.0, 1.10, 0.0], &["chest", "leftUpperLeg", "rightUpperLeg"]),
+    ("chest", [0.0, 1.13, 0.0], [0.0, 1.25, 0.0], &["hips", "upperChest"]),
+    ("upperChest", [0.0, 1.29, 0.0], [0.0, 1.43, 0.0], &["chest", "neck", "leftUpperArm", "rightUpperArm"]),
+    ("neck", [0.0, 1.47, 0.0], [0.0, 1.55, 0.01], &["upperChest", "head"]),
+    ("head", [0.0, 1.60, 0.02], [0.0, 1.80, 0.03], &["neck"]),
+    ("leftUpperArm", [0.17, 1.434, 0.0], [0.36, 1.434, 0.0], &["upperChest", "leftLowerArm"]),
+    ("leftLowerArm", [0.38, 1.434, 0.0], [0.60, 1.434, 0.0], &["leftUpperArm", "leftHand"]),
+    ("leftHand", [0.635, 1.434, 0.0], [0.80, 1.434, 0.01], &["leftLowerArm"]),
+    ("leftUpperLeg", [0.092, 0.90, 0.0], [0.090, 0.60, 0.005], &["hips", "leftLowerLeg"]),
+    ("leftLowerLeg", [0.089, 0.55, 0.0], [0.089, 0.17, 0.0], &["leftUpperLeg", "leftFoot"]),
+    ("leftFoot", [0.089, 0.10, 0.0], [0.092, 0.03, 0.16], &["leftLowerLeg"]),
+];
+
+/// How much a point of a whole body goes with each of `WHOLE`'s bones (named as on its own side): at most four.
+fn bends_with(p: Vec3) -> Vec<(String, f32)> {
+    let mut all: Vec<(String, f32, Vec<String>)> = Vec::new();
+    let mirror = |n: &str| if let Some(r) = n.strip_prefix("left") { format!("right{r}") } else if let Some(r) = n.strip_prefix("right") { format!("left{r}") } else { n.to_string() };
+    for (n, a, b, by) in WHOLE {
+        for side in 0..if n.starts_with("left") { 2 } else { 1 } {
+            let m = Vec3::new(if side == 1 { -1.0 } else { 1.0 }, 1.0, 1.0);
+            let (a, b) = (Vec3::from(*a) * m, Vec3::from(*b) * m);
+            let t = ((p - a).dot(b - a) / (b - a).length_squared()).clamp(0.0, 1.0);
+            let name = if side == 1 { mirror(n) } else { n.to_string() };
+            all.push((name, p.distance(a.lerp(b, t)), by.iter().map(|x| if side == 1 { mirror(x) } else { x.to_string() }).collect()));
+        }
+    }
+    let best = all.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap().clone();
+    // (the thicker it is there, the wider it bends)
+    let soft = 0.045 + best.1 * 0.35;
+    let mut out: Vec<(String, f32)> = all.iter().filter(|b| b.0 == best.0 || best.2.contains(&b.0)).map(|b| (b.0.clone(), (-((b.1 - best.1) / soft).powi(2)).exp())).collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out.truncate(4);
+    out.retain(|x| x.1 > 0.02);
+    let sum: f32 = out.iter().map(|x| x.1).sum();
+    out.iter_mut().for_each(|x| x.1 /= sum);
+    out
+}
+
+/// Puts a whole body on: every point where it belongs on this base, bending with the bones it's near. Gives the bones.
+fn whole_body(file: &ModelFile, world: &[Mat4], theirs: Mat4, data: &mut [(hearth_render::MeshData, Option<usize>)]) -> Result<Vec<usize>, String> {
+    let mut names: Vec<String> = WHOLE.iter().flat_map(|b| if let Some(r) = b.0.strip_prefix("left") { vec![b.0.to_string(), format!("right{r}")] } else { vec![b.0.to_string()] }).collect();
+    let on = |n: &str| file.humanoid.iter().find(|(b, _)| b == n).map(|b| b.1);
+    // (a base without an upper chest bends at the chest)
+    let node: Vec<usize> = names.iter().map(|n| on(n).or_else(|| (n == "upperChest" || n == "chest").then(|| on("chest").or(on("spine")))?).ok_or(format!("no bone called {n} for a whole body"))).collect::<Result<_, _>>()?;
+    let place: Vec<Mat4> = names.iter().zip(&node).map(|(n, b)| moved(file, world, n, *b)).collect();
+    names.shrink_to_fit();
+    for (d, _) in data.iter_mut() {
+        (d.joints, d.weights) = (Vec::with_capacity(d.vertices.len()), Vec::with_capacity(d.vertices.len()));
+        for v in &mut d.vertices {
+            let (p, n) = (theirs.transform_point3(Vec3::from(v.pos)), theirs.transform_vector3(Vec3::from(v.normal)));
+            let (mut at, mut out, mut j, mut w) = (Vec3::ZERO, Vec3::ZERO, [0u8; 4], [0.0f32; 4]);
+            for (i, (bone, k)) in bends_with(p).into_iter().enumerate() {
+                let b = names.iter().position(|x| *x == bone).unwrap();
+                at += place[b].transform_point3(p) * k;
+                out += place[b].transform_vector3(n) * k;
+                (j[i], w[i]) = (b as u8, k);
+            }
+            (v.pos, v.normal) = (at.into(), out.normalize_or_zero().into());
+            d.joints.push(j);
+            d.weights.push(w);
+        }
+    }
+    Ok(node)
+}
+
 fn bone_of(name: &str) -> &str {
     name.split(['.', '_']).next().unwrap_or(name)
 }
@@ -128,6 +197,18 @@ pub fn attach(file: &mut ModelFile, parts: &ModelFile) -> Result<bool, String> {
     for (ni, node) in parts.nodes.iter().enumerate() {
         let Some(k) = node.mesh else { continue };
         let name = bone_of(&node.name);
+        if name.starts_with("body") {
+            let mut out: Vec<_> = parts.meshes[k].parts.iter().map(|(d, m)| (d.clone(), m.map(|m| m + mats))).collect();
+            let joints = whole_body(file, &world, theirs[ni], &mut out)?;
+            let n = out.len();
+            let name = format!("Beast_{}", node.name);
+            file.skins.push(SkinAsset { inverse_bind: joints.iter().map(|j| world[*j].inverse()).collect(), joints });
+            file.meshes.push(MeshAsset { name: name.clone(), parts: out, morphs: vec![Vec::new(); n] });
+            file.nodes.push(NodeAsset { name, translation: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::ONE, mesh: Some(file.meshes.len() - 1), skin: Some(file.skins.len() - 1), light: None, children: Vec::new() });
+            file.roots.push(file.nodes.len() - 1);
+            any = true;
+            continue;
+        }
         own_head |= name == "head" || name == "headOwn";
         let bone = if name.starts_with("head") { "head" } else { name };
         let Some(b) = file.humanoid.iter().find(|(n, _)| n == bone).map(|(_, n)| *n) else { return Err(format!("no bone called {bone} (for {})", node.name)) };
@@ -295,7 +376,7 @@ pub fn roomier_hats(file: &mut ModelFile, by: f32, is_hat: &dyn Fn(&str) -> bool
 
 /// Whether there's nothing under the clothes but the parts themselves (`head_Skull.bones`: a skeleton).
 pub fn bare_bones(parts: &ModelFile) -> bool {
-    parts.nodes.iter().any(|n| n.name.split('.').skip(1).any(|w| w == "bones"))
+    parts.nodes.iter().any(|n| n.name.starts_with("body") || n.name.split('.').skip(1).any(|w| w == "bones"))
 }
 
 /// Takes the base's own face, eyes and hair off (a monster's head is in their place), and its whole body when it's `bones`.
@@ -349,6 +430,19 @@ mod tests {
 
     /// A monster's head takes the place of the base's; its pieces ride the bones they're named for; ears on the base's own
     /// face leave the face on; a bone that isn't there is said.
+    #[test]
+    fn a_whole_body_bends_at_its_joints() {
+        for (p, bone) in [([0.3, 1.4, 0.1], "leftUpperArm"), ([-0.5, 1.45, 0.0], "rightLowerArm"), ([0.0, 0.95, 0.35], "hips"), ([-0.1, 0.4, -0.1], "rightLowerLeg"), ([0.0, 1.7, 0.2], "head")] {
+            let w = bends_with(Vec3::from(p));
+            assert_eq!(w[0].0, bone, "{w:?}");
+            assert!((w.iter().map(|x| x.1).sum::<f32>() - 1.0).abs() < 1e-4);
+        }
+        // (at the elbow it's half and half; a thigh never goes with the other leg)
+        let w = bends_with(Vec3::new(0.37, 1.434, 0.05));
+        assert!(w.len() == 2 && (w[0].1 - 0.5).abs() < 0.1, "{w:?}");
+        assert!(!bends_with(Vec3::new(0.02, 0.7, 0.0)).iter().any(|x| x.0.starts_with("right")));
+    }
+
     #[test]
     fn a_monsters_parts_ride_the_bases_bones() {
         let mut base = ModelFile { materials: vec![named("Body_00_SKIN"), named("Face_00_SKIN"), named("Hair_00_HAIR")], ..Default::default() };
