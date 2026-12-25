@@ -1163,7 +1163,7 @@ fn system(w: &mut World) {
             air.step(dt, eye.0, &mut s.0, &|q| place.stand(q), &|q| place.water(q));
             p.sea.step(dt, air.wind.length(), eye.0, place.country().filter(|_| p.inside.is_none()).map(|g| &*g.land));
             // (no rain under the water)
-            if p.inside.is_none() && place.water(eye.0).is_some_and(|t| eye.0.z < t) {
+            if p.inside.is_none() && place.water(eye.0).is_some_and(|t| eye.0.z < t + if place.at_sea(eye.0) { p.sea.rise(eye.0.x, eye.0.y, burning) } else { 0.0 }) {
                 s.0.lines.clear();
             }
             for q in s.0.water.iter_mut().filter(|q| q.ocean.is_some()) {

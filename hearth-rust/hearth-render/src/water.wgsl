@@ -100,20 +100,23 @@ fn breaker(p: vec2<f32>, at: vec2<f32>, t: f32, step: f32) -> vec3<f32> {
     let ph = off / long + t / every + (noise(p * 0.011) - 0.5) * 2.2;
     let f = fract(ph);
     // each wall is higher in some places than others, and they come in sets
-    let own = floor(ph);
+    // (a wall's own from its foot, over its top and down its back: changed over in the trough, where it doesn't show)
+    let own = floor(ph + 0.35);
     let part = smoothstep(0.25, 0.62, noise(p * 0.028 + vec2<f32>(own * 7.31, own * 3.7)));
     let sets = 0.55 + 0.45 * sin(own * 0.9);
-    let tall = min(0.16 + w.sea.y * 0.42, at.x * 0.62 + 0.05) * smoothstep(120.0, 45.0, off) * (0.35 + 0.65 * part) * sets;
+    let tall = min(0.16 + w.sea.y * 0.42, at.x * 0.62 + 0.05) * (1.0 - smoothstep(45.0, 120.0, off)) * (0.35 + 0.65 * part) * sets;
     let back = exp(-f * 4.2);
     // (never steeper than the surface has corners for)
     let sharp = min(17.0, long / max(step, 0.05) * 0.7);
     let front = exp(-(1.0 - f) * sharp);
     let h = tall * max(back, front);
-    let breaking = smoothstep(2.6 + w.sea.y, 0.9, at.x);
-    let lace = noise(p * 1.7) * 0.6 + noise(p * 4.9 + vec2<f32>(t * 0.2, 0.0)) * 0.4;
-    var white = max(smoothstep(0.42, 0.95, front), smoothstep(0.16, 0.02, f)) * part;
+    let breaking = (1.0 - smoothstep(0.9, 2.6 + w.sea.y, at.x));
+    let lace = noise(p * 1.7) * 0.45 + noise(p * 4.9 + vec2<f32>(t * 0.2, 0.0)) * 0.33 + noise(p * 13.0 - vec2<f32>(0.0, t * 0.5)) * 0.22;
+    // the lip as it falls, and the churned water at its foot: thick, but torn, never one flat white
+    let lip = max(smoothstep(0.30, 0.95, front), 1.0 - smoothstep(0.02, 0.16, f)) * part;
+    var white = smoothstep(0.78 - lip * 0.62, 0.92 - lip * 0.50, lace + 0.10) * smoothstep(0.02, 0.25, lip);
     // the torn sheet it leaves behind it
-    white = max(white, smoothstep(0.62, 0.05, f) * smoothstep(0.40 + f * 0.5, 0.62 + f * 0.5, lace) * 0.9);
+    white = max(white, (1.0 - smoothstep(0.05, 0.62, f)) * smoothstep(0.40 + f * 0.5, 0.62 + f * 0.5, lace) * 0.9);
     let steep = tall * select(-4.2 * back, sharp * front, front > back) / long;
     return vec3<f32>(h, white * breaking, steep);
 }
@@ -164,9 +167,9 @@ fn vs_water(@builtin(vertex_index) vi: u32) -> Out {
         let s = sea_at(q, w.eye_time.w, open_at(at), step * 1.6, 20);
         var up = s.off;
         if (step < 6.0 && w.sea.w > 0.5) {
-            up.z += breaker(p, at, w.eye_time.w, step).x * smoothstep(4.5, 1.8, step);
+            up.z += breaker(p, at, w.eye_time.w, step).x * (1.0 - smoothstep(1.8, 4.5, step));
             // the wash: it runs up the sand and draws back
-            up.z += sin(w.eye_time.w * 0.85 + noise(p * 0.02) * 7.0) * (0.10 + 0.05 * min(w.sea.y, 3.0)) * exp(-at.y / 16.0) * smoothstep(6.0, 2.0, step);
+            up.z += sin(w.eye_time.w * 0.85 + noise(p * 0.02) * 7.0) * (0.10 + 0.05 * min(w.sea.y, 3.0)) * exp(-at.y / 16.0) * (1.0 - smoothstep(2.0, 6.0, step));
         }
         let v = vec3<f32>(p + up.xy, w.center.z + up.z + dot(p - w.center.xy, w.mirror.zw) - dot(p, p) * w.bend.x);
         o.clip = w.view_proj * vec4<f32>(v, 1.0);
@@ -548,7 +551,8 @@ fn fs_water(i: Out) -> @location(0) vec4<f32> {
     if (ocean) {
         let foamy = max(caps * (1.0 - 0.45 * smoothstep(900.0, 5000.0, surface_dist)), surf);
         // (thick foam is bright and a little blue in its hollows; it takes the light as snow does)
-        let bright = lit * (0.72 + 0.22 * clamp(n.z, 0.0, 1.0)) + 0.10;
+        let froth = 0.80 + 0.20 * smoothstep(0.35, 0.65, noise(i.rest * 5.3 + vec2<f32>(t * 0.12, 0.0)) * 0.6 + noise(i.rest * 14.0) * 0.4);
+        let bright = min(lit * (0.52 + 0.24 * clamp(n.z, 0.0, 1.0)) + 0.08, vec3<f32>(0.92)) * froth;
         col = mix(col, vec3<f32>(0.93, 0.97, 1.0) * bright, clamp(foamy, 0.0, 1.0) * 0.94);
     }
     return vec4<f32>(col, 1.0);
