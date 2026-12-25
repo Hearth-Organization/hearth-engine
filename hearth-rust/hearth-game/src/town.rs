@@ -211,6 +211,65 @@ pub fn take_fires(m: &mut MeshData) -> Vec<(Vec3, f32, f32)> {
     out
 }
 
+/// Takes flames made as shapes out of a lit-glass mesh, to burn as living fires instead: pieces round at the foot and drawn
+/// up to a point, those standing together being one fire. Where each is, how wide and how tall.
+pub fn take_flames(m: &mut MeshData) -> Vec<(Vec3, f32, f32)> {
+    use std::collections::HashMap;
+    fn root(up: &mut [usize], mut i: usize) -> usize {
+        while up[i] != i {
+            up[i] = up[up[i]];
+            i = up[i];
+        }
+        i
+    }
+    let mut same: HashMap<[i32; 3], usize> = HashMap::new();
+    let mut up: Vec<usize> = Vec::with_capacity(m.vertices.len());
+    for (i, v) in m.vertices.iter().enumerate() {
+        up.push(*same.entry(v.pos.map(|c| (c * 500.0).round() as i32)).or_insert(i));
+    }
+    for t in m.indices.chunks_exact(3) {
+        let r = [0, 1, 2].map(|k| root(&mut up, t[k] as usize));
+        let r2 = root(&mut up, r[2]);
+        up[r[1]] = r[0];
+        let r0 = root(&mut up, r[0]);
+        up[r2] = r0;
+    }
+    let mut pieces: HashMap<usize, Vec<Vec3>> = HashMap::new();
+    for i in 0..m.vertices.len() {
+        let r = root(&mut up, i);
+        pieces.entry(r).or_default().push(Vec3::from(m.vertices[i].pos));
+    }
+    let mut tongues: Vec<(usize, Vec3, f32, f32)> = pieces.iter().filter_map(|(k, v)| {
+        let (lo, hi) = v.iter().fold((Vec3::MAX, Vec3::MIN), |(a, b), p| (a.min(*p), b.max(*p)));
+        let h = hi.z - lo.z;
+        if v.len() < 12 || h < 0.3 {
+            return None;
+        }
+        let top: Vec<&Vec3> = v.iter().filter(|p| p.z > hi.z - h * 0.02).collect();
+        let foot: Vec<&Vec3> = v.iter().filter(|p| p.z < lo.z + h * 0.02).collect();
+        let mid = foot.iter().fold(Vec3::ZERO, |a, p| a + **p) / foot.len() as f32;
+        let pointed = top.iter().all(|p| p.truncate().distance(top[0].truncate()) < h * 0.02);
+        // (as wide one way as another, and wide enough to be a fire's foot)
+        let wide = |a: f32| { let d = glam::Vec2::from_angle(a); let (x, y) = foot.iter().map(|p| p.truncate().dot(d)).fold((f32::MAX, f32::MIN), |(x, y), q| (x.min(q), y.max(q))); y - x };
+        let ways = [0.0, 0.79, 1.57, 2.36].map(wide);
+        let (thin, broad) = (ways.into_iter().fold(f32::MAX, f32::min), ways.into_iter().fold(0.0, f32::max));
+        let most = (hi - lo).truncate().max_element();
+        (pointed && thin > broad * 0.55 && broad > h * 0.08 && most < h * 1.3 && most > h * 0.15).then_some((*k, Vec3::new(mid.x, mid.y, lo.z), most * 0.5, h))
+    }).collect();
+    tongues.sort_by(|a, b| b.3.total_cmp(&a.3).then(a.1.x.total_cmp(&b.1.x)).then(a.1.y.total_cmp(&b.1.y)));
+    let gone: std::collections::HashSet<usize> = tongues.iter().map(|t| t.0).collect();
+    m.indices = m.indices.chunks_exact(3).filter(|t| !gone.contains(&root(&mut up, t[0] as usize))).flatten().copied().collect();
+    let mut fires: Vec<(Vec3, f32, f32)> = Vec::new();
+    for (_, at, r, h) in tongues {
+        if let Some(f) = fires.iter_mut().find(|f| f.0.truncate().distance(at.truncate()) < f.2 * 0.6 && (f.0.z - at.z).abs() < f.2 * 0.6) {
+            f.1 = f.1.max((f.0.truncate().distance(at.truncate()) + r).min(f.2 * 0.5));
+        } else {
+            fires.push((at, r, h));
+        }
+    }
+    fires
+}
+
 /// A house's meshes, one per surface.
 pub struct Building {
     pub parts: Vec<(Surface, MeshData)>,
@@ -1152,5 +1211,28 @@ mod tests {
         let b = b.finish();
         let down: f32 = b.parts.iter().flat_map(|(_, m)| m.indices.chunks(3).map(move |t| { let [a, b, c] = [t[0], t[1], t[2]].map(|i| Vec3::from(m.vertices[i as usize].pos)); -(b - a).cross(c - a).z / 2.0 })).filter(|a| *a > 0.0).sum();
         assert!(down > 0.93 * std::f32::consts::PI * 9.0 * 0.95, "{down} of {}", std::f32::consts::PI * 9.0);
+    }
+}
+
+#[cfg(test)]
+mod flames {
+    use super::*;
+    #[test]
+    fn a_flame_burns_and_a_window_stays() {
+        let mut m = MeshData::default();
+        let v = |p: Vec3| Vertex { pos: p.into(), normal: [0.0, 0.0, 1.0], uv: [0.1, 0.0] };
+        for k in 0..6 {
+            let at = |i: i32| { let a = i as f32 / 6.0 * std::f32::consts::TAU; Vec3::new(5.0 + a.cos() * 0.4, a.sin() * 0.4, 1.0) };
+            let n = m.vertices.len() as u32;
+            m.vertices.extend([v(at(k)), v(at((k + 1) % 6)), v(Vec3::new(5.0, 0.0, 3.0))]);
+            m.indices.extend([n, n + 1, n + 2]);
+        }
+        let n = m.vertices.len() as u32;
+        m.vertices.extend([v(Vec3::ZERO), v(Vec3::X), v(Vec3::new(1.0, 0.0, 2.0)), v(Vec3::new(0.0, 0.0, 2.0))]);
+        m.indices.extend([n, n + 1, n + 2, n, n + 2, n + 3]);
+        let f = take_flames(&mut m);
+        assert_eq!(f.len(), 1);
+        assert!((f[0].0 - Vec3::new(5.0, 0.0, 1.0)).length() < 0.05 && (f[0].2 - 2.0).abs() < 0.01);
+        assert_eq!(m.indices.len(), 6);
     }
 }

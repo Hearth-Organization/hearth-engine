@@ -1263,6 +1263,42 @@ fn load(path: &std::path::Path) -> Land {
             }
         }
     }
+    // a road that stops inside a hill city just short of a street goes on until it's on it
+    for k in 0..f.roads.len() {
+        if roads[k].1.kind == "dirt" {
+            continue;
+        }
+        let mut pts = roads[k].1.points.clone();
+        let mut grew = false;
+        for end in [true, false] {
+            if end {
+                pts.reverse();
+            }
+            let n = pts.len();
+            if n >= 2 {
+                let (p, q) = (pts[n - 1], pts[n - 2]);
+                let far = ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt().max(1.0);
+                let dir = [(p[0] - q[0]) / far, (p[1] - q[1]) / far];
+                let inside = towns.iter().any(|t| t.crown > 0.0 && (p[0] - t.at[0]).powi(2) + (p[1] - t.at[1]).powi(2) < (t.radius * 1.05).powi(2));
+                let on = |s: f64| roads.iter().enumerate().any(|(j, (l, _, _))| j != k && l.dist((p[0] + dir[0] * s) * FT, (p[1] + dir[1] * s) * FT).0 < 1.0);
+                if inside {
+                    if let Some(s) = (0..=90).map(|s| s as f64).find(|&s| on(s)) {
+                        if s > 0.0 {
+                            pts.push([p[0] + dir[0] * s, p[1] + dir[1] * s]);
+                            grew = true;
+                        }
+                    }
+                }
+            }
+            if end {
+                pts.reverse();
+            }
+        }
+        if grew {
+            roads[k].0 = Line::new(&pts);
+            roads[k].1.points = pts;
+        }
+    }
     for c in castles.iter_mut() {
         c.grand |= !c.order.is_empty();
     }
@@ -4169,6 +4205,12 @@ fn region(mut given: Option<&mut Renderer>, mut game: Option<&mut hearth_game::G
     // the fires, out of the meshes; and the light of each, and of the Blender buildings' lanterns
     let fires = built.parts.get_mut(&Surface::LitGlass).map(hearth_game::town::take_fires).unwrap_or_default();
     lamps.extend(fires.iter().map(|f| f.0 + Vec3::Z * f.2 * 0.5));
+    let mut fires = fires;
+    fires.extend(built.stood.iter().flat_map(|s| stock.made[s.made].fires.iter().map(|f| {
+        let k = s.at.transform_vector3(Vec3::Z).length();
+        (s.at.transform_point3(f.0), f.1 * k, f.2 * k)
+    })));
+    eprintln!("open fires: {}", fires.len());
     let lanterns: Vec<Vec3> = built.stood.iter().flat_map(|s| stock.made[s.made].lamps.iter().map(|p| s.at.transform_point3(*p))).collect();
     let on_foot = |x: f64, y: f64| decks.iter().fold(mz(x, y), |z, (at, len, wide)| {
         let l = at.inverse().transform_point3(Vec3::new(x as f32, y as f32, at.w_axis.z));

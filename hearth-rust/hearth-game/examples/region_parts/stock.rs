@@ -22,6 +22,8 @@ pub struct Made {
     pub deep: f32,
     /// Its lanterns' flames.
     pub lamps: Vec<Vec3>,
+    /// Its open fires: where, how wide and how tall.
+    pub fires: Vec<(Vec3, f32, f32)>,
     /// Where one stands to go in, and (indoors) its fires.
     pub doors: Vec<Vec3>,
     pub smoke: Vec<Vec3>,
@@ -122,12 +124,14 @@ impl Stock {
         for name in names {
             let all: Result<Vec<_>, String> = ["", "-mid", "-far"].iter().map(|t| (t, dir.join(format!("{name}{t}.bld")))).filter(|(t, p)| t.is_empty() || !name.contains("room-") && p.exists()).map(|(_, p)| read(&p)).collect();
             match all {
-                Ok(l) => {
+                Ok(mut l) => {
                     let about = l[0].0.clone();
                     let n = |k: &str, or: f32| about[k].as_f64().map(|v| v as f32).filter(|v| *v > 0.5).unwrap_or(or);
                     let kind = if name.starts_with("palace-") { "palace" } else if name.starts_with("great-") { name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '-') } else { name.split('-').nth(1).unwrap_or_default() }.to_string();
                     let spots = |k: &str| -> Vec<Vec3> { about[k].as_array().into_iter().flatten().filter_map(|p| { let n = |k: usize| p[k].as_f64().map(|v| v as f32); Some(Vec3::new(n(0)?, n(1)?, n(2)?)) }).collect() };
-                    made.push(Made { lamps: spots("lamps"), doors: spots("doors"), smoke: spots("smoke"), helm: spots("helm").first().copied(), folk: about["folk"].as_array().into_iter().flatten().filter_map(|p| { let n = |k: usize| p[k].as_f64().map(|v| v as f32); Some((Vec3::new(n(0)?, n(1)?, n(2)?), n(3).unwrap_or(0.0), p[4].as_str().unwrap_or_default().to_string())) }).collect(), kind, wide: n("width", 8.0), deep: n("depth", 10.0), levels: l.into_iter().map(|q| q.1).collect(), name });
+                    // (near by, flames burn; farther off their shapes do)
+                    let fires = if kind.ends_with("room") { Vec::new() } else { l[0].1.parts.iter_mut().filter(|p| p.0 == Surface::LitGlass).flat_map(|p| hearth_game::town::take_flames(&mut p.1)).collect() };
+                    made.push(Made { fires, lamps: spots("lamps"), doors: spots("doors"), smoke: spots("smoke"), helm: spots("helm").first().copied(), folk: about["folk"].as_array().into_iter().flatten().filter_map(|p| { let n = |k: usize| p[k].as_f64().map(|v| v as f32); Some((Vec3::new(n(0)?, n(1)?, n(2)?), n(3).unwrap_or(0.0), p[4].as_str().unwrap_or_default().to_string())) }).collect(), kind, wide: n("width", 8.0), deep: n("depth", 10.0), levels: l.into_iter().map(|q| q.1).collect(), name });
                 }
                 Err(e) => eprintln!("the building {name} was left out: {e}"),
             }
@@ -135,7 +139,7 @@ impl Stock {
         // each house a second time, the other way round
         let twins: Vec<Made> = made.iter().filter(|m| matches!(m.kind.as_str(), "house" | "cottage") && m.levels.len() == 3).map(|m| {
             let turn = |v: &Vec<Vec3>| v.iter().map(|p| Vec3::new(-p.x, p.y, p.z)).collect();
-            Made { name: format!("{}-turned", m.name), kind: m.kind.clone(), wide: m.wide, deep: m.deep, lamps: turn(&m.lamps), doors: turn(&m.doors), smoke: turn(&m.smoke), folk: Vec::new(), helm: None, levels: m.levels.iter().map(|b| Building { parts: b.parts.iter().map(|(s, q)| (*s, flipped(q))).collect() }).collect() }
+            Made { name: format!("{}-turned", m.name), kind: m.kind.clone(), wide: m.wide, deep: m.deep, lamps: turn(&m.lamps), fires: m.fires.iter().map(|f| (Vec3::new(-f.0.x, f.0.y, f.0.z), f.1, f.2)).collect(), doors: turn(&m.doors), smoke: turn(&m.smoke), folk: Vec::new(), helm: None, levels: m.levels.iter().map(|b| Building { parts: b.parts.iter().map(|(s, q)| (*s, flipped(q))).collect() }).collect() }
         }).collect();
         made.extend(twins);
         Stock { made }
